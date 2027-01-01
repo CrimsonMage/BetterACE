@@ -23,6 +23,66 @@ pub struct NpcHandInTicket {
     pub checkpoint: NpcSourceCheckpoint,
 }
 impl Npcs {
+    fn handin_source(
+        &self,
+        actor: EntityId,
+        recipient: EntityId,
+        world: &World,
+    ) -> Result<&Source, NpcFailure> {
+        let source = self
+            .sources
+            .get(&recipient)
+            .ok_or(NpcFailure::MissingActor)?;
+        if !source.recovery_ready
+            || source.journal_hold.is_some()
+            || source.manager.busy()
+            || source.manager.has_detached()
+            || self.reserved(recipient)
+        {
+            return Err(NpcFailure::DurabilityPending);
+        }
+        if !super::signals::within_use_radius(world, actor, recipient, source.use_radius)? {
+            return Err(NpcFailure::InvalidInput);
+        }
+        Ok(source)
+    }
+
+    /// ACE Player_Inventory.cs:3460. An automatic deed return needs both
+    /// flags, in addition to the normal live source and distance checks.
+    pub(crate) fn accepts_deed(&self, actor: EntityId, recipient: EntityId, world: &World) -> bool {
+        let Ok(source) = self.handin_source(actor, recipient, world) else {
+            return false;
+        };
+        // Recheck the live script after cold housing preparation. A new
+        // explicit Refuse or Give must never fall through to abandonment.
+        let unscripted = [1, 6].into_iter().all(|category| {
+            matches!(
+                source.manager.program().select(
+                    &NativeTrigger {
+                        category,
+                        template: Some(9549),
+                        random: false,
+                        ..Default::default()
+                    },
+                    None
+                ),
+                Ok(None)
+            )
+        });
+        unscripted
+            && world.combatant(actor).is_some_and(|c| c.health() > 0)
+            && !world.is_in_portal_transit(actor)
+            && world.combatant(recipient).is_none_or(|c| c.health() > 0)
+            && world.properties(recipient).is_some_and(|properties| {
+                [8, 79].into_iter().all(|id| {
+                    matches!(
+                        properties.get(bace_entity::PropertyFamily::Bool, id),
+                        Some(bace_entity::PropertyValue::Bool(true))
+                    )
+                })
+            })
+    }
+
     pub(crate) fn preview_handin(
         &self,
         request: &NpcHandInRequest,
@@ -34,26 +94,7 @@ impl Npcs {
         if request.count == 0 || request.event == [0; 16] || request.operation == 0 {
             return Err(NpcFailure::InvalidInput);
         }
-        let source = self
-            .sources
-            .get(&request.source)
-            .ok_or(NpcFailure::MissingActor)?;
-        if !source.recovery_ready
-            || source.journal_hold.is_some()
-            || source.manager.busy()
-            || source.manager.has_detached()
-            || self.reserved(request.source)
-        {
-            return Err(NpcFailure::DurabilityPending);
-        }
-        if !super::signals::within_use_radius(
-            world,
-            request.context.actor,
-            request.source,
-            source.use_radius,
-        )? {
-            return Err(NpcFailure::InvalidInput);
-        }
+        let source = self.handin_source(request.context.actor, request.source, world)?;
         let root = self.root.as_ref().ok_or(NpcFailure::MissingContent)?;
         let mut random = root
             .event_stream(request.event, Domain::Npc)

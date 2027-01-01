@@ -109,6 +109,21 @@ impl Kernel {
             return self.boot_house_guests(context, &registration, guest, home, destination);
         }
         let owns_this = registration.state.owner == Some(context.actor);
+        let interaction = if let HousingInteraction::GiveDeed { recipient, deed } = interaction {
+            if !owns_this || registration.owner_account != Some(context.account.0) {
+                return Err(E::NotOwner);
+            }
+            if self.inventory.reserved(recipient)
+                || !self
+                    .npcs
+                    .accepts_deed(context.actor, recipient, &self.world)
+            {
+                return Err(E::OutOfRange);
+            }
+            HousingInteraction::Change(HousingRequest::Abandon, vec![deed])
+        } else {
+            interaction
+        };
         let rules = &registration.rules;
         let level = self
             .characters

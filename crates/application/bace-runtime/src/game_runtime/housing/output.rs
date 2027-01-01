@@ -172,7 +172,7 @@ fn render(
         let error = match work.mode {
             Mode::Buy(..) => WeenieError::HouseBuyFailed,
             Mode::Rent(..) => WeenieError::HouseRentFailed,
-            Mode::Abandon | Mode::Access(_)
+            Mode::Abandon(_) | Mode::Access(_)
                 if work.failure.as_deref() != Some(access::NO_DWELLING) =>
             {
                 match work.rejection {
@@ -185,17 +185,24 @@ fn render(
                     _ => WeenieError::BadParam,
                 }
             }
-            Mode::Abandon | Mode::Access(_) => WeenieError::YouMustOwnHouseToUseCommand,
+            Mode::Abandon(_) | Mode::Access(_) => WeenieError::YouMustOwnHouseToUseCommand,
             _ => WeenieError::BadParam,
         };
         // Player_House.HandleActionGuestList and the permission commands
         // report owner and allegiance errors through GameEventWeenieError.
-        let failure = if matches!(work.mode, Mode::Abandon | Mode::Access(_)) {
+        let failure = if matches!(work.mode, Mode::Abandon(_) | Mode::Access(_)) {
             P::Simple(SimpleGameEvent::WeenieError(error.value()))
         } else {
             P::Housing(HousingEvent::Status(error))
         };
-        let steps = [failure, P::Simple(SimpleGameEvent::UseDone(0))];
+        let mut steps = Vec::with_capacity(3);
+        if let Mode::Abandon(Some(offer)) = work.mode {
+            steps.push(P::Event(InventoryEvent::SaveFailed {
+                item_id: offer.item.0,
+                error: 0,
+            }));
+        }
+        steps.extend([failure, P::Simple(SimpleGameEvent::UseDone(0))]);
         return events
             .project_inventory_with_actor(
                 work.binding,
@@ -405,13 +412,19 @@ fn render(
                 chat_type: bace_wire::ChatMessageType::Broadcast as u32,
             });
         }
-        Mode::Abandon | Mode::Due(_) if owner == 0 => {
+        Mode::Abandon(_) | Mode::Due(_) if owner == 0 => {
+            if matches!(work.mode, Mode::Abandon(_)) {
+                steps.push(P::System {
+                    text: "You abandon your house!",
+                    chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+                });
+            }
             steps.push(P::Housing(HousingEvent::Status(
                 WeenieError::HouseAbandoned,
             )));
         }
         Mode::Due(_) => steps.push(P::Housing(data)),
-        Mode::Abandon => return Err("housing abandonment retained owner".into()),
+        Mode::Abandon(_) => return Err("housing abandonment retained owner".into()),
     }
     steps.push(P::Simple(SimpleGameEvent::UseDone(0)));
     let batch = events

@@ -21,6 +21,10 @@ pub struct HousingEntry {
 
 #[derive(Clone)]
 pub enum HousingInteraction {
+    GiveDeed {
+        recipient: bace_types::EntityId,
+        deed: bace_housing::PaymentItem,
+    },
     HiddenHook {
         hook: crate::HouseContainer,
         item: bace_types::EntityId,
@@ -113,6 +117,13 @@ impl HousingCommand {
                                     && source.properties.emotes.len() <= 128
                                     && spells.len() <= 8
                             }
+                            HousingInteraction::GiveDeed { recipient, deed } => {
+                                recipient.0 != 0
+                                    && deed.item.0 != 0
+                                    && deed.template == 9549
+                                    && deed.count == 1
+                                    && deed.revision != 0
+                            }
                             HousingInteraction::Change(request, payments) => {
                                 payments.len() <= 128
                                     && match request {
@@ -120,6 +131,7 @@ impl HousingCommand {
                                         | HousingRequest::Rent { payments, .. } => {
                                             payments.len() <= 128
                                         }
+                                        HousingRequest::Abandon => payments.len() <= 1,
                                         HousingRequest::Query => false,
                                         _ => payments.is_empty(),
                                     }

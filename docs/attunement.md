@@ -16,7 +16,11 @@ has Bool79 (AiAcceptEverything). Refuse is selected before Give.
 | Ordinary or Attuned | Any, including none | Requested amount |
 | Sticky | Refuse | Zero, with the Refuse continuation |
 | Sticky | Give with Bool8 (AllowGive) | One |
-| Sticky | No eligible script | Zero |
+| Sticky | No eligible script | Zero in the generic NPC path |
+
+An unmatched [house deed](deed-handin.md) can invoke the owner-only
+housing action at a recipient with both Bool8 and Bool79. This is a
+separate transaction under `Player_Inventory.cs:3460–3472`.
 
 Without Bool79, the scripted rules apply to all three item classes. A
 selected Refuse row still runs when an automatic acceptance takes the stack.

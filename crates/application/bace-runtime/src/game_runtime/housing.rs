@@ -1,6 +1,7 @@
 //! Receipt-gated retail Slumlord interaction and housing maintenance.
 mod access;
 pub(super) mod containers;
+mod deed;
 mod finder;
 mod hidden_hook;
 mod roots;
@@ -58,7 +59,7 @@ enum Mode {
     Rent(EntityId, Vec<u32>),
     Query,
     Access(bace_wire::HousingAction),
-    Abandon,
+    Abandon(Option<deed::Offer>),
     Due(EntityId),
 }
 
@@ -342,7 +343,7 @@ impl GameRuntime {
                 A::RentHouse { slumlord, items } => Mode::Rent(EntityId(slumlord), items),
                 A::QueryLord(slumlord) => Mode::Profile(EntityId(slumlord)),
                 A::HouseQuery => Mode::Query,
-                A::AbandonHouse => Mode::Abandon,
+                A::AbandonHouse => Mode::Abandon(None),
                 action => Mode::Access(action),
             }
         };
@@ -430,7 +431,7 @@ impl GameRuntime {
             .map_or(0, |(player, _, _)| {
                 source::int(&player.player.entity.state, 199)
             });
-        let owned = if mode.payment_ids().is_empty() {
+        let owned = if mode.payment_ids().is_empty() && !matches!(mode, Mode::Abandon(_)) {
             vec![]
         } else {
             self.online_saves.inventory_baselines(binding.actor.0)

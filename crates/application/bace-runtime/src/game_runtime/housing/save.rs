@@ -74,7 +74,7 @@ pub(super) async fn load(
 ) -> Result<Prepared, String> {
     let owned_house = if matches!(
         mode,
-        Mode::Buy(..) | Mode::Query | Mode::Abandon | Mode::Access(_)
+        Mode::Buy(..) | Mode::Query | Mode::Abandon(_) | Mode::Access(_)
     ) {
         store
             .account_house(context.account.0)
@@ -176,7 +176,22 @@ pub(super) async fn load(
             access = Some(panel);
             interaction
         }
-        Mode::Abandon => HousingInteraction::Change(Request::Abandon, vec![]),
+        Mode::Abandon(offer) => {
+            let deed = deed::current(&owned, context.actor, &state, offer)?;
+            let mut payments = if let Some(item) = deed {
+                payment_rows(&[item.0], &owned)?
+            } else {
+                vec![]
+            };
+            if let Some(offer) = offer {
+                HousingInteraction::GiveDeed {
+                    recipient: offer.recipient,
+                    deed: payments.pop().ok_or("missing offered deed")?,
+                }
+            } else {
+                HousingInteraction::Change(Request::Abandon, payments)
+            }
+        }
         Mode::Due(_) => HousingInteraction::Due { enabled: true },
         Mode::Buy(slumlord, ids) => HousingInteraction::Change(
             Request::Buy {
@@ -312,6 +327,7 @@ pub(super) async fn prepare_grants(
     let mut stock = Vec::new();
     if ticket.proposal.reason == bace_housing::HousingReason::Purchase {
         let mut deed = template(&generation, 9549)?;
+        deed::issue(&mut deed, &ticket.proposal.after)?;
         set(
             &mut deed.properties.strings,
             16,
@@ -438,6 +454,13 @@ pub(super) fn freeze(
         "housing:{}:{}:{}",
         prepared.source.house.0, prepared.version, actor
     );
+    if let Mode::Abandon(offer) = work.mode
+        && (ticket.proposal.reason != bace_housing::HousingReason::Abandon
+            || (offer.is_some() || !ticket.proposal.payments.is_empty())
+                && work.inventory.is_none())
+    {
+        return Err("incomplete housing abandonment transaction".into());
+    }
     let inventory = if let Some(inventory) = &work.inventory {
         let proposal = &inventory.1.proposal;
         let before = capture
@@ -480,6 +503,18 @@ pub(super) fn freeze(
             });
         }
         let mut items = saves.operation_inventory_baselines(capture)?;
+        if let Mode::Abandon(offer) = work.mode {
+            let item = deed::current(&items, ticket.actor, &ticket.proposal.before, offer)?
+                .ok_or("missing current deed at abandonment")?;
+            if !matches!(&ticket.proposal.payments[..],[payment] if payment.item==item && payment.count==1)
+                || !proposal
+                    .changes
+                    .iter()
+                    .any(|c| c.after.id == item && c.after.place == ItemPlace::Removed)
+            {
+                return Err("housing deed retirement mismatch".into());
+            }
+        }
         if let Some(grants) = &work.grants {
             items.extend_from_slice(&grants.fresh);
         }

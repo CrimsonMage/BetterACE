@@ -221,6 +221,12 @@ impl GameRuntime {
         if let (Some((item, amount)), Some(message)) = (hand_in, pet_give) {
             return self.handle_pet_give(key, context, source, item, amount, message);
         }
+        if let Some((item, amount)) = hand_in
+            && let Some(result) =
+                self.give_housing_deed(key, binding, message.sequence, source, item, amount)
+        {
+            return Ok(result);
+        }
         let mut event = [0; 16];
         OsRng.fill_bytes(&mut event);
         let operation = self.token()?;

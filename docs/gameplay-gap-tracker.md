@@ -87,6 +87,9 @@ inventory. The original coin 27435 has both properties set to 1.
   unmatched items, the saved property checks and the restriction on
   consuming loaded packs. The server preserves both properties across
   splits and rejects merges with different binding properties.
+  [Sticky house deeds](deed-handin.md) use the housing transaction for
+  an eligible NPC. A Town Crier replay checked rejection of an invalid
+  amount and atomic receipt of a current deed and ownership release.
 - **Death.** ACE `Player_Death.cs` 481–505, 560–566 and 1022–1039
   selects by property 33. A direct check of `select_death_items` with a
   four-unit stack, level 100 and one allowed loss yielded one unit for

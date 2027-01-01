@@ -5,6 +5,10 @@ use bace_storage_codec::{ItemSaveV5, PackKey, PackLookup, PackRecord};
 use bace_wire::opcode::GameEventType;
 
 pub(in crate::game_runtime) fn nearby_dwelling() -> (Vec<PackRecord>, u32, u32, u32) {
+    dwelling_records(None)
+}
+
+fn dwelling_records(crier_id: Option<u32>) -> (Vec<PackRecord>, u32, u32, u32) {
     let (rows, area) = crate::game_runtime::vendors::tests::nearby_academy_shop_records();
     let record = bace_content_tools::decode_world_record(rows[1].value.as_ref().unwrap()).unwrap();
     let WorldRecordV1::LandblockInstance(nearby) = record else {
@@ -19,6 +23,7 @@ pub(in crate::game_runtime) fn nearby_dwelling() -> (Vec<PackRecord>, u32, u32, 
     let slumlord_template = house_template + 1;
     index.instance_ids.retain(|&id| id != nearby.guid);
     index.instance_ids.extend([house, crystal]);
+    index.instance_ids.extend(crier_id);
     index.instance_ids.sort_unstable();
     let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
     let manifest = bace_storage_codec::load_manifest(&path, Default::default()).unwrap();
@@ -70,7 +75,7 @@ pub(in crate::game_runtime) fn nearby_dwelling() -> (Vec<PackRecord>, u32, u32, 
     home_instance.guid = house;
     home_instance.weenie_class_id = house_template;
     home_instance.origin_x += 15.0;
-    let mut slumlord_instance = nearby;
+    let mut slumlord_instance = nearby.clone();
     slumlord_instance.guid = crystal;
     slumlord_instance.weenie_class_id = slumlord_template;
     slumlord_instance.is_link_child = true;
@@ -107,6 +112,36 @@ pub(in crate::game_runtime) fn nearby_dwelling() -> (Vec<PackRecord>, u32, u32, 
         records.push(pack_record(
             20,
             instance.guid,
+            bace_content_tools::compile_world_record(&WorldRecordV1::LandblockInstance(instance))
+                .unwrap(),
+        ));
+    }
+    if let Some(crier_id) = crier_id {
+        // Synthetic location and radius. The two acceptance flags are from the
+        // actual Aluvian Town Crier in the accepted pack.
+        let mut crier = original(5772);
+        assert!(
+            [8, 79].into_iter().all(|id| crier
+                .properties
+                .bools
+                .iter()
+                .any(|p| p.id == id && p.value))
+        );
+        crier.weenie_id = house_template + 2;
+        crier.class_name = "deedfixturecrier".into();
+        crate::game_inventory::set(&mut crier.properties.floats, 54, 10.);
+        let mut instance = nearby;
+        instance.guid = crier_id;
+        instance.weenie_class_id = crier.weenie_id;
+        place_crier(&mut instance, &crier, &generation);
+        records.push(pack_record(
+            1,
+            crier.weenie_id,
+            bace_content_tools::compile_template(&crier).unwrap(),
+        ));
+        records.push(pack_record(
+            20,
+            crier_id,
             bace_content_tools::compile_world_record(&WorldRecordV1::LandblockInstance(instance))
                 .unwrap(),
         ));
@@ -248,6 +283,13 @@ async fn authenticated_dwelling_purchase_rent_and_renewal() {
     assert!(renewed.rent_due_at > rented.rent_due_at);
     assert_eq!(renewed.rent[0].paid, 0);
     Box::pin(verify_permissions(&mut f, house_id, guest)).await;
+    assert!(
+        !f.runtime
+            .online_saves
+            .inventory_baselines(actor)
+            .iter()
+            .any(|row| row.entity.state.weenie_id == 9549)
+    );
     f.shutdown().await;
 }
 
@@ -476,4 +518,228 @@ async fn available_apartments(f: &mut crate::game_runtime::tests::entered::Enter
         count
     );
     word(bytes.len() - 4)
+}
+
+#[tokio::test]
+#[ignore = "requires SQLite, approved DATs, and the accepted native pack"]
+async fn authenticated_dwelling_deed_return_is_bound_to_one_purchase() {
+    let crier = 0x7f00_a001;
+    let (records, area, house_id, crystal) = dwelling_records(Some(crier));
+    let mut f = fixture_with_trade_funds(records, area, 273).await;
+    let key = f.key;
+    let actor = f.binding.actor;
+    let store = f.runtime.bootstrap.store.clone();
+    let purse = f
+        .runtime
+        .online_saves
+        .inventory_baselines(actor.0)
+        .into_iter()
+        .find(|row| row.entity.state.weenie_id == 273 && source::int(&row.entity.state, 12) == 100)
+        .unwrap()
+        .entity
+        .object_id;
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        c.has_create(crystal, 0) && r.visibility.service.knows(key, EntityId(crystal))
+    })
+    .await;
+    request(&mut f, GameActionType::Use, &[crystal]);
+    poll_until(&mut f.runtime, &mut f.client, |_, c| {
+        c.messages
+            .iter()
+            .any(|m| event(&m.bytes, GameEventType::HouseProfile))
+    })
+    .await;
+    assert!(
+        f.runtime.visibility.service.knows(key, EntityId(crier)),
+        "Town Crier not visible"
+    );
+    assert!(
+        f.runtime.npc.appraisal_source(EntityId(crier)).is_some(),
+        "Town Crier not admitted"
+    );
+    let start = f.client.messages.len();
+    request(&mut f, GameActionType::BuyHouse, &[crystal, 1, purse]);
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        !r.housing.blocks(key)
+            && c.messages[start..].iter().any(|m| {
+                event(&m.bytes, GameEventType::HouseData)
+                    || event(&m.bytes, GameEventType::HouseStatus)
+            })
+    })
+    .await;
+    let house =
+        HouseSaveV3::decode_migrate(&store.load(house_id).await.unwrap().unwrap().bytes).unwrap();
+    assert_eq!(house.owner_id, Some(actor.0));
+    let rows = f.runtime.online_saves.inventory_baselines(actor.0);
+    let item = rows
+        .iter()
+        .find(|row| row.entity.state.weenie_id == 9549)
+        .unwrap()
+        .entity
+        .object_id;
+    let offer = deed::Offer {
+        recipient: EntityId(crier),
+        item: EntityId(item),
+    };
+    let state = crate::game_housing::prepare_housing_state(&house, 30 * 86400, None).unwrap();
+    assert_eq!(
+        deed::current(&rows, actor, &state, Some(offer)).unwrap(),
+        Some(offer.item)
+    );
+    let mut stale = state.clone();
+    stale.purchased_at += 1;
+    assert!(deed::current(&rows, actor, &stale, Some(offer)).is_err());
+    assert_eq!(deed::current(&rows, actor, &stale, None).unwrap(), None);
+    let mut legacy = rows
+        .iter()
+        .find(|row| row.entity.object_id == item)
+        .unwrap()
+        .clone();
+    let mut wrong_owner = state.clone();
+    wrong_owner.owner = Some(EntityId(actor.0 + 1));
+    assert!(deed::current(&rows, actor, &wrong_owner, Some(offer)).is_err());
+    let mut wrong_house = state.clone();
+    wrong_house.house = EntityId(house_id + 1);
+    assert!(deed::current(&rows, actor, &wrong_house, Some(offer)).is_err());
+    legacy
+        .entity
+        .state
+        .properties
+        .instance_ids
+        .retain(|p| !matches!(p.id, 32 | 33));
+    legacy.entity.state.properties.ints.retain(|p| p.id != 199);
+    assert!(deed::current(std::slice::from_ref(&legacy), actor, &state, Some(offer)).is_err());
+    assert_eq!(deed::current(&[legacy], actor, &state, None).unwrap(), None);
+    let start = f.client.messages.len();
+    request(&mut f, GameActionType::GiveObjectRequest, &[crier, item, 2]);
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        !r.housing.blocks(key)
+            && c.messages[start..]
+                .iter()
+                .any(|m| event(&m.bytes, GameEventType::InventoryServerSaveFailed))
+    })
+    .await;
+    assert_eq!(
+        HouseSaveV3::decode_migrate(&store.load(house_id).await.unwrap().unwrap().bytes).unwrap(),
+        house
+    );
+    assert!(
+        f.runtime
+            .online_saves
+            .inventory_baseline(actor.0, item)
+            .is_some()
+    );
+    let start = f.client.messages.len();
+    request(&mut f, GameActionType::GiveObjectRequest, &[crier, item, 1]);
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        !r.housing.blocks(key)
+            && c.messages[start..].iter().any(|m| {
+                event(&m.bytes, GameEventType::HouseStatus)
+                    || event(&m.bytes, GameEventType::InventoryServerSaveFailed)
+            })
+    })
+    .await;
+    let vacant =
+        HouseSaveV3::decode_migrate(&store.load(house_id).await.unwrap().unwrap().bytes).unwrap();
+    assert!(vacant.owner_id.is_none());
+    assert_eq!(vacant.access_generation, house.access_generation + 1);
+    assert!(
+        f.runtime
+            .online_saves
+            .inventory_baseline(actor.0, item)
+            .is_none()
+    );
+    assert!(matches!(
+        ItemSaveV5::decode(&store.load(item).await.unwrap().unwrap().bytes)
+            .unwrap()
+            .placement,
+        bace_storage_codec::ItemPlacementV2::Removed
+    ));
+    f.shutdown().await;
+}
+
+/// Use a second valid retail cell near the same spawn. A raw offset can
+/// cross a portal wall or collide with the Slumlord.
+fn place_crier(
+    instance: &mut bace_content::LandblockInstanceRowV1,
+    crier: &bace_content::WeenieV1,
+    generation: &bace_storage_codec::PackGeneration,
+) {
+    let dat = std::path::PathBuf::from(std::env::var_os("BACE_DAT_DIRECTORY").unwrap());
+    let manifest = crate::region_activation::RegionAssetManifest {
+        portal: dat.join("client_portal.dat"),
+        cell: dat.join("client_cell_1.dat"),
+        portal_sha256: "dc6e500ba22e6b186db7171e3f3345238b6444c85d798adc85e550973b8d12e4".into(),
+        cell_sha256: "6db0abf00fbceed62c3f1ee842ee7c1f423d732bed77a5b7c102ee89a52ab99e".into(),
+        store: None,
+    };
+    let mut portal = bace_dat::DatArchive::open(&manifest.portal).unwrap();
+    let chargen =
+        bace_dat::CharGen::decode(&portal.read(bace_dat::CharGen::RECORD_ID).unwrap()).unwrap();
+    let start = chargen
+        .starter_areas
+        .iter()
+        .find(|a| a.name == "Shoushi")
+        .unwrap()
+        .locations[0];
+    let block = (start.cell >> 16) as u16;
+    let mut assets = crate::region_activation::VerifiedRegionAssets::open(&manifest).unwrap();
+    let (geometry, visibility) = assets.prepare_geometry_with_visibility(block).unwrap();
+    let physical = assets.prepare_template(crier).unwrap();
+    let visible = visibility
+        .iter()
+        .find(|row| row.cell.0 == start.cell)
+        .map(|row| {
+            row.visible_cells
+                .iter()
+                .map(|cell| cell.0)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let existing = crate::world_content::prepare(generation, block).unwrap();
+    for (dx, dy) in [
+        (2., 0.),
+        (-2., 0.),
+        (0., 2.),
+        (0., -2.),
+        (2., 2.),
+        (2., -2.),
+        (-2., 2.),
+        (-2., -2.),
+        (3.7, 0.),
+        (-3.7, 0.),
+    ] {
+        let position =
+            bace_geometry::Vec3::new(start.origin[0] + dx, start.origin[1] + dy, start.origin[2]);
+        if existing
+            .instances
+            .iter()
+            .map(|root| &root.source)
+            .chain(std::iter::once(&*instance))
+            .any(|source| {
+                (source.origin_z - position.z).abs() < 2.
+                    && (source.origin_x - position.x).powi(2)
+                        + (source.origin_y - position.y).powi(2)
+                        < 2.25
+            })
+        {
+            continue;
+        }
+        let Ok(cell) = geometry.placement_cell(start.cell, position, &physical.shape, &visible)
+        else {
+            continue;
+        };
+        if geometry
+            .validate_placement(cell, position, &physical.shape, &[], instance.guid)
+            .is_err()
+        {
+            continue;
+        }
+        instance.obj_cell_id = cell;
+        instance.origin_x = position.x;
+        instance.origin_y = position.y;
+        instance.origin_z = position.z;
+        return;
+    }
+    panic!("approved DAT has no clear Town Crier placement");
 }

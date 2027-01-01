@@ -274,7 +274,10 @@ pub fn propose_purchase(
     if !actor.in_range {
         return Err(Error::OutOfRange);
     }
+    // A deed identifies one tenure by house, direct owner and purchase
+    // second. Eviction retains that timestamp, including for apartments.
     if now < 0
+        || state.purchased_at > 0 && now <= state.purchased_at
         || actor.actor.0 == 0
         || actor.account == 0
         || actor.level < rules.minimum_level
@@ -381,6 +384,35 @@ pub fn propose_abandon(state: &HousingState, actor: EntityId) -> Result<HousingP
     proposal.reason = HousingReason::Abandon;
     Ok(proposal)
 }
+impl HousingState {
+    /// Abandonment is owner-only. A verified current deed, when present,
+    /// is a single exact debit on the same transaction as ownership release.
+    pub fn abandon_with_deed(
+        &self,
+        actor: EntityId,
+        items: &[PaymentItem],
+    ) -> Result<HousingProposal, Error> {
+        let mut result = propose_abandon(self, actor)?;
+        match items {
+            [] => {}
+            [deed]
+                if deed.template == 9549
+                    && deed.revision > 0
+                    && deed.count == 1
+                    && !deed.trade_note =>
+            {
+                result.payments.push(PaymentUse {
+                    item: deed.item,
+                    revision: deed.revision,
+                    count: 1,
+                });
+            }
+            _ => return Err(Error::InvalidPayment),
+        }
+        Ok(result)
+    }
+}
+
 pub fn propose_eviction(state: &HousingState) -> Result<HousingProposal, Error> {
     if state.owner.is_none() {
         return Err(Error::NotOwner);

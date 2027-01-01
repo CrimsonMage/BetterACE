@@ -191,9 +191,7 @@ impl Housing {
                     items,
                 )?
             }
-            HousingRequest::Abandon => {
-                bace_housing::propose_abandon(&registered.state, actor.actor)?
-            }
+            HousingRequest::Abandon => registered.state.abandon_with_deed(actor.actor, items)?,
             HousingRequest::Query => return Err(Error::Requirements),
             other => {
                 let change = match other {

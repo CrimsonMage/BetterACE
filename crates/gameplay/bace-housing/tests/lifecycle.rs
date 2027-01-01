@@ -243,3 +243,37 @@ fn monarchy_storage_downgrades_to_guest_and_expires_with_the_title() {
     .after;
     assert!(revoked.guests.is_empty() && revoked.allegiance_monarch.is_none());
 }
+
+#[test]
+fn only_the_owner_can_retire_one_deed_and_apartment_tenures_cannot_alias() {
+    let mut rules = rules();
+    rules.apartment = true;
+    let owned = propose_purchase(&state(), actor(), &rules, &[coins(100)], 100)
+        .unwrap()
+        .after;
+    let deed = PaymentItem {
+        template: 9549,
+        ..coins(1)
+    };
+    assert!(owned.abandon_with_deed(Id(2), &[deed]).is_err());
+    assert!(owned.abandon_with_deed(actor().actor, &[coins(1)]).is_err());
+    assert!(
+        owned
+            .abandon_with_deed(actor().actor, &[deed, deed])
+            .is_err()
+    );
+    let released = owned.abandon_with_deed(actor().actor, &[deed]).unwrap();
+    assert_eq!(
+        released.payments,
+        vec![PaymentUse {
+            item: deed.item,
+            revision: 1,
+            count: 1
+        }]
+    );
+    assert!(released.after.owner.is_none());
+    for now in [99, 100] {
+        assert!(propose_purchase(&released.after, actor(), &rules, &[coins(100)], now).is_err());
+    }
+    assert!(propose_purchase(&released.after, actor(), &rules, &[coins(100)], 101).is_ok());
+}
