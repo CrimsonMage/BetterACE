@@ -53,4 +53,23 @@ impl Npcs {
             check_range: false,
         }))
     }
+
+    /// Portal Use and the success callback must not overlap another invocation
+    /// on the same source, including unfinished durable player effects.
+    pub(crate) fn portal_categories(&self, actor: EntityId) -> Option<(bool, bool)> {
+        let Some(source) = self.sources.get(&actor) else {
+            return Some((false, false));
+        };
+        if !source.recovery_ready
+            || source.manager.busy()
+            || source.manager.has_detached()
+            || self.reserved(actor)
+        {
+            return None;
+        }
+        Some((
+            source.manager.has_category(7),
+            source.manager.has_category(4),
+        ))
+    }
 }

@@ -463,6 +463,7 @@ impl Kernel {
         self.portals.pending.insert(
             operation,
             PendingPortalService {
+                on_portal: None,
                 ticket,
                 committed: false,
                 due: None,

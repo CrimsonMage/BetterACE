@@ -42,6 +42,22 @@ fn nearby_portals() -> (Vec<PackRecord>, u32) {
     let (geometry, visibility) = assets.prepare_geometry_with_visibility(block).unwrap();
     let mut template = bace_content_tools::decode(lookup(1, 1955).bytes()).unwrap();
     assert_eq!(template.weenie_type, 7);
+    // Place independent authored Use and Portal sets together to exercise
+    // ordering through the real NPC admission and private network routes.
+    template.properties.emotes.clear();
+    crate::game_inventory::set(&mut template.properties.ints, 83, 2);
+    for (id, category) in [(12293, 7), (37514, 4)] {
+        let fixture = bace_content_tools::decode(lookup(1, id).bytes()).unwrap();
+        assert_eq!(fixture.weenie_type, 7);
+        template.properties.emotes.push(
+            fixture
+                .properties
+                .emotes
+                .into_iter()
+                .find(|set| set.category == category)
+                .expect("authored portal broadcast"),
+        );
+    }
     let body = assets.prepare_template(&template).unwrap();
     let visible = visibility
         .iter()
@@ -186,6 +202,24 @@ async fn authenticated_authored_portal_denies_quest_and_commits_traversal() {
             .any(|message| event(&message.bytes, WeenieError::YouMustCompleteQuestToUsePortal))
     })
     .await;
+    let chat = |text| {
+        bace_wire::ChatMessage::System {
+            text,
+            chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+        }
+        .encode()
+        .unwrap()
+    };
+    let on_use = chat("You return from beneath the Caul.");
+    let on_portal =
+        chat("A blast of heat washes over you from below. Then you arrive on the Forge levels.");
+    assert!(
+        !fixture
+            .client
+            .messages
+            .iter()
+            .any(|m| m.bytes == on_use || m.bytes == on_portal)
+    );
     let first = fixture.client.messages.len();
     send(&mut fixture, 3, PORTALS[1].0);
     poll_until(&mut fixture.runtime, &mut fixture.client, |_, client| {
@@ -195,6 +229,9 @@ async fn authenticated_authored_portal_denies_quest_and_commits_traversal() {
         }) && client.messages[first..]
             .iter()
             .any(|message| event(&message.bytes, WeenieError::ITeleported))
+            && client.messages[first..]
+                .iter()
+                .any(|m| m.bytes == on_portal)
     })
     .await;
     let saved = fixture
@@ -244,5 +281,20 @@ async fn authenticated_authored_portal_denies_quest_and_commits_traversal() {
             .is_none_or(|transit| transit.materialized)
     })
     .await;
+    let broadcasts: Vec<_> = fixture
+        .client
+        .messages
+        .iter()
+        .filter_map(|m| {
+            if m.bytes == on_use {
+                Some(7)
+            } else if m.bytes == on_portal {
+                Some(4)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(broadcasts, [7, 4]);
     fixture.shutdown().await;
 }

@@ -426,6 +426,34 @@ impl Kernel {
         now: f64,
     ) {
         let operation = pending.ticket.operation;
+        // ACE Portal.ActOnUse invokes OnPortal in the teleport callback. Only
+        // a successful committed traversal can reach this branch. If the VM
+        // cannot accept it yet, retain the exact invocation and do not replay
+        // the physical move, its mana, or any already-applied character work.
+        if !aborted
+            && let Some(inv) = &pending.on_portal
+            && self
+                .start_npc_emote(
+                    inv.actor,
+                    inv.target,
+                    inv.trigger.clone(),
+                    inv.event,
+                    inv.operation,
+                    false,
+                )
+                .is_err()
+        {
+            if !pending.blocked {
+                self.portals.events.push_back(PortalServiceEvent::Blocked {
+                    operation,
+                    actor: pending.ticket.actor,
+                });
+                pending.blocked = true;
+            }
+            pending.completed = Some(false);
+            self.portals.pending.insert(operation, pending);
+            return;
+        }
         // Keep registries held until magic accepts the exact terminal result.
         // Unreserving a clock can expose timer debt and exhaust magic capacity.
         // A delayed acknowledgment must never reapply the teleport/link/effect.

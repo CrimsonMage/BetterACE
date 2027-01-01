@@ -158,7 +158,11 @@ impl PortalServices {
         }
     }
     pub(super) fn reserved(&self, actor: EntityId) -> bool {
-        self.pending.values().any(|p|p.ticket.actor==actor||p.ticket.cast_actor==actor||matches!(&p.ticket.effect,PortalServiceEffect::Teleport(targets) if targets.iter().any(|t|t.actor==actor)))
+        self.pending.values().any(|p| {
+            p.ticket.actor == actor || p.ticket.cast_actor == actor
+                || p.on_portal.as_ref().is_some_and(|inv| inv.actor == actor)
+                || matches!(&p.ticket.effect,PortalServiceEffect::Teleport(targets) if targets.iter().any(|t|t.actor==actor))
+        })
     }
     pub(super) fn reserves_identity(&self, actor: EntityId) -> bool {
         self.ids.contains(&actor)||self.anchors.contains_key(&actor)||self.pending.values().any(|p|matches!(p.ticket.effect,PortalServiceEffect::Summon{entity,..} if entity==actor))
@@ -182,6 +186,8 @@ struct PortalCompletion {
     destination_ready: bool,
 }
 struct PendingPortalService {
+    /// Created only by an accepted authored traversal. Rejection or death cancels it.
+    on_portal: Option<crate::npc::NativeInvocation>,
     ticket: PortalServiceTicket,
     committed: bool,
     due: Option<f64>,

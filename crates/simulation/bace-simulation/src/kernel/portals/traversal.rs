@@ -20,7 +20,9 @@ pub(in crate::kernel) struct PortalSweep {
 
 pub(super) struct PendingTraversal {
     binding: CharacterBinding,
-    portal: EntityId,
+    anchor: Arc<PortalAnchor>,
+    use_started: bool,
+    on_portal: Option<crate::npc::NativeInvocation>,
     epoch: u16,
     started: u64,
     explicit_use: bool,
@@ -173,7 +175,9 @@ impl Kernel {
             binding.actor,
             PendingTraversal {
                 binding,
-                portal: target,
+                anchor,
+                use_started: false,
+                on_portal: None,
                 epoch: position.epoch(),
                 started: self.tick,
                 explicit_use,
@@ -383,9 +387,83 @@ impl Kernel {
             .map(|(_, id)| id)
     }
 
+    /// ACE Portal.OnCollideObject and explicit Use both enter OnActivate.
+    /// Let the existing VM finish Use including any durable quest work before
+    /// reserving the player. Retries never restart a selected set.
+    fn prepare_traversal_emotes(
+        &mut self,
+        request: &mut PendingTraversal,
+    ) -> Result<bool, PortalError> {
+        use bace_entity::{PropertyFamily, PropertyValue};
+        let portal = EntityId(request.anchor.entity);
+        let actor = request.binding.actor;
+        let Some((on_use, on_portal)) = self.npcs.portal_categories(portal) else {
+            return Ok(false);
+        };
+        if self.portals.reserved(portal) {
+            return Ok(false);
+        }
+        let int = |id| match self
+            .world
+            .properties(portal)?
+            .get(PropertyFamily::Int, id)?
+        {
+            PropertyValue::Int(value) => Some(*value),
+            _ => None,
+        };
+        if int(119) == Some(0) {
+            return Err(PortalError::Invalid);
+        }
+        let use_response = int(83).unwrap_or(2) & 2 != 0;
+        let invocation = |kernel: &mut Kernel, category| {
+            kernel
+                .npcs
+                .monster_emote_invocation(
+                    portal,
+                    actor,
+                    bace_emotes::NativeTrigger {
+                        category,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|_| PortalError::Capacity)?
+                .ok_or(PortalError::MissingAssets)
+        };
+        if on_use && use_response && !request.use_started {
+            let inv = invocation(self, 7)?;
+            match self.start_npc_emote(
+                inv.actor,
+                inv.target,
+                inv.trigger,
+                inv.event,
+                inv.operation,
+                false,
+            ) {
+                Ok(entered) => {
+                    request.use_started = true;
+                    if entered {
+                        return Ok(false);
+                    }
+                }
+                Err(bace_emotes::NativeError::Busy | bace_emotes::NativeError::Capacity) => {
+                    return Ok(false);
+                }
+                Err(_) => return Err(PortalError::Invalid),
+            }
+        }
+        if on_portal && request.on_portal.is_none() {
+            request.on_portal = Some(invocation(self, 4)?);
+        }
+        Ok(true)
+    }
+
     fn advance_traversal(&mut self, request: &mut PendingTraversal) -> Result<bool, PortalError> {
         let actor = request.binding.actor;
-        let anchor = self.traversal_anchor(request.portal)?;
+        let portal = EntityId(request.anchor.entity);
+        let anchor = self.traversal_anchor(portal)?;
+        if !Arc::ptr_eq(&request.anchor, &anchor) {
+            return Err(PortalError::Conflict);
+        }
         if self.tick.saturating_sub(request.started) >= APPROACH_TICKS
             || !self
                 .world
@@ -397,12 +475,7 @@ impl Kernel {
         if let Some(approach) = request.approach.as_mut() {
             if !self.portal_in_use_range(actor, &anchor) {
                 approach
-                    .advance(
-                        &mut self.world,
-                        actor,
-                        request.portal,
-                        anchor.use_radius.max(0.0),
-                    )
+                    .advance(&mut self.world, actor, portal, anchor.use_radius.max(0.0))
                     .map_err(|_| PortalError::OutOfRange)?;
                 return Ok(false);
             }
@@ -416,7 +489,7 @@ impl Kernel {
             && !super::super::world_use::within_use_radius(
                 &self.world,
                 actor,
-                request.portal,
+                portal,
                 anchor.use_radius.max(0.0) + 0.5,
             )
             .unwrap_or(false)
@@ -463,6 +536,9 @@ impl Kernel {
                 .propose(bace_entity::PropertyFamily::Bool, 107, None)
                 .map_err(|_| PortalError::Invalid)?;
         }
+        if !self.prepare_traversal_emotes(request)? {
+            return Ok(false);
+        }
         let origin = PortalServiceOrigin::Traversal {
             clears_recall_restriction,
             last_portal,
@@ -477,7 +553,15 @@ impl Kernel {
             PortalServiceEffect::Teleport(vec![movement]),
             None,
         ) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                let operation = self.portals.next;
+                self.portals
+                    .pending
+                    .get_mut(&operation)
+                    .expect("same-owner staged traversal")
+                    .on_portal = request.on_portal.take();
+                Ok(true)
+            }
             Err(PortalError::Conflict | PortalError::Capacity) => Ok(false),
             Err(error) => Err(error),
         }

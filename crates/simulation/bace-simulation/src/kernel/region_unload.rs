@@ -221,6 +221,7 @@ impl Kernel {
                 continue;
             }
             if self.combat.physical_proc_pending(actor)
+                || self.portals.reserved(actor)
                 || !self.npcs.can_retire_idle_source(actor)
                 || self.world.health_observation_pending_for(actor)
                 || self.world.has_reserved_vitals(actor)
