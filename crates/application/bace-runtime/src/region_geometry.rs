@@ -632,7 +632,7 @@ pub fn prepare_static_object(
             }
         }
     } else if let Some(setup) = setup {
-        let shape = crate::world_admission::prepare_collision_shape(setup, 1.0)?;
+        let shape = crate::world_admission::prepare_static_collision_shape(setup)?;
         // Dummy moving spheres are a placement aid, not fabricated target geometry.
         if !setup.spheres.is_empty() || !setup.cylinders.is_empty() {
             for (sphere, cylinder_height) in shape.obstacles() {

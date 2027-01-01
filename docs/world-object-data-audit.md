@@ -117,11 +117,17 @@ and pending receipts do not qualify. Live retail entry remains unverified.
 ### Geometry follow-up
 
 A separate run of `VerifiedRegionAssets::prepare` using the approved
-`region_geometry.rs` fixture settings succeeded on ten blocks. C6A9
-still rejects collision geometry after catalog preparation. Entry there
-remains blocked. Among the ten prepared blocks, no physical or creature
-error matched a directly placed, non-link-child WCID. Creature preparation
-still reports missing transition motions for four templates per block in
+`region_geometry.rs` fixture settings succeeded on all eleven blocks.
+C6A9 setup 0x02000325 has a 19.21 m step height. ACE `47edade3`
+`Physics/PhysicsObj.cs` lines 412–444 uses the stationary object's
+collision primitives. Its step height only matters to a moving body.
+BetterACE now validates stationary primitives separately and retains the
+moving body limits. `tests/c6a9_geometry.rs` checks placement, clearance
+and swept collisions against both original 48 m cylinders across cells
+C6A90027 and C6A9002F. No static placements changed.
+
+The broader scan found a missing NonCombat motion on placed creature
+49516 in C6A9. The earlier scan of the other blocks reported missing transition motions for four templates per block in
 00A3, 00D5, 00DB and 00E9, 24 in 1A73, and five each in 8765 and 8966.
 Creatures 35748, 87348 and 87352 in 1A73 also fail collision preparation.
 These counts cover the dependency graph. They do not establish which

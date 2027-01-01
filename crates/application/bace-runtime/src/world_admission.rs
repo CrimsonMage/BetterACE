@@ -502,6 +502,36 @@ pub fn prepare_collision_shape(
     setup: &bace_dat::CollisionSetup,
     scale: f32,
 ) -> Result<std::sync::Arc<bace_physics::CollisionShape>, String> {
+    collision_shape(
+        setup,
+        scale,
+        setup.step_up_height * scale,
+        setup.step_down_height * scale,
+    )
+    .map(std::sync::Arc::new)
+}
+
+/// ACE 47edade3 PhysicsObj.FindObjCollisions lines 412–444 tests stationary
+/// DAT objects using their cylinders or spheres. The obstacle's own step
+/// heights are locomotion parameters and cannot affect the moving body.
+pub(crate) fn prepare_static_collision_shape(
+    setup: &bace_dat::CollisionSetup,
+) -> Result<bace_physics::CollisionShape, String> {
+    if [setup.step_up_height, setup.step_down_height]
+        .iter()
+        .any(|height| !height.is_finite() || *height < 0.0)
+    {
+        return Err("invalid static setup step height".into());
+    }
+    collision_shape(setup, 1.0, 0.0, 0.0)
+}
+
+fn collision_shape(
+    setup: &bace_dat::CollisionSetup,
+    scale: f32,
+    step_up: f32,
+    step_down: f32,
+) -> Result<bace_physics::CollisionShape, String> {
     use bace_physics::{CollisionCylinder, CollisionShape, CollisionSphere};
     if !scale.is_finite() || !(0.001..=100.0).contains(&scale) {
         return Err("invalid setup scale".into());
@@ -531,15 +561,10 @@ pub fn prepare_collision_shape(
             height: c.height * scale,
         })
         .collect();
-    CollisionShape::prepare(
-        spheres,
-        setup.step_up_height * scale,
-        setup.step_down_height * scale,
-    )
-    .and_then(|s| s.with_cylinders(cylinders))
-    .and_then(|s| s.with_nominal_dimensions(setup.radius * scale, setup.height * scale))
-    .map(std::sync::Arc::new)
-    .map_err(|e| e.to_string())
+    CollisionShape::prepare(spheres, step_up, step_down)
+        .and_then(|s| s.with_cylinders(cylinders))
+        .and_then(|s| s.with_nominal_dimensions(setup.radius * scale, setup.height * scale))
+        .map_err(|e| e.to_string())
 }
 
 pub fn prepare_motion(
