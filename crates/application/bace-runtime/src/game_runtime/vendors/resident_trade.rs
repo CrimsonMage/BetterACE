@@ -147,8 +147,12 @@ impl Plan {
                     .ok_or("vendor stock changed")?;
                 let template = &entry.tree.template;
                 if !entry.tree.items.is_empty()
-                    || !entry.tree.containers.is_empty()
-                    || matches!(template.weenie_type, 10 | 12 | 15 | 20 | 21 | 61 | 69 | 71)
+                    || if template.weenie_type == 21 {
+                        !matches!(entry.tree.containers.as_slice(),[bag] if bag.id==entry.tree.root)
+                    } else {
+                        !entry.tree.containers.is_empty()
+                    }
+                    || matches!(template.weenie_type, 10 | 12 | 15 | 20 | 61 | 69 | 71)
                     || flag(template, 51) == Some(true)
                 {
                     return Err("vendor purchase requires default leaf stock".into());
@@ -204,7 +208,7 @@ impl Plan {
                 .instance_ids
                 .retain(|p| ![1, 2, 3, 6].contains(&p.id));
             state.properties.positions.retain(|p| p.id != 1);
-            let (item, container) = crate::generator_items::prepare_inventory_item(
+            let (mut item, container) = crate::generator_items::prepare_inventory_item(
                 &state,
                 EntityId(id),
                 1,
@@ -214,7 +218,8 @@ impl Plan {
                     equipped: 0,
                 },
             )?;
-            if container.is_some() || item.stack != stack {
+            super::buy_preparation::prepare_bag(&state, &mut item, container.as_ref())?;
+            if item.stack != stack {
                 return Err("vendor grant is not a leaf of the prepared quantity".into());
             }
             inventory.push(item);

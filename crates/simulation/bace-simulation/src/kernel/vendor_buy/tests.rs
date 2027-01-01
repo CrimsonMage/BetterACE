@@ -68,6 +68,9 @@ fn source_item() -> Arc<WeenieV1> {
 }
 
 fn kernel() -> Kernel {
+    kernel_for_stock(false)
+}
+fn kernel_for_stock(bag: bool) -> Kernel {
     let cell = CellId(0x100);
     let geometry = Arc::new(
         GeometryRegion::prepare(vec![GeometryCell {
@@ -204,6 +207,28 @@ fn kernel() -> Kernel {
         .register_inventory_item(item(COIN, 273, 10, 1))
         .unwrap();
     kernel.register_vendor_stock(VENDOR, 10).unwrap();
+    let mut template = source_item();
+    let mut containers = vec![];
+    if bag {
+        let source = Arc::make_mut(&mut template);
+        source.weenie_type = 21;
+        source.properties.ints.retain(|p| p.id != 11);
+        source
+            .properties
+            .ints
+            .insert(0, Property { id: 6, value: 24 });
+        containers.push(InventoryContainer {
+            id: STOCK,
+            revision: 1,
+            root_owner: None,
+            slots: 24,
+            pack_slots: 0,
+            burden_limit: 1000,
+            accessible: true,
+            open: false,
+            generation: 1,
+        });
+    }
     let batch = crate::PreparedVendorLazyStock {
         vendor: VENDOR,
         vendor_expected_version: 2,
@@ -215,9 +240,9 @@ fn kernel() -> Kernel {
         entries: vec![crate::PreparedVendorLazyItem {
             tree: crate::PreparedVendorTree {
                 root: STOCK,
-                template: source_item(),
+                template,
                 items: vec![],
-                containers: vec![],
+                containers,
                 templates: BTreeMap::new(),
             },
             display_quantity: -1,
@@ -533,4 +558,69 @@ fn vendor_buy_snapshot_fence_requires_exact_pending_ticket_and_revision() {
         ticket.inventory.operation,
         ticket.actor_revision
     ));
+}
+
+#[test]
+fn purchased_bag_is_usable_only_after_its_exact_receipt() {
+    let mut kernel = kernel_for_stock(true);
+    let buy = |kernel: &mut Kernel, seq, bag: bool| {
+        let mut fresh = item(FRESH, 100, 1, 1);
+        fresh.maximum_stack = 1;
+        fresh.is_container = bag;
+        fresh.pack_slot = bag;
+        kernel.reserve_vendor_default_buy(
+            ActionContext {
+                sequence: seq,
+                ..context()
+            },
+            VENDOR,
+            source(),
+            &[VendorBuyRequest {
+                stock_id: STOCK.0,
+                amount: 1,
+            }],
+            &[fresh],
+            format!("bag-{seq}"),
+        )
+    };
+    assert!(buy(&mut kernel, 1, false).is_err());
+    let ticket = buy(&mut kernel, 2, true).unwrap();
+    assert!(kernel.inventory.container(FRESH).is_none());
+    kernel.reject_vendor_buy(&ticket).unwrap();
+    assert!(kernel.inventory.container(FRESH).is_none());
+    assert_eq!(kernel.inventory_item(COIN).unwrap().stack, 10);
+    let ticket = buy(&mut kernel, 3, true).unwrap();
+    let receipt = VendorBuyReceipt {
+        vendor: VENDOR,
+        marker: MARKER,
+        operation_id: ticket.operation_id.clone(),
+        marker_version: 2,
+        marker_stock_revision: ticket.marker_stock_revision + 1,
+        inventory: crate::InventoryReceipt {
+            operation: ticket.inventory.operation,
+            revisions: ticket
+                .inventory
+                .proposal
+                .changes
+                .iter()
+                .map(|c| (c.after.id, c.after.revision))
+                .collect(),
+        },
+    };
+    kernel
+        .confirm_vendor_buy_committed(&ticket, &receipt)
+        .unwrap();
+    let bag = kernel.inventory.container(FRESH).unwrap();
+    assert_eq!(
+        (bag.root_owner, bag.slots, bag.pack_slots),
+        (Some(ACTOR), 24, 0)
+    );
+    assert!(bag.open && bag.accessible);
+    assert!(kernel.inventory_item(FRESH).unwrap().pack_slot);
+    assert_eq!(kernel.inventory_item(COIN).unwrap().stack, 8);
+    assert!(
+        kernel
+            .confirm_vendor_buy_committed(&ticket, &receipt)
+            .is_err()
+    );
 }

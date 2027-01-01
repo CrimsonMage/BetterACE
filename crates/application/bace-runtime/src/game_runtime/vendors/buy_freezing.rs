@@ -126,13 +126,20 @@ pub(super) fn freeze(input: BuyFreezeInput<'_>) -> Result<VendorStockOperation, 
             let Some(before) = &change.before else {
                 return Some(total);
             };
+            if before.stack == change.after.stack {
+                let mut shifted = before.clone();
+                shifted.revision = before.revision.checked_add(1)?;
+                shifted.place = change.after.place;
+                return (shifted == change.after && same_lane(before.place, shifted.place))
+                    .then_some(total);
+            }
             if before.template != 273
                 || change.after.template != 273
                 || before.id != change.after.id
                 || change.after.stack >= before.stack
                 || change.after.revision != before.revision.checked_add(1)?
                 || (change.after.stack == 0 && change.after.place != ItemPlace::Removed)
-                || (change.after.stack != 0 && change.after.place != before.place)
+                || (change.after.stack != 0 && !same_lane(before.place, change.after.place))
             {
                 return None;
             }
@@ -385,6 +392,10 @@ pub(super) fn receipt(
         },
         committed,
     ))
+}
+
+fn same_lane(before: ItemPlace, after: ItemPlace) -> bool {
+    matches!((before,after),(ItemPlace::Contained{container:a,equipped:0,..},ItemPlace::Contained{container:b,equipped:0,..}) if a==b)
 }
 
 fn int(source: &bace_content::WeenieV1, id: u32) -> Option<i32> {

@@ -300,10 +300,7 @@ fn project_committed(
     for change in changes {
         let after = &change.after;
         if let Some(before) = &change.before {
-            if ticket.resident
-                && before.stack == after.stack
-                && after.place != bace_inventory::ItemPlace::Removed
-            {
+            if before.stack == after.stack && after.place != bace_inventory::ItemPlace::Removed {
                 // Compacting a pack shifts existing slots. The client performs
                 // those shifts as it applies the actual removal and insertion.
                 continue;
@@ -381,7 +378,13 @@ fn project_committed(
                 object_id: after.id.0,
                 container_id: container.0,
                 placement: 0,
-                container_type: if after.pack_slot { 2 } else { 0 },
+                container_type: if after.is_container {
+                    1
+                } else if after.pack_slot {
+                    2
+                } else {
+                    0
+                },
             }));
             burden = burden
                 .checked_add(i64::from(after.stack) * i64::from(after.unit_burden))

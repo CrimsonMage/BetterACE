@@ -70,7 +70,7 @@ impl Kernel {
         })
     }
 
-    /// Source-priced default leaf items only. Request identities are checked
+    /// Source-priced default items and empty bags. Request identities are checked
     /// against the accepted vendor stock; currency IDs come solely from the
     /// accepted inventory graph in pinned ACE traversal order.
     pub fn reserve_vendor_default_buy(
@@ -205,6 +205,11 @@ impl Kernel {
         {
             return Err(VendorBuyError::Invalid);
         }
+        let bags = if sale.is_none() {
+            grant_bags(owner, &quote, prepared.iter())?
+        } else {
+            vec![]
+        };
         let marker = loaded.marker;
         let marker_expected_version = owner.marker_version;
         let marker_stock_revision = owner.marker_stock_revision;
@@ -258,6 +263,17 @@ impl Kernel {
                 inventory.reserve(context.actor, proposal)
             })
             .map_err(VendorBuyError::Inventory)?;
+        if let Err(error) = self.inventory.validate_grant_containers(
+            &crate::InventoryReceipt {
+                operation,
+                revisions: vec![],
+            },
+            &bags,
+        ) {
+            self.reject_inventory_inner(operation)
+                .map_err(VendorBuyError::Inventory)?;
+            return Err(VendorBuyError::Inventory(error));
+        }
         let actor_revision = match self.characters.reserve_vendor_buy(context.actor, operation) {
             Ok(revision) => revision,
             Err(()) => {
@@ -394,8 +410,23 @@ impl Kernel {
         {
             return Err(VendorBuyError::Stale);
         }
+        let bags = if ticket.quote.lines.is_empty() {
+            vec![]
+        } else {
+            grant_bags(
+                owner,
+                &ticket.quote,
+                ticket
+                    .inventory
+                    .proposal
+                    .changes
+                    .iter()
+                    .filter(|c| c.before.is_none())
+                    .map(|c| &c.after),
+            )?
+        };
         let adopted = self
-            .confirm_inventory_committed_inner(&receipt.inventory)
+            .confirm_inventory_committed_with_containers(&receipt.inventory, &bags)
             .map_err(VendorBuyError::Inventory)?;
         self.characters
             .finish_vendor_buy(
@@ -416,6 +447,73 @@ impl Kernel {
     }
 }
 
+// Reconstruct dimensions from the immutable stock owner on both sides of
+// the save fence. A fresh inventory item alone cannot authorize a container.
+fn grant_bags<'a>(
+    owner: &super::vendor_generators::GeneratedVendor,
+    quote: &VendorBuyQuote,
+    mut prepared: impl Iterator<Item = &'a InventoryItem>,
+) -> Result<Vec<bace_inventory::InventoryContainer>, VendorBuyError> {
+    let mut bags = Vec::new();
+    for line in &quote.lines {
+        let source = owner
+            .items
+            .get(&line.stock_id)
+            .ok_or(VendorBuyError::Stale)?;
+        let is_bag = source.weenie_type == 21;
+        for &stack in &line.stacks {
+            let item = prepared.next().ok_or(VendorBuyError::Invalid)?;
+            if item.template != source.weenie_id
+                || item.stack != stack
+                || is_bag != item.is_container
+            {
+                return Err(VendorBuyError::Invalid);
+            }
+            if !is_bag {
+                continue;
+            }
+            let stock = owner
+                .contents
+                .get(&line.stock_id)
+                .ok_or(VendorBuyError::Stale)?;
+            let [container] = stock.containers.as_slice() else {
+                return Err(VendorBuyError::Unsupported);
+            };
+            let capacity = |id| {
+                source
+                    .properties
+                    .ints
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.value)
+            };
+            if !stock.items.is_empty()
+                || container.id.0 != line.stock_id
+                || !item.pack_slot
+                || stack != 1
+                || !(1..=1024).contains(&container.slots)
+                || capacity(6) != Some(container.slots as i32)
+                || capacity(7).unwrap_or(0) != container.pack_slots as i32
+            {
+                return Err(VendorBuyError::Unsupported);
+            }
+            bags.push(bace_inventory::InventoryContainer {
+                id: item.id,
+                revision: 1,
+                generation: 1,
+                open: true,
+                accessible: true,
+                burden_limit: u64::MAX,
+                ..*container
+            });
+        }
+    }
+    if prepared.next().is_some() {
+        return Err(VendorBuyError::Invalid);
+    }
+    Ok(bags)
+}
+
 fn offer(
     stock: &bace_economy::VendorStockItem,
     source: Option<&std::sync::Arc<bace_content::WeenieV1>>,
@@ -425,8 +523,14 @@ fn offer(
     let contents = contents.ok_or(VendorBuyError::Stale)?;
     if source.weenie_id != stock.template
         || !contents.items.is_empty()
-        || !contents.containers.is_empty()
-        || matches!(source.weenie_type, 10 | 12 | 15 | 21 | 61 | 69 | 71)
+        || if source.weenie_type == 21 {
+            !matches!(contents.containers.as_slice(),[bag] if bag.id.0==stock.id)
+                || !source.properties.create_list.is_empty()
+                || !source.properties.generators.is_empty()
+        } else {
+            !contents.containers.is_empty()
+        }
+        || matches!(source.weenie_type, 10 | 12 | 15 | 20 | 61 | 69 | 71)
     {
         return Err(VendorBuyError::Unsupported);
     }

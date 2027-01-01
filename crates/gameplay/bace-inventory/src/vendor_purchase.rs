@@ -104,9 +104,9 @@ impl CurrencyWalk<'_, '_> {
     }
 }
 
-/// Reserve exact, server-selected currency and fresh leaf items in one proposal.
+/// Reserve exact, server-selected currency and fresh items in one proposal.
 /// The caller must derive `debits` from accepted inventory, never client IDs.
-/// Container-valued purchases need a separate prepared-forest contract.
+/// Only empty single bags are supported. The simulation owns container capacity.
 pub fn propose_vendor_purchase(
     actor: EntityId,
     currency_template: u32,
@@ -270,6 +270,10 @@ fn propose_exchange(
             || source.stack == 0
             || source.stack > source.maximum_stack
             || source.is_container
+                && (currency.is_none()
+                    || !source.pack_slot
+                    || source.stack != 1
+                    || source.maximum_stack != 1)
             || source.trade_reserved
             || source.active_pet
             || !matches!(source.place, ItemPlace::Contained { container, equipped: 0, .. } if container == actor)

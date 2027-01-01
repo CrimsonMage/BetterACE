@@ -94,7 +94,7 @@ pub(super) fn plan(
         };
         let item = ItemSaveV5::decode(&row.aggregate.bytes).map_err(|e| e.to_string())?;
         let source = &item.entity.state;
-        if matches!(source.weenie_type, 10 | 12 | 15 | 20 | 21 | 61 | 69 | 71)
+        if matches!(source.weenie_type, 10 | 12 | 15 | 20 | 61 | 69 | 71)
             || source
                 .properties
                 .bools
@@ -223,7 +223,7 @@ fn clone_inventory(
             .instance_ids
             .retain(|p| ![1, 2, 3, 6].contains(&p.id));
         state.properties.positions.retain(|p| p.id != 1);
-        let (item, container) = crate::generator_items::prepare_inventory_item(
+        let (mut item, container) = crate::generator_items::prepare_inventory_item(
             &state,
             id,
             1,
@@ -233,7 +233,8 @@ fn clone_inventory(
                 equipped: 0,
             },
         )?;
-        if container.is_some() || item.is_container || item.stack != grant.stack {
+        prepare_bag(&state, &mut item, container.as_ref())?;
+        if item.stack != grant.stack {
             return Err("vendor Buy grant not a leaf".into());
         }
         inventory.push(item);
@@ -253,6 +254,32 @@ fn clone_inventory(
         });
     }
     Ok((inventory, fresh))
+}
+
+/// Pinned ACE WorldObject_Properties.UseBackpackSlot. The placement
+/// uses the pack lane even when the template has no RequiresBackpackSlot.
+pub(super) fn prepare_bag(
+    source: &bace_content::WeenieV1,
+    item: &mut InventoryItem,
+    container: Option<&bace_inventory::InventoryContainer>,
+) -> Result<(), String> {
+    if !item.is_container && container.is_none() && source.weenie_type != 21 {
+        return Ok(());
+    }
+    if source.weenie_type != 21
+        || !item.is_container
+        || item.stack != 1
+        || item.maximum_stack != 1
+        || !source.properties.create_list.is_empty()
+        || !source.properties.generators.is_empty()
+        || container
+            .is_none_or(|v| v.id != item.id || !matches!(v.slots, 1..=1024) || v.pack_slots > 1024)
+        || int(source, 6).is_none()
+    {
+        return Err("vendor Buy requires a supported empty bag".into());
+    }
+    item.pack_slot = true;
+    Ok(())
 }
 
 fn int(source: &bace_content::WeenieV1, id: u32) -> Option<i32> {
@@ -328,5 +355,39 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn backpack_136_uses_the_pack_lane_without_changing_requires_backpack_slot() {
+        let template = bace_content::WeenieV1 {
+            schema_version: 1,
+            weenie_id: 136,
+            weenie_type: 21,
+            class_name: "backpack".into(),
+            last_modified: None,
+            properties: bace_content::SparseProperties {
+                ints: vec![
+                    bace_content::Property { id: 6, value: 24 },
+                    bace_content::Property { id: 7, value: 0 },
+                ],
+                ..Default::default()
+            },
+        };
+        let (mut item, container) = crate::generator_items::prepare_inventory_item(
+            &template,
+            EntityId(0x8000_0001),
+            1,
+            ItemPlace::Contained {
+                container: EntityId(1),
+                slot: 0,
+                equipped: 0,
+            },
+        )
+        .unwrap();
+        assert!(prepare_bag(&template, &mut item, None).is_err());
+        prepare_bag(&template, &mut item, container.as_ref()).unwrap();
+        assert!(item.is_container && item.pack_slot);
+        assert_eq!(container.unwrap().slots, 24);
+        assert!(template.properties.bools.is_empty());
     }
 }

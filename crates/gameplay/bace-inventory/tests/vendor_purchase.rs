@@ -255,3 +255,46 @@ fn currency_selector_uses_main_pack_before_ordered_side_containers() {
         Err(Error::Requirements)
     );
 }
+
+#[test]
+fn empty_bag_uses_only_the_backpack_lane_and_cannot_stack() {
+    let items = [item(10, COIN, 0, 25)];
+    let mut bags = [fresh(0x8000_0001, 136), fresh(0x8000_0002, 136)];
+    for bag in &mut bags {
+        bag.maximum_stack = 1;
+        bag.pack_slot = true;
+        bag.is_container = true;
+    }
+    let buy = |packs, grants: &[InventoryItem]| {
+        let mut owner = root(1, 100);
+        owner.pack_slots = packs;
+        propose_vendor_purchase(
+            ACTOR,
+            COIN,
+            10,
+            &[(Id(10), 10)],
+            grants,
+            view(&items, &[owner]),
+        )
+    };
+    let proposal = buy(2, &bags).unwrap();
+    let mut slots = proposal
+        .changes
+        .iter()
+        .filter(|c| c.after.is_container)
+        .map(|c| match c.after.place {
+            ItemPlace::Contained {
+                container: ACTOR,
+                slot,
+                equipped: 0,
+            } => slot,
+            _ => panic!(),
+        })
+        .collect::<Vec<_>>();
+    slots.sort();
+    assert_eq!(slots, [0, 1]);
+    assert_eq!(buy(1, &bags), Err(Error::Capacity));
+    bags[0].stack = 2;
+    bags[0].maximum_stack = 2;
+    assert_eq!(buy(2, &bags), Err(Error::InvalidState));
+}
