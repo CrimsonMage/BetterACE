@@ -141,7 +141,7 @@ unchanged. Run `cargo test -p bace-runtime --test generator_enchantments`.
   dequip transaction, including appearance, effects and stats.
 - ACE `Player_Inventory.cs` lines 3238–3257 initiates movement on Give.
   Automatic approach for gifts remains open. The server still checks
-  reach and path. Special Olthoi and IOU hand-ins need separate checks.
+  reach and path. Olthoi hand-ins need separate checks.
 - A two-player UDP replay covers player bag transfers. A retail-client
   replay of multiple equipped world drops and the next queued death is
   still outstanding.
