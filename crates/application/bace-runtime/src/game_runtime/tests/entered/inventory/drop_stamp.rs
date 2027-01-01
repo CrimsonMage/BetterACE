@@ -199,7 +199,7 @@ async fn academy_pickup_popup_follows_committed_placement_once() {
         .unwrap()
         .open(path.parent().unwrap(), Default::default())
         .unwrap();
-    let mut record = memory_game_item();
+    let record = memory_game_item();
     let mut item = bace_content_tools::decode(record.value.as_ref().unwrap()).unwrap();
     for id in [12710, 13089, 13239, 13240, 13241, 29336, 12709] {
         let PackLookup::Record(row) = generation.lookup(PackKey { namespace: 1, id }).unwrap()
@@ -221,6 +221,56 @@ async fn academy_pickup_popup_follows_committed_placement_once() {
         .message
         .clone()
         .unwrap();
+    let (mut fixture, key, start, item) = replay_pickup(record, item).await;
+    let placement = std::cell::Cell::new(None);
+    let received = std::cell::Cell::new(None);
+    tokio::time::timeout(
+        Duration::from_secs(35),
+        poll_until(&mut fixture.runtime, &mut fixture.client, |r, c| {
+            assert_eq!(r.inventory_failure(key), None);
+            let mut count = 0;
+            for message in &c.messages[start..] {
+                let Ok(event) = bace_wire::GameEventEnvelope::decode(&message.bytes, 4096) else {
+                    continue;
+                };
+                if event.event == GameEventType::InventoryPutObjInContainer
+                    && event.payload.starts_with(&item.to_le_bytes())
+                {
+                    placement.set(placement.get().or(Some(r.last_elapsed)));
+                }
+                if event.event == GameEventType::PopupString
+                    && event
+                        .payload
+                        .windows(expected.len())
+                        .any(|w| w == expected.as_bytes())
+                {
+                    assert!(placement.get().is_some());
+                    received.set(received.get().or(Some(r.last_elapsed)));
+                    count += 1;
+                }
+            }
+            assert!(count <= 1);
+            received
+                .get()
+                .is_some_and(|when| r.last_elapsed.saturating_sub(when) >= Duration::from_secs(1))
+        }),
+    )
+    .await
+    .expect("academy pickup delivered the delayed popup");
+    assert!(
+        received
+            .get()
+            .unwrap()
+            .saturating_sub(placement.get().unwrap())
+            >= Duration::from_millis(650)
+    );
+    fixture.shutdown().await;
+}
+
+async fn replay_pickup(
+    mut record: PackRecord,
+    item: bace_content::WeenieV1,
+) -> (EnteredFixture, SessionKey, usize, u32) {
     record.value = Some(bace_content_tools::compile_template(&item).unwrap());
     let mut fixture = Box::pin(fixture_with_start_area(vec![record], 0)).await;
     let key = fixture.key;
@@ -264,47 +314,99 @@ async fn academy_pickup_popup_follows_committed_placement_once() {
         GameActionType::PutItemInContainer,
         &payload,
     );
-    let placement = std::cell::Cell::new(None);
-    let received = std::cell::Cell::new(None);
+
+    (fixture, key, start, item)
+}
+
+#[tokio::test]
+#[ignore = "requires approved retail DATs and accepted world pack"]
+async fn color_puzzle_pickup_commits_the_riddle_shown_to_the_player() {
+    let path = PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = bace_storage_codec::load_manifest(&path, Default::default())
+        .unwrap()
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    let PackLookup::Record(row) = generation
+        .lookup(PackKey {
+            namespace: 1,
+            id: 29649,
+        })
+        .unwrap()
+    else {
+        panic!("missing Color Puzzle clue card")
+    };
+    let card = bace_content_tools::decode(row.bytes()).unwrap();
+    let choices = [
+        (0., "short end", "Violet"),
+        (0.15, "yesterday", "Red"),
+        (0.30, "starts after", "Violet"),
+        (0.43, "I doing", "Indigo"),
+        (0.57, "when I yell", "Yellow"),
+        (0.71, "sad", "Blue"),
+        (0.85, "a fruit", "Orange"),
+        (0.99, "green", "Green"),
+    ];
+    for (draw, clue, color) in choices {
+        let script =
+            ItemQuestProgram::prepare_transition(&card, ItemTrigger::Pickup, draw).unwrap();
+        assert!(script.direct().unwrap().contains(clue));
+        assert_eq!(script.actions().len(), 8);
+        assert_eq!(
+            script.actions()[7],
+            ItemQuestAction::Stamp(format!("ColorPuzzle{color}Riddle"))
+        );
+    }
+    let record = memory_game_item();
+    let mut item = bace_content_tools::decode(record.value.as_ref().unwrap()).unwrap();
+    item.properties.emotes = card.properties.emotes;
+    let (mut fixture, key, start, _) = replay_pickup(record, item).await;
+    let matches = |client: &client::Client| {
+        client.messages[start..]
+            .iter()
+            .filter_map(|message| {
+                choices
+                    .iter()
+                    .find(|(_, clue, _)| {
+                        message
+                            .bytes
+                            .windows(clue.len())
+                            .any(|b| b == clue.as_bytes())
+                    })
+                    .map(|(_, _, color)| *color)
+            })
+            .collect::<Vec<_>>()
+    };
     tokio::time::timeout(
         Duration::from_secs(35),
         poll_until(&mut fixture.runtime, &mut fixture.client, |r, c| {
             assert_eq!(r.inventory_failure(key), None);
-            let mut count = 0;
-            for message in &c.messages[start..] {
-                let Ok(event) = bace_wire::GameEventEnvelope::decode(&message.bytes, 4096) else {
-                    continue;
-                };
-                if event.event == GameEventType::InventoryPutObjInContainer
-                    && event.payload.starts_with(&item.to_le_bytes())
-                {
-                    placement.set(placement.get().or(Some(r.last_elapsed)));
-                }
-                if event.event == GameEventType::PopupString
-                    && event
-                        .payload
-                        .windows(expected.len())
-                        .any(|w| w == expected.as_bytes())
-                {
-                    assert!(placement.get().is_some());
-                    received.set(received.get().or(Some(r.last_elapsed)));
-                    count += 1;
-                }
-            }
-            assert!(count <= 1);
-            received
-                .get()
-                .is_some_and(|when| r.last_elapsed.saturating_sub(when) >= Duration::from_secs(1))
+            !matches(c).is_empty()
         }),
     )
     .await
-    .expect("academy pickup delivered the delayed popup");
+    .expect("riddle text after committed pickup");
+    let selected = matches(&fixture.client);
+    assert_eq!(selected.len(), 1);
+    let row = fixture
+        .runtime
+        .bootstrap
+        .store
+        .load(fixture.binding.actor.0)
+        .await
+        .unwrap()
+        .unwrap();
+    let saved = PlayerSaveV6::decode_or_migrate(&row.bytes).unwrap();
+    let quests = saved
+        .player
+        .quests
+        .iter()
+        .filter(|q| q.name.to_ascii_lowercase().starts_with("colorpuzzle"))
+        .collect::<Vec<_>>();
+    assert_eq!(quests.len(), 1);
     assert!(
-        received
-            .get()
-            .unwrap()
-            .saturating_sub(placement.get().unwrap())
-            >= Duration::from_millis(650)
+        quests[0]
+            .name
+            .eq_ignore_ascii_case(&format!("ColorPuzzle{}Riddle", selected[0]))
     );
     fixture.shutdown().await;
 }

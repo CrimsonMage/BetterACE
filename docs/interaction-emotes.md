@@ -48,7 +48,7 @@ replay a pickup.
 The accepted pack surveyed during implementation contains five doors
 with Use LocalBroadcast and 114 immediate item broadcast sets over
 15 templates. The four prism chest Activation sets have a CastSpell
-response without Emote. They are not ordinary Use broadcasts. Delayed item
+response without Emote. They are not ordinary Use broadcasts. General delayed item
 scripts, text substitutions and combined pickup and wield triggers in one
 operation remain unsupported here. See `house-finder-and-activation.md` for hidden hooks.
 
@@ -72,8 +72,18 @@ ACE-World 0.9.295 includes the Memory Game axe, mace, spear and sword
 (29613, 29616, 29619 and 29620), which stamp on deposit and erase on
 pickup. Augmentation gem 29295 also erases on pickup. The 22 Silveran
 tokens stamp PlayerReceivedSilveranToken and erase CanPickupSilveranToken.
-The Color Puzzle card's Goto and the test sword's Say and Goto still need
-branch handling.
+The Color Puzzle card (29649) erases seven old flags and selects one
+of eight `pick_riddle` continuations. ACE EmoteManager Goto uses category
+32 with the named quest. The retained draw selects the same TextDirect
+and StampQuest pair during preparation, save validation and publication.
+Only a committed pickup can send the clue. The private UDP test
+`color_puzzle_pickup_commits_the_riddle_shown_to_the_player` checks all
+eight authored thresholds and compares the received clue with SQLite.
+
+Seven Academy item scripts contain a single delayed PopUp. A bounded queue
+tracks the acquiring session and binding after inventory publication.
+`academy_pickup_popup_follows_committed_placement_once` checks the delay
+and delivery count. The test sword's Say and Goto need a separate handler.
 
 ## Checks
 

@@ -898,6 +898,7 @@ impl GameRuntime {
                     .insert(key, "inventory acquisition capacity".into());
                 return self.project_inventory(lane);
             }
+            let goto_draw = self.item_transition_draw(p.correlation, p.item, 32)?;
             let evidence = *lane
                 .pending
                 .as_mut()
@@ -910,7 +911,10 @@ impl GameRuntime {
                 self.bootstrap.pack.generation.clone(),
                 self.bootstrap.assets.clone(),
                 actor,
-                evidence,
+                physical::Inspection {
+                    evidence,
+                    goto_draw,
+                },
                 metadata,
                 owned,
             )));

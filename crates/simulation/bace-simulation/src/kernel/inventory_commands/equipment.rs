@@ -512,7 +512,7 @@ impl Kernel {
                 },
                 changes,
             ));
-            value.equipment_scripts.clone_from(&prepared.item_scripts);
+            value.item_scripts.clone_from(&prepared.item_scripts);
         }
         // Cache immutable semantics before the database write. This does not
         // activate equipment and removes a post-commit shared-cache capacity race.

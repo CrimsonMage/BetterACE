@@ -28,10 +28,29 @@ pub struct ItemQuestProgram {
     template: u32,
     trigger: ItemTrigger,
     threshold: u64,
+    goto_draw: Option<u64>,
+    direct: Option<String>,
     actions: Vec<ItemQuestAction>,
 }
 impl ItemQuestProgram {
     pub fn prepare(source: &WeenieV1, trigger: ItemTrigger) -> Option<Self> {
+        Self::prepare_inner(source, trigger, None)
+    }
+
+    pub fn prepare_transition(source: &WeenieV1, trigger: ItemTrigger, draw: f64) -> Option<Self> {
+        Self::prepare_inner(source, trigger, Some(draw))
+    }
+
+    pub fn matches_source(&self, source: &WeenieV1, trigger: ItemTrigger) -> bool {
+        Self::prepare_inner(source, trigger, self.goto_draw.map(f64::from_bits)).as_ref()
+            == Some(self)
+    }
+
+    pub fn direct(&self) -> Option<&str> {
+        self.direct.as_deref()
+    }
+
+    fn prepare_inner(source: &WeenieV1, trigger: ItemTrigger, draw: Option<f64>) -> Option<Self> {
         let mut candidates = source
             .properties
             .emotes
@@ -55,7 +74,9 @@ impl ItemQuestProgram {
             return None;
         }
         let mut actions = Vec::with_capacity(row.actions.len());
-        for action in &row.actions {
+        let mut goto_draw = None;
+        let mut direct = None;
+        for (i, action) in row.actions.iter().enumerate() {
             let quest = action.message.as_ref()?;
             if action.delay != 0.0
                 || quest.is_empty()
@@ -67,6 +88,14 @@ impl ItemQuestProgram {
             actions.push(match action.r#type {
                 22 => ItemQuestAction::Stamp(quest.clone()),
                 31 => ItemQuestAction::Erase(quest.clone()),
+                // One tail Goto, with a single atomic message/stamp branch.
+                67 if trigger == ItemTrigger::Pickup && i + 1 == row.actions.len() => {
+                    let draw = draw?;
+                    let (message, key) = pickup_branch(source, quest, draw)?;
+                    goto_draw = Some(draw.to_bits());
+                    direct = Some(message.to_owned());
+                    ItemQuestAction::Stamp(key.to_owned())
+                }
                 _ => return None,
             });
         }
@@ -75,6 +104,8 @@ impl ItemQuestProgram {
             trigger,
             threshold: f64::from(row.probability).to_bits(),
             actions,
+            goto_draw,
+            direct,
         })
     }
     pub fn selected(&self, draw: f64) -> bool {
@@ -89,6 +120,45 @@ impl ItemQuestProgram {
     pub fn actions(&self) -> &[ItemQuestAction] {
         &self.actions
     }
+}
+
+fn pickup_branch<'a>(source: &'a WeenieV1, name: &str, draw: f64) -> Option<(&'a str, &'a str)> {
+    let trigger = super::NativeTrigger {
+        category: 32,
+        quest: Some(name.to_owned()),
+        random: true,
+        ..Default::default()
+    };
+    let sets = &source.properties.emotes;
+    let index = super::NativeProgram::select_set(sets, &trigger, Some(draw)).ok()??;
+    let set = &sets[index];
+    let [text, stamp] = set.actions.as_slice() else {
+        return None;
+    };
+    let message = text.message.as_deref()?;
+    let key = stamp.message.as_deref()?;
+    if !set.probability.is_finite()
+        || set.probability > 1.
+        || set.vendor_type.is_some()
+        || set.weenie_class_id.is_some()
+        || set.style.is_some()
+        || set.substyle.is_some()
+        || set.min_health.is_some()
+        || set.max_health.is_some()
+        || text.r#type != 13
+        || stamp.r#type != 22
+        || text.delay != 0.
+        || stamp.delay != 0.
+        || message.is_empty()
+        || message.len() > 1024
+        || message.contains(['%', '\0'])
+        || key.is_empty()
+        || key.len() > 256
+        || key.contains(['%', '@', '\0'])
+    {
+        return None;
+    }
+    Some((message, key))
 }
 
 impl super::NativeProgram {

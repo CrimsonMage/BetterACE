@@ -498,7 +498,7 @@ impl Kernel {
             None
         };
         Ok(InventoryOperation {
-            equipment_scripts: Vec::new(),
+            item_scripts: Vec::new(),
             item_quests: None,
             storage_fence,
             corpse_decay,

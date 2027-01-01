@@ -513,11 +513,21 @@ impl Kernel {
                     self.prepare_inventory_operation(request)?
                 };
                 if let Some(batch) = quest_batch {
-                    self.inventory_commands
+                    let held = self
+                        .inventory_commands
                         .pending
                         .get_mut(&operation.ticket.operation)
-                        .expect("claimed live transfer")
-                        .item_quests = Some(batch.clone());
+                        .expect("claimed live transfer");
+                    let script = live
+                        .prepared
+                        .item_quests
+                        .take()
+                        .expect("prepared quest batch");
+                    operation
+                        .item_scripts
+                        .push((ids(operation.request).0, script));
+                    held.item_scripts.clone_from(&operation.item_scripts);
+                    held.item_quests = Some(batch.clone());
                     operation.item_quests = Some(batch);
                 }
                 self.inventory_commands

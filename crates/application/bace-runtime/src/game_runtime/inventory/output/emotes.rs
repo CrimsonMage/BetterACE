@@ -94,9 +94,17 @@ impl GameRuntime {
         };
         let draw = self.item_transition_draw(operation.ticket.operation, item, category)?;
         let mut result = Vec::new();
-        for action in bace_emotes::NativeProgram::immediate_broadcasts(source, category, draw) {
+        let branch = operation
+            .item_scripts
+            .iter()
+            .find(|(id, script)| *id == item && script.trigger() as u32 == category)
+            .and_then(|(_, script)| script.direct());
+        let broadcasts = bace_emotes::NativeProgram::immediate_broadcasts(source, category, draw)
+            .iter()
+            .map(|a| a.message.as_deref().ok_or("missing item broadcast"));
+        for text in broadcasts.chain(branch.map(Ok)) {
             let bytes = ChatMessage::System {
-                text: action.message.as_deref().ok_or("missing item broadcast")?,
+                text: text?,
                 chat_type: ChatMessageType::Broadcast as u32,
             }
             .encode()

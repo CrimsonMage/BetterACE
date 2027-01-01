@@ -11,12 +11,20 @@ use bace_inventory::{ItemPlace, StackSplitPreparation};
 use bace_simulation::{InventoryInspection, InventoryLivePrepared};
 use bace_storage_codec::{PackGeneration, PackKey, PackLookup};
 
+pub(super) struct Inspection {
+    pub evidence: InventoryInspection,
+    pub goto_draw: f64,
+}
+
 pub(super) async fn prepare(
     store: bace_db_sqlite::SqliteStore,
     generation: Arc<PackGeneration>,
     manifest: RegionAssetManifest,
     actor: WeenieV1,
-    evidence: InventoryInspection,
+    Inspection {
+        evidence,
+        goto_draw,
+    }: Inspection,
     mut metadata: BTreeMap<u32, FrozenInventoryItem>,
     owned: std::collections::BTreeSet<u32>,
 ) -> Result<cold::Prepared, String> {
@@ -273,7 +281,8 @@ pub(super) async fn prepare(
             }
             _ => None,
         };
-        let item_quests = trigger.and_then(|trigger| ItemQuestProgram::prepare(source, trigger));
+        let item_quests = trigger
+            .and_then(|trigger| ItemQuestProgram::prepare_transition(source, trigger, goto_draw));
         let command = InventoryCommandKind::ProposeLive(Box::new(InventoryLivePrepared {
             item_quests,
             evidence,

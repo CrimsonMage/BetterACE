@@ -141,7 +141,7 @@ pub(super) fn freeze(
         let mut actions = Vec::new();
         if p.equipment.is_some() {
             let mut transitions = p.equipment_triggers();
-            for (id, script) in &p.equipment_scripts {
+            for (id, script) in &p.item_scripts {
                 if !transitions
                     .any(|transition| transition == (*id, script.template(), script.trigger()))
                     || items
@@ -200,11 +200,16 @@ pub(super) fn freeze(
                 }
                 _ => return Err("item quest placement mismatch".into()),
             };
-            let script = items
-                .iter()
-                .find(|i| i.entity.object_id == item.0)
-                .and_then(|i| ItemQuestProgram::prepare(&i.entity.state, trigger))
-                .ok_or("missing inventory quest source")?;
+            let [(id, script)] = p.item_scripts.as_slice() else {
+                return Err("missing inventory quest program".into());
+            };
+            if *id != item
+                || !items.iter().any(|i| {
+                    i.entity.object_id == item.0 && script.matches_source(&i.entity.state, trigger)
+                })
+            {
+                return Err("inventory quest source mismatch".into());
+            }
 
             actions.extend_from_slice(script.actions());
         }

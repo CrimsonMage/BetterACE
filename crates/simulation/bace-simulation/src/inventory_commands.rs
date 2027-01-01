@@ -50,7 +50,7 @@ pub enum InventoryCommandKind {
 #[derive(Clone, Debug)]
 pub struct InventoryOperation {
     /// Adopt with the world placement receipt, never at movement admission.
-    pub equipment_scripts: Vec<(EntityId, bace_emotes::ItemQuestProgram)>,
+    pub item_scripts: Vec<(EntityId, bace_emotes::ItemQuestProgram)>,
     pub item_quests: Option<(crate::NpcAggregateFence, Vec<bace_quests::QuestChange>)>,
     pub storage_fence: Option<crate::HouseContainerView>,
     pub corpse_decay: Vec<crate::CorpseDecayChange>,
