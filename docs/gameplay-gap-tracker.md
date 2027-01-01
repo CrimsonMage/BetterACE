@@ -18,23 +18,26 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Emote dispatch audit | Catalog scanned | [Execution findings](emote-behavior-audit.md) and [matrix of 38 categories and 103 observed action codes](emote-category-matrix.md). A full script replay remains open. |
 | NPC questions and speech | Focused tests passed | HearChat, ReceiveTalkDirect, type 7 Yes/No, timeout, stale replies and session replacement. Full dialog replay remains open. |
 | NPC skill awards and Vitae | Focused tests passed | Skill transition and XP receipts, level-up vital refill, penalty, recovery, spell removal and stale proposals |
-| Linked activation, door and item emotes | Partial | [Instance checks, door observers and owner messages](interaction-emotes.md). Delayed and compound actions remain open. |
+| Linked activation, door and item emotes | Partial | [Instance checks, door observers and owner messages](interaction-emotes.md). [Compound responses](compound-emotes.md) include activation cooldown, script priority and private Talk. |
 | Portal Use and Portal triggers | Verified in UDP | [Denial, ordering and saved destination](portal-emotes.md). Crash replay between traversal and callback remains open. |
 | Idle and birth emotes | Simulation fixtures | Heartbeat interval, motion, combat exclusion, recovery and fresh creatures including scripts supplied in the spawn batch. Static and item birth triggers remain open. |
 | NPC animation lifecycle | Focused tests passed | In-flight cancellation during region dormancy, separate Ready callback, player interaction ownership and actor retirement. |
 | Attack, Death and KillTaunt | Simulation fixtures | [Actor and target lifetime checks](emote-category-matrix.md#death-and-attack-cue-safety). Delayed branches still require available services. |
 | Generated creature retirement | Verified in UDP | [Delayed Death message and source release](emote-behavior-audit.md#generated-creature-retirement), ordinary corpse placement, a contended placement retry and looting followed by combat and logout. Static respawn and recovery of interrupted scripts remain open. |
 | Vendor emotes | Focused tests passed | [Open, Buy, Sell, Close and vendor HeartBeat](emote-category-matrix.md#vendor-interactions). Busy vendors preserve current work. |
-| Item Drop | Partial | Four Memory Game stamps commit with ground drops. Storage, pickup erasure and the test sword's Say and Goto remain open. |
+| Ground item visibility | Verified in UDP | [Two-player transfer](ground-items.md) covers late arrivals, observer removal, a bag with 100 coins, transfer sounds and competing pickups with one winner. |
+| Item Drop and PickUp | Focused tests passed | [Ground, chest and hook transfers](interaction-emotes.md), delayed Academy popups and Color Puzzle draw, message and saved flag. External auto-wield needs separate coverage. |
+| Equipment triggers | UDP and pack checks | [Quest changes](interaction-emotes.md), [Flying Carpet and Turkey Leg](equipment-force-motion.md) and [test sword continuations](item-speech.md). Turkey Leg checked against the pack. Retail animations unverified. |
+| Direct inventory Use | Partial | [16 signal gems](signal-gems.md) and [item-specific scripts](item-use-triggers.md). Downstream encounters require separate replays. |
 | NPC treasure | Verified in UDP | All 53 authored terms exercised in the loot generator. Three inventory grants verified against SQLite using an isolated fixture. |
-| Passive pet casts on owners | Unsupported | The passive pet owns a following body. It lacks live native script admission and caster state. Owner identity must come from the active pet record. |
+| Passive pet casts on owners | Focused tests passed | [Twelve trade golems and Mouf](passive-pet-spells.md). Mouf requires an in-range owner. Third-party gifts and automatic approach remain open. |
 | NPC local speech, direct tells and yes/no prompts | Focused tests passed | Case matching, branch identity, expiry, replay and wire bytes |
 | Monster targeting | Simulation fixtures | Threat, tactics, combat pets, faction and Homesick. Cross-cell attacks and monster-only combat remain open. |
 | Assess Person and Assess Creature | Focused tests passed | [Contest, cooldown, body lifetime and wake](creature-assessment.md). Partial profile and self-assessment in UDP. |
 | Books and inscriptions | Verified in UDP | Owned blank book, edit permissions and SQLite saves. See [scope](player-exchange-and-books.md). |
 | House finder, guest boots and hidden hook use | Focused tests passed | [Housing coverage](house-finder-and-activation.md) includes UDP and SQLite for listing and storage. Live guest transit and mounted use unverified. |
 | Player /die | Verified in UDP | [Countdown, interruption and recall policy](die-command.md). Full death tested in simulation. |
-| Finish barber | Unsupported | Four scripts. Need a session gate, validated 0x311 appearance choices, DAT-backed setup and motion changes, persistence and observer refresh. |
+| Finish barber | Verified in UDP | [One MMD, one window, appearance validation, saved model and replay rejection](barber-services.md). Alternative body movement assets activate on re-entry. Developer opener checked separately. |
 | Abandon contract | Verified in UDP | Login tracker, abandon reply, retained quest history and regrant after a later stamp |
 | Channel index and list | Focused tests passed | Authorized requests, role checks, generation and packet layouts. Live playback pending. |
 | Chess | Queued | GamePiece admission and match actions |

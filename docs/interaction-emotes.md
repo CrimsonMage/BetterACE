@@ -24,15 +24,17 @@ falls through to the generator.
 Supported same-block destinations include remote doors through ordinary
 lock and motion checks, active Generate responders through the generator
 owner, and registered scripts through the target's Use or Activation
-category. These are independent single-response cases. Compound flags,
-spell traps, unloaded targets, archived sources, and creating new world
+category. [Compound response checks](compound-emotes.md) also cover
+Generate, Talk, Use and Emote in combination. Spell traps, unloaded
+targets, archived sources and creating new world
 placements from otherwise unadmitted link rows remain unsupported.
 Door motion hooks still control solidity.
 
 ## Door and inventory text
 
 Successful door activations project the immediate, unconditional Use
-LocalBroadcast to observers. Resets, contact motion, scripted state and
+LocalBroadcast to observers. Front-side door prompts and chest Talk use
+the private route on accepted opens. Resets, contact motion, scripted state and
 physics hooks do not replay this text. This is deliberately narrower
 than ACE's pre-use notification on failed attempts.
 
@@ -83,7 +85,8 @@ eight authored thresholds and compares the received clue with SQLite.
 Seven Academy item scripts contain a single delayed PopUp. A bounded queue
 tracks the acquiring session and binding after inventory publication.
 `academy_pickup_popup_follows_committed_placement_once` checks the delay
-and delivery count. The test sword's Say and Goto need a separate handler.
+and delivery count. [Item speech](item-speech.md) describes the separate
+Say and Goto handler for the test sword.
 
 ## Checks
 
@@ -122,5 +125,5 @@ for every accepted flag edit.
 `wield_and_unwield_commit_exact_quest_with_equipment` checks 22 pairs
 including the 3% and 10% thresholds on four fishing rods. It applies
 the Tusker Mask scripts to an isolated wand, then verifies SQLite on
-wield, unwield and immediate re-wield. Motion and test sword chains
-remain separate from quest-only programs.
+wield, unwield and immediate re-wield. [Equipment motions](equipment-force-motion.md)
+and [test sword chains](item-speech.md) have separate admission checks.

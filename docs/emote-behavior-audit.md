@@ -28,14 +28,14 @@ authored surface. They do not measure how often the affected scripts run.
 | 174 InqFellowQuest, 1 UpdateFellowQuest, 65 StampFellowQuest and 27 LockFellow | See [the simulation report](../crates/simulation/bace-simulation/README.md#npc-audiences-and-fellowship-actions) and the lock packet tests. |
 | Act, World, Admin, FellowTell, FellowBroadcast | The simulation audience and runtime channel tests cover the five routes. Live playback remains open. |
 | 631 AwardSkillXP, 179 AwardSkillPoints, 57 AwardLevelProportionalSkillXP, 16 InflictVitaePenalty | [NPC skill awards](npc-skill-awards.md) now test clipped XP, skill transitions and receipts. Vitae tests cover penalty, removal, rejected and stale receipts and spell 666 in the saved registry. |
-| 280 Activate and 187 Activation sets | [Activation tests](interaction-emotes.md) cover instance links, single responses and linked generators. Compound flags and unadmitted links remain open. |
+| 280 Activate and 187 Activation sets | [Admitted links](interaction-emotes.md) and [compound flags](compound-emotes.md) cover Generate, Talk, Use and Emote with cooldowns. Unadmitted targets and spell traps remain open. |
 | 53 CreateTreasure | [Loot tests](../crates/gameplay/bace-loot/README.md) cover all authored terms and three receipt-backed grants over UDP with SQLite. |
-| 4 barber starts | Missing gate, appearance validation, saved avatar update and client refresh. |
+| 4 barber starts | [Paid barber service](barber-services.md) tested from prompt through one-shot finish and saved appearance in private UDP. |
 | 61 Portal sets | [Portal emotes](portal-emotes.md) tested over UDP for denial, successful Use and the post-teleport trigger. |
 | 36 Homesick sets | Simulation checks a single cue targeting the former enemy at the home leash. |
 | 14,233 HeartBeat, 754 Generation sets | Simulation checks idle intervals, motion state and fresh generated creature births. Static placements and item Generation remain open. |
-| 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | Immediate owner messages covered after committed pickup and equipment changes. Four Memory Game ground drops stamp quests. Split drops, storage, delayed scripts and the test sword remain open. |
-| 5 door Use sets | Local text tested on successful activation. Reset and contact motion do not replay text. |
+| 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | [Inventory receipts](interaction-emotes.md) cover ground, storage, hooks, delayed Academy popups, Color Puzzle, equipment quests and [equipment motion](equipment-force-motion.md). [Item speech](item-speech.md) has separate eligibility checks. |
+| 5 door Use sets | Successful activation gates local text. Front-side door and chest Talk goes privately to the user. Reset and contact motion do not replay the text. |
 
 The [category and action matrix](emote-category-matrix.md) maps each route to its owner. The catalog test does
 not establish every branch, delayed action, checkpoint or retail interaction.

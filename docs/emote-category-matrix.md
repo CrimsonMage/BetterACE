@@ -28,11 +28,11 @@ in the selected set can finish. “Partial” identifies a narrower path.
 | 4 | Portal | 61 | Partial in `kernel/portals/traversal.rs`. Distinct from category 7 on the same portal. |
 | 5 | HeartBeat | 14,233 | Routed in `npc/pulse.rs`, with motion, interval and idle checks. Includes 25 pet sets and 59 vendor sets. |
 | 6 | Give | 10,259 | Routed by `npc/handin.rs` and `kernel/npc/handin.rs` on a matching gift |
-| 7 | Use | 3,358 | Partial. `kernel/npc/player_use.rs` performs the NPC approach. Doors and hidden hooks have narrower paths. |
-| 8 | Activation | 187 | Partial. `kernel/npc/generators.rs` handles admitted instance links. See [activation limits](interaction-emotes.md). |
+| 7 | Use | 3,358 | Partial. NPC approach, door prompts, [item use](item-use-triggers.md), [gem signals](signal-gems.md) and hidden hooks follow object-specific paths. |
+| 8 | Activation | 187 | Partial. [Compound responses](compound-emotes.md) require admitted targets and supported response flags. |
 | 9 | Generation | 754 | Partial for newly generated creatures through both `kernel/generator_npc_staging.rs` and `kernel/generator_scripts.rs`. Type 10 accounts for 532 sets. Other types account for 222. |
-| 10 | PickUp | 50 | Partial. `game_runtime/inventory/output/emotes.rs` after committed pickup |
-| 11 | Drop | 5 | Partial. [Four ground-drop stamps](interaction-emotes.md) commit with inventory. Storage and the test sword remain open. ACE `Player_Inventory.cs` 1076 and 1447, EM 1953–1956. |
+| 10 | PickUp | 50 | [Committed acquisition](interaction-emotes.md) covers private broadcasts, flag edits, seven Academy popups and the eight Color Puzzle choices. PickUp on external auto-wield needs separate evidence. |
+| 11 | Drop | 5 | [Ground, storage and hooks](interaction-emotes.md) include the four Memory Game scripts. See [item speech](item-speech.md) for the test sword. ACE Player_Inventory.cs 1076 and 1447, EM 1953–1956. |
 | 12 | QuestSuccess | 8,161 | Branch via `native_queries.rs` and quest updates in `npc/host.rs` |
 | 13 | QuestFailure | 8,128 | Branch via the same query and update paths |
 | 14 | Taunt | 156 | Routed for attacks admitted by the physical or spell owner. ACE `Monster_Combat.cs` 266 and EM 1978–1981. |
@@ -46,8 +46,8 @@ in the selected set can finish. “Partial” identifies a narrower path.
 | 22 | TestSuccess | 4,530 | Branch via `native_queries.rs` and `kernel/npc/prompts.rs` |
 | 23 | TestFailure | 3,759 | Branch via the same query and confirmation paths |
 | 24 | HearChat | 27 | Routed from accepted local speech in `kernel/social/emotes.rs` |
-| 25 | Wield | 95 | Partial. Committed equipment transition and immediate DirectBroadcast only |
-| 26 | UnWield | 56 | Partial. Same limitation as Wield |
+| 25 | Wield | 95 | [Quest and message receipts](interaction-emotes.md), [ForceMotion](equipment-force-motion.md) and [equipment branches](item-speech.md). |
+| 26 | UnWield | 56 | Same equipment receipts including removal and displaced equipment. |
 | 27 | EventSuccess | 470 | Branch from InqEvent in `native_queries.rs` |
 | 28 | EventFailure | 341 | Branch from the same event lookup |
 | 29 | TestNoQuality | 8 | Branch if a missing property has a matching fallback |
@@ -115,9 +115,9 @@ are missing.
 | 53–55, 69, 115 | 230 | Property changes. Direct character title/count edits are blocked by `npc/host.rs`. |
 | 63, 99 | 263 | Sanctuary and targeted teleport through the character and portal owners |
 | 67, 75 | 7,475 | Keyed Goto and confirmation responses |
-| 73 | 13 | **Unsupported PetCastSpellOnOwner**. All rows are on type 69. ACE EM 1078–1085 checks the passive pet's actual owner. `kernel/npc/casting.rs` rejects `pet_owner`. Script targets cannot establish ownership. |
+| 73 | 13 | [Passive pet owner spells](passive-pet-spells.md). All 12 trade golem devices plus Mouf. Active ownership comes from the pet record. Mouf requires the owner in range. |
 | 77, 78 | 645 | DeleteSelf and KillSelf via `kernel/npc/deletion.rs` and `death.rs`. Killing a script source does not establish category 3 delivery. |
-| 101 | 4 | **Unsupported StartBarber**. ACE EM 1281–1285 opens the barber. The operation is serialized but lacked a live handler in `game_runtime/npc/effects.rs` at audit. |
+| 101 | 4 | [StartBarber](barber-services.md). Private authenticated window and one-shot FinishBarber after the MMD receipt. EM 1281–1285. |
 | 119 | 18 | AddContract through `npc/host.rs` and the player's tracker receipt |
 
 The focused tests `awareness_cue_cannot_follow_a_reused_target_alias`,
