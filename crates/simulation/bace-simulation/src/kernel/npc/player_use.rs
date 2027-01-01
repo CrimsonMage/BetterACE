@@ -14,6 +14,38 @@ mod tests;
 enum Action {
     Use { event: [u8; 16], operation: u64 },
     Give(NpcHandInRequest),
+    Pet(PetOffer),
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::kernel) struct PetOffer {
+    pub correlation: u64,
+    pub item: EntityId,
+    pub revision: u64,
+    pub amount: u32,
+    pub radius: f32,
+    pub device: EntityId,
+    pub device_revision: u64,
+    pub epoch: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Poll {
+    Use,
+    Give(u64),
+    Pet(ActionContext, u64),
+}
+
+impl Action {
+    fn radius(&self, kernel: &Kernel, source: EntityId) -> Result<f32, NpcFailure> {
+        match self {
+            Self::Pet(offer) => Ok(offer.radius),
+            _ => kernel
+                .npcs
+                .player_use_radius(source)
+                .ok_or(NpcFailure::MissingActor),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -87,12 +119,7 @@ impl Kernel {
         action: Action,
     ) -> Result<(), NpcFailure> {
         // The signed portal threshold uses a separate MoveToPosition chain.
-        if self
-            .npcs
-            .player_use_radius(source)
-            .ok_or(NpcFailure::MissingActor)?
-            < 0.0
-        {
+        if action.radius(self, source)? < 0.0 {
             return Err(NpcFailure::InvalidInput);
         }
         if self.npc_player_uses.len() >= self.capacity {
@@ -119,11 +146,11 @@ impl Kernel {
         actor: EntityId,
         source: EntityId,
     ) -> Result<bool, NpcFailure> {
-        match self.poll_approach(actor, source, None, false)? {
+        match self.poll_approach(actor, source, Poll::Use, false)? {
             Some(Action::Use { event, operation }) => {
                 self.activate_player_npc_use(actor, source, event, operation)
             }
-            Some(Action::Give(_)) => Err(NpcFailure::Conflict),
+            Some(_) => Err(NpcFailure::Conflict),
             None => Ok(false),
         }
     }
@@ -135,12 +162,36 @@ impl Kernel {
         operation: u64,
         cancel: bool,
     ) -> Result<Option<NpcHandInTicket>, Reject> {
-        match self.poll_approach(actor, source, Some(operation), cancel) {
+        match self.poll_approach(actor, source, Poll::Give(operation), cancel) {
             Ok(Some(Action::Give(request))) => self.try_npc_handin(request, true).map(Some),
-            Ok(Some(Action::Use { .. })) => Err(NpcFailure::Conflict.into()),
+            Ok(Some(_)) => Err(NpcFailure::Conflict.into()),
             Ok(None) => Ok(None),
             Err(NpcFailure::Cancelled) => Err(Reject::Cancelled),
             Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(in crate::kernel) fn walk_to_pet(
+        &mut self,
+        context: ActionContext,
+        pet: EntityId,
+        offer: PetOffer,
+    ) -> Result<(), NpcFailure> {
+        self.check_approach(context.actor, pet)?;
+        self.start_approach(context, pet, Action::Pet(offer))
+    }
+
+    pub(in crate::kernel) fn poll_walk_to_pet(
+        &mut self,
+        context: ActionContext,
+        pet: EntityId,
+        correlation: u64,
+        cancel: bool,
+    ) -> Result<Option<PetOffer>, NpcFailure> {
+        match self.poll_approach(context.actor, pet, Poll::Pet(context, correlation), cancel)? {
+            Some(Action::Pet(offer)) => Ok(Some(offer)),
+            None => Ok(None),
+            _ => Err(NpcFailure::Conflict),
         }
     }
 
@@ -148,7 +199,7 @@ impl Kernel {
         &mut self,
         actor: EntityId,
         source: EntityId,
-        give: Option<u64>,
+        expected: Poll,
         cancel: bool,
     ) -> Result<Option<Action>, NpcFailure> {
         let mut approach = self
@@ -156,17 +207,18 @@ impl Kernel {
             .remove(&actor)
             .ok_or(NpcFailure::Conflict)?;
         let pending = match &approach.action {
-            Action::Use { .. } => None,
-            Action::Give(request) => Some(request.operation),
+            Action::Use { .. } => Poll::Use,
+            Action::Give(request) => Poll::Give(request.operation),
+            Action::Pet(offer) => Poll::Pet(approach.context, offer.correlation),
         };
-        if approach.source != source || pending != give {
+        if approach.source != source || pending != expected {
             self.npc_player_uses.insert(actor, approach);
             return Err(NpcFailure::Conflict);
         }
         // A canceled Use completes without activation. Give returns the
         // private InventoryServerSaveFailed(ActionCancelled) instead.
         if approach.cancelled {
-            return if give.is_some() {
+            return if expected != Poll::Use {
                 Err(NpcFailure::Cancelled)
             } else {
                 Ok(None)
@@ -180,7 +232,13 @@ impl Kernel {
             self.finish_player_npc_approach(&approach);
             return Err(NpcFailure::Cancelled);
         }
-        let in_range = match self.npcs.player_use_in_range(source, actor, &self.world) {
+        let range = match &approach.action {
+            Action::Pet(offer) => self
+                .pet_give_in_range(approach.context, source, *offer)
+                .map_err(|_| NpcFailure::Cancelled),
+            _ => self.npcs.player_use_in_range(source, actor, &self.world),
+        };
+        let in_range = match range {
             Ok(value) => value,
             Err(error) => {
                 self.finish_player_npc_approach(&approach);
@@ -304,10 +362,7 @@ impl Kernel {
             .and_then(|body| body.locomotion_run_rate())
             .filter(|rate| (0.0..=20.0).contains(rate))
             .unwrap_or(1.0);
-        let use_radius = self
-            .npcs
-            .player_use_radius(approach.source)
-            .ok_or(NpcFailure::MissingActor)?;
+        let use_radius = approach.action.radius(self, approach.source)?;
         self.world
             .bind_movement_goal(
                 actor,

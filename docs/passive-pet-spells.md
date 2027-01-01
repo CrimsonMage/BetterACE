@@ -63,9 +63,16 @@ enchantment use the existing item and player receipt together. A rejected
 proposal consumes nothing. Success sends the stack or removal, burden,
 Give message, ReceiveItem sound, authored broadcast and registry update.
 
-The giver must currently own the pet and be in range. BetterACE does
-not yet auto-approach a passive pet or accept a cookie from another
-player. Third-party gifts would require reserving both characters and
+ACE `Player_Inventory.cs` lines 3238–3257 start the MoveTo chain before
+GiveObjectToNPC. If the owner is out of range, the server walks toward
+the pet. The simulation rechecks the owner's session and teleport epoch,
+the pet's device revision and the cookie stack before proposing a debit.
+Manual movement, a validated jump, a lost target or a cancelled request
+stops the approach. Only the matching poll can complete it.
+
+The giver must currently own the pet. Third-party gifts would require
+reserving both characters and
 publishing the enchantment to the owner independently of the giver.
 The Mouf integration cases cover proximity, ownership, dismissal, invalid
-stacks, concurrent requests, rollback, duplicate receipt and buff duration.
+stacks, walking into range, a mismatched poll, stowing during approach,
+cancellation, concurrent requests, rollback, duplicate receipt and buff duration.

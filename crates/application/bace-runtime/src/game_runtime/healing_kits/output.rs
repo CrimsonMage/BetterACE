@@ -191,7 +191,14 @@ impl GameRuntime {
                 } else {
                     steps.push(P::Event(bace_wire::InventoryEvent::SaveFailed {
                         item_id: p.item.0,
-                        error: 0,
+                        error: if matches!(
+                            p.phase,
+                            Phase::Rejected(bace_simulation::HealingKitError::MotionDisrupted)
+                        ) {
+                            bace_wire::WeenieError::ActionCancelled as u32
+                        } else {
+                            0
+                        },
                     }));
                     if matches!(
                         p.phase,

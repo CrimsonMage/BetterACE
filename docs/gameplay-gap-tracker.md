@@ -33,7 +33,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Direct inventory Use | Partial | [16 signal gems](signal-gems.md), [two Crucible halves, 52 reward choices and six contract items](item-use-triggers.md). Silveran and tablet receipts verified over UDP. Downstream encounters need separate replays. |
 | Facility Hub Portal Gem | Verified in UDP | [Gem 49563](facility-hub-gem.md) denies level 9 and sends level 10 to the hub. One saved completion, shared cooldown, retained item and repeat denial checked. BowCombat and missile mode return after transit. Both equipment slots and all 250 arrows persisted through re-entry. |
 | NPC treasure | Verified in UDP | All 53 authored terms exercised in the loot generator. Three inventory grants verified against SQLite using an isolated fixture. |
-| Passive pet casts on owners | Focused tests passed | [Twelve trade golems and Mouf](passive-pet-spells.md). Mouf requires an in-range owner. Third-party gifts and automatic approach remain open. |
+| Passive pet casts on owners | Focused tests passed | [Twelve trade golems and Mouf](passive-pet-spells.md). Mouf's owner walks into range. Third-party gifts remain open. |
 | NPC local speech, direct tells and yes/no prompts | Focused tests passed | Case matching, branch identity, expiry, replay and wire bytes |
 | Monster targeting | Simulation fixtures | Threat, tactics, combat pets, faction and Homesick. Cross-cell attacks and monster-only combat remain open. |
 | Assess Person and Assess Creature | Focused tests passed | [Contest, cooldown, body lifetime and wake](creature-assessment.md). Partial profile and self-assessment in UDP. |
@@ -141,7 +141,7 @@ unchanged. Run `cargo test -p bace-runtime --test generator_enchantments`.
   recipient. Pet and deed routes check Olthoi recipient eligibility.
 - [Worn NPC hand-ins](attunement.md) cover a forced save rejection and
   successful retry with an equipped wand. Simulation covers partial stacks.
-- Walking for special pet and automatic deed transfers, turning toward an
+- Walking for automatic deed transfers, turning toward an
   already reachable NPC and exact retail animation timing remain unverified.
 - A two-player UDP replay covers player bag transfers. A retail-client
   replay of multiple equipped world drops and the next queued death is

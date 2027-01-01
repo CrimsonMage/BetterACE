@@ -492,11 +492,6 @@ fn respond(kernel: &mut Kernel, command: C) -> Result<D, E> {
 
 #[test]
 fn mouf_requires_a_nearby_owner_and_a_valid_cookie_stack() {
-    let mut kernel = mouf(0.6);
-    assert!(matches!(
-        respond(&mut kernel, give(1, 1, 11, 1)),
-        Err(E::Ownership)
-    ));
     let mut kernel = mouf(3.);
     for _ in 0..155 {
         step(&mut kernel);
@@ -623,5 +618,77 @@ fn olthoi_owner_can_feed_only_an_olthoi_pet() {
                 .is_empty()
         );
         assert_eq!(kernel.inventory_item(EntityId(11)).unwrap().stack, 3);
+    }
+}
+
+// ACE Player_Inventory.cs:3238–3257, 3380–3441. The requested
+// stack is checked first. A matching Give takes one on successful arrival.
+fn poll_mouf(correlation: u64, cancel: bool) -> C {
+    C::PollPetGive {
+        context: context(1),
+        correlation,
+        pet: EntityId(0x8000_0050),
+        cancel,
+    }
+}
+
+#[test]
+fn mouf_walks_to_the_pet_before_proposing_one_cookie_and_the_owner_spell() {
+    let mut kernel = mouf(0.6);
+    assert!(matches!(
+        respond(&mut kernel, give(1, 1, 11, 3)),
+        Ok(D::Approaching)
+    ));
+    let actor = EntityId(1);
+    assert!(kernel.world().body(actor).unwrap().server_move().is_some());
+    for _ in 0..450 {
+        assert_eq!(kernel.inventory_item(EntityId(11)).unwrap().stack, 3);
+        assert!(kernel.magic_registry(actor).unwrap().entries().is_empty());
+        match respond(&mut kernel, poll_mouf(1, false)).unwrap() {
+            D::Approaching => continue,
+            D::Proposed(ticket) => {
+                assert!(kernel.world().body(actor).unwrap().server_move().is_none());
+                let command = C::Commit {
+                    correlation: 2,
+                    operation: ticket.operation,
+                    receipt: Some(receipt(ticket.inventory.as_ref().unwrap())),
+                };
+                assert!(matches!(respond(&mut kernel, command), Ok(D::Committed(_))));
+                assert_eq!(kernel.inventory_item(EntityId(11)).unwrap().stack, 2);
+                assert_eq!(
+                    kernel.magic_registry(actor).unwrap().entries()[0].spell,
+                    5973
+                );
+                assert!(respond(&mut kernel, poll_mouf(1, false)).is_err());
+                return;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    panic!("owner never arrived")
+}
+
+#[test]
+fn mouf_cancellation_or_stow_releases_movement_and_keeps_the_cookie() {
+    for stow in [false, true] {
+        let mut kernel = mouf(0.6);
+        assert!(matches!(
+            respond(&mut kernel, give(1, 1, 11, 2)),
+            Ok(D::Approaching)
+        ));
+        let actor = EntityId(1);
+        assert!(respond(&mut kernel, poll_mouf(2, true)).is_err());
+        assert!(kernel.world().body(actor).unwrap().server_move().is_some());
+        if stow {
+            kernel.request_pet_stow(actor).unwrap();
+        }
+        assert!(matches!(
+            respond(&mut kernel, poll_mouf(1, !stow)),
+            Err(E::MotionDisrupted)
+        ));
+        assert!(kernel.world().body(actor).unwrap().server_move().is_none());
+        assert_eq!(kernel.inventory_item(EntityId(11)).unwrap().stack, 3);
+        assert!(kernel.magic_registry(actor).unwrap().entries().is_empty());
+        assert!(respond(&mut kernel, poll_mouf(1, false)).is_err());
     }
 }

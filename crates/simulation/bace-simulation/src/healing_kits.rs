@@ -143,6 +143,12 @@ pub enum HealingKitCommand {
         pet: EntityId,
         amount: u32,
     },
+    PollPetGive {
+        correlation: u64,
+        context: ActionContext,
+        pet: EntityId,
+        cancel: bool,
+    },
     UseKey {
         correlation: u64,
         context: ActionContext,
@@ -257,6 +263,12 @@ impl HealingKitCommand {
                         .as_ref()
                         .is_none_or(|t| t.len() <= 4096 && !t.is_empty() && !t.contains('\0'))
             }
+            Self::PollPetGive {
+                correlation,
+                context,
+                pet,
+                ..
+            } => *correlation != 0 && context.actor.0 != 0 && pet.0 != 0,
             Self::FeedPet {
                 correlation,
                 context,
@@ -339,6 +351,7 @@ impl HealingKitCommand {
             | Self::CraftToolSound { correlation, .. }
             | Self::SignalGem { correlation, .. }
             | Self::FeedPet { correlation, .. }
+            | Self::PollPetGive { correlation, .. }
             | Self::Commit { correlation, .. }
             | Self::Reject { correlation, .. } => *correlation,
         }

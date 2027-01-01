@@ -56,6 +56,7 @@ impl Kernel {
             | C::CraftToolSound { context, .. }
             | C::SignalGem { context, .. }
             | C::FeedPet { context, .. }
+            | C::PollPetGive { context, .. }
             | C::Use { context, .. }
             | C::UseKey { context, .. } => Some(*context),
             _ => None,
@@ -104,9 +105,13 @@ impl Kernel {
                 pet,
                 amount,
                 ..
-            } => self
-                .propose_pet_give(context, item, item_revision, pet, amount)
-                .map(D::Proposed),
+            } => self.begin_pet_give(context, correlation, pet, item, item_revision, amount),
+            C::PollPetGive {
+                context,
+                pet,
+                cancel,
+                ..
+            } => self.poll_pet_give(context, correlation, pet, cancel),
             C::UseKey {
                 context,
                 item,

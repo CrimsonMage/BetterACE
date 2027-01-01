@@ -480,6 +480,14 @@ impl GameRuntime {
                     pending.phase = Phase::Signaled(announcement);
                 }
                 Ok(HealingKitDecision::Approaching) if pending.patient.is_some() => {}
+                Ok(HealingKitDecision::Approaching) if pending.pet_give.is_some() => {
+                    pending.phase = Phase::Ready(Box::new(Some(HealingKitCommand::PollPetGive {
+                        context: pending.context,
+                        correlation: pending.correlation,
+                        pet: pending.target,
+                        cancel: false,
+                    })));
+                }
                 Ok(HealingKitDecision::MotionStarted {
                     actor,
                     style,
@@ -730,14 +738,24 @@ impl GameRuntime {
             }
         }
         if let Some(p) = self.healing_kits.pending.as_mut()
-            && matches!(p.phase, Phase::Ready(_))
+            && let Phase::Ready(command) = &mut p.phase
             && (p.lock_incarnation.is_some() || p.pet_give.is_some())
             && (!self.visibility.service.knows(p.key, p.target)
                 || (p.lock_incarnation.is_some()
                     && self.visibility.service.lock_incarnation(p.target) != p.lock_incarnation)
-                || (p.pet_give.is_some() && self.pets.give_message(p.target) != p.pet_give))
+                || (p.pet_give.is_some()
+                    && (self.pets.give_message(p.target) != p.pet_give
+                        || self.draining
+                        || self
+                            .sessions
+                            .get(&p.key)
+                            .is_none_or(|s| s.disconnected || s.terminated))))
         {
-            p.phase = Phase::Rejected(bace_simulation::HealingKitError::UnsupportedTarget);
+            if let Some(HealingKitCommand::PollPetGive { cancel, .. }) = command.as_mut() {
+                *cancel = true;
+            } else {
+                p.phase = Phase::Rejected(bace_simulation::HealingKitError::UnsupportedTarget);
+            }
         }
         if let Some(p) = self.healing_kits.pending.as_mut()
             && let Phase::Ready(command) = &mut p.phase
