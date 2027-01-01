@@ -144,11 +144,12 @@ pub fn region_generator_links(
         .links
         .iter()
         .filter_map(|link| {
-            let child = region
+            let s = region
                 .instances
                 .iter()
-                .find(|i| i.source.guid == link.child_guid)?;
-            let s = &child.source;
+                .find(|i| i.source.guid == link.child_guid)
+                .map(|i| &i.source)
+                .or_else(|| region.missing_generator_links.get(&link.child_guid))?;
             Some(GeneratorLink {
                 profile_id: s.guid,
                 weenie_class_id: s.weenie_class_id,

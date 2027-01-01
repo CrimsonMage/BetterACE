@@ -178,6 +178,8 @@ impl VerifiedRegionAssets {
             content_generation: generation.revision(),
             landblock: base.fence.landblock,
             instances: vec![instance],
+            missing_generator_links: Default::default(),
+            missing_generator_templates: Default::default(),
             encounters: vec![],
         };
         let prepared = Arc::new(PreparedRegionActivation {

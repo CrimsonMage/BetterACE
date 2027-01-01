@@ -111,7 +111,10 @@ pub fn prepare_generator_catalog(
         for row in &template.properties.generators {
             if row.where_create & 0x40 != 0 {
                 overloaded.insert(row.weenie_class_id);
-            } else {
+            } else if !templates.contains_key(&row.weenie_class_id)
+                && (assets.templates.contains_key(&row.weenie_class_id)
+                    || !crate::world_content::missing_template(generation, row.weenie_class_id)?)
+            {
                 wanted.insert(row.weenie_class_id);
             }
         }

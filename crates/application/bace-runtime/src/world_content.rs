@@ -3,7 +3,7 @@
 use bace_content::{EncounterRowV1, LandblockInstanceRowV1, WeenieTemplate, WorldRecordV1};
 use bace_storage_codec::{PackGeneration, PackKey, PackLookup};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, mpsc},
     thread,
 };
@@ -25,6 +25,9 @@ pub struct PreparedRegion {
     pub content_generation: u64,
     pub landblock: u16,
     pub instances: Vec<PreparedInstance>,
+    /// Preserve generator profile order even if the factory has no such WCID.
+    pub(crate) missing_generator_links: BTreeMap<u32, LandblockInstanceRowV1>,
+    pub(crate) missing_generator_templates: BTreeSet<u32>,
     pub encounters: Vec<PreparedEncounter>,
 }
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +113,8 @@ pub(crate) fn prepare(
                 templates: BTreeMap::new(),
                 content_generation: generation.revision(),
                 landblock,
+                missing_generator_links: BTreeMap::new(),
+                missing_generator_templates: BTreeSet::new(),
                 instances: Vec::new(),
                 encounters: Vec::new(),
             });
@@ -127,6 +132,8 @@ pub(crate) fn prepare(
         templates: BTreeMap::new(),
         content_generation: generation.revision(),
         landblock,
+        missing_generator_links: BTreeMap::new(),
+        missing_generator_templates: BTreeSet::new(),
         instances: Vec::with_capacity(index.instance_ids.len()),
         encounters: Vec::with_capacity(index.encounter_ids.len()),
     };
@@ -145,12 +152,6 @@ pub(crate) fn prepare(
         if source.guid != id || source.obj_cell_id >> 16 != u32::from(landblock) {
             return Err("instance regional identity mismatch".into());
         }
-        let template = template(
-            generation,
-            source.weenie_class_id,
-            &mut templates,
-            &mut budget,
-        )?;
         let links = match generation
             .lookup(PackKey {
                 namespace: 3,
@@ -170,12 +171,28 @@ pub(crate) fn prepare(
             }
             PackLookup::Missing | PackLookup::Tombstone => Vec::new(),
         };
+        if source.is_link_child
+            && links.is_empty()
+            && source.obj_cell_id & 0xffff != 0
+            && !templates.contains_key(&source.weenie_class_id)
+            && missing_template(generation, source.weenie_class_id)?
+        {
+            region.missing_generator_links.insert(id, source);
+            continue;
+        }
+        let template = template(
+            generation,
+            source.weenie_class_id,
+            &mut templates,
+            &mut budget,
+        )?;
         region.instances.push(PreparedInstance {
             source,
             template,
             links,
         });
     }
+    validate_missing_links(&mut region)?;
     for id in index.encounter_ids {
         let record = row(
             generation,
@@ -204,13 +221,21 @@ pub(crate) fn prepare(
     let mut checked = std::collections::BTreeSet::new();
     while let Some((&id, value)) = templates.iter().find(|(id, _)| !checked.contains(*id)) {
         checked.insert(id);
-        let mut children: Vec<_> = value
-            .properties
-            .generators
-            .iter()
-            .filter(|g| g.where_create & 0x40 == 0)
-            .map(|g| g.weenie_class_id)
-            .collect();
+        let mut children = Vec::new();
+        for row in &value.properties.generators {
+            let child = row.weenie_class_id;
+            if row.where_create & 0x40 != 0 || matches!(child, 0 | 3666) {
+                continue;
+            }
+            if !templates.contains_key(&child) && missing_template(generation, child)? {
+                region.missing_generator_templates.insert(child);
+                if region.missing_generator_templates.len() > 4096 {
+                    return Err("absent generator template limit".into());
+                }
+            } else {
+                children.push(child);
+            }
+        }
         create_dependencies(generation, value, &mut children)?;
         for child in children.into_iter().filter(|id| *id != 0 && *id != 3666) {
             template(generation, child, &mut templates, &mut budget)?;
@@ -221,6 +246,59 @@ pub(crate) fn prepare(
     }
     region.templates = templates;
     Ok(region)
+}
+
+// ACE WorldObject_Links.ActivateLinks and WorldObject_Generators.AddGeneratorLinks
+// turn child rows into profiles before attempting the WCID factory lookup.
+fn validate_missing_links(region: &mut PreparedRegion) -> Result<(), String> {
+    if region.missing_generator_links.is_empty() {
+        return Ok(());
+    }
+    let mut seen = BTreeSet::new();
+    for parent in &region.instances {
+        for link in &parent.links {
+            let Some(child) = region.missing_generator_links.get(&link.child_guid) else {
+                continue;
+            };
+            if parent.source.is_link_child
+                || parent
+                    .template
+                    .properties
+                    .generators
+                    .first()
+                    .is_none_or(|profile| profile.where_create & 0x40 != 0)
+            {
+                return Err(format!(
+                    "missing required linked template {}",
+                    child.weenie_class_id
+                ));
+            }
+            seen.insert(child.guid);
+            region
+                .missing_generator_templates
+                .insert(child.weenie_class_id);
+        }
+    }
+    if seen.len() != region.missing_generator_links.len() {
+        return Err("missing template for unowned link child".into());
+    }
+    Ok(())
+}
+
+/// Only a genuine factory miss can produce an empty spawn. An explicit
+/// tombstone or a corrupt record must still fail preparation.
+pub(crate) fn missing_template(generation: &PackGeneration, id: u32) -> Result<bool, String> {
+    match generation
+        .lookup(PackKey {
+            namespace: 1,
+            id: u64::from(id),
+        })
+        .map_err(|e| e.to_string())?
+    {
+        PackLookup::Missing => Ok(true),
+        PackLookup::Record(_) => Ok(false),
+        PackLookup::Tombstone => Err(format!("removed generator template {id}")),
+    }
 }
 
 /// ACE 47edade3 Vendor.LoadInventoryItem and Creature.GenerateWieldList
@@ -500,9 +578,9 @@ mod tests {
         .unwrap();
         assert!(Arc::ptr_eq(source, &catalog.templates[&36443]));
         assert!(catalog.templates.contains_key(&39108));
-        assert!(
-            matches!(prepare(&generation, 0x00b7), Err(e) if e.contains("missing required template 39896"))
-        );
+        // The linked generator exception cannot authorize a direct root.
+        let required = template(&generation, 39896, &mut BTreeMap::new(), &mut 1024);
+        assert!(matches!(required, Err(e) if e.contains("missing required template 39896")));
     }
 
     #[test]
@@ -555,27 +633,81 @@ mod tests {
                     .iter()
                     .map(|tree| tree.items[0].source.weenie_id)
                     .collect();
-                assert_eq!(ids, original.properties.create_list.iter().filter(|r| r.destination_type==4 && !missing.contains(&r.weenie_class_id)).map(|r|r.weenie_class_id).collect::<Vec<_>>());
+                let expected: Vec<_> = original
+                    .properties
+                    .create_list
+                    .iter()
+                    .filter(|r| r.destination_type == 4 && !missing.contains(&r.weenie_class_id))
+                    .map(|r| r.weenie_class_id)
+                    .collect();
+                assert_eq!(ids, expected);
             }
         }
-        // Static placements and generator children require independent
-        // evidence for links and spawn scheduling. Keep them fail-closed.
-        for (block, absent) in [
-            (0x00b7, &[39896][..]),
-            (0x00b8, &[39897]),
-            (0x00b9, &[39895]),
-            (0x8765, &[71372, 71375]),
-            (0x8966, &[71372, 71375]),
+        for (block, parent, absent) in [
+            (0x00b7, 0x700b704f, &[39896][..]),
+            (0x00b8, 0x700b804d, &[39897]),
+            (0x00b9, 0x700b9046, &[39895]),
+            (0x8765, 0, &[71372, 71375]),
+            (0x8966, 0, &[71372, 71375]),
         ] {
-            let Err(error) = prepare(&generation, block) else {
-                panic!("unexpected admission {block:x}")
-            };
-            assert!(
-                absent
+            let mut region =
+                prepare(&generation, block).unwrap_or_else(|e| panic!("{block:x}: {e}"));
+            let catalog = crate::generator_catalog::prepare_generator_catalog(
+                &generation,
+                &region.templates,
+                Arc::new(TreasureAssets::default()),
+                1.0,
+            )
+            .unwrap_or_else(|e| panic!("{block:x}: {e}"));
+            assert_eq!(
+                region
+                    .missing_generator_templates
                     .iter()
-                    .any(|id| error.contains(&format!("missing required template {id};"))),
-                "{block:x} {error}"
+                    .copied()
+                    .collect::<Vec<_>>(),
+                absent,
+                "{block:x}"
             );
+            assert!(absent.iter().all(|id| !catalog.templates.contains_key(id)));
+            if parent != 0 {
+                let original = region
+                    .instances
+                    .iter()
+                    .find(|i| i.source.guid == parent)
+                    .unwrap();
+                let links =
+                    crate::generator_preparation::region_generator_links(&region, parent).unwrap();
+                assert_eq!(original.template.weenie_id, 1154);
+                assert_eq!(links.len(), original.links.len());
+                assert!(links.len() > 1);
+                assert!(
+                    links
+                        .iter()
+                        .zip(&original.links)
+                        .all(|(g, l)| g.profile_id == l.child_guid)
+                );
+                assert_eq!(
+                    links
+                        .iter()
+                        .filter(|g| g.weenie_class_id == absent[0])
+                        .count(),
+                    1
+                );
+                assert!(
+                    links
+                        .iter()
+                        .filter(|g| g.weenie_class_id != absent[0])
+                        .all(|g| catalog.templates.contains_key(&g.weenie_class_id))
+                );
+                // A non-generator parent cannot omit the same child.
+                let owner = region
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.source.guid == parent)
+                    .unwrap();
+                owner.template = Arc::new(object(1154, 1));
+                assert!(validate_missing_links(&mut region).is_err());
+            }
         }
     }
 }

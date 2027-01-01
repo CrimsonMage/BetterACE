@@ -72,6 +72,29 @@ struct Work {
     id_commit_uncertain: bool,
     slot_refreshed: bool,
 }
+impl Work {
+    fn unused_seed(&self) -> Option<EntityId> {
+        let [seed] = self.request.entities.as_slice() else {
+            return None;
+        };
+        let GeneratorAction::SpawnReceipt(receipt) = &self.ready.as_ref()?.action else {
+            return None;
+        };
+        let bace_gameplay_api::GeneratorSpawnResult::Completed {
+            members,
+            materialized: false,
+            failed_placements: 0,
+        } = &receipt.result
+        else {
+            return None;
+        };
+        (self.phase == Phase::Complete
+            && receipt.key == self.request.intent.key
+            && self.raw.as_ref()?.count() == 0
+            && members.is_empty())
+        .then_some(*seed)
+    }
+}
 pub struct GeneratorService<S: GeneratorRepository = SqliteStore> {
     publications: BTreeMap<EntityId, PreparedGeneratorPublication>,
     publication_bytes: usize,
@@ -340,7 +363,9 @@ impl<S: GeneratorRepository> GeneratorService<S> {
                         self.publication_count += publications.len();
                         work.publications = publications;
                         work.source_ids = batch.ids().map(EntityId).collect();
-                        work.sources = Some(batch);
+                        if work.raw.as_ref().is_none_or(|raw| raw.count() != 0) {
+                            work.sources = Some(batch);
+                        }
                         work.ready = Some(*ready);
                         work.phase = Phase::Ready;
                         work.registered = false;
@@ -388,6 +413,14 @@ impl<S: GeneratorRepository> GeneratorService<S> {
                 work.request.intent.destination
             {
                 let _ = self.contained_owners.remove(&container);
+            }
+            // Only the simulation's completed empty receipt releases the
+            // unused seed. A placement failure may have created a real object.
+            if let Some(seed) = work.unused_seed()
+                && self.spare_ids.len() < self.config.capacity + 8
+                && !self.spare_ids.contains(&seed)
+            {
+                self.spare_ids.push_back(seed);
             }
             self.bytes -= work.bytes;
             for publication in work.publications {

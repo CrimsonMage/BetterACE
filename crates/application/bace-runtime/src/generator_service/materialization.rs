@@ -95,6 +95,17 @@ pub(super) fn materialize(
         .catalog
         .templates
         .get(&intent.profile.weenie_class_id);
+    // ACE GeneratorProfile.Spawn returns null on a missing direct WCID.
+    // ProcessQueue consumes just this occurrence, preserving sibling slots.
+    if template.is_none()
+        && intent.profile.where_create & 0x40 == 0
+        && region
+            .content
+            .missing_generator_templates
+            .contains(&intent.profile.weenie_class_id)
+    {
+        return Ok(Materialized::Items(Vec::new()));
+    }
     let roots = crate::generator_items::materialize_generator_items(
         intent,
         template.map(Arc::as_ref),

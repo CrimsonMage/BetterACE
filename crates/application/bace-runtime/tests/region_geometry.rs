@@ -930,3 +930,45 @@ fn supplied_holtburg_indoor_outdoor_region_and_authoritative_body() {
         body.accepted().position()
     );
 }
+
+#[test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+fn missing_generator_children_keep_slots_through_geometry_preparation() {
+    let (mut assets, mut request) = approved_e74e_request();
+    for (block, expected) in [
+        (0x00b7, &[39896][..]),
+        (0x00b8, &[39897]),
+        (0x00b9, &[39895]),
+        (0x8765, &[71372, 71375]),
+        (0x8966, &[71372, 71375]),
+    ] {
+        request.landblock = block;
+        let region = assets
+            .prepare(&request)
+            .unwrap_or_else(|e| panic!("{block:04x}: {e}"));
+        let encounters = region
+            .content
+            .encounters
+            .iter()
+            .enumerate()
+            .map(|(n, row)| (row.source.id, bace_types::EntityId(0x80000000 + n as u32)))
+            .collect();
+        let prepared = region
+            .prepare_generator_admission(&encounters, Default::default())
+            .unwrap_or_else(|e| panic!("{block:04x}: {e}"));
+        let profiles: std::collections::BTreeSet<_> = prepared
+            .admission
+            .definitions
+            .iter()
+            .flat_map(|d| d.profiles.iter().map(|p| p.weenie_class_id))
+            .collect();
+        for child in expected {
+            assert!(
+                profiles.contains(child),
+                "{block:04x} missing slot {child}, held {:?}",
+                prepared.held
+            );
+            assert!(!region.physical.contains_key(child));
+        }
+    }
+}

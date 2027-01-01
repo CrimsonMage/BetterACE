@@ -155,6 +155,8 @@ pub(super) fn service_with_capacity(
             content_generation: generation.revision(),
             landblock: 0x0101,
             instances: vec![],
+            missing_generator_links: Default::default(),
+            missing_generator_templates: Default::default(),
             encounters: vec![],
         },
         catalog: Arc::new(crate::generator_catalog::PreparedGeneratorCatalog {
@@ -206,6 +208,17 @@ pub(super) fn kernel_with_count(
     random: Arc<bace_random::RandomRoot>,
     count: i32,
 ) -> bace_simulation::Kernel {
+    let mut def = definition::definition();
+    def.initial_count = count;
+    def.maximum_count = count;
+    def.profiles[0].init_create = count;
+    def.profiles[0].max_create = count;
+    kernel_with_profiles(random, def)
+}
+pub(super) fn kernel_with_profiles(
+    random: Arc<bace_random::RandomRoot>,
+    mut def: bace_gameplay_api::GeneratorDefinition,
+) -> bace_simulation::Kernel {
     let mut k = bace_simulation::Kernel::new(bace_world::World::default(), 16).unwrap();
     k.require_prepared_generator_births().unwrap();
     k.configure_generators(random, 1000, true).unwrap();
@@ -221,13 +234,10 @@ pub(super) fn kernel_with_count(
         generation: 1,
     })
     .unwrap();
-    let mut def = definition::definition();
     def.kind = bace_gameplay_api::GeneratorKind::Container;
-    def.initial_count = count;
-    def.maximum_count = count;
-    def.profiles[0].init_create = count;
-    def.profiles[0].max_create = count;
-    def.profiles[0].where_create = 8;
+    for profile in &mut def.profiles {
+        profile.where_create = 8;
+    }
     k.register_generator(Arc::new(def)).unwrap();
     k
 }

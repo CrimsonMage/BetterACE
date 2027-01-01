@@ -76,9 +76,9 @@ decode errors and required references to the same WCID still block preparation.
 | --- | --- |
 | 00A3, 00D5, 00DB, 00E9 | Region and generator catalog prepare. Lord Haranue Amarand (36085) lacks equipment 36576. |
 | 1A73 | Region and generator catalog prepare with eight absent Wield entries on Ascendant Drudge (35780). |
-| C6A9 | Both prepare. Vendor 45501 skips the three absent Shop rows and keeps the other listings in order. |
-| 00B7, 00B8, 00B9 | Missing static placements 39896, 39897 and 39895 still block preparation before shop construction. |
-| 8765, 8966 | The night and day generators still require children 71372 and 71375. |
+| C6A9 | The region catalog prepares. Vendor 45501 skips the three absent Shop rows and keeps the other listings in order. |
+| 00B7, 00B8, 00B9 | Linked generator 1154 retains the slots for children 39896, 39897 and 39895, respectively. |
+| 8765, 8966 | Day and night profiles retain slots for absent children 71372 and 71375. |
 
 ACE `WorldObjects/Vendor.cs` lines 133–155 skip a failed top-level factory
 lookup. `WorldObjects/Creature_Equipment.cs` lines 613–629 and 648–655
@@ -88,10 +88,44 @@ an absent item leaves the following treasure group's draw intact.
 WieldTreasure, nested vendor contents and other required dependencies keep
 their existing checks.
 
-ACE `Factories/WorldObjectFactory.cs::CreateNewWorldObjects` and
-`Entity/GeneratorProfile.cs::Spawn` handle absent placements and generator
-children separately. Link and scheduler behavior needs additional verification.
-The pack checks stop before DAT geometry, simulation entry and retail playback.
+### Missing generator children
+
+At ACE `47edade3`, `WorldObject_Links.cs` lines 20–29 and
+`WorldObject_Generators.cs` lines 589–625 turn generator links into ordered
+profiles. `Entity/GeneratorProfile.cs` lines 190–229 and 236–257 attempt the
+factory lookup at spawn time. A missing direct WCID consumes that queued
+attempt without adding a member. Other profiles retain their probability,
+capacity and order.
+
+BetterACE records absent direct WCIDs during cold preparation. A linked
+child requires an explicit cell, no child links of its own and a direct
+generator parent with a non-treasure profile. Missing ordinary roots,
+non-generator links, removed templates and decode errors still block
+preparation. Missing targets never get a physical shape or an accepted pose.
+
+The accepted pack regression checks all eleven regions and preserves the
+original link IDs and order. The DAT test
+`missing_generator_children_keep_slots_through_geometry_preparation`
+checks generator definitions for the five regions above with absent spawn
+targets. The one-ID worker test
+`missing_factory_consumes_one_slot_and_leaves_the_seed_for_its_sibling`
+checks that the empty attempt publishes no item and its valid sibling
+receives the unused ID. The bounded pool accepts that ID only after the
+simulation acknowledges the matching empty result. Placement failures
+and pending receipts do not qualify. Live retail entry remains unverified.
+
+### Geometry follow-up
+
+A separate run of `VerifiedRegionAssets::prepare` using the approved
+`region_geometry.rs` fixture settings succeeded on ten blocks. C6A9
+still rejects collision geometry after catalog preparation. Entry there
+remains blocked. Among the ten prepared blocks, no physical or creature
+error matched a directly placed, non-link-child WCID. Creature preparation
+still reports missing transition motions for four templates per block in
+00A3, 00D5, 00DB and 00E9, 24 in 1A73, and five each in 8765 and 8966.
+Creatures 35748, 87348 and 87352 in 1A73 also fail collision preparation.
+These counts cover the dependency graph. They do not establish which
+encounters or later spawns will occur.
 
 ## Monsters and NPCs
 
