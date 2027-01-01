@@ -648,13 +648,14 @@ impl GeometryRegion {
     /// stair trials. Query errors return no accepted state to the body owner.
     pub fn move_body(&self, input: GeometryStep<'_>) -> Result<GeometryMove, GeometryError> {
         let dynamics = DynamicColliders::Slice(input.dynamics);
-        self.move_body_with_landing(input, dynamics)
+        self.move_body_with_landing(input, dynamics, None)
             .map(|(movement, _)| movement)
     }
     pub(crate) fn move_body_with_landing(
         &self,
         input: GeometryStep<'_>,
         dynamics: DynamicColliders<'_>,
+        prior_support: Option<Vec3>,
     ) -> Result<(GeometryMove, Option<f32>), GeometryError> {
         let GeometryStep {
             cell,
@@ -795,6 +796,17 @@ impl GeometryRegion {
                     }
                 }
             }
+            if was_grounded
+                && !resting
+                && steep::slide_steep_face(
+                    normal,
+                    support_normal.or(prior_support),
+                    &mut remaining,
+                    &mut accepted_velocity,
+                )
+            {
+                continue;
+            }
             let into = remaining.dot(normal);
             if into < 0.0 {
                 remaining = remaining - normal * into;
@@ -889,4 +901,5 @@ mod unload;
 
 mod admission;
 mod placement;
+mod steep;
 mod water;

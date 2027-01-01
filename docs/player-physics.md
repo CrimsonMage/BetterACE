@@ -72,3 +72,13 @@ is capped at 50 m/s before gravity, allowing 50.327 m/s after a full
 downward tick. A stationary unsupported body first gains velocity without
 translating. A short probe resolves the existing placement clearance.
 See `bace-physics/tests/landing.rs` and the Academy DAT stair regression.
+
+## Steep ground
+
+Vitaeum `transition_insert/transition_response.rs:68–125` constrains a
+grounded slide to the intersection of the supporting floor and steep face.
+After a failed stair trial, direct input into the slope stops and oblique
+input retains the component along the cliff. The previous support normal
+can constrain motion but cannot provide fresh ground contact. The
+walkable threshold remains 0.66417414. See `bace-physics/tests/steep.rs`
+for repeated contact, step clearance and airborne descent.

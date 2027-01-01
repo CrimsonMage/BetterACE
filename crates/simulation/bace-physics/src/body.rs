@@ -350,7 +350,8 @@ impl Body {
             allowed_restrictions,
             player_status: player_status_override.or_else(|| dynamics.player_status(actor)),
         };
-        let (next, landing_speed) = region.move_body_with_landing(step, dynamics)?;
+        let (next, landing_speed) =
+            region.move_body_with_landing(step, dynamics, self.support_normal)?;
         let final_velocity = frame.finish(self, next.velocity, next.grounded);
         self.support_normal = next.support_normal;
         let jump_takeoff_speed = jumping.map_or(self.jump_takeoff_speed, |v| v.z);
