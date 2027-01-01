@@ -12,6 +12,7 @@ mod idle;
 mod inventory_snapshot;
 mod portal_quest;
 mod prompts;
+mod pulse;
 pub use archive::{NpcSourceArchive, NpcSourceLocation};
 pub use inventory_snapshot::NpcSourceInventorySnapshot;
 mod signals;
@@ -188,6 +189,7 @@ struct Pending {
     detached: bool,
 }
 struct Source {
+    pulse: pulse::Pulse,
     activation_target: Option<EntityId>,
     admission_bound: bool,
     admission_hold: Option<bace_world::WorldNpcAdmissionHold>,
@@ -400,6 +402,7 @@ impl Npcs {
         self.sources.insert(
             actor,
             Source {
+                pulse: pulse::Pulse::new(&manager),
                 activation_target: None,
                 admission_bound: false,
                 admission_hold: None,
@@ -613,6 +616,7 @@ impl Npcs {
         fellowships: &mut crate::fellowships::Fellowships,
         tick: u64,
         services: &dyn NpcServiceView,
+        population: &crate::pve::Population,
     ) -> Vec<(EntityId, NativeError)> {
         self.resumed.clear();
         self.resumed.extend(
@@ -639,6 +643,18 @@ impl Npcs {
         self.scratch.extend(self.sources.keys().copied());
         for index in 0..self.scratch.len() {
             let id = self.scratch[index];
+            match self.next_pulse(id, tick, world, population) {
+                Ok(Some(invocation)) => {
+                    let birth = invocation.trigger.category == 9;
+                    match self.start(invocation, world, characters, fellowships, tick, services) {
+                        Err(NativeError::Busy) if birth => self.queue_generation(id),
+                        Ok(_) | Err(NativeError::Busy) => {}
+                        Err(error) => errors.push((id, error)),
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => errors.push((id, error)),
+            }
             let mut source = self.sources.remove(&id).expect("owned source");
             if source.recovery_ready
                 && source.journal_hold.is_none()

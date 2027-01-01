@@ -17,6 +17,15 @@ impl Npcs {
         target: EntityId,
         trigger: NativeTrigger,
     ) -> Result<Option<NativeInvocation>, NativeError> {
+        self.autonomous_invocation(actor, Some(target), trigger)
+    }
+
+    pub(super) fn autonomous_invocation(
+        &mut self,
+        actor: EntityId,
+        target: Option<EntityId>,
+        trigger: NativeTrigger,
+    ) -> Result<Option<NativeInvocation>, NativeError> {
         let Some(source) = self.sources.get(&actor) else {
             return Ok(None);
         };
@@ -46,7 +55,7 @@ impl Npcs {
         event[12..].copy_from_slice(&actor.0.to_le_bytes());
         Ok(Some(NativeInvocation {
             actor,
-            target: Some(target),
+            target,
             trigger,
             event,
             operation,

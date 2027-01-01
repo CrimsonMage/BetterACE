@@ -759,6 +759,7 @@ impl Npcs {
             .map(|i| (i.operation, i))
             .collect();
         source.recovery_ready = false;
+        source.pulse.generation = false;
         source.held_logical_now = Some(snapshot.logical_now);
         source.manager = vm;
         source.random = Some(random);

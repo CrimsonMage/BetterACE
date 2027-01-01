@@ -179,6 +179,7 @@ impl Kernel {
                     if let Some(script) = template.script.clone() {
                         self.admit_npc_script(entity, script)
                             .expect("same-owner NPC script preflight");
+                        self.npcs.queue_generation(entity);
                     }
                     return Ok(location);
                 }

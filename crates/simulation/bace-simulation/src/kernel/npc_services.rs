@@ -135,6 +135,7 @@ impl Kernel {
             &mut self.fellowships,
             self.tick,
             &services,
+            &self.population,
         );
         self.flush_fellowship_locks();
         self.flush_npc_questions();

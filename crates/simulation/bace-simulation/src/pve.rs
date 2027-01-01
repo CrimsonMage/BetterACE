@@ -514,6 +514,7 @@ impl Population {
                     ReturnHome::Teleport => {
                         if world.teleport(actor, home_cell, home).is_ok() {
                             npc.returning_since = None;
+                            npc.awake = false;
                         }
                     }
                 }
@@ -594,12 +595,19 @@ impl Population {
             {
                 npc.returning_since = Some(tick);
                 combat.cancel(actor);
+            } else if selected.is_none() {
+                npc.awake = false;
             }
             if let Ok(body) = world.body_mut(actor) {
                 npc.sequence = npc.sequence.wrapping_add(1);
                 drive_npc(body, npc, direction);
             }
         }
+    }
+    pub(crate) fn awake_or_returning(&self, actor: EntityId) -> bool {
+        self.npcs
+            .get(&actor)
+            .is_some_and(|npc| npc.awake || npc.returning_since.is_some())
     }
     pub(crate) fn native_error(&self) -> Option<PveError> {
         self.native_error

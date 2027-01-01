@@ -330,3 +330,95 @@ fn direct_spell_emote_requires_a_real_resist_and_the_original_caster_body() {
         assert!(output(&mut kernel).is_none());
     }
 }
+
+fn pulse_text(kernel: &mut Kernel) -> Option<String> {
+    kernel.take_npc_notification().map(|message| {
+        assert_eq!(message.context.source, MONSTER);
+        assert_eq!(message.context.target, None);
+        let NpcOperation::Text { text, .. } = message.operation else {
+            panic!("expected a targetless message");
+        };
+        text
+    })
+}
+
+#[test]
+fn heartbeat_filters_current_motion_and_never_catches_up_missed_ticks() {
+    let mut wrong = speech(5, 1., "wrong");
+    wrong.style = Some(0x8000_003d);
+    let mut idle = speech(5, 1., "idle");
+    idle.style = Some(0x8000_0000);
+    idle.substyle = Some(0x4100_0003);
+    let mut kernel = encounter(vec![wrong, idle]);
+    let mut times = vec![];
+    for tick in 0..450 {
+        kernel.tick = tick;
+        assert_eq!(kernel.step_native_npcs(), vec![]);
+        if let Some(text) = pulse_text(&mut kernel) {
+            assert_eq!(text, "idle");
+            times.push(tick);
+        }
+    }
+    assert_eq!(times.len(), 3);
+    assert_eq!(times[1] - times[0], 150);
+    assert_eq!(times[2] - times[1], 150);
+    kernel.tick = 1200;
+    assert_eq!(kernel.step_native_npcs(), vec![]);
+    assert_eq!(pulse_text(&mut kernel).as_deref(), Some("idle"));
+    assert_eq!(kernel.step_native_npcs(), vec![]);
+    assert_eq!(pulse_text(&mut kernel), None);
+}
+
+#[test]
+fn heartbeat_skips_awake_players_and_disabled_intervals() {
+    let mut kernel = encounter(vec![speech(5, 1., "asleep")]);
+    kernel.step().unwrap();
+    kernel.tick = 200;
+    assert!(kernel.step_native_npcs().is_empty());
+    assert_eq!(pulse_text(&mut kernel), None);
+    for (player, seconds, expected) in [(true, 1., 0), (false, 0., 0), (false, 1., 10)] {
+        use bace_entity::{EntityProperties, PropertyFamily, PropertyValue};
+        let mut kernel = emote_kernel();
+        add_combatant(&mut kernel, MONSTER, Vec3::new(9., 8., 0.4), player);
+        let mut props = EntityProperties::new(1).unwrap();
+        props
+            .adopt(
+                props
+                    .propose(
+                        PropertyFamily::Float,
+                        1,
+                        Some(PropertyValue::Float(seconds)),
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
+        kernel.world.register_properties(MONSTER, props).unwrap();
+        register_monster_emotes(&mut kernel, vec![speech(5, 1., "idle")]);
+        let mut count = 0;
+        for tick in 0..450 {
+            kernel.tick = tick;
+            assert_eq!(kernel.step_native_npcs(), vec![]);
+            if pulse_text(&mut kernel).is_some() && tick >= 150 {
+                count += 1;
+            }
+        }
+        assert_eq!(count, expected);
+    }
+}
+
+#[test]
+fn generation_requires_a_fresh_birth_and_waits_for_recovery_once() {
+    let mut kernel = encounter(vec![speech(9, 1., "born")]);
+    assert_eq!(kernel.step_native_npcs(), vec![]);
+    assert_eq!(pulse_text(&mut kernel), None);
+    kernel.npcs.hold_recovery(MONSTER).unwrap();
+    kernel.npcs.queue_generation(MONSTER);
+    assert_eq!(kernel.step_native_npcs(), vec![]);
+    assert_eq!(pulse_text(&mut kernel), None);
+    kernel.npcs.acknowledge_recovery_ready(MONSTER, 0).unwrap();
+    assert_eq!(kernel.step_native_npcs(), vec![]);
+    assert_eq!(pulse_text(&mut kernel).as_deref(), Some("born"));
+    kernel.tick = 1000;
+    assert_eq!(kernel.step_native_npcs(), vec![]);
+    assert_eq!(pulse_text(&mut kernel), None);
+}

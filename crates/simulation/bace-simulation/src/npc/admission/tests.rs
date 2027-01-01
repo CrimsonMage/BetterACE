@@ -6,6 +6,7 @@ fn staged() -> Npcs {
     owner.sources.insert(
         actor,
         Source {
+            pulse: Default::default(),
             admission_hold: None,
             activation_target: None,
             admission_bound: false,

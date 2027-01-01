@@ -32,7 +32,7 @@ authored surface. They do not measure how often the affected scripts run.
 | 53 CreateTreasure, 4 barber starts | Missing named services. Verify receipt-backed item grants and the appearance completion request. |
 | 61 Portal sets | [Portal emotes](portal-emotes.md) tested over UDP for denial, successful Use and the post-teleport trigger. |
 | 36 Homesick sets | Simulation checks a single cue targeting the former enemy at the home leash. |
-| 14,233 HeartBeat, 754 Generation sets | Check live trigger scheduling, retirement and motion selection. |
+| 14,233 HeartBeat, 754 Generation sets | Simulation checks idle intervals, motion state and fresh generated creature births. Static placements and item Generation remain open. |
 | 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | Immediate owner messages covered after committed pickup and equipment changes. Drop, delayed and combined scripts remain open. |
 | 5 door Use sets | Local text tested on successful activation. Reset and contact motion do not replay text. |
 
@@ -52,3 +52,21 @@ not establish every branch, delayed action, checkpoint or retail interaction.
 - The session and replication `social_actions` suites check type 7 routing,
   request and dismissal bytes, event sequence and replacement sessions.
   A disconnected player loses the prompt. No prompt is persisted as a reward.
+
+## Idle and birth triggers
+
+ACE 47edade3 `WorldObject_Tick.InitializeHeartbeats`, `WorldObject.GetCurrentMotionState`
+and `EmoteManager.HeartBeat` provide the five-second default, positive interval,
+stance and substate filters. The existing source pass uses 30 Hz simulation time
+and spreads the initial checks over five seconds by actor ID. Inactive regions,
+dead actors, players, awake creatures, returning creatures and unfinished work
+cannot start idle scripts. Missed intervals do not accumulate.
+
+`WorldObject.cs` and `EmoteManager.OnGeneration` distinguish fresh creation
+from recovery. A newly staged generator creature has one targetless opportunity
+after admission. A rollback removes its source and restoring a checkpoint clears
+the birth flag. This does not promise exactly-once delivery across a crash.
+The simulation `kernel::npc::monster_emotes` fixtures check motion mismatch,
+the default and one-second cadences, disabling the timer, player and awake
+exclusion, recovery holds and a single birth. These are trigger tests.
+They do not verify every authored motion, subsequent action or client animation.
