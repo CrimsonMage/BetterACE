@@ -44,7 +44,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Abandon contract | Verified in UDP | Login tracker, abandon reply, retained quest history and regrant after a later stamp |
 | Channel index and list | Focused tests passed | Authorized requests, role checks, generation and packet layouts. Live playback pending. |
 | Chess | Queued | GamePiece admission and match actions |
-| Compatible staff commands | Partial | [Command matrix](staff-command-matrix.md). Verified `@save`, `@home` and `@sudo teletype` across the Academy and Holtburg with UDP and SQLite. Housing barrier toggle and other missing routes remain open. |
+| Compatible staff commands | Partial | [Command matrix](staff-command-matrix.md). Verified `@save`, `@home` and `@teletype` across the Academy and Holtburg with UDP and SQLite. Housing barrier toggle and other missing routes remain open. |
 | Four targeted items and spell 5370 | Pack and simulation tests | [Jester’s Baton, two Heartwood Wands and Rift Orb](world-object-data-audit.md#targeted-casters) have target handling. [Nether Streak 5370](world-object-data-audit.md#nether-streak-5370) lacks damage-over-time data and remains unsupported. |
 | Missing required region templates | Investigate | See world-object-data-audit.md, verify 11 landblocks individually |
 
