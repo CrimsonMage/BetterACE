@@ -136,6 +136,19 @@ pub struct NpcDeleteSourceTicket {
     pub retirement: Option<crate::GeneratedRetirementTicket>,
 }
 #[derive(Clone, Debug, PartialEq)]
+pub struct NpcVitaeTicket {
+    pub npc: NpcProposal,
+    pub actor: EntityId,
+    pub before_revision: u64,
+    pub after_revision: u64,
+    /// The new death level when applying a penalty. None removes spell 666.
+    pub penalty_level: Option<u32>,
+    pub previous_level: u32,
+    pub previous_pool: i32,
+    pub before_enchantments: Vec<bace_magic::EnchantmentEntry>,
+    pub registry: bace_magic::VitaeMutation,
+}
+#[derive(Clone, Debug, PartialEq)]
 pub struct NpcTrainingCreditTicket {
     pub npc: NpcProposal,
     pub actor: EntityId,
@@ -213,6 +226,7 @@ pub(crate) struct Npcs {
         BTreeMap<u64, (NpcSkillResetTicket, Option<bace_character::SkillProposal>)>,
     source_order: Vec<EntityId>,
     pub(crate) handins: BTreeMap<u64, (NpcHandInTicket, bool)>,
+    pub(crate) vitae_services: BTreeMap<u64, Arc<NpcVitaeTicket>>,
     pub(crate) training_credit_services: BTreeMap<u64, NpcTrainingCreditTicket>,
     pub(crate) spellbook_services: BTreeMap<u64, NpcSpellbookTicket>,
     pub(crate) spellbook_registries: std::collections::BTreeSet<u64>,
@@ -297,6 +311,7 @@ impl Npcs {
             skill_resets: BTreeMap::new(),
             source_order: Vec::with_capacity(capacity),
             handins: BTreeMap::new(),
+            vitae_services: BTreeMap::new(),
             training_credit_services: BTreeMap::new(),
             spellbook_services: BTreeMap::new(),
             spellbook_registries: std::collections::BTreeSet::new(),

@@ -213,6 +213,15 @@ pub enum NpcServiceAction {
     RejectSpellbook {
         ticket: NpcSpellbookTicket,
     },
+    PrepareVitae {
+        proposal: NpcProposal,
+    },
+    CommitVitae {
+        ticket: Arc<crate::NpcVitaeTicket>,
+    },
+    RejectVitae {
+        ticket: Arc<crate::NpcVitaeTicket>,
+    },
     PrepareTrainingCredits {
         proposal: NpcProposal,
     },
@@ -331,6 +340,7 @@ pub enum NpcServiceResult {
     Applied,
     Inventory(NpcInventoryTicket),
     Spellbook(NpcSpellbookTicket),
+    Vitae(Arc<crate::NpcVitaeTicket>),
     TrainingCredits(NpcTrainingCreditTicket),
     CastStarted(CastChange),
     CastProgress(Option<ServerCastOutcome>),

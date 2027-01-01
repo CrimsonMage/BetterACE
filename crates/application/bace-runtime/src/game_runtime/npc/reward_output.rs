@@ -1,6 +1,7 @@
 //! One accepted NPC award, after both durable commit and simulation adoption.
 use super::*;
 mod skills;
+mod vitae;
 use bace_replication::InventoryProjection as P;
 
 pub(super) struct Delivery {
@@ -10,6 +11,7 @@ pub(super) struct Delivery {
 
 enum Reward {
     Skill(Box<bace_simulation::NpcSkillResetTicket>),
+    Vitae(std::sync::Arc<bace_simulation::NpcVitaeTicket>),
     Title(u32),
     Spell(u16),
     Credit(Box<NpcEffect>),
@@ -18,6 +20,22 @@ enum Reward {
 impl Delivery {
     pub(super) fn prepare(work: &effects::Work) -> Result<Option<Self>, String> {
         let (actor, reward) = match &work.proposal.effect {
+            NpcEffect::Service(NpcOperation::Reward {
+                kind: NpcRewardKind::Vitae | NpcRewardKind::RemoveVitae,
+                ..
+            }) => {
+                let effects::Owner::Vitae(ticket) = &work.owner else {
+                    return Err("NPC vitae ticket missing".into());
+                };
+                if ticket.npc != work.proposal || work.proposal.context.target != Some(ticket.actor)
+                {
+                    return Err("NPC vitae proposal mismatch".into());
+                }
+                if ticket.before_revision == ticket.after_revision {
+                    return Ok(None);
+                }
+                (ticket.actor, Reward::Vitae(ticket.clone()))
+            }
             NpcEffect::Service(NpcOperation::Reward {
                 kind:
                     NpcRewardKind::SkillExperience
@@ -152,7 +170,12 @@ impl GameRuntime {
         }
         let mut text = String::new();
         let mut steps = Vec::with_capacity(2);
+        let vitae_wire;
         match &delivery.reward {
+            Reward::Vitae(ticket) => {
+                vitae_wire = vitae::project(self.sessions.get(&replica.key), &self.assets, ticket)?;
+                vitae::append(ticket, vitae_wire.as_ref(), &mut steps)?;
+            }
             Reward::Skill(ticket) => skills::append(ticket, &mut text, &mut steps)?,
             Reward::Spell(spell) => append_spell(*spell, &mut steps),
             Reward::Title(title) => append_title(*title, &mut steps),

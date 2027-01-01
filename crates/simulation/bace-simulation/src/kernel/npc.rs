@@ -14,16 +14,17 @@ mod generators;
 mod handin;
 mod inventory;
 mod monster_emotes;
-mod prompts;
 mod motion;
 mod movement;
 pub(super) mod player_use;
+mod prompts;
 mod skill_reset;
 mod source_inventory;
 mod source_state;
 mod spellbook;
 mod teleport;
 mod training_credits;
+mod vitae;
 use super::npc_services::NativeReadServices;
 use super::*;
 impl Kernel {
@@ -399,6 +400,7 @@ impl Kernel {
             || self.npcs.cast_services.contains_key(&expected.ticket)
             || self.npcs.motion_services.contains_key(&expected.ticket)
             || self.npcs.moves.contains_key(&expected.ticket)
+            || self.npcs.vitae_services.contains_key(&expected.ticket)
             || self.npcs.spellbook_services.contains_key(&expected.ticket)
             || self
                 .npcs

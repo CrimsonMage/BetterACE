@@ -30,10 +30,12 @@ pub use skill_reset::{NpcSkillResetStageInput, freeze_skill_reset_stage};
 pub use teleport::{NpcTeleportStage, NpcTeleportStageInput, freeze_teleport_stage};
 mod stage;
 mod training_credits;
+mod vitae;
 pub use admission::{NpcServiceAdmissionInput, freeze_service_admission};
 pub use inventory::{NpcInventoryStageInput, freeze_inventory_stage};
 pub use spellbook::{NpcSpellbookStageInput, freeze_spellbook_stage};
 pub use training_credits::{NpcTrainingCreditStageInput, freeze_training_credit_stage};
+pub use vitae::{NpcVitaeStageInput, freeze_vitae_stage};
 mod values;
 use bace_simulation::NpcSourceCheckpoint;
 use bace_storage_codec::{

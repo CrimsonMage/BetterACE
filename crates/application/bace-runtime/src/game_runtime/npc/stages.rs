@@ -378,6 +378,20 @@ impl GameRuntime {
                 .map_err(|e| e.to_string())?,
                 NpcDurableAdoption::Player,
             ),
+            Owner::Vitae(ticket) => (
+                freeze_vitae_stage(NpcVitaeStageInput {
+                    binding,
+                    world_epoch,
+                    workflow_version,
+                    ticket,
+                    committed_checkpoint: checkpoint,
+                    player: &player,
+                    player_version: version,
+                    lease,
+                })
+                .map_err(|e| e.to_string())?,
+                NpcDurableAdoption::Vitae(ticket.clone()),
+            ),
             Owner::Credits(ticket) => (
                 freeze_training_credit_stage(NpcTrainingCreditStageInput {
                     binding,

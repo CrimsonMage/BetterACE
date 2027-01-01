@@ -27,7 +27,7 @@ authored surface. They do not measure how often the affected scripts run.
 | 453 InqYesNo actions | Previously reached a missing service. One live question per player, an authenticated token, a 30-second deadline and a check on the original NPC incarnation now guard the test branch. Duplicate prompts take TestFailure. Timeout closes the prompt and reports expiry. Late answers are rejected. |
 | 174 InqFellowQuest, 1 UpdateFellowQuest, 65 StampFellowQuest and 27 LockFellow | See [the simulation report](../crates/simulation/bace-simulation/README.md#npc-audiences-and-fellowship-actions) and the lock packet tests. |
 | Act, World, Admin, FellowTell, FellowBroadcast | The simulation audience and runtime channel tests cover the five routes. Live playback remains open. |
-| 631 AwardSkillXP, 179 AwardSkillPoints, 57 AwardLevelProportionalSkillXP, 16 InflictVitaePenalty | [NPC skill awards](npc-skill-awards.md) now test clipped XP, skill transitions and receipts. Vitae verification is tracked separately. |
+| 631 AwardSkillXP, 179 AwardSkillPoints, 57 AwardLevelProportionalSkillXP, 16 InflictVitaePenalty | [NPC skill awards](npc-skill-awards.md) now test clipped XP, skill transitions and receipts. Vitae tests cover penalty, removal, rejected and stale receipts and spell 666 in the saved registry. |
 | 280 Activate and 187 Activation sets | Action and trigger are separate. Verify instance targets, flags and linked generators. |
 | 53 CreateTreasure, 4 barber starts | Missing named services. Verify receipt-backed item grants and the appearance completion request. |
 | 14,233 HeartBeat, 754 Generation, 61 Portal, 36 Homesick sets | Check live trigger scheduling, retirement and motion selection. Program admission alone cannot establish execution. |

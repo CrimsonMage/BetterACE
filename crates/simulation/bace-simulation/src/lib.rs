@@ -45,6 +45,7 @@ pub use npc::NpcEnlightenmentSnapshot;
 pub use npc::NpcPortalTicket;
 pub use npc::NpcSkillResetTicket;
 pub use npc::NpcTrainingCreditTicket;
+pub use npc::NpcVitaeTicket;
 pub use npc::{
     NpcEffect, NpcExperienceSharing, NpcInventoryTicket, NpcNotification, NpcProposal,
     NpcQueuedExperiencePhase, NpcSpellbookTicket,

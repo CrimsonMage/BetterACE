@@ -309,6 +309,11 @@ impl Kernel {
                 A::RejectSpellbook { ticket } => {
                     self.reject_npc_spellbook(&ticket).map(|()| R::Applied)
                 }
+                A::PrepareVitae { proposal } => self.prepare_npc_vitae(&proposal).map(R::Vitae),
+                A::CommitVitae { ticket } => self
+                    .confirm_npc_vitae_committed(&ticket)
+                    .map(|()| R::Applied),
+                A::RejectVitae { ticket } => self.reject_npc_vitae(&ticket).map(|()| R::Applied),
                 A::PrepareTrainingCredits { proposal } => self
                     .prepare_npc_training_credits(&proposal)
                     .map(R::TrainingCredits),

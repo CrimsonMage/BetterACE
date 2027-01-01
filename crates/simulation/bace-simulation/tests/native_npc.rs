@@ -39,6 +39,8 @@ mod spellbook_services;
 mod titles;
 #[path = "native_npc/training_credits.rs"]
 mod training_credit_services;
+#[path = "native_npc/vitae.rs"]
+mod vitae;
 fn binding() -> CharacterBinding {
     CharacterBinding {
         actor: EntityId(1),

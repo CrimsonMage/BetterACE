@@ -801,3 +801,6 @@ fn npc_skill_experience_freezes_ranks_credits_and_level_without_debiting_availab
     ticket.change.after.experience_spent += 1;
     assert!(freeze(&ticket).is_err());
 }
+
+#[path = "npc_player_effects/vitae.rs"]
+mod vitae;

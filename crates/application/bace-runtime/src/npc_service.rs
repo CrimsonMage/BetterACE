@@ -42,6 +42,7 @@ pub enum NpcDurableAdoption {
         receipt: InventoryReceipt,
     },
     Spellbook(NpcSpellbookTicket),
+    Vitae(Arc<bace_simulation::NpcVitaeTicket>),
     Credits(NpcTrainingCreditTicket),
     SkillReset(NpcSkillResetTicket),
     Teleport {
@@ -62,6 +63,7 @@ impl NpcDurableAdoption {
             | Self::SkippedMotion { proposal } => Some(proposal),
             Self::Inventory { ticket, .. } => Some(&ticket.npc),
             Self::Spellbook(t) => Some(&t.npc),
+            Self::Vitae(t) => Some(&t.npc),
             Self::Credits(t) => Some(&t.npc),
             Self::SkillReset(t) => Some(&t.npc),
             Self::Teleport { ticket, .. } => Some(&ticket.npc),
@@ -100,6 +102,9 @@ impl NpcDurableAdoption {
                 receipt: receipt.clone(),
             },
             Self::Spellbook(ticket) => A::CommitSpellbook {
+                ticket: ticket.clone(),
+            },
+            Self::Vitae(ticket) => A::CommitVitae {
                 ticket: ticket.clone(),
             },
             Self::Credits(ticket) => A::CommitTrainingCredits {
@@ -141,6 +146,9 @@ impl NpcDurableAdoption {
                 ticket: ticket.clone(),
             },
             Self::Spellbook(ticket) => A::RejectSpellbook {
+                ticket: ticket.clone(),
+            },
+            Self::Vitae(ticket) => A::RejectVitae {
                 ticket: ticket.clone(),
             },
             Self::Credits(ticket) => A::RejectTrainingCredits {

@@ -29,6 +29,10 @@ impl Npcs {
                 .values()
                 .any(|(p, _)| references(&p.npc.context))
             && !self
+                .vitae_services
+                .values()
+                .any(|p| references(&p.npc.context))
+            && !self
                 .training_credit_services
                 .values()
                 .any(|p| references(&p.npc.context))
@@ -132,6 +136,7 @@ impl Npcs {
             || !self.portal_services.is_empty()
             || !self.skill_resets.is_empty()
             || !self.handins.is_empty()
+            || !self.vitae_services.is_empty()
             || !self.training_credit_services.is_empty()
             || !self.spellbook_services.is_empty()
             || !self.spellbook_registries.is_empty()

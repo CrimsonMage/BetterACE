@@ -15,6 +15,7 @@ pub(super) enum Owner {
     Portal(bace_simulation::NpcPortalTicket),
     Delete(bace_simulation::NpcDeleteSourceTicket),
     Player,
+    Vitae(std::sync::Arc<bace_simulation::NpcVitaeTicket>),
     Credits(bace_simulation::NpcTrainingCreditTicket),
     Book(bace_simulation::NpcSpellbookTicket),
     Skill(bace_simulation::NpcSkillResetTicket),
@@ -90,6 +91,7 @@ impl Work {
             Owner::Inventory(ticket) => Some((ticket.inventory.actor, ticket.character_revision)),
             Owner::Portal(ticket) => Some((ticket.portal.actor, ticket.portal.before_revision)),
             Owner::Delete(_) => None,
+            Owner::Vitae(t) => Some((t.actor, t.before_revision)),
             Owner::Credits(t) => Some((t.actor, t.change.before_revision)),
             Owner::Book(t) => Some((t.actor, t.before_revision)),
             Owner::Skill(t) => Some((t.actor, t.before_revision)),
@@ -245,6 +247,10 @@ pub(super) fn accept(
                     work.owner = Owner::Delete(ticket.clone());
                     work.phase = Phase::Queued;
                 }
+                R::Vitae(ticket) => {
+                    work.owner = Owner::Vitae(ticket.clone());
+                    work.phase = Phase::Queued;
+                }
                 R::TrainingCredits(ticket) => {
                     work.owner = Owner::Credits(ticket.clone());
                     work.phase = Phase::Queued;
@@ -285,8 +291,10 @@ pub(super) fn accept(
     }
     if finished {
         let reward = if work.committed == Some(true)
-            && matches!(work.owner, Owner::Player | Owner::Book(_) | Owner::Skill(_))
-        {
+            && matches!(
+                work.owner,
+                Owner::Player | Owner::Book(_) | Owner::Skill(_) | Owner::Vitae(_)
+            ) {
             match super::reward_output::Delivery::prepare(work) {
                 Ok(delivery) => delivery,
                 Err(error) => return Err((error, event)),
@@ -478,6 +486,18 @@ impl GameRuntime {
                         ) => {
                             work.phase = Phase::Previewing;
                             A::PreviewExperienceAdmissionNow {
+                                proposal: work.proposal.clone(),
+                            }
+                        }
+                        (
+                            NpcEffect::Service(NpcOperation::Reward {
+                                kind: NpcRewardKind::Vitae | NpcRewardKind::RemoveVitae,
+                                ..
+                            }),
+                            Owner::Player,
+                        ) => {
+                            work.phase = Phase::Preparing;
+                            A::PrepareVitae {
                                 proposal: work.proposal.clone(),
                             }
                         }
