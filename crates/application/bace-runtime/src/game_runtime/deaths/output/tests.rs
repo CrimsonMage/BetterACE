@@ -62,21 +62,30 @@ async fn death_start_uses_exact_motion_bytes_before_advancing_private_or_observe
     };
     assert!(expected.bytes.len() < 8192);
     assert!(!runtime.visibility.service.pending());
-    runtime
-        .deaths
-        .push(DeathDeliveryWork::Event(PlayerDeathEvent::Started {
-            operation: 7,
-            actor,
-            motion: 0x4000_0011,
-            until_tick: 30,
-            num_deaths: 1,
-            death_level: None,
-            vitae_pool: None,
-            vitae: None,
-            purge_bad: false,
-            suicide: false,
-            accepted: Ok(accepted),
-        }));
+    // An old login's death must not advance this player's counters or
+    // keep the following valid delivery from reaching the observer queue.
+    let stale = CharacterBinding {
+        session: bace_gameplay_api::SessionId(binding.session.0 + 1),
+        ..binding
+    };
+    for (operation, recipient) in [(6, stale), (7, binding)] {
+        runtime
+            .deaths
+            .push(DeathDeliveryWork::Event(PlayerDeathEvent::Started {
+                operation,
+                recipient: Some(recipient),
+                actor,
+                motion: 0x4000_0011,
+                until_tick: 30,
+                num_deaths: 1,
+                death_level: None,
+                vitae_pool: None,
+                vitae: None,
+                purge_bad: false,
+                suicide: false,
+                accepted: Ok(accepted.clone()),
+            }));
+    }
     let budget = 16 * 1024 * 1024;
     let hold = |runtime: &mut GameRuntime, remaining: usize| {
         runtime
@@ -91,7 +100,13 @@ async fn death_start_uses_exact_motion_bytes_before_advancing_private_or_observe
     };
     hold(&mut runtime, expected.bytes.len() - 1);
     runtime.project_death_deliveries().unwrap();
-    assert!(runtime.pending_death_delivery().is_some());
+    assert!(matches!(
+        runtime.pending_death_delivery().map(|d| &d.work),
+        Some(DeathDeliveryWork::Event(PlayerDeathEvent::Started {
+            operation: 7,
+            ..
+        }))
+    ));
     assert!(runtime.network_output.is_empty());
     {
         let replica = runtime.players.replication(actor).unwrap();
@@ -122,4 +137,62 @@ async fn death_start_uses_exact_motion_bytes_before_advancing_private_or_observe
         replica.properties.current(SequenceKind::ObjectMovement, 0),
         before_movement
     );
+}
+
+#[tokio::test]
+async fn detached_death_keeps_world_delivery_without_waiting_for_a_replacement_login() {
+    let (_cluster, _directory, mut runtime, key, binding) =
+        crate::game_runtime::portals::tests::output_runtime().await;
+    let actor = binding.actor;
+    let presentation = |corpse| CompletedPresentation {
+        actor,
+        binding,
+        corpse: EntityId(corpse),
+        corpse_visibility: None,
+        world_visibility: vec![],
+    };
+    runtime.sessions.get_mut(&key).unwrap().disconnected = true;
+    assert!(
+        !runtime
+            .project_death_inventory_for_session(7, presentation(0))
+            .unwrap()
+    );
+    assert!(runtime.deaths.completed_presentations.is_empty());
+
+    let later = CharacterBinding {
+        session: bace_gameplay_api::SessionId(key.generation + 1),
+        ..binding
+    };
+    runtime.players.replication(actor).unwrap().binding = later;
+    let next = runtime
+        .players
+        .replication(actor)
+        .unwrap()
+        .events
+        .next_sequence();
+    assert!(
+        runtime
+            .project_death_inventory_for_session(7, presentation(0))
+            .unwrap()
+    );
+    assert!(
+        runtime
+            .project_death_inventory_for_session(8, presentation(42))
+            .unwrap()
+    );
+    assert_eq!(runtime.deaths.completed_presentations[&7].binding, binding);
+    assert_eq!(
+        runtime.deaths.completed_presentations[&8].corpse,
+        EntityId(42)
+    );
+    assert_eq!(
+        runtime
+            .players
+            .replication(actor)
+            .unwrap()
+            .events
+            .next_sequence(),
+        next
+    );
+    assert!(runtime.network_output.is_empty());
 }

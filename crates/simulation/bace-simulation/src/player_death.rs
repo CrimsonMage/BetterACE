@@ -306,6 +306,7 @@ pub enum PlayerDeathEvent {
         announcement: Option<PlayerDeathAnnouncement>,
     },
     Started {
+        recipient: Option<bace_gameplay_api::CharacterBinding>,
         operation: u64,
         actor: EntityId,
         motion: u32,

@@ -173,3 +173,13 @@ records.
 checks the reserved registry. The save regression
 `death_deactivates_only_the_lost_items_worn_spells_in_the_same_snapshot`
 checks the frozen result and rejects stale edits.
+
+### Login changes during death delivery
+
+The simulation binds the start message to the original session. BetterACE
+holds the message while that session is disconnecting. After a confirmed
+detach or a replacement login the old private updates retire without
+using the new session's counters. Corpse and world-drop visibility still
+have their own pending deliveries. The runtime output tests queue an
+obsolete death before a current one under output pressure, then check
+the motion bytes and the separate world records after a login change.

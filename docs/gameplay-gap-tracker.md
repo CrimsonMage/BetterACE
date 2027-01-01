@@ -131,3 +131,17 @@ At ACE `47edade3`, `Player_Tick.cs` lines 681–699 call
 4 as in `ACE.Entity/Enum/MagicSchool.cs`. The runtime uses these DAT values
 for both equipment activation and depletion. The frozen save enum stays
 unchanged. Run `cargo test -p bace-runtime --test generator_enchantments`.
+
+### Still open from the inventory review
+
+- ACE `Player_Inventory.cs` lines 392–439 and 3592–3606 and
+  `Player_Trade.cs` lines 130–138 and 237–254 support giving or
+  offering worn gear directly. BetterACE still requires putting gear
+  away for player exchanges. NPC hand-ins of worn gear lack the full
+  dequip transaction, including appearance, effects and stats.
+- ACE `Player_Inventory.cs` lines 3238–3257 initiates movement on Give.
+  Automatic approach for gifts remains open. The server still checks
+  reach and path. Special Olthoi and IOU hand-ins need separate checks.
+- A two-player UDP replay covers player bag transfers. A retail-client
+  replay of multiple equipped world drops and the next queued death is
+  still outstanding.

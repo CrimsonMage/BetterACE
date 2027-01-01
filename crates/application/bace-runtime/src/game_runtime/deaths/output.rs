@@ -83,12 +83,9 @@ impl GameRuntime {
                     world_visibility: world_visibility.clone(),
                 };
                 let sequence = delivery.sequence;
-                if !self.project_death_completed_inventory(operation)? {
+                if !self.project_death_inventory_for_session(operation, presentation)? {
                     break;
                 }
-                self.deaths
-                    .completed_presentations
-                    .insert(operation, presentation);
                 self.acknowledge_death_delivery(sequence)?;
                 continue;
             }
@@ -107,6 +104,7 @@ impl GameRuntime {
                 continue;
             }
             if let DeathDeliveryWork::Event(PlayerDeathEvent::Started {
+                recipient,
                 actor,
                 accepted,
                 num_deaths,
@@ -139,6 +137,15 @@ impl GameRuntime {
                     *purge_bad,
                     *suicide,
                 );
+                let room = self.network_output.len() < self.limits.messages;
+                match self.death_private_admission(actor, *recipient, room)? {
+                    protection::Admission::Detached => {
+                        self.acknowledge_death_delivery(sequence)?;
+                        continue;
+                    }
+                    protection::Admission::Retain => break,
+                    protection::Admission::Publish(_) => {}
+                }
                 let Ok(accepted) = accepted else {
                     break;
                 };
@@ -375,6 +382,30 @@ impl GameRuntime {
             self.acknowledge_death_delivery(sequence)?;
         }
         Ok(())
+    }
+
+    // Once the exact player generation detaches, its inventory and
+    // equipment sequencers no longer exist. Still retain the world work
+    // for Corpse or WorldDrops and the subsequent respawn.
+    fn project_death_inventory_for_session(
+        &mut self,
+        operation: u64,
+        presentation: CompletedPresentation,
+    ) -> Result<bool, String> {
+        let room = self.network_output.len() < self.limits.messages;
+        match self.death_private_admission(presentation.actor, Some(presentation.binding), room)? {
+            protection::Admission::Detached => {}
+            protection::Admission::Retain => return Ok(false),
+            protection::Admission::Publish(_) => {
+                if !self.project_death_completed_inventory(operation)? {
+                    return Ok(false);
+                }
+            }
+        }
+        self.deaths
+            .completed_presentations
+            .insert(operation, presentation);
+        Ok(true)
     }
 
     fn project_death_started(&mut self, input: DeathStartProjection<'_>) -> Result<bool, String> {

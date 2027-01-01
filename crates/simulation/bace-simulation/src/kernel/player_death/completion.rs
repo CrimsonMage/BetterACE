@@ -136,6 +136,7 @@ impl Kernel {
         self.player_deaths
             .events
             .push_back(PlayerDeathEvent::Started {
+                recipient: self.characters.entered_binding(receipt.actor),
                 operation: receipt.operation,
                 actor: receipt.actor,
                 motion: 0x40000011,
