@@ -143,7 +143,33 @@ fn fixture() -> (
         before_revision,
         kernel.character(binding.actor).unwrap().revision()
     );
-    let world = snapshot.world();
+    // Use the same operation-scoped capture as the runtime. The
+    // admitted avatar has a death motion, so the earlier online save
+    // cannot supply its corpse position.
+    let capture = |kernel: &mut bace_simulation::Kernel| {
+        kernel.read_player_operation_snapshot(
+            binding,
+            PlayerSnapshotOperation::PlayerDeath(operation),
+            before_revision,
+        )
+    };
+    assert!(matches!(
+        capture(&mut kernel),
+        Err(bace_simulation::CharacterRegistrationError::DurabilityPending)
+    ));
+    let mut settled = None;
+    for _ in 0..120 {
+        kernel.step().unwrap();
+        match capture(&mut kernel) {
+            Err(bace_simulation::CharacterRegistrationError::DurabilityPending) => continue,
+            result => {
+                settled = Some(result.unwrap());
+                break;
+            }
+        }
+    }
+    let settled = settled.expect("fixture death motion must settle before capture");
+    let world = settled.world();
     let corpse = EntityId(0x80000001);
     let body = bace_physics::Body::spawn_geometry(
         kernel.world().geometry().unwrap(),
