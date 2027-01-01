@@ -263,6 +263,58 @@ fn first_generated_acquisition_uses_absent_durable_source_and_preserves_live_fen
         saved.entity.state.properties.strings[0].value,
         "source description retained"
     );
+    // An accepted GetAndWield on a loose generated root also has no
+    // durable before-place. Its first save must never invent a bag owner.
+    let mut wield = proposal.clone();
+    let slot = 0x0100_0000;
+    wield.changes[0].after.place = ItemPlace::Contained {
+        container: EntityId(1),
+        slot,
+        equipped: slot,
+    };
+    let direct = freeze_generated_inventory(
+        InventoryFreezeInput {
+            proposal: &wield,
+            ..input(&items)
+        },
+        &[id],
+        4,
+    )
+    .unwrap();
+    assert_eq!(direct.inventory.changes[0].expected, None);
+    let row = &direct.inventory.snapshots[0];
+    assert_eq!(row.expected_version, 0);
+    let equipped = bace_storage_codec::ItemSaveV5::decode(&row.bytes).unwrap();
+    assert_eq!(
+        equipped.placement,
+        ItemPlacementV2::Contained {
+            container: 1,
+            slot,
+            equipped: slot,
+            pack_slot: false,
+        }
+    );
+    let properties = &equipped.entity.state.properties;
+    assert!(
+        properties
+            .instance_ids
+            .iter()
+            .any(|p| p.id == 3 && p.value == 1)
+    );
+    assert!(
+        properties
+            .instance_ids
+            .iter()
+            .all(|p| !matches!(p.id, 1 | 2 | 6))
+    );
+    assert!(
+        properties
+            .ints
+            .iter()
+            .any(|p| p.id == 10 && p.value == slot as i32)
+    );
+    assert!(!properties.ints.iter().any(|p| p.id == 53));
+
     assert!(freeze_generated_inventory(input(&items), &[id, id], 4).is_err());
     assert!(freeze_generated_inventory(input(&items), &[id], 0).is_err());
     let mut persisted = items.clone();

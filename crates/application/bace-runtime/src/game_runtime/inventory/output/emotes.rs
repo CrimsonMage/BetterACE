@@ -12,6 +12,7 @@ fn category(before: Option<ItemPlace>, after: ItemPlace, external: bool) -> Opti
         Some(ItemPlace::Contained { equipped: 0, .. }) | None if new != 0 => Some(25),
         Some(ItemPlace::Contained { equipped, .. }) if equipped != 0 && new == 0 => Some(26),
         Some(ItemPlace::World) if new == 0 => Some(10),
+        Some(ItemPlace::World) if external => Some(25),
         Some(ItemPlace::Contained { .. }) if external && new == 0 => Some(10),
         _ => None,
     }
@@ -48,6 +49,7 @@ impl GameRuntime {
         completion: &InventoryCompletion,
         item: EntityId,
         limits: &mut BatchLimits,
+        after_wield: bool,
     ) -> Result<Vec<ReplicationMessage>, String> {
         let operation = &completion.work.operation;
         if !completion.committed
@@ -89,7 +91,13 @@ impl GameRuntime {
             .external
             .iter()
             .any(|s| s.entity.object_id == item.0);
-        let Some(category) = category(before, change.after.place, external) else {
+        let selected = category(before, change.after.place, external);
+        let selected = if after_wield {
+            (selected == Some(25) && before == Some(ItemPlace::World)).then_some(10)
+        } else {
+            selected
+        };
+        let Some(category) = selected else {
             return Ok(Vec::new());
         };
         let draw = self.item_transition_draw(operation.ticket.operation, item, category)?;
@@ -143,6 +151,8 @@ mod tests {
             category(Some(ItemPlace::World), carried(0), false),
             Some(10)
         );
+        assert_eq!(category(Some(ItemPlace::World), carried(1), true), Some(25));
+        assert_eq!(category(Some(ItemPlace::World), carried(1), false), None);
         assert_eq!(category(Some(carried(0)), carried(1), false), Some(25));
         assert_eq!(category(Some(carried(1)), carried(2), false), None);
         assert_eq!(category(Some(carried(1)), carried(0), false), Some(26));

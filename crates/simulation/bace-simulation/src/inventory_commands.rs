@@ -38,6 +38,10 @@ pub enum InventoryCommandKind {
     },
     ProposeLive(Box<InventoryLivePrepared>),
     ProposeEquipment(Box<crate::PreparedEquipmentRequest>),
+    ProposeGroundEquipment(
+        Box<crate::PreparedEquipmentRequest>,
+        Box<InventoryInspection>,
+    ),
     PrepareEquipmentPhysical {
         operation: u64,
         prepared: Box<crate::PreparedEquipmentPhysical>,
@@ -86,6 +90,8 @@ pub enum InventoryDecision {
     Exchange(Box<exchange::ExchangeDecision>),
     Proposed(Box<InventoryOperation>),
     Inspected(Box<InventoryInspection>),
+    /// Motion completed. No ownership, action sequence or inventory slot has been consumed.
+    GroundWieldReady(Box<InventoryInspection>),
     EquipmentPrepared(Box<InventoryOperation>),
     MotionStarted,
     Motion(InventoryMotion),
@@ -134,7 +140,8 @@ impl InventoryCommand {
                         && (!p.constructed_acquisition
                             || matches!(p.evidence.request, InventoryRequest::Move { .. }))
                 }
-                InventoryCommandKind::ProposeEquipment(p) => {
+                InventoryCommandKind::ProposeGroundEquipment(_, proof) if proof.rows.len() != 1 => false,
+                InventoryCommandKind::ProposeEquipment(p) | InventoryCommandKind::ProposeGroundEquipment(p, _) => {
                     p.request.context.actor.0 != 0
                         && p.effects.items.len() <= 128
                         && p.slots.len() <= 65
@@ -178,6 +185,8 @@ impl InventoryCommand {
 
 #[derive(Clone, Debug)]
 pub struct InventoryInspection {
+    /// Only simulation can attest the completed pickup and original use radius.
+    pub(crate) pickup: Option<(u64, f32)>,
     pub house_view: Option<crate::HouseContainerView>,
     pub context: ActionContext,
     pub request: InventoryRequest,
@@ -229,8 +238,8 @@ impl InventoryOperation {
                     .filter_map(move |change| {
                         let was = match change.before.as_ref().map(|b| b.place) {
                             Some(ItemPlace::Contained { equipped, .. }) => equipped != 0,
-                            None => false,
-                            _ => return None,
+                            Some(ItemPlace::World) | None => false,
+                            Some(ItemPlace::Removed) => return None,
                         };
                         let ItemPlace::Contained { equipped, .. } = change.after.place else {
                             return None;

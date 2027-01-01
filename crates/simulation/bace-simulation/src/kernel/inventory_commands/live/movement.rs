@@ -2,9 +2,12 @@
 use super::*;
 use bace_geometry::Vec3;
 impl Kernel {
-    fn inventory_live_geometry(&self, live: &Live) -> Result<Option<(Vec3, f64, bool)>, E> {
-        let actor = live.prepared.evidence.context.actor;
-        let Some(target) = live.prepared.evidence.target else {
+    pub(super) fn inventory_live_geometry(
+        &self,
+        evidence: &InventoryInspection,
+    ) -> Result<Option<(Vec3, f64, bool)>, E> {
+        let actor = evidence.context.actor;
+        let Some(target) = evidence.target else {
             return Ok(None);
         };
         let (cell, a) = self.world.actor_state(actor).map_err(|_| E::NotBound)?;
@@ -44,14 +47,16 @@ impl Kernel {
     }
     pub(super) fn inventory_live_in_range(&self, live: &Live) -> Result<bool, E> {
         Ok(self
-            .inventory_live_geometry(live)?
+            .inventory_live_geometry(&live.prepared.evidence)?
             .is_none_or(|(_, distance, clear)| {
                 distance <= f64::from(live.prepared.use_radius) && clear
             }))
     }
     pub(super) fn inventory_live_approach(&mut self, live: &mut Live) -> Result<bool, E> {
         let actor = live.prepared.evidence.context.actor;
-        let Some((offset, distance, clear)) = self.inventory_live_geometry(live)? else {
+        let Some((offset, distance, clear)) =
+            self.inventory_live_geometry(&live.prepared.evidence)?
+        else {
             return Ok(true);
         };
         let body = self.world.body(actor).map_err(|_| E::NotBound)?;
@@ -120,7 +125,7 @@ impl Kernel {
         let other = self.world.body(target).map_err(|_| E::MissingItem)?;
         let a = body.collision_shape().ok_or(E::MissingGeometry)?;
         let b = other.collision_shape().ok_or(E::MissingGeometry)?;
-        let Some((offset, _, _)) = self.inventory_live_geometry(live)? else {
+        let Some((offset, _, _)) = self.inventory_live_geometry(&live.prepared.evidence)? else {
             return Err(E::InvalidState);
         };
         // ACE Hook.MotionPickup uses the mount type even when the physical

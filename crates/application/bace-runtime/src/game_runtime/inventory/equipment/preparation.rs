@@ -37,6 +37,7 @@ impl GameRuntime {
         request: InventoryRequest,
         snapshot: &PlayerReadSnapshot,
         unix: u64,
+        ground: Option<&crate::game_inventory::FrozenInventoryItem>,
     ) -> Result<(PlayerSaveV6, Evidence), String> {
         let baseline = self
             .online_saves
@@ -58,7 +59,7 @@ impl GameRuntime {
             .find(|property| property.id == 7)
             .map(|property| property.value);
         let requested = item_id(request);
-        let items = self.online_saves.captured_inventory_baselines(snapshot)?
+        let mut items = self.online_saves.captured_inventory_baselines(snapshot)?
             .into_iter()
             .filter(|item| {
                 item.entity.object_id == requested.0
@@ -75,6 +76,21 @@ impl GameRuntime {
                 construction: item.construction,
             }))
             .collect::<Result<Vec<_>, String>>()?;
+        if let Some(source) = ground {
+            items.push(ItemSaveV4 {
+                previous: ItemSaveV3 {
+                    previous: ItemSaveV2 {
+                        entity: source.entity.clone(),
+                        placement: source
+                            .placement
+                            .clone()
+                            .ok_or("missing ground equipment position")?,
+                    },
+                    enchantments: source.enchantments.clone(),
+                },
+                construction: source.construction.clone(),
+            });
+        }
         let experience = snapshot
             .item_experience()
             .iter()
@@ -90,6 +106,7 @@ impl GameRuntime {
             .find(|item| item.entity.object_id == requested.0)
             .and_then(|item| match item.placement {
                 ItemPlacementV2::Contained { equipped, .. } => Some(equipped),
+                ItemPlacementV2::World(_) if ground.is_some() => Some(0),
                 _ => None,
             })
             .ok_or("equipment source placement missing")?;

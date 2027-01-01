@@ -143,7 +143,7 @@ impl GameRuntime {
             return Ok(());
         }
         let mut broadcasts =
-            self.committed_item_broadcasts(completion, pending.item, &mut limits)?;
+            self.committed_item_broadcasts(completion, pending.item, &mut limits, false)?;
         let mut public = Vec::new();
         if let Some(sound) = placement_sound(completion, &mut limits)? {
             public.push(sound.clone());
@@ -405,7 +405,7 @@ pub(in crate::game_runtime) fn committed_state(
 
 /// ACE Player_Inventory.cs 1089 and 1445. Sound comes from the player,
 /// after the physical transfer commits. Do not replay on bag rearrangements.
-fn placement_sound(
+pub(super) fn placement_sound(
     completion: &InventoryCompletion,
     limits: &mut BatchLimits,
 ) -> Result<Option<ReplicationMessage>, String> {
@@ -414,7 +414,7 @@ fn placement_sound(
         InventoryRequest::Drop { item } if op.world_placement.is_some_and(|p| p.item == item) => {
             0x90
         }
-        InventoryRequest::Move { item, .. }
+        InventoryRequest::Move { item, .. } | InventoryRequest::Equip { item, .. }
             if op.ticket.proposal.changes.iter().any(|c| {
                 c.after.id == item
                     && matches!(c.after.place, ItemPlace::Contained { .. })

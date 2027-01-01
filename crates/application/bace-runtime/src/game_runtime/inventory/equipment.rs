@@ -8,6 +8,11 @@ use bace_simulation::{
 };
 use bace_storage_codec::{ItemPlacementV2, ItemSaveV2};
 pub(super) struct EquipmentRuntime {
+    approaching: bool,
+    ground: Option<(
+        Box<bace_simulation::InventoryInspection>,
+        crate::game_inventory::FrozenInventoryItem,
+    )>,
     pub(super) visibility: Option<crate::inventory_equipment_output::EquipmentVisibilityUpdate>,
     pub(super) visibility_accepted: bool,
     pub(super) fresh_registered: bool,
@@ -24,6 +29,45 @@ pub(super) struct EquipmentRuntime {
     pub(super) revision_verified: bool,
 }
 impl EquipmentRuntime {
+    pub(super) fn accept_pickup(
+        &mut self,
+        pending: &mut Pending,
+        proof: Box<bace_simulation::InventoryInspection>,
+    ) -> Result<(), String> {
+        if !self.approaching
+            || self.request != proof.request
+            || self.context != proof.context
+            || proof.target != Some(pending.item)
+        {
+            return Err("unexpected ground equipment proof".into());
+        }
+        let mut prepared = pending
+            .prepared
+            .take()
+            .ok_or("ground preparation missing")?;
+        if prepared.external.len() != 1 || proof.rows.len() != 1 {
+            return Err("invalid ground equipment graph".into());
+        }
+        let mut source = prepared
+            .external
+            .pop()
+            .ok_or("ground equipment source missing")?;
+        let held = &proof.rows[0];
+        if source.entity.object_id != held.id.0
+            || held.id != pending.item
+            || !matches!(source.placement, Some(ItemPlacementV2::World(_)))
+            || source.entity.mutation_revision > held.revision
+            || source.entity.state.weenie_id != held.template
+        {
+            return Err("ground equipment identity mismatch".into());
+        }
+        source.entity.mutation_revision = held.revision;
+        self.ground = Some((proof, source));
+        self.approaching = false;
+        self.revision_verified = false;
+        Ok(())
+    }
+
     pub(super) fn acknowledge_visibility(&mut self, operation: u64) -> Result<(), String> {
         if self.visibility_accepted
             || self
@@ -69,12 +113,15 @@ impl EquipmentRuntime {
 }
 pub(super) fn new_lane(intent: EquipmentIntent, correlation: u64) -> InventoryLane {
     let EquipmentIntent {
+        ground,
         key,
         binding,
         context,
         request,
     } = intent;
     let equipment = EquipmentRuntime {
+        approaching: ground,
+        ground: None,
         visibility: None,
         visibility_accepted: false,
         fresh_registered: false,
@@ -88,7 +135,7 @@ pub(super) fn new_lane(intent: EquipmentIntent, correlation: u64) -> InventoryLa
         ready: None,
         stale_retries: 0,
         evidence: None,
-        revision_verified: false,
+        revision_verified: ground,
     };
     let pending = Pending {
         key,
@@ -98,7 +145,12 @@ pub(super) fn new_lane(intent: EquipmentIntent, correlation: u64) -> InventoryLa
         rejected: false,
         binding,
         correlation,
-        request: None,
+        request: ground.then(|| {
+            Box::new(InventoryCommand {
+                correlation,
+                kind: InventoryCommandKind::InspectLive { context, request },
+            })
+        }),
         prepared: None,
         saving: false,
         sources_registered: false,
@@ -218,7 +270,7 @@ impl GameRuntime {
         let Some(gear) = lane.equipment.as_ref() else {
             return Ok(());
         };
-        if lane.pending.as_ref().is_some_and(|p| p.rejected) {
+        if gear.approaching || lane.pending.as_ref().is_some_and(|p| p.rejected) {
             return Ok(());
         }
         let awaiting_verification = gear.started
@@ -261,15 +313,21 @@ impl GameRuntime {
             let context = gear.context;
             let request = gear.request;
             let revision = snapshot.character().progression().revision();
-            let (player, evidence) =
-                self.equipment_preparation_sources(request, snapshot, *unix)?;
+            let (player, evidence) = self.equipment_preparation_sources(
+                request,
+                snapshot,
+                *unix,
+                gear.ground.as_ref().map(|(_, s)| s),
+            )?;
             // The held item revision is stable across projection retries,
             // including any unrelated character revision recapture.
             let mut speeches = Vec::new();
             for item in &evidence.items {
                 use bace_emotes::{ItemSpeech, ItemTrigger};
                 let trigger = match item.placement {
-                    ItemPlacementV2::Contained { equipped: 0, .. } => ItemTrigger::Wield,
+                    ItemPlacementV2::World(_) | ItemPlacementV2::Contained { equipped: 0, .. } => {
+                        ItemTrigger::Wield
+                    }
                     ItemPlacementV2::Contained { .. } => ItemTrigger::Unwield,
                     _ => continue,
                 };
@@ -293,6 +351,7 @@ impl GameRuntime {
                     speeches.push((id, speech));
                 }
             }
+            let ground = gear.ground.clone();
             let evidence = Arc::new(evidence);
             let manifest = self.bootstrap.assets.clone();
             let rows = self.assets.spell_rows.clone();
@@ -463,26 +522,32 @@ impl GameRuntime {
                             .chain(items.iter().map(|i| &i.entity.state))
                             .collect::<Vec<_>>(),
                     )?;
+                    let equipment = Box::new(bace_simulation::PreparedEquipmentRequest {
+                        request: InventoryPreparedRequest {
+                            context,
+                            request,
+                            authority,
+                            split,
+                            drop: None,
+                        },
+                        wield,
+                        effects,
+                        stance,
+                        slots: items
+                            .iter()
+                            .map(crate::player_assets::prepare_wield_slot)
+                            .collect(),
+                    });
+                    let (command, external) = match ground {
+                        Some((proof, source)) => (
+                            InventoryCommandKind::ProposeGroundEquipment(equipment, proof),
+                            vec![source],
+                        ),
+                        None => (InventoryCommandKind::ProposeEquipment(equipment), vec![]),
+                    };
                     Ok(cold::Prepared {
-                        request: Some(InventoryCommandKind::ProposeEquipment(Box::new(
-                            bace_simulation::PreparedEquipmentRequest {
-                                request: InventoryPreparedRequest {
-                                    context,
-                                    request,
-                                    authority,
-                                    split,
-                                    drop: None,
-                                },
-                                wield,
-                                effects,
-                                stance,
-                                slots: items
-                                    .iter()
-                                    .map(crate::player_assets::prepare_wield_slot)
-                                    .collect(),
-                            },
-                        ))),
-                        external: vec![],
+                        request: Some(command),
+                        external,
                         fresh,
                         appearance: Some(appearance),
                         equipment_dat: Some(dat),
@@ -546,9 +611,15 @@ impl GameRuntime {
         let Some((snapshot, unix)) = gear.snapshot.as_ref() else {
             return Ok(());
         };
-        let (_, current) = self.equipment_preparation_sources(gear.request, snapshot, *unix)?;
+        let (_, current) = self.equipment_preparation_sources(
+            gear.request,
+            snapshot,
+            *unix,
+            gear.ground.as_ref().map(|(_, s)| s),
+        )?;
         let revision = snapshot.character().progression().revision();
-        let InventoryCommandKind::ProposeEquipment(request) = &mut pending
+        let (InventoryCommandKind::ProposeEquipment(request)
+        | InventoryCommandKind::ProposeGroundEquipment(request, _)) = &mut pending
             .request
             .as_mut()
             .expect("equipment request retained")
@@ -617,6 +688,35 @@ impl GameRuntime {
         )
         .map_err(|e| e.to_string())?;
         let mut items = self.online_saves.operation_inventory_baselines(snapshot)?;
+        // The pre-commit character snapshot deliberately excludes the
+        // unowned world source. Use its exact held registry, including any
+        // enchantments that advanced during approach.
+        let mut ground_registry = None;
+        for source in &work.external {
+            let mut source = source.clone();
+            let id = EntityId(source.entity.object_id);
+            let entries = work
+                .operation
+                .enchantments
+                .get(&id)
+                .cloned()
+                .unwrap_or_default();
+            if entries.is_empty()
+                && !source.enchantments.is_empty()
+                && !work.operation.enchantments.contains_key(&id)
+            {
+                return Err("ground equipment registry missing".into());
+            }
+            source.enchantments = entries
+                .iter()
+                .map(crate::enchantment_saves::freeze_enchantment)
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
+            if ground_registry.replace((id, entries)).is_some() {
+                return Err("multiple ground equipment sources".into());
+            }
+            items.push(source);
+        }
         if let Some(fresh) = work.fresh.as_ref() {
             if items
                 .iter()
@@ -763,6 +863,17 @@ impl GameRuntime {
                         .map_err(|_| "equipment registry snapshot")
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                let ground_item = ground_registry.as_ref().map(|(id, _)| *id);
+                if let Some((id, entries)) = ground_registry {
+                    if item_registries.iter().any(|(item, _)| *item == id) {
+                        return Err("ground equipment registry already owned".into());
+                    }
+                    item_registries.push((
+                        id,
+                        bace_magic::EnchantmentRegistry::restore(4096, 0, entries)
+                            .map_err(|_| "invalid held equipment registry")?,
+                    ));
+                }
                 if let Some(id) = fresh_item {
                     if item_registries.iter().any(|(item, _)| *item == id) {
                         return Err("fresh equipment registry already exists".into());
@@ -789,7 +900,14 @@ impl GameRuntime {
                 let mut experience = snapshot.item_experience().to_vec();
                 for change in &patch.item_experience {
                     let current = experience.iter().position(|p| p.item == change.item);
-                    if current.map(|i| &experience[i]) != change.before.as_ref() {
+                    // A previously dropped item's old owner is fenced by the
+                    // simulation patch and cannot be in this carried snapshot.
+                    let expected = if Some(change.item) == ground_item {
+                        None
+                    } else {
+                        change.before.as_ref()
+                    };
+                    if current.map(|i| &experience[i]) != expected {
                         return Err("equipment experience before-image mismatch".into());
                     }
                     if let Some(index) = current {

@@ -98,10 +98,14 @@ impl Kernel {
         {
             return Err(E::OwnershipMismatch);
         }
-        if matches!(
-            request,
-            InventoryRequest::Equip { .. } | InventoryRequest::SplitToWield { .. }
-        ) {
+        if matches!(request, InventoryRequest::SplitToWield { .. })
+            || matches!(request, InventoryRequest::Equip { .. })
+                && (source_root != Some(source)
+                    || source_item.place != ItemPlace::World
+                    || source_item.is_container
+                    || self.constructed_creatures.contains(source)
+                    || house_view.is_some())
+        {
             return Err(E::InvalidEquip);
         }
         if let Some(root) = source_root.or(destination_root.filter(|_| house_view.is_some())) {
@@ -115,6 +119,7 @@ impl Kernel {
             return Err(E::Capacity);
         }
         Ok(InventoryInspection {
+            pickup: None,
             house_view,
             context,
             request,
@@ -127,6 +132,40 @@ impl Kernel {
                 .map(|id| self.inventory.item(id).cloned().ok_or(E::MissingItem))
                 .collect::<Result<_, _>>()?,
         })
+    }
+    /// Cold gear preparation may outlive a teleport, a competing pickup,
+    /// or an ordinary step away. Repeat every live gate before reservation.
+    pub(super) fn validate_ground_equip(
+        &self,
+        request: &InventoryPreparedRequest,
+        proof: &InventoryInspection,
+    ) -> Result<(), E> {
+        let (deadline, radius) = proof.pickup.ok_or(E::InvalidState)?;
+        let InventoryRequest::Equip { item, .. } = request.request else {
+            return Err(E::InvalidEquip);
+        };
+        if self.tick >= deadline
+            || request.context != proof.context
+            || request.request != proof.request
+            || proof.target != Some(item)
+            || proof.rows.len() != 1
+        {
+            return Err(E::InvalidState);
+        }
+        let current = self.inspect_inventory_live(request.context, request.request)?;
+        if current.epoch != proof.epoch
+            || current.target != proof.target
+            || current.rows != proof.rows
+        {
+            return Err(E::InvalidState);
+        }
+        if !self
+            .inventory_live_geometry(&current)?
+            .is_some_and(|(_, distance, clear)| clear && distance <= f64::from(radius))
+        {
+            return Err(E::OutOfRange);
+        }
+        Ok(())
     }
     fn inventory_live_root(
         &self,
@@ -460,6 +499,37 @@ impl Kernel {
                     || self.recall_busy(actor)
                 {
                     return Err(E::Busy);
+                }
+                if matches!(
+                    live.prepared.evidence.request,
+                    InventoryRequest::Equip { .. }
+                ) {
+                    // ACE Player_Inventory:1598–1620 finishes the pickup motion
+                    // before checking the slot. No intermediate pack move.
+                    let mut proof = live.prepared.evidence.clone();
+                    proof.pickup = Some((live.deadline, live.prepared.use_radius));
+                    let style = self
+                        .world
+                        .source_motion_state(actor)
+                        .ok_or(E::InvalidState)?
+                        .style;
+                    self.inventory_commands
+                        .outcomes
+                        .push_back(InventoryOutcome {
+                            correlation: id,
+                            result: Ok(InventoryDecision::Motion(crate::InventoryMotion {
+                                actor,
+                                style,
+                                command: None,
+                            })),
+                        });
+                    self.inventory_commands
+                        .outcomes
+                        .push_back(InventoryOutcome {
+                            correlation: id,
+                            result: Ok(InventoryDecision::GroundWieldReady(Box::new(proof))),
+                        });
+                    return Ok(true);
                 }
                 // ACE Player_Inventory runs the trigger only on a successful
                 // ownership change. Stage every quest edit in the same receipt.

@@ -51,8 +51,7 @@ The accepted pack surveyed during implementation contains five doors
 with Use LocalBroadcast and 114 immediate item broadcast sets over
 15 templates. The four prism chest Activation sets have a CastSpell
 response without Emote. They are not ordinary Use broadcasts. General delayed item
-scripts, text substitutions and combined pickup and wield triggers in one
-operation remain unsupported here. See `house-finder-and-activation.md` for hidden hooks.
+scripts and text substitutions remain unsupported here. See `house-finder-and-activation.md` for hidden hooks.
 
 ## Drop and pickup quests
 
@@ -130,20 +129,39 @@ and [test sword chains](item-speech.md) have separate admission checks.
 
 ## Picking up directly into an equipment slot
 
-Ordinary pickup followed by a separate wield is covered above. The
-combined GetAndWield action on a world item remains unsupported.
-ACE `Player_Inventory.cs` lines 1620–1630 and 1854 and
-`Creature_Equipment.cs` line 334 run Wield, update encumbrance and
-play the pickup sound, then run PickUp and generator notification.
-A successful quest check can also trigger OnQuest.
+For an item lying on the ground, `GetAndWieldItem` follows ACE
+`47edade3` in `Player_Inventory.cs` lines 1536–1630, 1840–1854 and
+`Creature_Equipment.cs` line 334. On successful equip, Wield runs
+first. ACE updates encumbrance, plays the pickup sound, then runs
+PickUp and notifies the generator. The immediate action paths in
+`Managers/EmoteManager.cs` lines 1623–1640 and 1668–1690 allow both
+categories to complete in order.
 
-The accepted pack has nine items with both PickUp and Wield rows.
-They are 6385, 21373, 27435 and 51854–51859. Three other wearable
-items (13239–13241) use delayed Academy pickup popups.
+BetterACE uses the accepted approach and pickup animation. A completed
+motion allows a bounded equipment preparation, with a final simulation
+check of actor epoch, source revision, world placement, cylinder reach
+and clear path. Slot, burden and wield requirements still apply. The
+item moves directly from world to equipped in one receipt. The same
+transaction covers its registry and player effects. An unsaved generator
+member uses the existing first-save placement check. Ground visibility
+retires only on commit, followed by the equipped appearance and sounds.
+A failed equip leaves the item in place.
 
-In BetterACE `game_runtime/inventory/equipment/preparation.rs` requires
-an owned snapshot and `kernel/inventory_commands/live.rs` does not
-admit Equip. The combined route needs the external root, source view,
-accepted approach and equipment proposal under one reservation. Both
-categories must run in ACE order against the same committed transition.
-A failed equip must leave the world root and other players' views intact.
+In the accepted pack, 6385, 21373, 27435 and 51854–51859 have both
+categories. Coin 27435 has two Wield messages and two PickUp messages.
+The masks draw each category independently. A carried sword has no world
+speaker, as described in [item speech](item-speech.md). Three additional
+wearable pickups (13239–13241) use delayed Academy popups. Direct wield
+from a chest, corpse or other external container, external stack splitting
+into equipment, and general conditional OnQuest scripts are unsupported
+by this route.
+
+The simulation checks `ground_wield_approaches_and_requires_completed_motion_and_current_epoch`
+and `ground_equipment_is_one_transfer_and_rejects_stale_or_overweight_requests`
+cover an uncompleted approach, a teleport, stale receipts and burden.
+The two-session UDP fixture `two_players_wield_ground_coin_without_bag_transfer`
+checks placement, private message order, pickup sound and observer
+visibility. The coin is normally attuned and bonded. Only this fixture
+clears those two flags in its isolated pack so a second player can
+acquire it. The companion test `two_players_wield_ground_training_wand`
+uses the unmodified starter wand.

@@ -746,3 +746,111 @@ fn teleport_during_pickup_cancels_without_consuming_action_sequence() {
 
 #[path = "inventory_commands/drop_stamp.rs"]
 mod drop_stamp;
+
+#[test]
+fn ground_wield_approaches_and_requires_completed_motion_and_current_epoch() {
+    use bace_gameplay_api::InventoryRequest;
+    let mut k = physical_fixture();
+    let mut physical = drop(&k, 1);
+    physical.spawn.position = Vec3::new(0., 4., 0.);
+    let p = propose(
+        &mut k,
+        1,
+        InventoryRequest::Drop { item: SOURCE },
+        Some(physical),
+    );
+    commit(&mut k, &p, 2);
+    k.take_stack_world_placement().unwrap();
+    let request = InventoryRequest::Equip {
+        item: SOURCE,
+        location: 0x01000000,
+    };
+    let evidence = inspect(&mut k, 3, request);
+    let ingress = || InventoryPreparedRequest {
+        context: context(3),
+        request,
+        authority: authority(),
+        split: None,
+        drop: None,
+    };
+    let unchecked = evidence.clone();
+    k.try_enqueue(Command::Inventory(Box::new(InventoryCommand {
+        correlation: 4,
+        kind: InventoryCommandKind::ProposeLive(Box::new(bace_simulation::InventoryLivePrepared {
+            speech: None,
+            evidence,
+            request: ingress(),
+            motions: pickup_chains(),
+            constructed_acquisition: false,
+            item_quests: None,
+            drop_shape: None,
+            use_radius: 0.6,
+        })),
+    })))
+    .ok()
+    .unwrap();
+    let mut proof = None;
+    let mut motions = Vec::new();
+    for _ in 0..300 {
+        k.step().unwrap();
+        while let Some(out) = k.take_inventory_outcome() {
+            match out.result.unwrap() {
+                InventoryDecision::MotionStarted => (),
+                InventoryDecision::Motion(m) => motions.push(m.command),
+                InventoryDecision::GroundWieldReady(p) => proof = Some(p),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        if proof.is_some() {
+            break;
+        }
+    }
+    let proof = proof.expect("pickup never finished");
+    assert!(matches!(motions.as_slice(), [Some(_), None]));
+    assert!(k.world().body(EntityId(1)).unwrap().accepted().position().y > 2.);
+    assert_eq!(k.inventory_item(SOURCE).unwrap().place, ItemPlace::World);
+    let attempt = |k: &mut Kernel, evidence| {
+        let input = bace_simulation::PreparedEquipmentRequest {
+            request: ingress(),
+            wield: bace_inventory::WieldPolicy {
+                enabled: true,
+                actor: 1,
+                heritage: 0,
+                allowed_wielder: None,
+                heritage_specific_armor: None,
+                valid_locations: 0x01000000,
+                criteria: Default::default(),
+            },
+            effects: bace_simulation::PreparedEquipmentEffectInputs {
+                actor: EntityId(1),
+                before_revision: 1,
+                items: vec![],
+            },
+            slots: vec![],
+            stance: None,
+        };
+        k.try_enqueue(Command::Inventory(Box::new(InventoryCommand {
+            correlation: 5,
+            kind: InventoryCommandKind::ProposeGroundEquipment(Box::new(input), evidence),
+        })))
+        .ok()
+        .unwrap();
+        k.step().unwrap();
+        assert!(matches!(
+            k.take_inventory_outcome().unwrap().result,
+            Err(bace_gameplay_api::InventoryRejection::InvalidState)
+        ));
+    };
+    attempt(&mut k, Box::new(unchecked));
+    k.try_enqueue(Command::ServerTeleport {
+        actor: EntityId(1),
+        cell: CellId(1),
+        position: Vec3::new(5., 5., 0.),
+    })
+    .ok()
+    .unwrap();
+    k.step().unwrap();
+    attempt(&mut k, proof);
+    assert!(k.world().contains_identity(SOURCE));
+    assert_eq!(k.inventory_item(SOURCE).unwrap().place, ItemPlace::World);
+}

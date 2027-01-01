@@ -78,6 +78,7 @@ fn fresh_split_to_wield_reserves_source_and_full_new_stack_until_exact_receipt()
                 source_vendor: false,
                 destination_corpse: false,
             }),
+            false,
         )
         .unwrap();
     let ticket = inventory.pending_ticket(operation).unwrap();
@@ -122,4 +123,84 @@ fn fresh_split_to_wield_reserves_source_and_full_new_stack_until_exact_receipt()
     );
     assert!(!inventory.reserved(source.id));
     assert!(!inventory.reserved(fresh.id));
+}
+
+#[test]
+fn ground_equipment_is_one_transfer_and_rejects_stale_or_overweight_requests() {
+    let actor = EntityId(1);
+    let mut inventory = Inventory::new(8);
+    inventory
+        .register_container(InventoryContainer {
+            id: actor,
+            revision: 1,
+            root_owner: Some(actor),
+            slots: 1,
+            pack_slots: 0,
+            burden_limit: 50,
+            accessible: true,
+            open: true,
+            generation: 1,
+        })
+        .unwrap();
+    let mut item = source();
+    item.place = ItemPlace::World;
+    inventory.register_item(item.clone()).unwrap();
+    let authority = InventoryAuthority {
+        actor,
+        busy: false,
+        in_range: true,
+        clear_path: true,
+        geometry_ready: true,
+        drop_validated: false,
+        source_view: None,
+        destination_view: None,
+        new_item: None,
+    };
+    let request = InventoryRequest::Equip {
+        item: item.id,
+        location: 0x100000,
+    };
+    assert_eq!(
+        inventory.apply_equipment(request, authority, None, false),
+        Err(Error::OwnershipMismatch)
+    );
+    let operation = inventory
+        .apply_equipment(request, authority, None, true)
+        .unwrap();
+    let ticket = inventory.pending_ticket(operation).unwrap();
+    assert_eq!(ticket.proposal.changes.len(), 1);
+    let change = &ticket.proposal.changes[0];
+    assert_eq!(change.before.as_ref(), Some(&item));
+    assert_eq!(ticket.proposal.actor_burden, 50);
+    assert!(matches!(
+        change.after.place,
+        ItemPlace::Contained {
+            container: EntityId(1),
+            equipped: 0x100000,
+            ..
+        }
+    ));
+    inventory.claim(operation).unwrap();
+    let mut receipt = InventoryReceipt {
+        operation,
+        revisions: vec![(item.id, item.revision)],
+    };
+    assert!(inventory.confirm(&receipt).is_err());
+    assert_eq!(inventory.item(item.id), Some(&item));
+    receipt.revisions[0].1 += 1;
+    inventory.confirm(&receipt).unwrap();
+    assert_eq!(inventory.equipped_items(actor).count(), 1);
+    let mut heavy = item;
+    heavy.id.0 += 1;
+    inventory.register_item(heavy.clone()).unwrap();
+    let request = InventoryRequest::Equip {
+        item: heavy.id,
+        location: 0x01000000,
+    };
+    assert!(
+        inventory
+            .apply_equipment(request, authority, None, true)
+            .is_err()
+    );
+    assert_eq!(inventory.item(heavy.id), Some(&heavy));
 }

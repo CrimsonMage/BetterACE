@@ -402,16 +402,27 @@ pub(super) fn freeze(
         storage_views: &work.storage_views,
         admitted_positions: &positions,
     };
-    let mut operation = if let Some(patch) = &p.equipment {
-        if !p.transient.is_empty() {
-            return Err("equipment transient participant unsupported".into());
+    let equipped;
+    let input = if let Some(patch) = &p.equipment {
+        if !p.transient.is_empty()
+            && !matches!(p.request,
+            bace_gameplay_api::InventoryRequest::Equip { item, .. }
+                if p.transient.as_slice() == [item] && p.ticket.proposal.changes.iter().any(|c|
+                    c.after.id == item && c.before.as_ref().is_some_and(|b| b.place == bace_inventory::ItemPlace::World)
+                    && matches!(c.after.place, bace_inventory::ItemPlace::Contained {container, equipped, ..} if container == p.binding.actor && equipped != 0)))
+        {
+            return Err("invalid transient equipment source".into());
         }
-        bace_persistence::WorldPlacementOperation {
-            world_epoch: work.world_epoch,
-            inventory: crate::equipment_effects::freeze_equipment_inventory(input, patch)
-                .map_err(|e| e.to_string())?,
+        equipped = crate::equipment_effects::equipment_freeze_items(&input, patch)
+            .map_err(|e| e.to_string())?;
+        InventoryFreezeInput {
+            items: &equipped,
+            ..input
         }
-    } else if p.transient.is_empty() {
+    } else {
+        input
+    };
+    let mut operation = if p.transient.is_empty() {
         bace_persistence::WorldPlacementOperation {
             world_epoch: work.world_epoch,
             inventory: freeze_inventory(input).map_err(|e| e.to_string())?,

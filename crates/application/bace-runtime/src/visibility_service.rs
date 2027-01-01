@@ -343,6 +343,12 @@ impl VisibilityService {
             object.inventory_counters = Some(Box::new((key, counters)));
         }
     }
+    /// A dropper already knows the object even before the first visibility read.
+    pub(crate) fn knows_ground_item(&self, key: SessionKey, entity: EntityId) -> bool {
+        self.objects
+            .get(&entity)
+            .is_some_and(|o| o.dropper == Some(key) || self.knows(key, entity))
+    }
     pub(crate) fn retire_for_pickup(
         &mut self,
         entity: EntityId,
@@ -351,7 +357,7 @@ impl VisibilityService {
         let Some(object) = self.objects.get(&entity) else {
             return Ok(None);
         };
-        let counters = if self.knows(picker, entity) || object.dropper == Some(picker) {
+        let counters = if self.knows_ground_item(picker, entity) {
             // The former owner can pick it back up without losing sequence
             // continuity. Other observers never received its private counters.
             Some(match object.inventory_counters.as_deref() {

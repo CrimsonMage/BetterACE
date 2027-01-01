@@ -101,6 +101,7 @@ fn inventory_lane_budget(sessions: usize, occupied: usize) -> usize {
 
 #[derive(Clone, Copy)]
 struct EquipmentIntent {
+    ground: bool,
     key: SessionKey,
     binding: CharacterBinding,
     context: ActionContext,
@@ -351,9 +352,10 @@ impl GameRuntime {
         if binding.account != session.account.id || binding.session.0 != key.generation {
             return Err("inventory authenticated binding mismatch".into());
         }
+        let item = item_id(decoded.request);
         let source_row = self
             .online_saves
-            .inventory_baseline(binding.actor.0, item_id(decoded.request).0);
+            .inventory_baseline(binding.actor.0, item.0);
         let split = matches!(
             decoded.request,
             InventoryRequest::SplitToContainer { .. }
@@ -362,8 +364,12 @@ impl GameRuntime {
         );
         let missing_wield_source = matches!(decoded.request, InventoryRequest::SplitToWield { .. })
             && source_row.is_none();
+        let ground =
+            source_row.is_none() && matches!(decoded.request, InventoryRequest::Equip { .. });
+        let unknown_ground = ground && !self.visibility.service.knows_ground_item(key, item);
         if missing_wield_source
-            || (split && self.online_saves.inventory_count(binding.actor.0) >= 1023)
+            || unknown_ground
+            || ((split || ground) && self.online_saves.inventory_count(binding.actor.0) >= 1023)
         {
             // Rejections retain output on the world lane. Never replace a
             // different player's in-flight physical request.
@@ -377,6 +383,8 @@ impl GameRuntime {
                 decoded.request,
                 if missing_wield_source {
                     "split-to-wield source missing"
+                } else if unknown_ground {
+                    "ground equipment source not visible"
                 } else {
                     "player inventory snapshot capacity"
                 }
@@ -399,6 +407,7 @@ impl GameRuntime {
             }
             self.inventory.failures.remove(&key);
             self.inventory.equipment_queue.push_back(EquipmentIntent {
+                ground,
                 key,
                 binding,
                 context,
@@ -460,7 +469,7 @@ impl GameRuntime {
             let correlation = self.token()?;
             self.inventory.world.pending = Some(Pending {
                 key,
-                item: item_id(decoded.request),
+                item,
                 action: decoded.request,
                 sequence: context.sequence,
                 rejected: false,
@@ -517,7 +526,7 @@ impl GameRuntime {
         self.inventory.failures.remove(&key);
         self.inventory.world.pending = Some(Pending {
             key,
-            item: item_id(decoded.request),
+            item,
             action: decoded.request,
             sequence: context.sequence,
             rejected: false,
@@ -701,6 +710,12 @@ impl GameRuntime {
                     && pending.prepared.is_none() =>
             {
                 pending.inspection = Some(evidence);
+            }
+            Ok(InventoryDecision::GroundWieldReady(proof)) => {
+                lane.equipment
+                    .as_mut()
+                    .ok_or("missing ground equipment lane")?
+                    .accept_pickup(pending, proof)?;
             }
             Ok(InventoryDecision::MotionStarted) => {}
             Ok(InventoryDecision::Motion(motion)) if motion.actor == pending.binding.actor => {

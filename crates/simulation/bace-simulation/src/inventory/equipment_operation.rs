@@ -6,6 +6,7 @@ impl Inventory {
         request: InventoryRequest,
         authority: InventoryAuthority,
         split: Option<bace_inventory::StackSplitPreparation>,
+        ground: bool,
     ) -> Result<u64, Error> {
         let target = match request {
             InventoryRequest::Equip { item, .. } | InventoryRequest::Move { item, .. } => item,
@@ -16,6 +17,16 @@ impl Inventory {
             return Err(Error::InvalidState);
         }
         let (mut items, containers) = self.carried_graph(authority.actor)?;
+        if ground {
+            let row = self.item(target).ok_or(Error::MissingItem)?;
+            if !matches!(request, InventoryRequest::Equip { .. })
+                || row.place != ItemPlace::World
+                || row.is_container
+            {
+                return Err(Error::InvalidEquip);
+            }
+            items.push(row.clone());
+        }
         if split.is_none() {
             let item = items
                 .iter_mut()

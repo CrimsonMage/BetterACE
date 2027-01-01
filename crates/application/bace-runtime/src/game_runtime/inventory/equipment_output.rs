@@ -229,6 +229,11 @@ impl GameRuntime {
             );
         let old = match change.before.as_ref().map(|i| i.place) {
             Some(ItemPlace::Contained { equipped, .. }) => equipped,
+            Some(ItemPlace::World)
+                if matches!(operation.request, InventoryRequest::Equip { .. }) =>
+            {
+                0
+            }
             None if fresh => 0,
             _ => return Err("equipment before placement missing".into()),
         };
@@ -474,7 +479,30 @@ impl GameRuntime {
         steps.append(&mut vital_steps);
         let mut limits = output::batch_limits(self.limits.message_bytes);
         limits.max_bytes = 1024 * 1024;
-        let broadcasts = self.committed_item_broadcasts(completion, focus, &mut limits)?;
+        let popup = self.prepare_pickup_popup(completion, key);
+        if popup.is_some() && self.inventory.popups.len() >= self.limits.messages {
+            return Ok(());
+        }
+        // ACE Player_Inventory.cs:1620–1630. OnWield runs inside the equip
+        // call. A successful ground acquisition also fires PickUp once.
+        let mut broadcasts =
+            self.committed_item_broadcasts(completion, focus, &mut limits, false)?;
+        let pickup_sound = output::placement_sound(completion, &mut limits)?;
+        if let Some(sound) = &pickup_sound {
+            steps.push(P::PrivateProperty {
+                property: 5,
+                value: PropertyValue::Int(
+                    operation.ticket.proposal.actor_burden.min(i32::MAX as u64) as i32,
+                ),
+            });
+            broadcasts.push(sound.clone());
+            broadcasts.extend(self.committed_item_broadcasts(
+                completion,
+                focus,
+                &mut limits,
+                true,
+            )?);
+        }
         let replica = self
             .players
             .replication(actor)
@@ -510,6 +538,7 @@ impl GameRuntime {
             .into_iter()
             .map(|i| batch.messages[i].clone())
             .chain(motion.iter().cloned())
+            .chain(pickup_sound)
             .collect::<Vec<_>>();
         // Both lanes were capacity checked before any sequence changed.
         self.retain_observer_messages(vec![(actor, observers)])?;
@@ -524,6 +553,9 @@ impl GameRuntime {
                     .map(|m| (m.queue, m.bytes))
                     .collect(),
             });
+        if let Some((id, popup)) = popup {
+            self.inventory.popups.insert(id, popup);
+        }
         lane.pending = None;
         Ok(())
     }

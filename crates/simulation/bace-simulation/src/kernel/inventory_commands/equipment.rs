@@ -84,6 +84,7 @@ impl Kernel {
         &mut self,
         correlation: u64,
         mut p: crate::PreparedEquipmentRequest,
+        ground: bool,
     ) -> Result<InventoryDecision, E> {
         let actor = p.request.context.actor;
         if self.inventory_commands.pending.len() >= self.inventory_commands.capacity
@@ -91,7 +92,11 @@ impl Kernel {
         {
             return Err(E::Capacity);
         }
-        let item = match p.request.request {
+        // ACE Player_Inventory.cs:1785–1791 expands a partial clothing
+        // slot to the complete coverage mask. Keep the original request for
+        // correlation. The proposal and wield event use the accepted mask.
+        let ordered_request = p.request.request;
+        let item = match ordered_request {
             InventoryRequest::Equip { item, .. } => item,
             InventoryRequest::SplitToWield { item, .. } => item,
             InventoryRequest::Move {
@@ -115,7 +120,7 @@ impl Kernel {
                 return Err(E::InvalidState);
             }
         }
-        if !self.inventory.owned(actor, item) {
+        if !ground && !self.inventory.owned(actor, item) {
             return Err(E::OwnershipMismatch);
         }
         if self.characters.reserved(actor)
@@ -131,6 +136,7 @@ impl Kernel {
         }
         let combat_mode = self.world.combatant(actor).ok_or(E::InvalidState)?.mode();
         let before_location = match self.inventory.item(item).ok_or(E::MissingItem)?.place {
+            ItemPlace::World if ground => 0,
             ItemPlace::Contained { equipped, .. } => equipped,
             _ => return Err(E::InvalidEquip),
         };
@@ -217,6 +223,15 @@ impl Kernel {
                     continue;
                 }
                 let accepted = self.inventory.item(metadata.item).ok_or(E::MissingItem)?;
+                if ground && metadata.item == item {
+                    if accepted.place != ItemPlace::World
+                        || accepted.revision != metadata.revision
+                        || metadata.location != 0
+                    {
+                        return Err(E::InvalidState);
+                    }
+                    continue;
+                }
                 if !self.inventory.owned(actor, metadata.item)
                     || accepted.revision != metadata.revision
                     || match accepted.place {
@@ -279,7 +294,7 @@ impl Kernel {
         self.authorize_inventory(p.request.context, p.request.authority)?;
         let split = p.request.split.take();
         let operation = self.stage_inventory(actor, |inventory| {
-            inventory.apply_equipment(p.request.request, p.request.authority, split)
+            inventory.apply_equipment(p.request.request, p.request.authority, split, ground)
         })?;
         let binding = CharacterBinding {
             actor,
@@ -298,7 +313,7 @@ impl Kernel {
                 )
                 .map_err(|_| E::DurabilityPending)?;
             let mut value =
-                self.capture_inventory_operation(binding, operation, p.request.request)?;
+                self.capture_inventory_operation(binding, operation, ordered_request)?;
             let effects =
                 self.prepare_equipment_effects(actor, &value.ticket.proposal, &p.effects)?;
             self.validate_equipment_effects(&effects, &value.ticket.proposal)?;
@@ -312,7 +327,10 @@ impl Kernel {
                     c.after.id == effect_target
                         && (c.before.is_none()
                             || c.before.as_ref().is_some_and(|b| {
-                                matches!(b.place, ItemPlace::Contained { equipped: 0, .. })
+                                matches!(
+                                    b.place,
+                                    ItemPlace::World | ItemPlace::Contained { equipped: 0, .. }
+                                )
                             }) != matches!(
                                 c.after.place,
                                 ItemPlace::Contained { equipped: 0, .. }

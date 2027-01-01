@@ -53,12 +53,19 @@ An immediate pickup before the first public view still removes the
 item for the previous owner. A new drop waits for outstanding retirement
 work on that ID to enter the reliable queue.
 
+For [direct ground wield](interaction-emotes.md#picking-up-directly-into-an-equipment-slot)
+the picker retains the same object. The observer retires its ground
+representation and receives the new equipped child with its parent.
+An invalid slot leaves the ground placement and both views intact.
+
 Run each opt-in test as its own process with the approved assets and
 world manifest. The runtime installs its treasure tables once per process.
 
 ```sh
 cargo test -p bace-runtime --lib two_players_observe_drop -- --ignored
 cargo test -p bace-runtime --lib two_players_swap_bag -- --ignored
+cargo test -p bace-runtime --lib two_players_wield_ground_coin -- --ignored
+cargo test -p bace-runtime --lib two_players_wield_ground_training -- --ignored
 cargo test -p bace-runtime --lib pickup_before_first_visibility_read
 cargo test -p bace-simulation --lib inventory::generated
 ```

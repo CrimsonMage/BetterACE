@@ -19,7 +19,9 @@ impl GameRuntime {
         key: SessionKey,
     ) -> Option<PendingPopup> {
         let op = &completion.work.operation;
-        let InventoryRequest::Move { item, .. } = op.request else {
+        let (InventoryRequest::Move { item, .. } | InventoryRequest::Equip { item, .. }) =
+            op.request
+        else {
             return None;
         };
         let change = op
@@ -29,7 +31,12 @@ impl GameRuntime {
             .iter()
             .find(|change| change.after.id == item)?;
         if !completion.committed
-            || !matches!(change.after.place, ItemPlace::Contained { equipped: 0, .. })
+            || !matches!(change.after.place, ItemPlace::Contained { .. })
+            || matches!(op.request, InventoryRequest::Equip { .. })
+                && !change
+                    .before
+                    .as_ref()
+                    .is_some_and(|c| c.place == ItemPlace::World)
             || !completion
                 .work
                 .external

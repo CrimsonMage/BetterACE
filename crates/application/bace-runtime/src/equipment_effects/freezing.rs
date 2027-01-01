@@ -187,6 +187,19 @@ pub fn freeze_equipment_inventory(
     input: InventoryFreezeInput<'_>,
     patch: &EquipmentEffectsPatch,
 ) -> Result<bace_persistence::PlacementOperation, E> {
+    let items = equipment_freeze_items(&input, patch)?;
+    crate::game_inventory::freeze_inventory(InventoryFreezeInput {
+        items: &items,
+        ..input
+    })
+}
+
+/// Use the same player, registry and item property fences for first-save
+/// generator pickups as for pre-existing durable equipment.
+pub(crate) fn equipment_freeze_items(
+    input: &InventoryFreezeInput<'_>,
+    patch: &EquipmentEffectsPatch,
+) -> Result<Vec<FrozenInventoryItem>, E> {
     for property in &patch.properties {
         if !input.proposal.changes.iter().any(|c| {
             c.after.id == property.item
@@ -227,10 +240,7 @@ pub fn freeze_equipment_inventory(
     }
     let mut items = input.items.to_vec();
     overlay_equipment_item_sources(&mut items, patch)?;
-    crate::game_inventory::freeze_inventory(InventoryFreezeInput {
-        items: &items,
-        ..input
-    })
+    Ok(items)
 }
 fn replace<T>(properties: &mut Vec<Property<T>>, id: u32, value: Option<T>) {
     if let Some(value) = value {

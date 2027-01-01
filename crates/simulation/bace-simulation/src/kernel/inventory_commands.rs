@@ -134,7 +134,11 @@ impl Kernel {
                 .exchange_command(*command)
                 .map(|d| InventoryDecision::Exchange(Box::new(d))),
             InventoryCommandKind::ProposeEquipment(p) => {
-                self.prepare_inventory_equipment(correlation, *p)
+                self.prepare_inventory_equipment(correlation, *p, false)
+            }
+            InventoryCommandKind::ProposeGroundEquipment(p, proof) => {
+                self.validate_ground_equip(&p.request, &proof)?;
+                self.prepare_inventory_equipment(correlation, *p, true)
             }
             InventoryCommandKind::PrepareEquipmentPhysical {
                 operation,

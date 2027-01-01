@@ -93,7 +93,14 @@ impl Kernel {
                 return Err(E::InvalidState);
             }
             input.experience.validate(item)?;
-            if let Some(current) = self.item_experience.items.get(&input.item) {
+            // A world item's previous owner and ordering end on transfer.
+            // Validate its source revision above and keep the exact existing
+            // metadata as the adoption fence, then prepare for the new actor.
+            let acquiring = item.place == ItemPlace::World
+                && proposal.changes.iter().any(|change| {
+                    change.before.as_ref() == Some(item) && location(&change.after, actor) != 0
+                });
+            if !acquiring && let Some(current) = self.item_experience.items.get(&input.item) {
                 let mut expected = current.clone();
                 if let Some(xp) = &mut expected.experience {
                     xp.revision = item.revision;

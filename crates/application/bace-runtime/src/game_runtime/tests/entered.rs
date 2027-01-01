@@ -877,9 +877,14 @@ async fn seed_trade_funds(
         panic!("trade fixture currency template missing");
     };
     let mut state: bace_content::WeenieV1 = bace_content_tools::decode(record.bytes()).unwrap();
-    // The writing fixture uses this same dynamic placement for a native
-    // blank book and preserves its non-stack qualities.
-    if state.weenie_type != 8 {
+    // Only give the trade fixture a stack when the native template
+    // allows it. Books, equipment and gems keep their authored qualities.
+    if state
+        .properties
+        .ints
+        .iter()
+        .any(|p| p.id == 11 && p.value >= 100)
+    {
         for (property, value) in [(12, 100), (19, 100)] {
             crate::game_inventory::set(&mut state.properties.ints, property, value);
         }

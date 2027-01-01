@@ -10,6 +10,7 @@ use bace_storage_codec::ItemSaveV4;
 use bace_types::EntityId;
 use std::collections::{BTreeMap, BTreeSet};
 mod freezing;
+pub(crate) use freezing::equipment_freeze_items;
 pub use freezing::{
     freeze_equipment_inventory, overlay_equipment_candidate, overlay_equipment_item_sources,
     overlay_equipment_player_registry,

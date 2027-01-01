@@ -2,6 +2,8 @@
 //! across a real UDP visibility boundary, including late entry.
 #[path = "ground/bag.rs"]
 mod bag;
+#[path = "ground/wield.rs"]
+mod wield;
 use super::*;
 use bace_wire::opcode::GameMessageOpcode as M;
 use std::time::Duration;
@@ -47,10 +49,10 @@ fn placed(c: &client::Client, start: usize, kind: E, item: u32) -> bool {
     event(c, start, kind).is_some_and(|p| p.starts_with(&item.to_le_bytes()))
 }
 
-async fn pose(runtime: &GameRuntime, item: u32) -> bace_content::Position {
+async fn pose(runtime: &GameRuntime, item: u32, template: u32) -> bace_content::Position {
     let row = runtime.bootstrap.store.load(item).await.unwrap().unwrap();
     let saved = ItemSaveV5::decode_or_migrate(&row.bytes, None).unwrap();
-    assert_eq!(saved.entity.state.weenie_id, 273);
+    assert_eq!(saved.entity.state.weenie_id, template);
     assert!(runtime.online_saves.item_baseline(item).is_none());
     match &saved.placement {
         ItemPlacementV2::World(pos) => pos.clone(),
@@ -102,7 +104,7 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
     )
     .await
     .expect("dropper receives move-to-world");
-    let pos = pose(&f.runtime, item).await;
+    let pos = pose(&f.runtime, item, 273).await;
     assert!(
         !f.runtime
             .players
@@ -188,7 +190,7 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
     .await
     .expect("nearby observer sees new drop");
     assert!(!second.has_create(item, b), "second dropper retains item");
-    assert_create(&f.client, a, item, &pose(&f.runtime, item).await);
+    assert_create(&f.client, a, item, &pose(&f.runtime, item, 273).await);
     poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, _, _| {
         r.visibility
             .service
