@@ -7,7 +7,7 @@ mod creatures;
 mod shield_tests;
 mod weapon;
 use super::*;
-use bace_simulation::{Command, ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues};
+use bace_simulation::{Command, ItemManaQueryOutcome, ItemManaValues};
 use bace_transport::ReceivedMessage;
 use bace_types::EntityId;
 use bace_wire::{
@@ -80,42 +80,15 @@ impl GameRuntime {
             .online_saves
             .item_baseline(target.0)
             .filter(|(owner, _)| *owner == binding.actor.0 || visible);
-        if visible
-            && item.is_none()
-            && self
-                .appraisal_world_source(target)
-                .is_none_or(|s| matches!(s.weenie_type, 10 | 69 | 71))
-        {
+        if visible && item.is_none() {
             return self.begin_assessment(key, binding, target, message.sequence);
         }
+        // Every found inventory item updates the examiner's selection, even
+        // when its display needs no mana or weapon projection.
         let live_owner = item
-            .filter(|(owner, item)| {
-                weapon::applies(&item.entity.state)
-                    || bace_combat::preparation::is_shield(&item.entity.state)
-                    || *owner == binding.actor.0 && needs_live_item_mana(&item.entity.state)
-            })
             .and_then(|(owner, _)| self.players.replication(EntityId(owner)))
             .map(|replica| replica.binding);
-        let (profile, found) = if live_owner.is_some() {
-            // Defer all property-table allocation until the live read returns.
-            (AppraisalProfile::default(), true)
-        } else {
-            let source = if let Some((_, item)) = item {
-                Some(&item.entity.state)
-            } else if visible {
-                self.appraisal_world_source(target)
-            } else {
-                None
-            };
-            (
-                source.map_or_else(AppraisalProfile::default, |source| {
-                    let mut profile = source_profile(source);
-                    overlay_scroll(&mut profile, source, loading.spell_table.as_deref());
-                    profile
-                }),
-                source.is_some(),
-            )
-        };
+        let found = live_owner.is_some();
         self.diagnostic(
             "info",
             "game.identify",
@@ -129,14 +102,18 @@ impl GameRuntime {
                 return Ok(I::Blocked);
             }
             let token = self.token()?;
-            match self
-                .simulation
-                .input()
-                .try_submit(Command::ItemManaQuery(ItemManaQueryRequest {
-                    correlation: token,
-                    binding: owner,
-                    target,
-                })) {
+            match self.simulation.input().try_submit(Command::Appraise {
+                context: bace_gameplay_api::ActionContext {
+                    actor: binding.actor,
+                    account: binding.account,
+                    session: binding.session,
+                    sequence: message.sequence,
+                },
+                correlation: token,
+                expected_player: None,
+                item_owner: Some(owner),
+                target,
+            }) {
                 Ok(()) => {
                     self.appraisal.pending.insert(
                         token,
@@ -157,7 +134,7 @@ impl GameRuntime {
                 }
             }
         }
-        self.send_appraisal(key, binding, target, &profile)?;
+        self.send_appraisal(key, binding, target, &AppraisalProfile::default())?;
         Ok(I::Accepted)
     }
 
@@ -185,7 +162,17 @@ impl GameRuntime {
                         .is_none_or(|loading| loading.loaded.binding != pending.binding)
             });
             let need = 1 + usize::from(outcome.assessment.is_some_and(|a| a.notify_failure));
-            if !detached && self.network_output.len().saturating_add(need) > self.limits.messages {
+            // The region owner leaves the runtime during a world job. An
+            // accepted static lookup still needs that owner's immutable source.
+            let needs_region = pending.assessment.is_some()
+                && pending.target.0 != 0
+                && outcome.assessment.is_none()
+                && outcome.result.is_ok()
+                && self.world_job.is_some();
+            if !detached
+                && (needs_region
+                    || self.network_output.len().saturating_add(need) > self.limits.messages)
+            {
                 self.appraisal.retained = Some(outcome);
                 break;
             }
@@ -225,7 +212,15 @@ impl GameRuntime {
                     .replication(pending.owner.actor)
                     .is_some_and(|r| r.binding == pending.owner)
             {
-                let mut profile = live_profile(&item.entity.state, outcome.item, outcome.wielder);
+                let source = &item.entity.state;
+                let mut profile = if weapon::applies(source)
+                    || bace_combat::preparation::is_shield(source)
+                    || (private && needs_live_item_mana(source))
+                {
+                    live_profile(source, outcome.item, outcome.wielder)
+                } else {
+                    source_profile(source)
+                };
                 if let Some(details) = outcome.shield {
                     overlay_shield(&mut profile, &item.entity.state, Some(details));
                 }

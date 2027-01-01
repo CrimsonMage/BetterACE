@@ -37,6 +37,8 @@ The UDP test travels between the Academy and Holtburg, checks missing-slot repli
 
 ## Reproduction
 
+At the pin, `WorldObjects/Player.cs:254–302` updates the appraisal target. `DeveloperCommands.HandleDist` requires a physics object. `WorldObjects/Container.cs:558` clears the carried object's location and `Landblock.cs:978–981` removes its physics on pickup. BetterACE checks the static root, region epoch and content revision again before reporting distances.
+
 Run `python3 docs/generate-staff-command-matrix.py --check` with Python 3.11 or later. Add `--ace PATH` to compare the original attribute names and access at the pin via read-only Git. Omit `--check` to regenerate. The script checks the [C# oracle](../crates/application/bace-admin/tests/fixtures/commands.json), [catalog](../crates/application/bace-admin/src/command_catalog), [compatibility decisions](../crates/application/bace-admin/src/command_compatibility.rs), [authorization](../crates/application/bace-admin/src/command_parser.rs) and [ingress list](../crates/application/bace-runtime/src/game_runtime/staff/help.rs) against the reviewed routes. It checks file and test references. Run the tests separately to verify behavior.
 
 ```sh
@@ -48,6 +50,7 @@ cargo test -p bace-runtime --lib -- staff shard
 # With approved DATs and full native world and creation manifests
 # Use a fresh process per test because the treasure tables install once.
 cargo test -p bace-runtime --lib developer_distance_reads_the_identified_body_over_udp -- --ignored
+cargo test -p bace-runtime --lib developer_distance_static_and_carried_items_over_udp -- --ignored
 cargo test -p bace-runtime --lib sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells -- --ignored
 cargo test -p bace-runtime --lib developer_saves_recalls_and_reads_quick_slots_across_regions -- --ignored
 cargo test -p bace-runtime --lib developer_title_grants_cross_the_owner_sqlite_and_udp -- --ignored
@@ -167,7 +170,7 @@ For an authorized Developer account, `@sudo telepoi Holtburg` exercises the veri
 | `direct_emote_name` | World | 2 | No | [AdminCommands.Handledirect_emote_name](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | No in-world dispatch |
 | `direct_emote_select` | World | 1 | No | [AdminCommands.Handledirect_emote_select](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | No in-world dispatch |
 | `dispel` | World | 0 | No | [AdminCommands.HandleDispel](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | No in-world dispatch |
-| `dist` | World | 0 | No | [DeveloperCommands.HandleDist](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | UDP | [Last appraised combatant, incarnation and current scope checked](../crates/simulation/bace-simulation/src/kernel/staff_inspection/distances.rs) [`developer_distance_reads_the_identified_body_over_udp`](../crates/application/bace-runtime/src/game_runtime/staff/tests/positions.rs) |
+| `dist` | World | 0 | No | [DeveloperCommands.HandleDist](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | UDP | [Combatants and active statics use accepted positions. A carried item replaces the target silently](../crates/simulation/bace-simulation/src/kernel/staff_inspection/distances.rs) [`developer_distance_static_and_carried_items_over_udp`](../crates/application/bace-runtime/src/game_runtime/staff/tests/positions.rs) |
 | `draw` | World | 0 | No | [AdminCommands.HandleDraw](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | ACE stub |
 | `dumpattackers` | World | 0 | No | [AdminCommands.Handledumpattackers](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | ACE stub |
 | `dungeonname` | World | – | No | [DeveloperCommands.HandleDungeonName](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |

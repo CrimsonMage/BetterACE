@@ -8,9 +8,24 @@ pub struct TargetSelection {
     pub requested_appraisal: Option<EntityId>,
     pub current_appraisal: Option<EntityId>,
     /// Fence repeat assessments against a reused client-visible identifier.
+    /// Non-combatants have no combat GUID. A static belongs to an activation,
+    /// and an item in a pack has no independent world position.
+    pub requested_object: Option<AppraisedObject>,
     pub requested_body: Option<bace_types::ObjectGuid>,
     pub current_body: Option<bace_types::ObjectGuid>,
     pub appraisal_requested_at: f64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppraisedObject {
+    Static {
+        block: u16,
+        epoch: u64,
+        revision: u64,
+    },
+    Carried {
+        owner: crate::CharacterBinding,
+        template: u32,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetQueryKind {

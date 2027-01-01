@@ -269,3 +269,89 @@ fn developer_dist_reads_requested_body_and_rejects_reused_client_id() {
         ["GetLastAppraisedObject() - couldn't find 00000002"]
     );
 }
+
+// ACE Player.HandleActionIdentifyObject finds a target before changing the
+// selection. DeveloperCommands.HandleDist requires an independent PhysicsObj.
+#[test]
+fn dist_static_then_carried_item_cannot_reuse_a_previous_world_position() {
+    use bace_gameplay_api::staff::StaffInspection::Distance;
+    let mut k = fixture(10);
+    let actor = EntityId(1);
+    let binding = CharacterBinding {
+        actor,
+        account: context(1).account,
+        session: context(1).session,
+    };
+    k.register_character_ui(
+        binding,
+        crate::OwnedUiState {
+            state: Default::default(),
+            known_spells: vec![],
+            component_templates: vec![],
+            entered: true,
+        },
+    )
+    .unwrap();
+    k.refresh_staff(StaffRegistration {
+        binding,
+        privileges: StaffPrivileges {
+            account_access: 4,
+            developer: true,
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    // The original synthetic pose is 4 m away. Both cylinder radii are 0.5 m.
+    let mut object = k.world.remove(EntityId(3)).unwrap();
+    let target = EntityId(0x7000_1001);
+    object.id = target;
+    k.world.insert(object).unwrap();
+    let epoch = k.region_residency.request(1, false, 0).unwrap();
+    k.region_residency.admit(1, epoch, false, 0).unwrap();
+    k.region_content_heads.insert(1, (epoch, 1, [1; 32]));
+    k.region_unloads.roots.insert(1, vec![target]);
+    let identify = |k: &mut Kernel, seq, target, owner| {
+        k.handle_identify(context(seq), target, None, owner, u64::from(seq));
+        k.take_item_mana_query_outcome().unwrap().result
+    };
+    let dist = |k: &mut Kernel, seq| {
+        k.staff_inspect(context(seq), actor, Distance, false)
+            .unwrap();
+        let Some(StaffEvent::Inspection { lines, .. }) = k.take_staff_event() else {
+            panic!("missing inspection receipt")
+        };
+        lines
+    };
+    assert!(identify(&mut k, 1, target, None).is_ok());
+    assert_eq!(dist(&mut k, 2), ["Dist: 4", "2D Dist: 4", "CylDist: 3"]);
+    assert!(
+        identify(
+            &mut k,
+            3,
+            EntityId(3),
+            Some(CharacterBinding {
+                session: SessionId(8),
+                ..binding
+            })
+        )
+        .is_err()
+    );
+    assert_eq!(dist(&mut k, 4), ["Dist: 4", "2D Dist: 4", "CylDist: 3"]);
+    // A refresh can retire and recreate an alias without changing the epoch.
+    k.region_content_heads.insert(1, (epoch, 2, [2; 32]));
+    assert_eq!(
+        dist(&mut k, 5),
+        ["GetLastAppraisedObject() - couldn't find 70001001"]
+    );
+    assert!(identify(&mut k, 6, EntityId(3), Some(binding)).is_ok());
+    assert_eq!(
+        k.staff.selections[&actor].requested_appraisal,
+        Some(EntityId(3))
+    );
+    assert!(dist(&mut k, 7).is_empty());
+    assert!(identify(&mut k, 8, EntityId(0), None).is_ok());
+    assert_eq!(
+        dist(&mut k, 9),
+        ["GetLastAppraisedObject() - no appraisal target"]
+    );
+}

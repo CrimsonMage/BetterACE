@@ -109,6 +109,7 @@ pub enum Command {
         context: ActionContext,
         target: EntityId,
         expected_player: Option<CharacterBinding>,
+        item_owner: Option<CharacterBinding>,
         correlation: u64,
     },
     Visibility(Box<bace_gameplay_api::visibility::VisibilityRequest>),

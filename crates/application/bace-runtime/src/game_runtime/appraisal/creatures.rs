@@ -44,6 +44,7 @@ impl GameRuntime {
             context,
             target,
             expected_player,
+            item_owner: None,
             correlation,
         }) {
             Ok(()) => {
@@ -125,6 +126,11 @@ impl GameRuntime {
             } else {
                 if let Some(source) = self.appraisal_world_source(p.target) {
                     profile = source_profile(source);
+                    let spells = self.sessions[&p.key]
+                        .loading
+                        .as_ref()
+                        .and_then(|l| l.spell_table.as_deref());
+                    overlay_scroll(&mut profile, source, spells);
                 }
                 if let Some(live) = outcome.assessment {
                     overlay_creature(&mut profile, live);

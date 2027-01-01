@@ -187,6 +187,7 @@ impl AppraisalSelectionResult {
         let mut next = selection;
         if target.0 == 0 {
             next.requested_appraisal = None;
+            next.requested_object = None;
             next.current_appraisal = None;
             next.requested_body = None;
             next.current_body = None;
@@ -221,6 +222,7 @@ impl AppraisalSelectionResult {
         }
         let success = roll()?;
         next.requested_appraisal = Some(target);
+        next.requested_object = None;
         next.requested_body = None;
         next.appraisal_requested_at = now;
         if success {

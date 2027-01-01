@@ -1,5 +1,6 @@
 //! Source Player.HandleActionQueryHealth/QueryItemMana. Query state is ephemeral.
 use super::*;
+mod objects;
 use bace_gameplay_api::{
     selection::{PreparedItemManaQuery, TargetQueryEvent, TargetQueryKind, TargetQueryResponse},
     staff::{StaffError as E, StaffEvent},

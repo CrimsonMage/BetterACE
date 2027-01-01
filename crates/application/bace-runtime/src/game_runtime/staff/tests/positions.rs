@@ -307,3 +307,97 @@ async fn developer_distance_reads_the_identified_body_over_udp() {
     );
     world.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn developer_distance_static_and_carried_items_over_udp() {
+    use bace_types::EntityId;
+    async fn identify(world: &mut EnteredFixture, seq: u32, id: u32) {
+        let start = world.client.messages.len();
+        world.client.send_message_on_queue(
+            &world.runtime,
+            world.key,
+            3,
+            &travel_packet(seq, GameActionType::IdentifyObject, &id.to_le_bytes()),
+        );
+        poll_until(&mut world.runtime, &mut world.client, |_, client| {
+            client.messages[start..].iter().any(|msg| {
+                msg.queue == 9
+                    && msg.bytes.get(12..16) == Some(&0xc9u32.to_le_bytes())
+                    && msg.bytes.get(16..20) == Some(&id.to_le_bytes())
+                    && msg.bytes.get(24..28) == Some(&1u32.to_le_bytes())
+            })
+        })
+        .await;
+    }
+    let mut world = Box::pin(entered_traveler(false)).await;
+    // A world job may still hold the region service when LoginComplete
+    // returns. Wait for an actual visible static from the active region.
+    let key = world.key;
+    let visible_static = |runtime: &crate::game_runtime::GameRuntime| {
+        let service = &runtime.visibility.service;
+        runtime
+            .world
+            .as_ref()?
+            .regions
+            .prepared_region(0x8602)?
+            .content
+            .instances
+            .iter()
+            .find_map(|i| {
+                let target = EntityId(i.source.guid);
+                (!matches!(i.template.weenie_type, 10 | 69 | 71)
+                    && service.knows(key, target)
+                    && service.test_accepted_view(target).is_some())
+                .then_some(target.0)
+            })
+    };
+    poll_until(&mut world.runtime, &mut world.client, |runtime, _| {
+        visible_static(runtime).is_some()
+    })
+    .await;
+    let id = visible_static(&world.runtime).expect("visible stationary Academy object");
+    let wand = world.runtime.sessions[&world.key]
+        .loading
+        .as_ref()
+        .unwrap()
+        .loaded
+        .inventory
+        .iter()
+        .find(|i| i.entity.state.weenie_id == 12748)
+        .expect("starter wand")
+        .entity
+        .object_id;
+    identify(&mut world, 2, id).await;
+    invoke(&mut world, 3, "@dist", "CylDist: ", None).await;
+    identify(&mut world, 4, wand).await;
+    let start = world.client.messages.len();
+    let mut input = bace_wire::Writer::new();
+    input.string16("@dist").unwrap();
+    world.client.send_message_on_queue(
+        &world.runtime,
+        world.key,
+        3,
+        &travel_packet(5, GameActionType::Talk, &input.into_bytes()),
+    );
+    // Queue a known response behind the silent inspection as an ordering fence.
+    invoke(
+        &mut world,
+        6,
+        "@fellow-dist",
+        "You must be in a fellowship to use this command.",
+        None,
+    )
+    .await;
+    for msg in &world.client.messages[start..] {
+        let mut reader = bace_wire::Reader::new(&msg.bytes);
+        if reader.u32() == Ok(GameMessageOpcode::ServerMessage.0) {
+            let text = reader.string16(4096).unwrap();
+            assert!(
+                !text.contains("Dist: ") && !text.starts_with("GetLastAppraisedObject()"),
+                "{text}"
+            );
+        }
+    }
+    world.shutdown().await;
+}

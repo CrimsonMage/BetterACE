@@ -137,8 +137,8 @@ def routes():
     sim("myiid", "staff_inspection", "Private identity",
         "envoy_myiid_rechecks_owner_authority_and_emits_exact_line")
     sim("whoami", "staff_inspection", "Padded GUID line", "ace_whoami_uses_padded_guid_and_distinct_source_line")
-    add("dist", KERNEL / "staff_inspection/distances.rs", "Last appraised combatant, incarnation and current scope checked",
-        (STAFF / "tests/positions.rs", "developer_distance_reads_the_identified_body_over_udp"), udp=True)
+    add("dist", KERNEL / "staff_inspection/distances.rs", "Combatants and active statics use accepted positions. A carried item replaces the target silently",
+        (STAFF / "tests/positions.rs", "developer_distance_static_and_carried_items_over_udp"), udp=True)
     sim("fellow-dist", "staff_inspection/distances", "Live fellowship, accepted poses and kill XP scalar",
         "developer_fellow_dist_reports_self_and_members_in_join_order", SIM / "tests/staff.rs")
     sim("gps", "staff_inspection", "Accepted pose",
@@ -292,6 +292,12 @@ def render(repo):
         "",
         "## Reproduction",
         "",
+        "At the pin, `WorldObjects/Player.cs:254–302` updates the appraisal target. "
+        "`DeveloperCommands.HandleDist` requires a physics object. "
+        "`WorldObjects/Container.cs:558` clears the carried object's location and "
+        "`Landblock.cs:978–981` removes its physics on pickup. "
+        "BetterACE checks the static root, region epoch and content revision again before reporting distances.",
+        "",
         "Run `python3 docs/generate-staff-command-matrix.py --check` with Python 3.11 or later. "
         "Add `--ace PATH` to compare the original attribute names and access at the pin via read-only Git. "
         "Omit `--check` to regenerate. The script checks the [C# oracle](../crates/application/bace-admin/tests/fixtures/commands.json), "
@@ -309,6 +315,7 @@ def render(repo):
         "# With approved DATs and full native world and creation manifests",
         "# Use a fresh process per test because the treasure tables install once.",
         "cargo test -p bace-runtime --lib developer_distance_reads_the_identified_body_over_udp -- --ignored",
+        "cargo test -p bace-runtime --lib developer_distance_static_and_carried_items_over_udp -- --ignored",
         "cargo test -p bace-runtime --lib sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells -- --ignored",
         "cargo test -p bace-runtime --lib developer_saves_recalls_and_reads_quick_slots_across_regions -- --ignored",
         "cargo test -p bace-runtime --lib developer_title_grants_cross_the_owner_sqlite_and_udp -- --ignored",

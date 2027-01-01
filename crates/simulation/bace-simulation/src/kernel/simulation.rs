@@ -684,9 +684,10 @@ impl Kernel {
                     context,
                     target,
                     expected_player,
+                    item_owner,
                     correlation,
                 } => {
-                    self.handle_appraisal(context, target, expected_player, correlation);
+                    self.handle_identify(context, target, expected_player, item_owner, correlation);
                     Ok(())
                 }
                 Command::ItemManaQuery(request) => {

@@ -22,15 +22,37 @@ impl Kernel {
                 "GetLastAppraisedObject() - no appraisal target".into(),
             ]);
         };
-        // A recycled client ID or a target that left scope must not reveal a
-        // replacement's position. The live assessment owner stamps combatants.
-        if self.target_in_landblock_scope(actor, target) != Ok(true)
-            || self.world.is_in_portal_transit(target)
-            || self
-                .world
-                .combatant(target)
-                .is_none_or(|c| Some(c.body_guid()) != selection.requested_body)
-        {
+        use bace_gameplay_api::selection::AppraisedObject;
+        // CommandHandlerHelper.GetLastAppraisedObject resolves the target
+        // again. A missing item or an unloaded region invalidates the stamp.
+        let valid = match selection.requested_object {
+            Some(stamp @ AppraisedObject::Carried { owner, .. }) => {
+                if self.carried_appraisal(actor, target, owner) == Some(stamp) {
+                    // HandleDist:1556 requires independent physics. Container.cs:558
+                    // clears Location, and Landblock.cs:978–981 destroys pickup
+                    // physics. Never use a prior world pose or the owner's pose.
+                    return Ok(Vec::new());
+                }
+                false
+            }
+            Some(stamp @ AppraisedObject::Static { block, .. }) => {
+                self.static_appraisal(actor, target) == Some(stamp)
+                    && self
+                        .region_unloads
+                        .roots
+                        .get(&block)
+                        .is_some_and(|roots| roots.contains(&target))
+            }
+            None => {
+                self.target_in_landblock_scope(actor, target) == Ok(true)
+                    && !self.world.is_in_portal_transit(target)
+                    && self
+                        .world
+                        .combatant(target)
+                        .is_some_and(|c| Some(c.body_guid()) == selection.requested_body)
+            }
+        };
+        if !valid {
             return Ok(vec![format!(
                 "GetLastAppraisedObject() - couldn't find {:08X}",
                 target.0
