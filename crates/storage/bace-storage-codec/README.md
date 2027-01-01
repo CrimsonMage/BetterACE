@@ -1,6 +1,12 @@
 # bace-storage-codec
 
-Also implemented: BACE version-1 immutable indexed `.bace` packs, streaming compilation, read-only mmap, bounded lazy integrity checks/scans, retained borrowed handles, base/delta/tombstone overlays and immutable manifests. See [pack-format.md](../../../../docs/pack-format.md) for layout, operating requirements and the sole audited mapping exception.
+Also implemented: BACE version-1 immutable indexed `.bace` packs, streaming compilation, read-only mmap, bounded lazy integrity checks/scans, retained borrowed handles, base/delta/tombstone overlays and immutable manifests. See [pack-format.md](../../../docs/pack-format.md) for layout, operating requirements and the sole audited mapping exception.
+
+An immutable mapping remembers successful index validation with one bit per
+page. Lookup searches sorted entries and still hashes each selected payload.
+Compaction uses forward cursors, rechecks source pages and streams mapped
+records into buffered writes. The V1 layout is unchanged. See the
+[world pack benchmark](../../../docs/pack-performance.md).
 
 Pack payloads are currently independently bounded opaque bytes. Complete typed world views, DAT geometry packing and gameplay cache integration remain separate work. Cold mapped reads MUST run off the simulation thread. Immutable identical publication retries verify complete bytes with bounded buffers; the application owns durable manifest acceptance and generation activation.
 

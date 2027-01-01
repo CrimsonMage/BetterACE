@@ -6,6 +6,13 @@ use std::collections::BTreeSet;
 
 impl SqliteStore {
     pub async fn item_location(&self, item: u32) -> Result<Option<ItemLocation>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.item_location(item))
+                .await
+                .map_err(Into::into);
+        }
+
         let row = sqlx::query("SELECT container_id,slot FROM item_ownership WHERE item_id=?1")
             .bind(i64::from(item))
             .fetch_optional(&self.pool)
@@ -19,6 +26,14 @@ impl SqliteStore {
         &self,
         operation: &InventoryOperation,
     ) -> Result<OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let operation = operation.to_owned();
+            return game
+                .call(move |tx| tx.inventory_operation(&operation))
+                .await
+                .map_err(Into::into);
+        }
+
         let participants = validate(operation)?;
         let fingerprint = fingerprint(operation);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;

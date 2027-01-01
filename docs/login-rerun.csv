@@ -1,0 +1,4 @@
+engine,players,authentication_roster_ms,all_server_ready_ms,entered,all_selected_to_entry_ms,select_to_entered_p50_ms,select_to_entered_p95_ms,steady_min,steady_ping_responders,completed,retransmitted,logoff_ms,rss_mib,footprint_mib,pss_samples,cpu_cores
+CP05,250,10539,24,250,15308,11419,15172,250,250,250,0,11522,550.49,617.22,3,0.691
+CP05,500,17356,77,500,14575,10569,14114,500,500,500,0,24248,718.44,731.86,3,0.934
+CP05,1000,41501,57,1000,24634,12095,23233,1000,1000,1000,0,60254,874.62,911.0,3,0.902

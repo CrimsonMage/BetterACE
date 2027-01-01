@@ -296,6 +296,34 @@ async fn unsubmitted_cancellation_waits_for_exact_owner_ack_and_releases_baselin
 }
 
 #[test]
+fn split_at_queued_player_revision_preserves_the_routine_save_and_age() {
+    let (mut kernel, mut online, work) = fixture_with_queued_capture(true);
+    let actor = work.binding.actor.0;
+    let snapshot = kernel
+        .read_player_operation_snapshot(
+            work.binding,
+            PlayerSnapshotOperation::Inventory(work.operation.ticket.operation),
+            work.operation.actor_revision,
+        )
+        .unwrap();
+    online.begin_critical(&[actor]).unwrap();
+    let save = freezing::freeze(&work, &snapshot, 10_100, &online).unwrap();
+    let mut rows = save.operation().snapshots.clone();
+    assert!(rows.iter().all(|s| s.object_id != actor));
+    assert!(rows.iter().any(|s| s.object_id == SOURCE.0));
+    assert!(rows.iter().any(|s| s.object_id == FRESH.0));
+    for row in &mut rows {
+        row.expected_version += 1;
+    }
+    online.finish_critical_for(&[actor], &rows).unwrap();
+    assert_eq!(online.baseline(actor).unwrap().1, 3);
+    assert!(!online.player_clean(actor));
+    let age = online.age_evidence(Duration::from_secs(7));
+    assert_eq!(age.oldest_dirty_age(), Duration::from_secs(6));
+    assert!(age.frozen.is_some());
+}
+
+#[test]
 fn split_cannot_rewrite_held_quantity_even_with_balanced_proposal() {
     let (mut kernel, mut online, mut work) = fixture();
     let binding = work.binding;

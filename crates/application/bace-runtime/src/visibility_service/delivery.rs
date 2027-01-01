@@ -1,8 +1,42 @@
 use super::*;
 use std::ops::Bound::{Excluded, Unbounded};
 
-const OBSERVER_PHASES_PER_POLL: usize = 16;
-const MAX_PENDING_READS_PER_KIND: usize = 16;
+const OBSERVER_PHASES_PER_POLL: usize = 64;
+// Even when sessions are numerous, keep at most one tick of visibility
+// requests in flight. Acknowledgements and fresh reads share the phase budget.
+const MAX_PENDING_READS_PER_KIND: usize = bace_simulation::VIEW_OUTCOME_BATCH;
+
+impl Observer {
+    /// Retirements fence pre-removal reads even for distant observers. Once
+    /// those reads and their reliable publications drain, only actual client
+    /// knowledge or a dropper/picker handoff can require a delete or forget.
+    pub(super) fn retirement_ready(&mut self) -> bool {
+        if self.query.is_some()
+            || self.view_request.is_some()
+            || self.view_query.is_some()
+            || self.publication.is_some()
+            || self.knowledge.pending().is_some()
+        {
+            return false;
+        }
+        // Bound the cost of a logout wave per observer visit. Never search
+        // past a live FIFO barrier, including a pending projectile delete.
+        for _ in 0..16 {
+            let Some(front) = self.retirements.front() else {
+                return false;
+            };
+            if front.keep_in_bag
+                || front.dropped_instance.is_some()
+                || self.sent.contains_key(&front.entity)
+                || self.knowledge.knows(front.entity)
+            {
+                return true;
+            }
+            self.retirements.pop_front();
+        }
+        false
+    }
+}
 
 struct ObserverReadSlots {
     visibility: usize,
@@ -273,10 +307,14 @@ impl VisibilityService {
                 result => result,
             };
         }
-        if !o.retirements.is_empty() {
+        if o.retirement_ready() {
             return self.publish_retirement(key);
         }
-        if pending_only || reads.visibility == 0 || !o.launches.is_empty() {
+        if !o.retirements.is_empty()
+            || pending_only
+            || reads.visibility == 0
+            || !o.launches.is_empty()
+        {
             return Ok(());
         }
         let correlation = self.next()?;

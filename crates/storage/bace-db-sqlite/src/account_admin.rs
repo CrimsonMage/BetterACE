@@ -13,6 +13,14 @@ impl AccountAdminRepository for SqliteStore {
         &self,
         name: &AccountName,
     ) -> Result<Option<VersionedAccount>, StoreError> {
+        if let Some(game) = &self.game {
+            let name = name.to_owned();
+            return game
+                .call(move |tx| tx.account_for_admin(&name))
+                .await
+                .map_err(Into::into);
+        }
+
         let row=sqlx::query("SELECT id,canonical_name,password_phc,access_level,disabled,revision FROM accounts WHERE canonical_name=?1").bind(name.as_str()).fetch_optional(&self.pool).await?;
         row.map(|r| {
             let id: i64 = r.try_get("id")?;
@@ -38,6 +46,14 @@ impl AccountAdminRepository for SqliteStore {
         &self,
         op: &AccountAdminOperation,
     ) -> Result<AccountAdminReceipt, StoreError> {
+        if let Some(game) = &self.game {
+            let op = op.to_owned();
+            return game
+                .call(move |tx| tx.apply_account_admin(&op))
+                .await
+                .map_err(Into::into);
+        }
+
         let digest = fingerprint(op)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         // A transaction-scoped deterministic lock serializes retries before journal

@@ -1,12 +1,12 @@
 use super::Cluster;
-use bace_db_sqlite::SqliteStore;
+
 use bace_persistence::*;
 use bace_storage_codec::*;
 
 #[tokio::test]
 async fn item_v4_construction_survives_reload_and_rejects_erasure_or_origin_change() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let id = 0x80000031;
     let mut saved = ItemSaveV4 {

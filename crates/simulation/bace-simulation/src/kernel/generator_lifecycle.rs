@@ -17,9 +17,7 @@ impl Kernel {
                 Ok(()) => {
                     budget -= 1;
                     self.generators.effects.pop_front();
-                    self.generators
-                        .events
-                        .push_back(GeneratorWorldEvent::Lifecycle(effect));
+                    self.publish_generator_lifecycle(effect);
                 }
                 Err(GeneratorServiceError::Busy | GeneratorServiceError::Capacity) => break,
                 Err(error) => return Err(error),
@@ -79,10 +77,21 @@ impl Kernel {
                 .get_mut(&entity)
                 .expect("retained lifecycle frame")
                 .pop_front();
-            self.generators
-                .events
-                .push_back(GeneratorWorldEvent::Lifecycle(effect));
+            self.publish_generator_lifecycle(effect);
         }
+    }
+    fn publish_generator_lifecycle(&mut self, effect: GeneratorLifecycleEffect) {
+        // The runtime retires the visibility source on receipt. Only generated
+        // NPCs have a corpse continuation that still needs that exact source.
+        if let GeneratorLifecycleEffect::KillMember { member, .. } = &effect
+            && self.population.generated_origin(member.entity).is_some()
+        {
+            self.generators.pending_kills.insert(member.entity, effect);
+            return;
+        }
+        self.generators
+            .events
+            .push_back(GeneratorWorldEvent::Lifecycle(effect));
     }
     fn apply_generator_lifecycle(
         &mut self,
@@ -148,6 +157,16 @@ impl Kernel {
                     || origin.content_revision != generator.content_revision
                 {
                     return Err(GeneratorServiceError::Stale);
+                }
+                if self.generators.pending_kills.len() >= self.generators.capacity {
+                    return Err(GeneratorServiceError::Capacity);
+                }
+                // A combat death may already own this actor when cleanup starts.
+                // Preserve its operation and reward/loot reservations.
+                if self.population.can_remove_generated(member.entity, origin)
+                    == Err(crate::PveError::InvalidReceipt)
+                {
+                    return Ok(());
                 }
                 let state = self
                     .world

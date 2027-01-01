@@ -83,3 +83,9 @@ The host also exposes the [reviewed content inbox](content-inbox.md). It maps th
 accepted pack for bounded review and queues the confirmed candidate in
 SQLite. The game child owns pack writes, generation adoption and save-pressure
 coordination.
+
+## Optional storage access
+
+The game child can provide a [read-only loopback API](storage-api-design.md)
+for accepted content and selected player summaries. It defaults to off and
+uses separate credentials. The host dashboard does not serve these queries.

@@ -30,6 +30,35 @@ Acceptance requires repeated publish, compact, prune and restart cycles.
 Accepted edits and deletions must survive, pending batches must resume, and
 journal storage must level off across repeated cycles.
 
+The [read-only storage API](storage-api-design.md) uses independent client grants.
+It opens no listener with default settings.
+
+## Player storage
+
+[CP05](journal-v5.md) is the default. The configured database handles all
+player requests, including the reserved writer and committed summaries.
+Content publication uses SQLite in both modes. During a journal sync the
+world verifier checks the last committed epoch under the index read lock.
+It does not wait in the player transaction queue. A closed or poisoned
+index fails verification. The one-second lifecycle deadline remains. The following comparisons
+cover the earlier standalone engines.
+
+## Historical storage comparisons
+
+The [standalone journal](../crates/storage/bace-db-journal/README.md) handles
+routine saves. Its V3 format also starts empty and supports initial player
+trees, durable session transitions, login counts and restart fencing.
+CP04 adds native account credentials, indexed rosters and receipt-backed
+moves between existing player inventories. [Full session storage timings](journal-v4.md)
+include lease transitions, a routine save, transfer and final logout.
+The [portable benchmark](../crates/storage/bace-db-sqlite/benchmarks/README.md)
+compares V3 with SQLite or a database chosen by the operator.
+The [local workload study](journal-local.md) separates warm reads,
+recovery, durable session changes and reconnects to a running service.
+[Measurements](journal-performance.md) compare it to an isolated SQLite
+group commit test. The [rolling checkpoint study](journal-rolling.md) adds
+concurrent owner reads and an official ACE storage baseline. No live data is dual-written.
+
 ## Saving
 
 Mutation revisions identify simulation snapshots; database versions count committed writes. Coalescing multiple mutations can therefore advance the former many times while the latter advances once. CAS predicates always use the database version. Older save completion updates that version but leaves newer mutations dirty.
@@ -107,7 +136,7 @@ World templates and source tables are stored in aggregate `.bace` disk packs.
 SQLite records only which immutable manifest is accepted, alongside the existing
 publication journal. The complete world is not copied into SQLite content rows
 by the bootstrap workflow. This division is independent of player/item/housing
-save storage, which remains in SQLite.
+save storage, which uses the selected player backend.
 
 ## Social, allegiance and durable travel/death checkpoints
 

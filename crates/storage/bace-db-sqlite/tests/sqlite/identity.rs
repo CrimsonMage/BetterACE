@@ -10,7 +10,7 @@ use bace_storage_codec::{EntitySaveV1, HouseSaveV1, PlayerSaveV1};
 async fn physical_recovery_rejects_early_clear_and_schema_downgrade() {
     use bace_storage_codec::{PhysicalRecoverySaveV1, PlayerSaveV6};
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (old, lease) = player(&store).await;
     let id = old.entity.object_id;
@@ -92,7 +92,7 @@ async fn player(store: &SqliteStore) -> (PlayerSaveV1, bace_persistence::Charact
 async fn all_registered_player_write_paths_preserve_relational_identity_and_failed_receipts_rollback()
  {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (player, offline) = player(&store).await;
     let original = player.encode().unwrap();
@@ -199,7 +199,7 @@ async fn all_registered_player_write_paths_preserve_relational_identity_and_fail
 #[tokio::test]
 async fn critical_inventory_cannot_change_house_identity_or_partially_save_its_owner() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (player, offline) = player(&store).await;
     let house = HouseSaveV1 {
@@ -304,7 +304,7 @@ async fn player_v3_supplements_survive_durable_retry_and_schema_downgrade_is_ato
     use bace_persistence::{OperationOutcome, PlacementOperation, SaveSnapshot};
     use bace_storage_codec::{FrozenEnchantmentV1, PlayerSaveV3};
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (legacy, offline) = player(&store).await;
     let online = store

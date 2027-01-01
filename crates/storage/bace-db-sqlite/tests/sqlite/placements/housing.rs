@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn eviction_keeps_contents_denies_old_views_and_new_owner_inherits() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 4).await.unwrap();
+    let store = c.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (alice, a) = player(&store, 1).await;
     let (bob, b) = player(&store, 2).await;
@@ -174,7 +174,7 @@ async fn eviction_keeps_contents_denies_old_views_and_new_owner_inherits() {
     grant.inventory.snapshots[0].bytes = inherited.encode().unwrap();
     store.housing_operation(&grant).await.unwrap();
     store.close().await;
-    let store = SqliteStore::connect(&c.url(), 4).await.unwrap();
+    let store = c.connect(4).await.unwrap();
     let bytes = store
         .load(house.entity.object_id)
         .await

@@ -41,7 +41,7 @@ pub(super) struct EncounterAnchor {
 }
 
 impl EncounterPlan {
-    pub(super) fn read(path: &Path, players: usize) -> Result<Self, String> {
+    pub(super) fn read(path: &Path, players: usize, minute: bool) -> Result<Self, String> {
         let mut input = String::new();
         File::open(path)
             .and_then(|file| file.take(MAX_BYTES + 1).read_to_string(&mut input))
@@ -50,12 +50,20 @@ impl EncounterPlan {
             return Err("synthetic encounter plan byte limit".into());
         }
         let plan: Self = toml::from_str(&input).map_err(|error| error.to_string())?;
+        if plan.version == 2 && !minute {
+            return Err("group encounter seats require the mixed minute".into());
+        }
         plan.validate(players)?;
         Ok(plan)
     }
 
     pub(super) fn validate(&self, players: usize) -> Result<(), String> {
-        if self.version != 1
+        let group = match self.version {
+            1 => 1,
+            2 => 4,
+            _ => return Err("unsupported synthetic encounter plan".into()),
+        };
+        if !self.seats.len().is_multiple_of(group)
             || self.players != players
             || !(101..=1_000).contains(&players)
             || self.seats.len() != combat_roles(players)
@@ -66,6 +74,26 @@ impl EncounterPlan {
         for (ordinal, seat) in self.seats.iter().enumerate() {
             let position = &seat.position;
             let anchor = seat.anchor;
+            // The standalone comparison retains distinct targets. In a v2
+            // minute four adjacent seats attack the same authored creature
+            // from different positions. Never guess or alias an anchor ID.
+            let start = ordinal - ordinal % group;
+            let shared = self.seats[start].anchor;
+            if start == ordinal {
+                if !targets.insert(anchor.authored) {
+                    return Err("duplicate encounter target".into());
+                }
+            } else if anchor.authored != shared.authored
+                || anchor.cell != shared.cell
+                || anchor.origin != shared.origin
+                || self.seats[start..ordinal].iter().any(|other| {
+                    let dx = other.position.position_x - position.position_x;
+                    let dy = other.position.position_y - position.position_y;
+                    dx * dx + dy * dy < 0.25
+                })
+            {
+                return Err("mismatched or overlapping group seat".into());
+            }
             let offset = [
                 position.position_x - anchor.origin[0],
                 position.position_y - anchor.origin[1],
@@ -82,7 +110,6 @@ impl EncounterPlan {
                 || anchor.authored == 0
                 || anchor.cell == 0
                 || position.obj_cell_id != anchor.cell
-                || !targets.insert(anchor.authored)
                 || !(0.25..=4.0).contains(&offset.iter().map(|value| value * value).sum::<f32>())
                 || !(0.999..=1.001)
                     .contains(&rotation.iter().map(|value| value * value).sum::<f32>())

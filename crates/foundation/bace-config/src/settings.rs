@@ -6,6 +6,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const DEFAULT_SERVER_TOML: &str = include_str!("default_server.toml");
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
+/// Live storage is selected explicitly. Never fall back to a different shard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerStorage {
+    Sqlite,
+    #[default]
+    Journal,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
@@ -13,6 +22,8 @@ pub struct ServerConfig {
     pub chat_policy: crate::ChatPolicyConfig,
     #[serde(default)]
     pub chat_api: crate::ChatApiConfig,
+    #[serde(default)]
+    pub storage_api: crate::StorageApiConfig,
     #[serde(default)]
     pub world: crate::WorldConfig,
     #[serde(default)]
@@ -28,6 +39,8 @@ pub struct ServerConfig {
     pub world_name: String,
     pub bind_address: String,
     pub database_url_env: String,
+    #[serde(default)]
+    pub player_storage: PlayerStorage,
     /// Optional SQLite URL; the named environment variable takes precedence.
     #[serde(default)]
     pub database_url: Option<String>,
@@ -54,6 +67,7 @@ impl Default for ServerConfig {
         Self {
             chat_policy: crate::ChatPolicyConfig::default(),
             chat_api: crate::ChatApiConfig::default(),
+            storage_api: Default::default(),
             world: crate::WorldConfig::default(),
             network: crate::NetworkConfig::default(),
             accounts: crate::AccountConfig::default(),
@@ -62,6 +76,7 @@ impl Default for ServerConfig {
             world_name: default_world_name(),
             bind_address: "127.0.0.1:9000".into(),
             database_url_env: "BACE_DATABASE_URL".into(),
+            player_storage: PlayerStorage::default(),
             database_url: None,
             dat_directory: None,
             pack_directory: None,
@@ -157,6 +172,7 @@ impl ServerConfig {
     }
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.chat_api.validate()?;
+        self.storage_api.validate()?;
         self.world.validate()?;
         self.host.validate()?;
         self.network.validate()?;

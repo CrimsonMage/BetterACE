@@ -321,6 +321,11 @@ impl Kernel {
         self.process_generator_lifecycle()?;
         // Durable death acknowledgment is retained until generator admission succeeds.
         while let Some(death) = self.population.generated_death() {
+            if self.generators.pending_kills.contains_key(&death.actor)
+                && self.generators.events.len() == self.generators.capacity
+            {
+                break;
+            }
             let valid = self
                 .generators
                 .machines
@@ -342,6 +347,11 @@ impl Kernel {
                     Err(e) => return Err(e),
                 }
             }
+            if let Some(effect) = self.generators.pending_kills.remove(&death.actor) {
+                self.generators
+                    .events
+                    .push_back(GeneratorWorldEvent::Lifecycle(effect));
+            }
             self.population.acknowledge_generated_death(death);
         }
         self.generators.scratch.clear();
@@ -357,19 +367,22 @@ impl Kernel {
             {
                 continue;
             }
-            if self.generator_inventory_busy(self.generators.machines[&id].definition().identity) {
-                continue;
-            }
             if self.generators.effects.len() >= self.generators.capacity
                 || self.generators.requests.len() >= self.generators.capacity
             {
                 break;
             }
-            if self.generators.machines[&id]
+            // Only check inventory ancestry when this owner has work.
+            // Sleeping owners previously traversed every held item every tick.
+            let machine = &self.generators.machines[&id];
+            let waking = machine
                 .next_wake_tick()
-                .is_some_and(|wake| wake <= self.tick)
-            {
-                let mut machine = self.generators.machines[&id].clone();
+                .is_some_and(|wake| wake <= self.tick);
+            if waking {
+                if self.generator_inventory_busy(machine.definition().identity) {
+                    continue;
+                }
+                let mut machine = machine.clone();
                 let clock = self.generator_clock(machine.definition().event.as_deref())?;
                 let transition =
                     machine.advance(clock, self.generators.root.as_ref().expect("configured"))?;
@@ -405,6 +418,9 @@ impl Kernel {
             else {
                 continue;
             };
+            if !waking && self.generator_inventory_busy(machine.definition().identity) {
+                continue;
+            }
             self.generators.cursors.insert(id, intent.key);
             if self.generators.requests.contains_key(&intent.key) {
                 continue;

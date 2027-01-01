@@ -1,5 +1,5 @@
 use super::{Cluster, snapshot};
-use bace_db_sqlite::{SqliteStore, StoreError};
+use bace_db_sqlite::StoreError;
 use bace_persistence::{
     InventoryLoadLimits, InventoryOperation, ItemLocation, ItemTransfer, OwnedSaveBatch,
     OwnershipState,
@@ -8,7 +8,7 @@ use bace_persistence::{
 #[tokio::test]
 async fn nested_inventory_load_is_fenced_bounded_and_routine_descendants_are_atomic() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let offline = store
         .create_owned_character(&snapshot(100, 0, b"player"))
@@ -174,7 +174,11 @@ async fn nested_inventory_load_is_fenced_bounded_and_routine_descendants_are_ato
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(receipts, 1, "routine saves must not add operation receipts");
+    assert_eq!(
+        receipts,
+        i64::from(!cluster.native()),
+        "routine saves must not add SQL operation receipts"
+    );
     pool.close().await;
     let draining = store.begin_logout(online).await.unwrap();
     routine.snapshots = vec![snapshot(102, 2, b"old-online-write")];
@@ -187,7 +191,7 @@ async fn nested_inventory_load_is_fenced_bounded_and_routine_descendants_are_ato
 async fn routine_housing_updates_require_owner_ancestor_and_preserve_relational_identity() {
     use bace_storage_codec::{EntitySaveV1, HouseSaveV1};
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = cluster.connect(2).await.unwrap();
     store.migrate().await.unwrap();
     use bace_auth::{
         AccountName, AccountRepository, CreateAccountOutcome, NewAccount, PasswordService,
@@ -292,62 +296,5 @@ async fn routine_housing_updates_require_owner_ancestor_and_preserve_relational_
         .owner_id,
         offline.character_id
     );
-    store.close().await;
-}
-
-#[tokio::test]
-async fn routine_resolution_waits_for_original_writer_before_deciding_commit() {
-    let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
-    store.migrate().await.unwrap();
-    let lease = store
-        .create_owned_character(&snapshot(400, 0, b"before"))
-        .await
-        .unwrap();
-    let batch = OwnedSaveBatch {
-        actor_identity: None,
-        item_identities: vec![],
-        snapshots: vec![snapshot(400, 1, b"after")],
-        participants: vec![400],
-        leases: vec![lease],
-    };
-    let pool = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
-    let mut original = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    sqlx::query("UPDATE entity_snapshots SET version=2,payload=?1 WHERE object_id=400")
-        .bind(b"after".as_slice())
-        .execute(&mut *original)
-        .await
-        .unwrap();
-    let resolver = store.clone();
-    let request = batch.clone();
-    let mut pending = tokio::spawn(async move { resolver.resolve_owned_batch(&request).await });
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(30), &mut pending)
-            .await
-            .is_err(),
-        "uncommitted old row cannot resolve uncertain CAS"
-    );
-    original.commit().await.unwrap();
-    let resolved = pending.await.unwrap().unwrap().unwrap();
-    assert_eq!(resolved[0].persisted_version, 2);
-    assert_eq!(
-        resolved[0].mutation_revision,
-        batch.snapshots[0].mutation_revision
-    );
-    assert!(
-        store
-            .resolve_owned_batch(&OwnedSaveBatch {
-                actor_identity: None,
-                item_identities: vec![],
-                leases: vec![bace_persistence::CharacterLease {
-                    epoch: lease.epoch + 1,
-                    ..lease
-                }],
-                ..batch
-            })
-            .await
-            .is_err()
-    );
-    pool.close().await;
     store.close().await;
 }

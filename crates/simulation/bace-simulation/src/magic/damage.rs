@@ -240,7 +240,8 @@ impl Magic {
             };
         }
         if let Some(registry) = self.registries.get(&actor) {
-            for (index, key) in [64, 65, 66, 67, 68, 69, 70, 166, 125, 72, 74]
+            // Keep the live modifiers in magic_resistance_index order.
+            for (index, key) in [64, 65, 66, 68, 67, 69, 70, 166, 125, 72, 74]
                 .into_iter()
                 .enumerate()
             {

@@ -9,6 +9,13 @@ impl SqliteStore {
         maximum_nodes: usize,
         maximum_bytes: usize,
     ) -> Result<(Vec<StoredAllegiance>, Vec<StoredAllegiance>), StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_allegiance_forest(maximum_nodes, maximum_bytes))
+                .await
+                .map_err(Into::into);
+        }
+
         if maximum_nodes == 0
             || maximum_nodes > 65536
             || maximum_bytes == 0
@@ -51,6 +58,14 @@ impl SqliteStore {
         &self,
         op: &bace_persistence::AllegiancePlacementOperation,
     ) -> Result<bace_persistence::OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let op = op.to_owned();
+            return game
+                .call(move |tx| tx.allegiance_placement_operation(&op))
+                .await
+                .map_err(Into::into);
+        }
+
         if op.world_epoch == 0
             || op.world_epoch > i64::MAX as u64
             || op

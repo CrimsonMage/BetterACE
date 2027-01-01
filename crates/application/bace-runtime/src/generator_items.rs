@@ -182,8 +182,13 @@ pub fn prepare_inventory_item(
             .map(|p| p.value)
     };
     let positive = |property, default| {
-        u32::try_from(int(property).unwrap_or(default))
-            .map_err(|_| "negative generator item value".to_string())
+        let value = int(property).unwrap_or(default);
+        u32::try_from(value).map_err(|_| {
+            format!(
+                "negative generator item value {value} for WCID {} Int{property}",
+                template.weenie_id
+            )
+        })
     };
     let is_container = crate::generator_preparation::is_container_template(template.weenie_type);
     let is_creature = crate::generator_preparation::is_creature_template(template.weenie_type);
@@ -243,10 +248,17 @@ pub fn prepare_inventory_item(
         wield_requirements_met: false,
     };
     let container = if is_container {
-        let corpse_capacity = |property, fallback| match int(property) {
+        let capacity = |property, fallback| match int(property) {
             // Pinned GDLE CContainerWeenie::ApplyQualityOverrides applies
             // these defaults to the authored corpse's negative capacities.
             Some(-1) if template.weenie_type == 14 => Ok(fallback),
+            // ACE 47edade3 WorldObject_Properties.cs:1203–1212 reads the two
+            // capacities as nullable bytes. Patches chests and containers
+            // author -1, which is 255 in the object description. Do not
+            // truncate other negative inputs or grant unbounded storage.
+            Some(-1) if matches!(template.weenie_type, 20 | 21) => Ok(u32::from(u8::MAX)),
+            // Chest.cs:79–80 supplies defaults only for absent qualities.
+            None if template.weenie_type == 20 => Ok(fallback),
             _ => positive(property, 0),
         };
         let creature_capacity = |property| match int(property).unwrap_or(0) {
@@ -260,12 +272,12 @@ pub fn prepare_inventory_item(
             slots: if is_creature {
                 creature_capacity(6)?
             } else {
-                corpse_capacity(6, 120)?
+                capacity(6, 120)?
             },
             pack_slots: if is_creature {
                 creature_capacity(7)?
             } else {
-                corpse_capacity(7, 10)?
+                capacity(7, 10)?
             },
             burden_limit: if is_creature {
                 u64::MAX
@@ -281,3 +293,6 @@ pub fn prepare_inventory_item(
     };
     Ok((item, container))
 }
+
+#[cfg(test)]
+mod tests;

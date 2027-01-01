@@ -6,7 +6,7 @@ use bace_auth::{
 #[tokio::test]
 async fn staff_accounts_commit_cas_replay_and_rollback_without_plaintext() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let passwords = PasswordService::new(1).unwrap();
     let name = AccountName::parse("Rune").unwrap();
@@ -80,7 +80,7 @@ async fn staff_accounts_commit_cas_replay_and_rollback_without_plaintext() {
     let third = store.apply_account_admin(&stale).await.unwrap();
     assert_eq!(third.revision, 3);
     store.close().await;
-    let reopened = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
+    let reopened = cluster.connect(2).await.unwrap();
     assert_eq!(
         reopened.apply_account_admin(&update).await.unwrap(),
         changed
@@ -101,71 +101,4 @@ async fn staff_accounts_commit_cas_replay_and_rollback_without_plaintext() {
     assert_eq!(ordinary.revision, 1);
     assert_eq!(ordinary.account.access_level, AccessLevel::Player);
     reopened.close().await;
-}
-
-#[tokio::test]
-async fn account_creation_retains_explicit_unknown_history_and_dates_new_accounts() {
-    let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
-    store.migrate().await.unwrap();
-    let raw = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
-    let hash = PasswordService::new(1).unwrap().hash(b"secret").unwrap();
-    let old: i64 = sqlx::query_scalar(
-        "INSERT INTO accounts(canonical_name,password_phc,created_unix) VALUES('historical',?1,NULL) RETURNING id",
-    )
-    .bind(hash.as_phc())
-    .fetch_one(&raw)
-    .await
-    .unwrap();
-    assert_eq!(
-        store
-            .account_creation_time(bace_types::AccountId(old as u64))
-            .await
-            .unwrap(),
-        None
-    );
-    let before: i64 = sqlx::query_scalar("SELECT unixepoch()")
-        .fetch_one(&raw)
-        .await
-        .unwrap();
-    let created = store
-        .create(NewAccount {
-            name: AccountName::parse("newplayer").unwrap(),
-            password_hash: hash,
-        })
-        .await
-        .unwrap();
-    let bace_auth::CreateAccountOutcome::Created(created) = created else {
-        panic!("fresh account unexpectedly exists")
-    };
-    let stamp = store
-        .account_creation_time(created.id)
-        .await
-        .unwrap()
-        .unwrap();
-    let after: i64 = sqlx::query_scalar("SELECT unixepoch()")
-        .fetch_one(&raw)
-        .await
-        .unwrap();
-    assert!((before..=after).contains(&stamp));
-    assert!(
-        store
-            .account_creation_time(bace_types::AccountId(0))
-            .await
-            .is_err()
-    );
-    assert!(
-        store
-            .account_creation_time(bace_types::AccountId(u64::MAX))
-            .await
-            .is_err()
-    );
-    assert!(
-        store
-            .account_creation_time(bace_types::AccountId(9999))
-            .await
-            .is_err()
-    );
-    raw.close().await;
-    store.close().await;
 }

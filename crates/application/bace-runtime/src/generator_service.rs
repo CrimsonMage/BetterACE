@@ -440,14 +440,26 @@ impl<S: GeneratorRepository> GeneratorService<S> {
             regions.forget_transient_sources(&work.failed_sources);
         }
         self.seed_ids(worker).await?;
-        let next = self
+        // Advance distinct owners in a bounded round. A full queue of
+        // materializations must not spend dozens of polls revisiting jobs
+        // waiting for the same cold worker. Keep one outstanding cold job,
+        // all original byte limits and the existing per-container fences.
+        let mut selected = [None; 16];
+        let mut next = self
             .jobs
             .iter()
-            .filter(|(_, w)| w.blocked.is_none())
-            .find(|(k, _)| self.cursor.is_none_or(|last| **k > last))
-            .or_else(|| self.jobs.iter().find(|(_, w)| w.blocked.is_none()))
-            .map(|(&key, _)| key);
-        if let Some(key) = next {
+            .filter(|(key, _)| self.cursor.is_none_or(|last| **key > last))
+            .chain(
+                self.jobs
+                    .iter()
+                    .filter(|(key, _)| self.cursor.is_some_and(|last| **key <= last)),
+            )
+            .filter(|(_, work)| work.blocked.is_none());
+        for slot in &mut selected {
+            let Some((&key, _)) = next.next() else { break };
+            *slot = Some(key);
+        }
+        for key in selected.into_iter().flatten() {
             self.cursor = Some(key);
             if let Err(e) = self.advance_work(key, worker, regions).await {
                 self.jobs

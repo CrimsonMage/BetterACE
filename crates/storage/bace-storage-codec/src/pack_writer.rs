@@ -1,7 +1,7 @@
 use crate::pack_format::*;
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// Compile already sorted domain records with bounded record/page buffers.
@@ -15,9 +15,24 @@ pub fn compile_pack<I>(
 where
     I: IntoIterator<Item = Result<PackRecord, PackError>>,
 {
+    let inputs = records
+        .into_iter()
+        .map(|row| row.map(|r| (r.key, r.schema, r.value)));
+    write_pack(directory, inputs, limits)
+}
+
+// Compaction passes an owning mmap handle instead of copying each payload.
+// Both sources use identical limit, ordering, hashing and publication checks.
+type Input<B> = Result<(PackKey, u16, Option<B>), PackError>;
+pub(crate) fn write_pack<B: AsRef<[u8]>>(
+    directory: &Path,
+    records: impl Iterator<Item = Input<B>>,
+    limits: PackLimits,
+) -> Result<PackDescriptor, PackError> {
     std::fs::create_dir_all(directory)?;
-    let mut output = tempfile::NamedTempFile::new_in(directory)?;
-    let mut index = tempfile::tempfile_in(directory)?;
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    let mut output = BufWriter::with_capacity(128 << 10, temp.as_file_mut());
+    let mut index = BufWriter::with_capacity(64 << 10, tempfile::tempfile_in(directory)?);
     output.write_all(&[0; HEADER])?;
     let mut roots = Vec::new();
     let mut page = Vec::with_capacity(PAGE_RECORDS * ENTRY);
@@ -27,14 +42,14 @@ where
     let mut payload_end = HEADER as u64;
     let mut index_bytes = 0_u64;
     for input in records {
-        let record = input?;
-        if last.is_some_and(|key| key >= record.key) {
+        let (record_key, schema, value) = input?;
+        if last.is_some_and(|key| key >= record_key) {
             return Err(PackError::Order);
         }
         if count >= limits.max_records {
             return Err(PackError::Limit("record count"));
         }
-        let payload = record.value.as_deref().unwrap_or_default();
+        let payload = value.as_ref().map_or(&[][..], AsRef::as_ref);
         if payload.len() > limits.max_record_bytes {
             return Err(PackError::Limit("record bytes"));
         }
@@ -58,15 +73,15 @@ where
         }
         output.write_all(payload)?;
         let mut entry = [0; ENTRY];
-        entry[..16].copy_from_slice(&key_bytes(record.key));
-        entry[16..18].copy_from_slice(&u16::from(record.value.is_none()).to_le_bytes());
-        entry[18..20].copy_from_slice(&record.schema.to_le_bytes());
+        entry[..16].copy_from_slice(&key_bytes(record_key));
+        entry[16..18].copy_from_slice(&u16::from(value.is_none()).to_le_bytes());
+        entry[18..20].copy_from_slice(&schema.to_le_bytes());
         entry[24..32].copy_from_slice(&(payload_end - payload.len() as u64).to_le_bytes());
         entry[32..40].copy_from_slice(&(payload.len() as u64).to_le_bytes());
         entry[40..].copy_from_slice(&digest(payload));
-        first.get_or_insert(record.key);
+        first.get_or_insert(record_key);
         page.extend_from_slice(&entry);
-        last = Some(record.key);
+        last = Some(record_key);
         count += 1;
         if page.len() == PAGE_RECORDS * ENTRY {
             append_page(
@@ -74,7 +89,7 @@ where
                 &mut roots,
                 &page,
                 first.take().ok_or(PackError::Order)?,
-                record.key,
+                record_key,
                 &mut index_bytes,
                 limits,
             )?;
@@ -110,7 +125,8 @@ where
         return Err(PackError::Limit("file bytes"));
     }
     index.seek(SeekFrom::Start(0))?;
-    copy_bounded(&mut index, output.as_file_mut())?;
+    // BufWriter::seek flushed the index before rewinding it.
+    copy_bounded(index.get_mut(), &mut output)?;
     output.write_all(&roots)?;
     let mut header = [0; HEADER];
     header[..8].copy_from_slice(MAGIC);
@@ -132,14 +148,16 @@ where
     header[96..].copy_from_slice(&generation);
     output.seek(SeekFrom::Start(0))?;
     output.write_all(&header)?;
-    output.as_file().sync_all()?;
+    output.flush()?;
+    drop(output);
+    temp.as_file().sync_all()?;
     let descriptor = PackDescriptor::new(generation, count);
-    persist_new(output, &directory.join(&descriptor.file_name))?;
+    persist_new(temp, &directory.join(&descriptor.file_name))?;
     Ok(descriptor)
 }
 
 fn append_page(
-    index: &mut File,
+    index: &mut impl Write,
     roots: &mut Vec<u8>,
     page: &[u8],
     first: PackKey,
@@ -168,7 +186,7 @@ fn append_page(
     Ok(())
 }
 
-fn copy_bounded(input: &mut File, output: &mut File) -> Result<(), PackError> {
+fn copy_bounded(input: &mut File, output: &mut impl Write) -> Result<(), PackError> {
     let mut buffer = [0; 64 * 1024];
     loop {
         let count = input.read(&mut buffer)?;

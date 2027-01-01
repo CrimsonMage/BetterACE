@@ -3,6 +3,97 @@ use bace_magic::{
     MagicDamageInput, MagicDamageProfile, MagicDamageRolls, MagicSchool, MagicWand,
     magic_damage_after_mitigation, magic_damage_before_mitigation,
 };
+
+// Patches v0.9.295 weenie_properties_float, aurochbossmonster 11981.
+// ACE 47edade3 ACE.Entity/Enum/{DamageType,Properties/PropertyFloat,
+// Properties/PropertyInt}.cs and Creature_Properties.cs:195–198.
+#[test]
+fn auroch_signed_fire_resistance_preserves_cold_and_composes_before_flooring() {
+    use bace_content::{Property, WeenieV1};
+    let mut npc = WeenieV1 {
+        schema_version: 1,
+        weenie_id: 11981,
+        class_name: "aurochbossmonster".into(),
+        weenie_type: 15,
+        last_modified: None,
+        properties: Default::default(),
+    };
+    npc.properties.floats.extend([
+        Property {
+            id: 67,
+            value: -0.2,
+        },
+        Property { id: 68, value: 0.8 },
+    ]);
+    // Distinct synthetic ranks make an accidental augmentation swap visible.
+    npc.properties.ints.extend([
+        Property { id: 244, value: 1 },
+        Property { id: 245, value: 2 },
+    ]);
+    let mut target = bace_magic::prepare_magic_damage_profile(bace_magic::MagicDamagePreparation {
+        player: false,
+        weenie: &npc,
+        equipment: &[],
+        skills: &[],
+        base_attributes: [0; 6],
+        base_shield_skill: 0,
+    })
+    .unwrap();
+    let fire = bace_magic::magic_resistance_index(16).unwrap();
+    let cold = bace_magic::magic_resistance_index(8).unwrap();
+    assert_eq!(target.resistances[fire].quality.raw, -0.2);
+    assert_eq!(target.resistances[fire].augmentation, 1);
+    assert_eq!(target.resistances[cold].quality.raw, 0.8);
+    assert_eq!(target.resistances[cold].augmentation, 2);
+
+    // GDLE 353cbab5 PhatSDK/Qualities.h:343, WeenieObject.cpp:3807,
+    // 4516–4567. Zero enchanted resistance skips the NPC multiplier.
+    let source = MagicDamageProfile::neutral(true);
+    let hit = |target: &MagicDamageProfile, damage_type| {
+        let input = MagicDamageInput {
+            source: &source,
+            target,
+            school: MagicSchool::War,
+            skill: 0,
+            formula_level: 1,
+            damage_type,
+            minimum: 100,
+            maximum: 100,
+            life_damage: None,
+            projectile: true,
+            target_in_combat: false,
+            target_angle_degrees: 0.,
+            rolls: MagicDamageRolls {
+                variance: 0.,
+                critical: 0.9,
+                critical_defense: 0.9,
+                sneak: 0.9,
+            },
+        };
+        let result = magic_damage_before_mitigation(&input).unwrap();
+        magic_damage_after_mitigation(&input, result, 1.).unwrap()
+    };
+    assert_eq!(hit(&target, 16), 100);
+    assert_eq!(hit(&target, 8), 80);
+    target.resistances[fire].quality.additive_increasing = 0.7;
+    assert_eq!(hit(&target, 16), 50);
+}
+
+#[test]
+fn signed_npc_resistance_does_not_relax_other_damage_validation() {
+    for (player, index, raw) in [
+        (true, 4, -0.2),
+        (false, 8, -0.2),
+        (false, 4, -f64::MAX),
+        (false, 4, f64::NEG_INFINITY),
+        (false, 4, f64::NAN),
+    ] {
+        let mut target = MagicDamageProfile::neutral(player);
+        target.resistances[index].quality.raw = raw;
+        assert!(bace_magic::validate_magic_damage_profile(&target).is_err());
+    }
+}
+
 #[test]
 fn complete_original_gdle_projectile_damage_and_mitigation_vectors() {
     for row in include_str!("fixtures/damage.csv")

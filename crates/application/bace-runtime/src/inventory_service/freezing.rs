@@ -38,7 +38,7 @@ pub(crate) fn freeze_participant(
     if snapshot.binding() != work.binding {
         return Err("inventory snapshot binding mismatch".into());
     }
-    let (baseline, version, _) = online
+    let (baseline, _, _) = online
         .baseline(work.binding.actor.0)
         .ok_or("inventory player baseline missing")?;
     let mut player = crate::player_saves::freeze_player_operation_baseline(
@@ -369,16 +369,6 @@ pub(crate) fn freeze_participant(
             vital.value.current_level = vitals.after[index];
         }
     }
-    if player.player.entity.mutation_revision == baseline.player.entity.mutation_revision {
-        // Capturing a valuable item move can age recovery clocks without a
-        // player mutation. The item transaction must not rewrite that player
-        // row at the same revision: DirtySaves requires a strictly newer
-        // revision for every changed committed aggregate.
-        crate::player_saves::validate_final_revision(baseline, &mut player)
-            .map_err(|e| e.to_string())?;
-        player.physical_recovery = baseline.physical_recovery;
-        player.combat_recovery = baseline.combat_recovery;
-    }
     let mut extra = online.operation_inventory_changes(snapshot)?;
     extra.retain(|row| {
         !p.ticket
@@ -387,14 +377,9 @@ pub(crate) fn freeze_participant(
             .iter()
             .any(|c| c.after.id.0 == row.object_id)
     });
-    if player != *baseline {
-        extra.push(SaveSnapshot {
-            object_id: work.binding.actor.0,
-            mutation_revision: player.player.entity.mutation_revision,
-            expected_version: version,
-            bytes: player.encode().map_err(|e| e.to_string())?,
-        });
-    }
+    // A queued routine capture can be newer than the durable baseline.
+    // Compare against the reserved revision before committing the move.
+    extra.extend(online.inventory_operation_player_row(&player)?);
     Ok((items, extra))
 }
 

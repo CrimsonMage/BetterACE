@@ -92,7 +92,12 @@ pub fn validate_magic_damage_profile(p: &MagicDamageProfile) -> Result<(), E> {
             return Err(E::InvalidState);
         }
     }
-    for r in &p.resistances {
+    for (index, r) in p.resistances.iter().enumerate() {
+        // NPC damage multipliers can be signed (Patches 11981, Float 67).
+        // GDLE WeenieObject.cpp:3807 and PhatSDK/Qualities.h:343 preserve
+        // rawValue and floor only the composed enchanted value. The raw
+        // branch in TakeDamage also needs a representable float.
+        let signed_npc_resistance = !p.player && index < 8 && (r.quality.raw as f32).is_finite();
         if [
             r.quality.raw,
             r.quality.increasing,
@@ -102,7 +107,7 @@ pub fn validate_magic_damage_profile(p: &MagicDamageProfile) -> Result<(), E> {
         ]
         .iter()
         .any(|v| !v.is_finite())
-            || r.quality.raw < 0.0
+            || (r.quality.raw < 0.0 && !signed_npc_resistance)
             || r.quality.increasing < 0.0
             || r.quality.decreasing < 0.0
             || r.augmentation > 10

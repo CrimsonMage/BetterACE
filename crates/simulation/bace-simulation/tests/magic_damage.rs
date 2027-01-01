@@ -2,6 +2,12 @@ mod magic_common;
 use bace_gameplay_api::{CastOrigin, CastRejection};
 use bace_magic::{EnchantmentSpec, MagicDamageProfile, MagicWand};
 use magic_common::*;
+
+// ACE 47edade3 ACE.Entity/Enum/DamageType.cs:15–16 and
+// Properties/PropertyFloat.cs:82–83. The projectile in magic_common is Fire (16).
+const RESIST_FIRE: u32 = 67;
+const RESIST_COLD: u32 = 68;
+
 fn prepared() -> Kernel {
     prepared_on(kernel(64))
 }
@@ -62,7 +68,7 @@ fn ring_and_strike_apply_live_protection_through_the_combat_damage_owner_once() 
                 duration: 30.,
                 layer: 1,
                 stat_type: 0x5008,
-                stat_key: 68,
+                stat_key: RESIST_FIRE,
                 value: 0.5,
                 beneficial: true,
                 set_id: None,
@@ -156,6 +162,16 @@ fn missing_formula_preparation_rejects_before_motion_or_mana() {
 }
 #[test]
 fn full_impact_uses_wand_crit_skill_bonus_and_live_target_protection_once() {
+    // (4*2 elemental + 4 critical + 4 skill) * .5 protection.
+    check_fire_impact(RESIST_FIRE, 42);
+}
+
+#[test]
+fn live_cold_protection_does_not_reduce_fire_damage() {
+    check_fire_impact(RESIST_COLD, 34);
+}
+
+fn check_fire_impact(stat_key: u32, expected_health: u32) {
     let mut k = prepared();
     k.register_magic_damage_spell(100, 4).unwrap();
     k.register_magic_spell(spell(
@@ -166,7 +182,7 @@ fn full_impact_uses_wand_crit_skill_bonus_and_live_target_protection_once() {
             duration: 30.,
             layer: 1,
             stat_type: 0x5008,
-            stat_key: 68,
+            stat_key,
             value: 0.5,
             beneficial: true,
             set_id: None,
@@ -209,13 +225,12 @@ fn full_impact_uses_wand_crit_skill_bonus_and_live_target_protection_once() {
     for _ in 0..30 {
         step(&mut k);
     }
-    // Original source pipeline: (4*2 elemental + 4 critical + 4 skill) * .5 prot.
     assert_eq!(
         k.world()
             .vital(EntityId(2), EntityVital::Health)
             .unwrap()
             .current,
-        42
+        expected_health
     );
     assert_eq!(
         k.world()
@@ -232,7 +247,7 @@ fn full_impact_uses_wand_crit_skill_bonus_and_live_target_protection_once() {
             .vital(EntityId(2), EntityVital::Health)
             .unwrap()
             .current,
-        42
+        expected_health
     );
 }
 

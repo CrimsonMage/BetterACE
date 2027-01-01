@@ -151,6 +151,105 @@ fn fixture(airborne: bool) -> (World, Arc<AnimatedLocomotion>) {
 }
 
 #[test]
+fn sanctuary_collision_rules_survive_the_transition_to_portal_space() {
+    let actor = EntityId(1);
+    let occupant = EntityId(2);
+    let destination = CellId(0x100);
+    let position = Vec3::new(5., 5., 0.);
+    let request = bace_world::WorldTeleport {
+        actor,
+        expected_epoch: 0,
+        destination,
+        position,
+        heading: 0.,
+    };
+    for (status, occupant_is_player, shared) in
+        [(2, true, true), (4, true, false), (2, false, false)]
+    {
+        let (mut world, _) = fixture(false);
+        let body = Body::spawn_geometry(
+            world.geometry().unwrap(),
+            GeometrySpawn {
+                cell: destination.0,
+                position,
+                shape: world
+                    .body(actor)
+                    .unwrap()
+                    .collision_shape()
+                    .unwrap()
+                    .clone(),
+                capabilities: Capabilities {
+                    speed: 5.,
+                    jump_impulse: 5.,
+                },
+                heading: 0.,
+                maximum_turn_rate: 3.,
+            },
+        )
+        .unwrap();
+        world
+            .insert(Actor {
+                id: occupant,
+                cell: destination,
+                body,
+            })
+            .unwrap();
+        world
+            .register_combatant(
+                occupant,
+                Combatant::new(CombatantProfile {
+                    maximum_health: 100,
+                    melee_damage: 1,
+                    melee_range: 1.,
+                    attack_duration: 1.,
+                    strike_offsets: vec![0.5],
+                    player: occupant_is_player,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        world
+            .combatant_mut(actor)
+            .unwrap()
+            .set_death_pk_status(status);
+        if occupant_is_player {
+            world
+                .combatant_mut(occupant)
+                .unwrap()
+                .set_death_pk_status(status);
+        }
+        // Player death validates the destination before beginning transit,
+        // then commits the same teleport while the victim is hidden.
+        assert_eq!(world.validate_teleport_batch(&[request]).is_ok(), shared);
+        world.begin_portal_transit(&[(actor, 0)], 7).unwrap();
+        let before = world.actor_state(actor).unwrap();
+        for invalid in [
+            bace_world::WorldTeleport {
+                destination: CellId(0x101),
+                ..request
+            },
+            bace_world::WorldTeleport {
+                position: Vec3::new(50., 5., 0.),
+                ..request
+            },
+        ] {
+            assert!(world.teleport_batch(&[invalid]).is_err());
+            assert_eq!(world.actor_state(actor).unwrap(), before);
+        }
+        assert_eq!(world.teleport_batch(&[request]).is_ok(), shared);
+        if shared {
+            let state = world.actor_state(actor).unwrap().1;
+            assert_eq!(state.position(), position);
+            assert_eq!(state.epoch(), 1);
+        } else {
+            assert_eq!(world.actor_state(actor).unwrap(), before);
+        }
+        assert!(world.is_in_portal_transit(actor));
+        world.finish_portal_transit(actor, 7).unwrap();
+    }
+}
+
+#[test]
 fn same_tick_sweep_sees_the_accepted_position_of_the_actor_ahead() {
     let (mut world, style) = fixture(false);
     let leader = EntityId(1);
@@ -458,8 +557,7 @@ fn portal_stop_and_explicit_teleport_restore_actual_style_ready_without_old_cont
     assert_eq!(view.position[1], 5.);
     assert_eq!(view.motion.unwrap().unwrap().style, style_id);
 }
-#[test]
-fn death_queues_after_positive_action_preserves_callback_and_finishes_on_trusted_cursor() {
+fn death_after_positive_action() -> (World, EntityId, MotionToken, MotionToken) {
     let (mut world, style) = fixture(false);
     let actor = EntityId(1);
     world
@@ -542,6 +640,11 @@ fn death_queues_after_positive_action_preserves_callback_and_finishes_on_trusted
     let token = world.begin_death_motion(actor).unwrap();
     assert_eq!(token.domain, MotionDomain::Death);
     assert!(!world.death_motion_complete(actor, token, 0));
+    (world, actor, old, token)
+}
+#[test]
+fn death_queues_after_positive_action_preserves_callback_and_finishes_on_trusted_cursor() {
+    let (mut world, actor, old, token) = death_after_positive_action();
     let mut old_done = 0;
     for _ in 0..30 {
         world.tick().unwrap();
@@ -564,6 +667,38 @@ fn death_queues_after_positive_action_preserves_callback_and_finishes_on_trusted
     assert_eq!(motion.forward_motion, 0x40000011);
     assert!(motion.actions.is_empty());
     assert!(!world.body(actor).unwrap().has_locomotion_intent());
+}
+#[test]
+fn respawn_epoch_retires_completed_death_without_orphaning_a_logout_callback() {
+    let (mut world, actor, old, token) = death_after_positive_action();
+    for _ in 0..30 {
+        world.tick().unwrap();
+    }
+    assert!(world.death_motion_complete(actor, token, 0));
+    while let Some(event) = world.take_motion_event() {
+        assert_eq!(event.token, old);
+    }
+    world
+        .teleport(actor, CellId(0x100), Vec3::new(5., 5., 0.))
+        .unwrap();
+    world
+        .combatant_mut(actor)
+        .unwrap()
+        .apply_vital(bace_entity::EntityVital::Health, 0, 100, None)
+        .unwrap();
+    world.tick().unwrap();
+    assert!(world.pending_actor_motion_event(actor).is_none());
+    world.retire_actor_motion(actor).unwrap();
+}
+#[test]
+fn cancelling_death_still_fences_retirement_on_the_pending_physical_action() {
+    let (mut world, actor, old, token) = death_after_positive_action();
+    world.cancel_motion(actor, token).unwrap();
+    assert!(!world.can_retire_actor_motion(actor));
+    let event = world.take_motion_event().unwrap();
+    assert_eq!(event.token, old);
+    assert_eq!(event.event, MotionExecutionEvent::Cancelled);
+    assert!(world.can_retire_actor_motion(actor));
 }
 #[test]
 fn equipment_death_cache_keeps_current_old_style_until_the_authored_transition() {

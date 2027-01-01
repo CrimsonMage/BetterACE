@@ -33,6 +33,10 @@ pub enum StoreError {
     PublicationTooLarge(i64),
     #[error("operation ID was reused with a different request")]
     OperationMismatch,
+    #[error("character name in use")]
+    NameConflict,
+    #[error(transparent)]
+    Journal(bace_db_journal::Error),
 }
 impl StoreError {
     /// SQLite returned BUSY and the operation did not commit. Errors with an
@@ -43,6 +47,8 @@ impl StoreError {
 }
 #[derive(Clone, Debug)]
 pub struct SqliteStore {
+    pub(crate) reserved: bool,
+    pub(crate) game: Option<bace_db_journal::game::GameHandle>,
     pub(crate) pool: SqlitePool,
     pub(crate) player_writes: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
@@ -128,6 +134,8 @@ impl SqliteStore {
             .await?;
         Ok(Self {
             pool,
+            reserved: false,
+            game: None,
             player_writes: Default::default(),
         })
     }
@@ -137,7 +145,20 @@ impl SqliteStore {
         Ok(())
     }
     pub async fn close(&self) {
-        self.pool.close().await;
+        if let Err(e) = self.drain_player_journal().await {
+            eprintln!("player journal shutdown failed: {e}");
+        }
+        if !self.reserved {
+            self.pool.close().await;
+        }
+    }
+    pub async fn drain_player_journal(&self) -> Result<(), StoreError> {
+        if !self.reserved
+            && let Some(g) = &self.game
+        {
+            g.close().await?;
+        }
+        Ok(())
     }
 }
 

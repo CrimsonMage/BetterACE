@@ -40,20 +40,24 @@ fn captures_accepted_state_without_transferring_or_following_later_mutations() {
 }
 #[test]
 fn full_snapshot_outbox_retains_next_request_and_physics_ticks() {
-    let mut k = common::component_kernel(16);
+    let mut k = common::component_kernel(crate::PLAYER_SNAPSHOT_BATCH + 1);
     let batch = crate::PLAYER_SNAPSHOT_BATCH as u64;
-    for correlation in 1..=batch + 1 {
-        assert!(
-            k.try_enqueue(Command::PlayerSnapshot(crate::PlayerSnapshotRequest {
-                correlation,
-                operation: None,
-                binding: binding()
-            }))
-            .is_ok()
-        );
+    let request = |correlation| {
+        Command::PlayerSnapshot(crate::PlayerSnapshotRequest {
+            correlation,
+            operation: None,
+            binding: binding(),
+        })
+    };
+    for correlation in 1..=batch {
+        assert!(k.try_enqueue(request(correlation)).is_ok());
     }
+    // The fixture's input queue holds 32 commands. Retry the same request
+    // once that queue drains and the snapshot outbox is full.
+    let pending = k.try_enqueue(request(batch + 1)).unwrap_err();
     k.step().unwrap();
     assert_eq!(k.player_snapshot_outcomes.len(), batch as usize);
+    assert!(k.try_enqueue(pending).is_ok());
     let tick = k.tick;
     k.step().unwrap();
     assert_eq!(k.tick, tick + 1);

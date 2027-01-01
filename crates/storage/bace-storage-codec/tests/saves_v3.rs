@@ -74,3 +74,16 @@ fn old_items_require_real_placement_and_new_fields_are_bounded() {
     ];
     assert!(p.encode().is_err());
 }
+
+#[test]
+fn frozen_ui_raw_octets_and_bounds() {
+    // V1 empty shortcuts, default 0x3fff filters, empty components, four bytes.
+    let fixture = [0, 0xff, 0x7f, 0, 4, 0, 0x80, 0xff, 1];
+    let decoded: CharacterUiV1 = postcard::from_bytes(&fixture).unwrap();
+    assert_eq!(decoded.gameplay_options, [0, 0x80, 0xff, 1]);
+    assert_eq!(postcard::to_allocvec(&decoded).unwrap(), fixture);
+    assert!(postcard::from_bytes::<CharacterUiV1>(&fixture[..8]).is_err());
+    let mut oversized = vec![0, 0, 0, 0x81, 0x80, 4];
+    oversized.resize(6 + 65_537, 42);
+    assert!(postcard::from_bytes::<CharacterUiV1>(&oversized).is_err());
+}

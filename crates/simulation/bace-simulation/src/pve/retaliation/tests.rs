@@ -303,6 +303,10 @@ fn no_damage_fallback_samples_eligible_targets_and_never_rerolls_a_current_one()
         target_locked: false,
         monsters_only: false,
     };
+    let candidates: Vec<_> = world
+        .states()
+        .map(|(id, cell, _)| (id, Some(cell)))
+        .collect();
     for (roll, expected) in [(0, BYSTANDER), (1, ATTACKER)] {
         let mut draws = vec![];
         let selected = targeting::select(
@@ -311,6 +315,7 @@ fn no_damage_fallback_samples_eligible_targets_and_never_rerolls_a_current_one()
             npc,
             awareness,
             &|_| (false, None),
+            &candidates,
             |bound| {
                 draws.push(bound);
                 Ok(roll)
@@ -323,9 +328,15 @@ fn no_damage_fallback_samples_eligible_targets_and_never_rerolls_a_current_one()
     }
     npc.target = Some(BYSTANDER);
     awareness.current_target = Some(BYSTANDER.0);
-    let selected = targeting::select(&world, MONSTER, npc, awareness, &|_| (false, None), |_| {
-        Err(PveError::InvalidRandom)
-    })
+    let selected = targeting::select(
+        &world,
+        MONSTER,
+        npc,
+        awareness,
+        &|_| (false, None),
+        &candidates,
+        |_| Err(PveError::InvalidRandom),
+    )
     .unwrap()
     .unwrap();
     assert_eq!(selected.0, BYSTANDER);

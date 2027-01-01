@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct CreatedObject {
     pub(super) id: u32,
     pub(super) class: u32,
+    pub(super) item_type: u32,
     pub(super) name: String,
     pub(super) pose: Option<bace_wire::WirePosition>,
     pub(super) instance: u16,
@@ -75,9 +76,9 @@ pub(super) fn created(bytes: &[u8]) -> Option<CreatedObject> {
     let game_flags = r.u32().ok()?;
     let name = r.string16(1024).ok()?;
     let class = r.packed_u32().ok()?;
+    r.packed_u32().ok()?; // Icon.
+    let item_type = r.u32().ok()?;
     let container = if game_flags & 0x4000 != 0 {
-        r.packed_u32().ok()?; // Icon.
-        r.u32().ok()?; // Item type.
         let description = r.u32().ok()?;
         r.take((4 - r.position() % 4) % 4).ok()?;
         if description & 0x0400_0000 != 0 {
@@ -98,6 +99,7 @@ pub(super) fn created(bytes: &[u8]) -> Option<CreatedObject> {
     Some(CreatedObject {
         id,
         class,
+        item_type,
         name,
         pose,
         instance,

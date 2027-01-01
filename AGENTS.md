@@ -58,6 +58,8 @@ Read `ARCHITECTURE.md`, `architecture.toml`, and the target crate's README befor
 
 ## Validation and honesty
 
+On Linux workstations with systemd and cgroup v2, use the [benchmark guard](docs/benchmark-guard.md) for heavy local builds and disposable load tests. Wrap the server and driver together, check for an existing run after reconnecting, and keep verbose output in private logs. On other hosts, run heavy jobs one at a time.
+
 - **QA-01:** Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo xtask check`. Run relevant database/asset/oracle integration suites when those paths change.
 - **QA-02:** New boundary/schema/compatibility changes MUST update the architecture inventory, provenance and appropriate tests. Do not manufacture passing tests that simply reproduce implementation logic.
 - **QA-03:** Deferred features MUST be labelled scaffolded or unsupported. No production `todo!()`/`unimplemented!()`, fabricated success, silent data loss, ignored failing tests or unsupported claims of parity/performance.

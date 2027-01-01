@@ -49,15 +49,41 @@ Root entry (80 bytes): `first_key[16] | last_key[16] | page_offset:u64 | record_
 
 Record entry (72 bytes): `key[16] | flags:u16 | schema:u16 | reserved:u32=0 | payload_offset:u64 | payload_length:u64 | payload_sha256[32]`. Flags 0=present, 1=tombstone; other flags reject. Tombstones have zero bytes and the empty-sequence digest. Empty present records remain distinct. Payload ranges must be between header and index; overflow, bad flags, unordered/duplicate keys and page/root disagreement reject.
 
-Lookup binary-searches roots, verifies one index page, and verifies the selected payload. Generic validation does not replace domain checks on typed fields, strings, references and finite numeric values.
+Lookup binary-searches the roots and the ordered entries in the chosen page.
+The first access checks the entire index page, including its hash, ordering,
+flags, offsets and agreement with the root. A per-mapping bitmap remembers
+successful checks only. Its validity depends on the immutable backing file
+contract. Concurrent readers may repeat validation. Every returned payload,
+including a tombstone, still gets a digest check. Compaction independently
+revalidates each input page even after prior lookups. A fresh mapping starts
+with no cached validation. See [measurements and costs](pack-performance.md).
+
+Generic validation does not replace domain checks on typed fields, strings, references and finite numeric values.
 
 ## Limits and streaming
 
-Default limits: file 64 GiB; payload 16 MiB; root directory 8 MiB; 3,000,000 records; 64 total segments; scan 1,024 records and 64 MiB payload hashing per call. The smallest effective limit wins.
+Defaults allow a 64 GiB file, a 16 MiB payload, an 8 MiB root directory,
+3,000,000 records and three active segments. Each scan is limited to 1,024
+records and 64 MiB of payload hashing per segment. The smallest effective
+limit wins.
 
-`compile_pack` streams one owned record at a time, writing payloads to an output temp file and index pages to another. Memory is one record, one page, bounded root directory and fixed copy buffers. It does not sort: callers must supply ordered streaming/external-sort inputs rather than load the world first. Index copying uses 64 KiB; retry comparison uses two 64 KiB buffers.
+`compile_pack` streams one owned record at a time, writing payloads to an
+output temp file and index pages to another. Memory is one record, one page,
+a bounded root directory and fixed copy buffers. Callers supply ordered input
+using streaming or an external sort. Output and temporary index buffers use
+128 KiB and 64 KiB respectively.
+Index copying uses a further 64 KiB. Retry comparison uses two 64 KiB
+buffers. Both writers flush before the relevant rewind, and the completed
+header is flushed before syncing and publishing the file.
 
-`scan(after,limit)` returns physical records including tombstones; the last returned key is the next exclusive cursor. The payload-byte budget may shorten a batch. An oversized first record errors rather than skipping. Merged generation enumeration and compaction are not implemented by this API.
+`scan(after,limit)` returns physical records including tombstones. The last
+returned key is the next exclusive cursor. The payload-byte budget may
+shorten a batch. An oversized first record returns an error.
+For a generation without deltas, the generation scan returns this batch
+directly within both byte limits. With deltas the generation scan merges
+newest-first values in key order. Compaction advances one checked cursor per
+segment, retaining one record handle per input. It hashes even overwritten
+payloads and streams winning bytes without an intermediate payload vector.
 
 ## Manifests and publication
 

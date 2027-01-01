@@ -17,6 +17,13 @@ impl SqliteStore {
         &self,
         vendor_object_id: u32,
     ) -> Result<Option<StoredVendorSource>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_vendor_source(vendor_object_id))
+                .await
+                .map_err(Into::into);
+        }
+
         let row = sqlx::query("SELECT s.version,s.payload,p.cell_id FROM entity_snapshots s JOIN item_places p ON p.item_id=s.object_id AND p.kind=1 WHERE s.object_id=?1")
             .bind(i64::from(vendor_object_id))
             .fetch_optional(&self.pool)
@@ -31,6 +38,13 @@ impl SqliteStore {
         &self,
         vendor_object_id: u32,
     ) -> Result<Option<StoredVendorState>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_vendor_state(vendor_object_id))
+                .await
+                .map_err(Into::into);
+        }
+
         let mut tx = self.pool.begin().await?;
 
         let source = sqlx::query("SELECT s.version,s.payload,p.cell_id FROM entity_snapshots s JOIN item_places p ON p.item_id=s.object_id AND p.kind=1 WHERE s.object_id=?1")
@@ -53,6 +67,13 @@ impl SqliteStore {
         &self,
         vendor_object_id: u32,
     ) -> Result<Option<StoredVendorStock>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_vendor_stock(vendor_object_id))
+                .await
+                .map_err(Into::into);
+        }
+
         let row = sqlx::query(
             "SELECT marker_id,version,stock_revision,source_revision,source_hash,payload FROM vendor_stock_markers WHERE vendor_id=?1",
         )
@@ -71,6 +92,13 @@ impl SqliteStore {
         &self,
         vendor_object_id: u32,
     ) -> Result<Option<StoredVendorStockForest>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_vendor_stock_forest(vendor_object_id))
+                .await
+                .map_err(Into::into);
+        }
+
         let mut tx = self.pool.begin().await?;
 
         let forest = load_vendor_stock_forest_locked(&mut tx, vendor_object_id).await?;
@@ -82,6 +110,14 @@ impl SqliteStore {
         &self,
         operation: &VendorStockOperation,
     ) -> Result<OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let operation = operation.to_owned();
+            return game
+                .call(move |tx| tx.vendor_stock_operation(&operation))
+                .await
+                .map_err(Into::into);
+        }
+
         crate::placements::execute_vendor(
             self,
             &operation.inventory,

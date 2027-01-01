@@ -212,7 +212,14 @@ pub enum Command {
     },
 }
 
-const VIEW_OUTCOME_BATCH: usize = 16;
+/// Maximum receipts per stream and simulation step. At 30 Hz, 250 walkers
+/// sending two state changes and one position per second already need 25
+/// locomotion receipts per step. Keep the shared FIFO moving through bursts.
+/// Smaller kernels still use their own lower outcome capacity.
+pub const VIEW_OUTCOME_BATCH: usize = 64;
+/// Synchronized movement changes can arrive from a whole group in one step.
+/// These are Arc handles, separate from the larger per-observer PVS buffers.
+pub const LOCOMOTION_BATCH: usize = 256;
 
 /// Pure, bounded, caller-driven simulation. Scheduling and clocks belong to
 /// runtime; this function never waits for network, storage or a channel.
@@ -445,7 +452,7 @@ impl Kernel {
             magic: crate::magic::Magic::new(outcome_capacity).with_registry_limit(magic_registries),
             player_admission_outcomes: VecDeque::with_capacity(crate::PLAYER_ADMISSION_BATCH),
             player_entered_outcomes: VecDeque::with_capacity(crate::PLAYER_ADMISSION_BATCH),
-            player_detach_outcomes: VecDeque::with_capacity(1),
+            player_detach_outcomes: VecDeque::with_capacity(crate::PLAYER_ADMISSION_BATCH),
             region_admission_outcomes: VecDeque::with_capacity(1),
             player_snapshot_outcomes: VecDeque::with_capacity(crate::PLAYER_SNAPSHOT_BATCH),
             item_mana_query_outcomes: VecDeque::with_capacity(outcome_capacity),
@@ -453,7 +460,7 @@ impl Kernel {
             npc_service_outcomes: VecDeque::with_capacity(outcome_capacity),
             visibility_outcomes: VecDeque::with_capacity(view_outcome_capacity),
             object_view_outcomes: VecDeque::with_capacity(view_outcome_capacity),
-            locomotion_outcomes: VecDeque::with_capacity(view_outcome_capacity),
+            locomotion_outcomes: VecDeque::with_capacity(outcome_capacity.min(LOCOMOTION_BATCH)),
             locomotion_dirty: Default::default(),
             locomotion_refresh_scratch: Vec::new(),
             physical_resource_outcomes: VecDeque::with_capacity(1),

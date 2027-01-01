@@ -3,7 +3,7 @@ use bace_gameplay_api::CharacterBinding;
 use bace_types::{EntityId, ObjectIdentity};
 
 /// Bound the number of full character snapshots retained or produced per step.
-pub const PLAYER_SNAPSHOT_BATCH: usize = 12;
+pub const PLAYER_SNAPSHOT_BATCH: usize = 32;
 #[derive(Debug)]
 pub struct PlayerReadSnapshot {
     pub(crate) chest_quests: Vec<(std::sync::Arc<str>, bace_quests::QuestProgress)>,

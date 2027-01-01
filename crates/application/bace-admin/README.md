@@ -109,3 +109,7 @@ target selection, missing recipients, overflow and receipt ordering.
 The in-world Developer handlers `@addtitle <id>` and `@addalltitles` use the
 pinned ACE DeveloperCommands issuer-only argument form. Runtime dispatch
 tests cover malformed and overflowing IDs, character privileges and scope.
+
+[Storage query routes](../../../docs/storage-api-design.md) are separate from
+the console and chat. They require their own client grants, default to off and
+only submit bounded read requests to the runtime.

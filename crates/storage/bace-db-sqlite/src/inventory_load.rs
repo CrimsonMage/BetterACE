@@ -15,6 +15,13 @@ impl SqliteStore {
         lease: CharacterLease,
         limits: InventoryLoadLimits,
     ) -> Result<LoadedInventory, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_character_inventory(lease, limits))
+                .await
+                .map_err(Into::into);
+        }
+
         if lease.state != OwnershipState::Loading
             || lease.epoch < 0
             || limits.max_items > 1024

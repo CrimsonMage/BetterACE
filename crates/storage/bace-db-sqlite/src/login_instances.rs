@@ -8,6 +8,13 @@ impl SqliteStore {
         &self,
         lease: CharacterLease,
     ) -> Result<OnlineLoginReceipt, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.finish_login_receipt(lease))
+                .await
+                .map_err(Into::into);
+        }
+
         if lease.state != OwnershipState::Loading {
             return Err(StoreError::OwnershipConflict);
         }
@@ -44,6 +51,13 @@ impl SqliteStore {
         &self,
         lease: CharacterLease,
     ) -> Result<OnlineLoginReceipt, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.online_login_receipt(lease))
+                .await
+                .map_err(Into::into);
+        }
+
         if lease.state != OwnershipState::Online {
             return Err(StoreError::OwnershipConflict);
         }

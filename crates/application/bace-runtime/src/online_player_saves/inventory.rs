@@ -63,15 +63,28 @@ impl OnlinePlayerSaveService {
             .get(&actor)
             .filter(|p| p.reserved && p.binding.account.0 == captured.player.account_id)
             .ok_or("inventory operation player row without matching hold")?;
-        let current_revision = self
-            .dirty
-            .pending_snapshot(actor)
-            .map_or(player.saved.player.entity.mutation_revision, |pending| {
-                pending.mutation_revision
-            });
+        let queued = self.dirty.pending_snapshot(actor);
+        let current_revision = queued.map_or(player.saved.player.entity.mutation_revision, |row| {
+            row.mutation_revision
+        });
         match entity.mutation_revision.cmp(&current_revision) {
             std::cmp::Ordering::Less => Err("stale inventory operation player revision".into()),
-            std::cmp::Ordering::Equal => Ok(None),
+            std::cmp::Ordering::Equal => {
+                // Recovery clocks can age without a mutation. Preserve the
+                // original bytes and deadline, but reject any other change.
+                let pending;
+                let reserved = if let Some(row) = queued {
+                    pending = PlayerSaveV6::decode(&row.bytes).map_err(|e| e.to_string())?;
+                    &pending
+                } else {
+                    &player.saved
+                };
+                if captured != reserved {
+                    crate::player_saves::validate_final_revision(reserved, &mut captured.clone())
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(None)
+            }
             std::cmp::Ordering::Greater => Ok(Some(SaveSnapshot {
                 object_id: actor,
                 mutation_revision: entity.mutation_revision,

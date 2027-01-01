@@ -4,8 +4,16 @@ use std::time::Duration;
 impl SqliteStore {
     /// Reserve a connection for saves against the already admitted database file.
     pub async fn reserved_writer(&self, timeout: Duration) -> Result<Self, StoreError> {
+        if let Some(game) = &self.game {
+            return Ok(Self {
+                reserved: true,
+                game: Some(game.reserved()),
+                ..self.clone()
+            });
+        }
         let mut writer = Self::open((*self.pool.connect_options()).clone(), 1, timeout).await?;
         writer.player_writes = self.player_writes.clone();
+
         Ok(writer)
     }
 

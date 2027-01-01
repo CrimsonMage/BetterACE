@@ -4,6 +4,14 @@ use sqlx::Row;
 impl SqliteStore {
     /// Durable admission independent of character ownership; exact semantic retries are safe.
     pub async fn enqueue_xp_event(&self, event: &OfflineXpEvent) -> Result<(), StoreError> {
+        if let Some(game) = &self.game {
+            let event = event.to_owned();
+            return game
+                .call(move |tx| tx.enqueue_xp_event(&event))
+                .await
+                .map_err(Into::into);
+        }
+
         if event.event_id.is_empty()
             || event.event_id.len() > 128
             || event.amount == 0
@@ -30,6 +38,14 @@ impl SqliteStore {
         event_id: &str,
         lease: CharacterLease,
     ) -> Result<XpReceipt, StoreError> {
+        if let Some(game) = &self.game {
+            let event_id = event_id.to_owned();
+            return game
+                .call(move |tx| tx.apply_offline_xp(&event_id, lease))
+                .await
+                .map_err(Into::into);
+        }
+
         if lease.state != OwnershipState::Offline {
             return Err(StoreError::OwnershipConflict);
         }
@@ -76,6 +92,13 @@ impl SqliteStore {
         character_id: u32,
         limit: u32,
     ) -> Result<Vec<OfflineXpEvent>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.pending_xp_events(character_id, limit))
+                .await
+                .map_err(Into::into);
+        }
+
         if !(1..=256).contains(&limit) {
             return Err(StoreError::Invalid("XP page limit"));
         }

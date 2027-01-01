@@ -1,19 +1,10 @@
 //! Per-source CAS is separate from invocation stage versions. It prevents two
 //! overlapping continuations from publishing incompatible full VM snapshots.
 use crate::{SqliteStore, StoreError};
+pub use bace_db_journal::game::StoredNpcSourceHead;
 use bace_persistence::NpcWorkflowUpdate;
 use bace_storage_codec::NpcWorkflowSaveV3;
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredNpcSourceHead {
-    pub source: u32,
-    pub source_version: u64,
-    pub source_template: u32,
-    pub invocation: [u8; 16],
-    pub workflow_version: i64,
-    pub completed: bool,
-    pub checkpoint: Vec<u8>,
-}
 fn row_head(row: sqlx::sqlite::SqliteRow, source: u32) -> Result<StoredNpcSourceHead, StoreError> {
     let checkpoint: Vec<u8> = row.get("checkpoint");
     if checkpoint.len() > 4_194_356 {
@@ -80,6 +71,14 @@ impl SqliteStore {
         ids: &[u32],
         landblock: u16,
     ) -> Result<Vec<u32>, StoreError> {
+        if let Some(game) = &self.game {
+            let ids = ids.to_owned();
+            return game
+                .call(move |tx| tx.npc_sources_outside_region(&ids, landblock))
+                .await
+                .map_err(Into::into);
+        }
+
         if ids.len() > 4096 || ids.contains(&0) {
             return Err(StoreError::Invalid("NPC regional source identity bounds"));
         }
@@ -95,6 +94,13 @@ impl SqliteStore {
         &self,
         source: u32,
     ) -> Result<Option<StoredNpcSourceHead>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.npc_source_head(source))
+                .await
+                .map_err(Into::into);
+        }
+
         if source == 0 {
             return Err(StoreError::Invalid("NPC source identity"));
         }
@@ -113,6 +119,13 @@ impl SqliteStore {
         after: Option<u32>,
         limit: u32,
     ) -> Result<Vec<StoredNpcSourceHead>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.npc_source_heads_in_region(landblock, after, limit))
+                .await
+                .map_err(Into::into);
+        }
+
         if !(1..=16).contains(&limit) {
             return Err(StoreError::Invalid("NPC regional source page"));
         }
@@ -132,6 +145,13 @@ impl SqliteStore {
         after: Option<u32>,
         limit: u32,
     ) -> Result<Vec<u32>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.archived_npc_source_ids(after, limit))
+                .await
+                .map_err(Into::into);
+        }
+
         if !(1..=256).contains(&limit) {
             return Err(StoreError::Invalid("NPC archive page"));
         }
@@ -145,6 +165,13 @@ impl SqliteStore {
         after: Option<u32>,
         limit: u32,
     ) -> Result<Vec<u32>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.suppressed_npc_source_ids(after, limit))
+                .await
+                .map_err(Into::into);
+        }
+
         if !(1..=256).contains(&limit) {
             return Err(StoreError::Invalid("NPC source page"));
         }
@@ -158,6 +185,13 @@ impl SqliteStore {
         after: Option<u32>,
         limit: u32,
     ) -> Result<Vec<u32>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.pending_npc_source_ids(after, limit))
+                .await
+                .map_err(Into::into);
+        }
+
         if !(1..=256).contains(&limit) {
             return Err(StoreError::Invalid("NPC source page"));
         }

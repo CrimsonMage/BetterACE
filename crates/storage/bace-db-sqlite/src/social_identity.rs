@@ -1,22 +1,20 @@
 //! Indexed social identity lookups. No world decode or account credential projection.
 use crate::{SqliteStore, StoreError};
+pub use bace_db_journal::game::{PlayerIdentity, PlayerIdentityQuery};
 use sqlx::Row;
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlayerIdentity {
-    pub object_id: u32,
-    pub account_id: u64,
-    pub name: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PlayerIdentityQuery {
-    Name(String),
-    Character(u32),
-}
 impl SqliteStore {
     pub async fn lookup_player_identity(
         &self,
         query: &PlayerIdentityQuery,
     ) -> Result<Option<PlayerIdentity>, StoreError> {
+        if let Some(game) = &self.game {
+            let query = query.to_owned();
+            return game
+                .call(move |tx| tx.lookup_player_identity(&query))
+                .await
+                .map_err(Into::into);
+        }
+
         let row = match query {
             PlayerIdentityQuery::Name(name) => {
                 if name.is_empty() || name.len() > 100 || name.contains('\0') {
@@ -50,6 +48,14 @@ impl SqliteStore {
         &self,
         ids: &[u32],
     ) -> Result<Vec<PlayerIdentity>, StoreError> {
+        if let Some(game) = &self.game {
+            let ids = ids.to_owned();
+            return game
+                .call(move |tx| tx.lookup_player_identities(&ids))
+                .await
+                .map_err(Into::into);
+        }
+
         if ids.len() > 1024 {
             return Err(StoreError::Invalid("social identity batch capacity"));
         }
@@ -87,4 +93,51 @@ fn decode_identity(row: sqlx::sqlite::SqliteRow) -> Result<PlayerIdentity, Store
         account_id,
         name,
     })
+}
+
+/// Separate read capacity for the opt-in, read-only query service.
+pub struct SummaryReader(sqlx::SqlitePool, Option<bace_db_journal::game::GameHandle>);
+impl SqliteStore {
+    pub async fn summary_reader(&self) -> Result<SummaryReader, StoreError> {
+        if self.game.is_some() {
+            return Ok(SummaryReader(self.pool.clone(), self.game.clone()));
+        }
+        let options = (*self.pool.connect_options())
+            .clone()
+            .create_if_missing(false)
+            .read_only(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(200))
+            .connect_with(options)
+            .await?;
+        Ok(SummaryReader(pool, None))
+    }
+}
+impl SummaryReader {
+    pub async fn summary(
+        &self,
+        guid: bace_types::ObjectGuid,
+    ) -> Result<Option<(String, i64)>, StoreError> {
+        if !guid.is_durable() {
+            return Err(StoreError::Invalid("invalid GUID"));
+        }
+        if let Some(game) = &self.1 {
+            return game
+                .call(move |tx| tx.summary(guid))
+                .await
+                .map_err(Into::into);
+        }
+        let row:Option<(String,Option<i64>)>=sqlx::query_as(
+        "SELECT p.name,s.version FROM object_guids g JOIN players p ON p.object_id=g.alias
+         LEFT JOIN entity_snapshots s ON s.object_id=g.alias WHERE g.guid=?1 AND p.retired=0 AND p.delete_at IS NULL")
+        .bind(guid.0 as i64).fetch_optional(&self.0).await?;
+        match row {
+            Some((name, Some(version))) if !name.is_empty() && name.len() <= 100 && version > 0 => {
+                Ok(Some((name, version)))
+            }
+            Some(_) => Err(StoreError::Invalid("corrupt player summary")),
+            None => Ok(None),
+        }
+    }
 }

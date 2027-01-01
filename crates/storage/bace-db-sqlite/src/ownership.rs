@@ -30,6 +30,14 @@ impl SqliteStore {
         lease: CharacterLease,
         snapshot: &SaveSnapshot,
     ) -> Result<SaveAck, StoreError> {
+        if let Some(game) = &self.game {
+            let snapshot = snapshot.to_owned();
+            return game
+                .call(move |tx| tx.save_offline(lease, &snapshot))
+                .await
+                .map_err(Into::into);
+        }
+
         if lease.state != OwnershipState::Offline || snapshot.object_id != lease.character_id {
             return Err(StoreError::OwnershipConflict);
         }
@@ -48,6 +56,14 @@ impl SqliteStore {
         &self,
         snapshot: &SaveSnapshot,
     ) -> Result<CharacterLease, StoreError> {
+        if let Some(game) = &self.game {
+            let snapshot = snapshot.to_owned();
+            return game
+                .call(move |tx| tx.create_owned_character(&snapshot))
+                .await
+                .map_err(Into::into);
+        }
+
         if snapshot.expected_version != 0 {
             return Err(StoreError::Invalid("fresh character CAS must be zero"));
         }
@@ -68,6 +84,13 @@ impl SqliteStore {
     }
     /// Fences offline writers before loading the snapshot; no read-before-fence race.
     pub async fn begin_login(&self, offline: CharacterLease) -> Result<CharacterLoad, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.begin_login(offline))
+                .await
+                .map_err(Into::into);
+        }
+
         if offline.state != OwnershipState::Offline {
             return Err(StoreError::OwnershipConflict);
         }
@@ -130,6 +153,13 @@ impl SqliteStore {
             .map(|receipt| receipt.lease)
     }
     pub async fn abort_loading(&self, lease: CharacterLease) -> Result<CharacterLease, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.abort_loading(lease))
+                .await
+                .map_err(Into::into);
+        }
+
         self.transition(
             lease,
             OwnershipState::Loading,
@@ -139,6 +169,13 @@ impl SqliteStore {
         .await
     }
     pub async fn begin_logout(&self, lease: CharacterLease) -> Result<CharacterLease, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.begin_logout(lease))
+                .await
+                .map_err(Into::into);
+        }
+
         self.transition(
             lease,
             OwnershipState::Online,
@@ -182,6 +219,14 @@ impl SqliteStore {
         lease: CharacterLease,
         snapshot: &SaveSnapshot,
     ) -> Result<SaveAck, StoreError> {
+        if let Some(game) = &self.game {
+            let snapshot = snapshot.to_owned();
+            return game
+                .call(move |tx| tx.save_owned(lease, &snapshot))
+                .await
+                .map_err(Into::into);
+        }
+
         if lease.state != OwnershipState::Online || snapshot.object_id != lease.character_id {
             return Err(StoreError::OwnershipConflict);
         }
@@ -201,6 +246,14 @@ impl SqliteStore {
         lease: CharacterLease,
         snapshot: &SaveSnapshot,
     ) -> Result<(CharacterLease, SaveAck), StoreError> {
+        if let Some(game) = &self.game {
+            let snapshot = snapshot.to_owned();
+            return game
+                .call(move |tx| tx.finish_logout(lease, &snapshot))
+                .await
+                .map_err(Into::into);
+        }
+
         if lease.state != OwnershipState::LoggingOut || snapshot.object_id != lease.character_id {
             return Err(StoreError::OwnershipConflict);
         }
@@ -226,6 +279,13 @@ impl SqliteStore {
     }
     /// Reconcile uncertain transitions without changing state. Restart takeover requires explicit orchestration.
     pub async fn character_lease(&self, id: u32) -> Result<Option<CharacterLease>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.character_lease(id))
+                .await
+                .map_err(Into::into);
+        }
+
         let row = sqlx::query("SELECT epoch,state FROM character_ownership WHERE character_id=?1")
             .bind(i64::from(id))
             .fetch_optional(&self.pool)

@@ -13,6 +13,13 @@ impl SqliteStore {
         &self,
         character: u32,
     ) -> Result<OfflineStaffPlayer, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_offline_staff_player(character))
+                .await
+                .map_err(Into::into);
+        }
+
         if character == 0 {
             return Err(StoreError::Invalid("staff target identity"));
         }
@@ -47,6 +54,14 @@ impl SqliteStore {
         &self,
         operation: &StaffGagOperation,
     ) -> Result<StaffGagReceipt, StoreError> {
+        if let Some(game) = &self.game {
+            let operation = operation.to_owned();
+            return game
+                .call(move |tx| tx.apply_staff_gag(&operation))
+                .await
+                .map_err(Into::into);
+        }
+
         let digest = fingerprint(operation)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if let Some(row)=sqlx::query("SELECT fingerprint,character_id,CAST(mutation_revision AS TEXT) AS revision,persisted_version FROM staff_gag_operations WHERE operation_id=?1").bind(operation.operation_id.as_slice()).fetch_optional(&mut *tx).await? {

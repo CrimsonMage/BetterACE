@@ -427,7 +427,7 @@ impl Kernel {
                 break;
             }
             if matches!(self.commands.front(), Some(Command::DetachPlayer(_)))
-                && !self.player_detach_outcomes.is_empty()
+                && self.player_detach_outcomes.len() >= player_admission_capacity
             {
                 break;
             }
@@ -464,7 +464,7 @@ impl Kernel {
                 break;
             }
             if matches!(self.commands.front(), Some(Command::Locomotion(_)))
-                && self.locomotion_outcomes.len() >= view_outcome_capacity
+                && self.locomotion_outcomes.len() >= self.outcome_capacity.min(LOCOMOTION_BATCH)
             {
                 break;
             }

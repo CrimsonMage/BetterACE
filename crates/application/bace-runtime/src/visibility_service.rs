@@ -139,6 +139,24 @@ impl VisibilityService {
             .map(|object| object.blueprint.description.game.name.as_str())
     }
 
+    /// Live corpses are published by death operation and restored corpses by
+    /// activation epoch. Loot changes the revision of that same visible root.
+    pub(crate) fn corpse_incarnation(
+        &self,
+        entity: EntityId,
+        death_operation: u64,
+        activation_epoch: u64,
+    ) -> Result<u64, &'static str> {
+        self.lock_incarnation(entity)
+            .filter(|&current| current == death_operation || current == activation_epoch)
+            .ok_or("unmatched corpse visibility incarnation")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_admitted_tick(&self, entity: EntityId) -> Option<u64> {
+        Some(self.objects.get(&entity)?.blueprint.admitted_tick)
+    }
+
     #[cfg(test)]
     pub(crate) fn test_accepted_view(
         &self,

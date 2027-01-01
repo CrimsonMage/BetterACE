@@ -202,6 +202,18 @@ async fn fixture_with_starting_weapon(
         .await
         .unwrap();
     store.migrate().await.unwrap();
+    // Some fixtures deliberately hold SQLite write locks. Keep those controls
+    // available and opt into the journal for the same end-to-end scenarios.
+    let (store, player_storage) = match std::env::var("BACE_TEST_PLAYER_STORAGE").as_deref() {
+        Ok("journal") => (
+            store.with_player_journal().await.unwrap(),
+            bace_config::PlayerStorage::Journal,
+        ),
+        Ok("sqlite") | Err(std::env::VarError::NotPresent) => {
+            (store, bace_config::PlayerStorage::Sqlite)
+        }
+        _ => panic!("unknown BACE_TEST_PLAYER_STORAGE"),
+    };
     let currency = if let Some(currency) = currency {
         Some((currency, store.allocate_dynamic_ids(1).await.unwrap()[0]))
     } else {
@@ -394,6 +406,7 @@ async fn fixture_with_starting_weapon(
     let color = creation.creation.genders[0].clothing_colors[0];
     drop(verified);
     let mut config = bace_config::ServerConfig {
+        player_storage,
         max_sessions: sessions,
         command_capacity: 4096,
         bind_address: "127.0.0.1:0".into(),

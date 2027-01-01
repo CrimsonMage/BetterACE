@@ -49,6 +49,7 @@ pub(super) async fn run(
     let mut ingress_turns = 0;
     let mut lifecycle_completions = 0;
     let mut ownership_check = tokio::time::Instant::now();
+    let mut next_drain_report = None;
     let mut turns = tokio::time::interval(Duration::from_millis(5));
     turns.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -150,6 +151,17 @@ pub(super) async fn run(
             }
             if runtime.shard_world_stop_requested() {
                 drain.get_or_insert(0);
+            }
+            if drain.is_some() {
+                let now = tokio::time::Instant::now();
+                let interval = Duration::from_secs(30);
+                let deadline = next_drain_report.get_or_insert(now + interval);
+                if now >= *deadline && runtime.requires_drain() {
+                    let reason = runtime.pending_drain_reason();
+                    eprintln!("World shutdown is still {reason}.");
+                    log.record("warn", "game.drain_pending", reason);
+                    *deadline = now + interval;
+                }
             }
             if drain.is_some() && !runtime.requires_drain() {
                 let runtime = game.take().expect("retained game owner");

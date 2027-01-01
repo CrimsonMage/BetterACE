@@ -1,5 +1,6 @@
 //! Fixed-offer retail wire traffic against either isolated server.
 pub(in crate::game_runtime::tests::entered) mod gameplay;
+mod minute;
 mod object_header;
 mod plan;
 mod seed_export;
@@ -19,6 +20,10 @@ const RESPONSE_LIMIT: Duration = Duration::from_secs(5);
 const WAVE: Duration = Duration::from_secs(6);
 const SESSIONS_PER_100: usize = 4;
 const TRANSITION_TIME_SYNC_INTERVAL: Duration = Duration::from_secs(4);
+
+pub(in crate::game_runtime::tests::entered) fn created_name(bytes: &[u8]) -> Option<String> {
+    object_header::created(bytes).map(|object| object.name)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Workload {
@@ -51,12 +56,14 @@ async fn run(workload: Workload) {
     let target = ComparisonTarget::from_env();
     let count = comparison_count();
     assert!(count >= 4);
+    let seed = with_gameplay.then(minute::seed).flatten();
     let encounter_plan = (with_gameplay && count > 100).then(|| {
         let path = PathBuf::from(
             std::env::var_os("BACE_COMPARE_ENCOUNTER_PLAN")
                 .expect("approved encounter plan for a scaled mixed cohort"),
         );
-        plan::EncounterPlan::read(&path, count).expect("validated synthetic encounter plan")
+        plan::EncounterPlan::read(&path, count, seed.is_some())
+            .expect("validated synthetic encounter plan")
     });
     let hundreds = count.div_ceil(100);
     let stage_slots = SESSIONS_PER_100 * hundreds;
@@ -75,6 +82,9 @@ async fn run(workload: Workload) {
         "comparison inventory roster_ready players={count} authentication_roster_ms={} entry_offer_limit={entry_offer_limit} selection_burst={selection_burst}",
         roster_start.elapsed().as_millis(),
     );
+    if let Some(seed) = seed {
+        minute::schedule(&mut peers, seed);
+    }
     let mut witnesses = MovementWitnesses::new(
         peers
             .iter()
@@ -129,7 +139,12 @@ async fn run(workload: Workload) {
                 );
                 elapsed
             });
-            if peers.iter().all(Peer::encounter_ready) {
+            if peers.iter().all(Peer::encounter_ready)
+                || (seed.is_some() && elapsed.saturating_sub(ready_at) >= Duration::from_secs(15))
+            {
+                // The timed traffic test measures the encounters the world
+                // actually supplies. Keep the strict comparator gate above
+                // for the original fixed-seat workload.
                 break ready_at;
             }
         }
@@ -148,6 +163,12 @@ async fn run(workload: Workload) {
     };
     if with_gameplay {
         report_encounter_readiness(&peers);
+        if seed.is_some() {
+            let seats = plan::combat_roles(count);
+            let missing = peers.iter().filter(|peer| !peer.encounter_ready()).count();
+            eprintln!("comparison combat_readiness assigned={seats} missing={missing}");
+            assert!(missing < seats, "no live combat targets after warmup");
+        }
     }
     if with_occupancy {
         for peer in &mut peers {
@@ -158,6 +179,7 @@ async fn run(workload: Workload) {
     let window = match workload {
         Workload::Entry => Duration::from_secs(15),
         Workload::Carried => WAVE * 3,
+        Workload::Gameplay if seed.is_some() => Duration::from_secs(60),
         Workload::Gameplay => Duration::from_secs(45),
     };
     let start = Instant::now();
@@ -178,6 +200,7 @@ async fn run(workload: Workload) {
     let mut steady_ping_responders = 0;
     let mut cohort_ping_confirmed = false;
     let mut workload_end_logged = false;
+    let mut minute_coverage = None;
     while start.elapsed() < cleanup_limit {
         let elapsed = start.elapsed();
         if elapsed >= window && !workload_end_logged {
@@ -194,6 +217,10 @@ async fn run(workload: Workload) {
                     witness.position_actors,
                     witness.position_updates,
                 );
+            }
+            if seed.is_some() {
+                minute_coverage = Some(minute::report(&peers, &metrics));
+                report_gameplay(&peers);
             }
             workload_end_logged = true;
         }
@@ -311,6 +338,9 @@ async fn run(workload: Workload) {
         "comparison client_transport retransmitted={replayed} unavailable_retransmissions={unavailable} transition_time_syncs={}",
         metrics.transition_time_syncs,
     );
+    if seed.is_some() {
+        minute_coverage.expect("missing minute cutoff").verify();
+    }
     if workload != Workload::Entry {
         assert!(metrics.bag_receipts > 0 && metrics.main_receipts > 0);
     }
@@ -556,6 +586,7 @@ struct Peer {
     in_world: bool,
     initial_selected_at: Option<Instant>,
     gameplay: Option<Gameplay>,
+    minute: Option<minute::Traffic>,
     world_creates: usize,
     world_create_decode_failures: usize,
     relog_at: Option<Duration>,
@@ -597,6 +628,7 @@ impl Peer {
             roster_returned: false,
             in_world: false,
             initial_selected_at: None,
+            minute: None,
             gameplay: with_gameplay.then(|| Gameplay::new(index, combat, anchor)),
             world_creates: 0,
             world_create_decode_failures: 0,
@@ -632,9 +664,12 @@ impl Peer {
     }
 
     fn ping_due(&mut self, target: ComparisonTarget, elapsed: Duration, kind: PingKind) {
-        if self.pending_ping.is_none() && elapsed >= self.next_ping {
+        if elapsed >= self.next_ping
+            && let Some(pending) =
+                minute::next_probe(self.minute.is_some(), self.pending_ping, kind)
+        {
             self.action(target, GameActionType::PingRequest, &[]);
-            self.pending_ping = Some(kind);
+            self.pending_ping = Some(pending);
             self.next_ping = elapsed + Duration::from_secs(2);
         }
     }
@@ -742,6 +777,7 @@ impl Peer {
             }
             Phase::Active => {
                 for message in std::mem::take(&mut self.roster.wire.messages) {
+                    self.acknowledge_transit(target, &message.bytes);
                     self.observe_world(&message.bytes, witnesses);
                     self.receive_move(&message.bytes, metrics);
                     if let Some(kind) = self.pending_ping
@@ -758,6 +794,9 @@ impl Peer {
             }
             Phase::Logoff => {
                 for message in std::mem::take(&mut self.roster.wire.messages) {
+                    if !self.logoff {
+                        self.acknowledge_transit(target, &message.bytes);
+                    }
                     if message.queue != 9 {
                         continue;
                     }
@@ -811,6 +850,9 @@ impl Peer {
                 self.world_create_decode_failures += 1;
                 return;
             };
+            if let Some(traffic) = &mut self.minute {
+                traffic.created(&object, actor);
+            }
             witnesses.observe_created(actor, &object);
             if self.moves() && self.round == 0 {
                 match object.class {
@@ -828,6 +870,9 @@ impl Peer {
                 gameplay.observe_created(actor, &object);
             }
         } else {
+            if let Some(traffic) = &mut self.minute {
+                traffic.observe(bytes, actor);
+            }
             witnesses.observe(actor, bytes);
             if let Some(gameplay) = self.gameplay.as_mut() {
                 gameplay.observe(actor, bytes);
@@ -883,6 +928,11 @@ impl Peer {
         }
         if elapsed < window {
             self.ping_due(target, elapsed, PingKind::Steady);
+            if let Some(traffic) = &mut self.minute
+                && let Some(payload) = traffic.speech(elapsed, self.index)
+            {
+                self.action(target, GameActionType::Talk, &payload);
+            }
         }
         let actor = self.actor();
         let gameplay_action = self.gameplay.as_mut().and_then(|game| {
@@ -909,7 +959,14 @@ impl Peer {
         // leaves some wands in sacks for the post-LogOff database check.
         let waves = 2 + u32::from(leave_in_sack && (self.index / 4).is_multiple_of(2));
         let offset = Duration::from_millis(200 + (self.index as u64 * 19) % 650);
-        if !self.moves() || self.round >= waves || elapsed < WAVE * self.round + offset {
+        if !self.moves() {
+            return;
+        }
+        if let Some(traffic) = &mut self.minute {
+            if !traffic.item_due(elapsed) {
+                return;
+            }
+        } else if self.round >= waves || elapsed < WAVE * self.round + offset {
             return;
         }
         let to_bag = self.round.is_multiple_of(2) != self.initial_in_sack;

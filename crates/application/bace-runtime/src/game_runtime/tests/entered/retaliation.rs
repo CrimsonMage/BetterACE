@@ -570,6 +570,11 @@ async fn spar_with_academy_golem(case: Case) {
                     && message.bytes.get(4..8) == Some(&corpse.0.to_le_bytes())
             })
             .unwrap();
+        assert_eq!(
+            comparison::mixed::created_name(&wire_create.bytes).as_deref(),
+            Some("Corpse of Sparring Golem"),
+            "the UDP load driver must recognize the live corpse creation"
+        );
         let model = golem_appearance.model.encode(765).unwrap();
         let mut fields = Reader::new(&wire_create.bytes[8..]);
         assert_eq!(fields.take(model.len()).unwrap(), model);

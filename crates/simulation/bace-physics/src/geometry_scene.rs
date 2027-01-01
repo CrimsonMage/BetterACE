@@ -562,6 +562,26 @@ impl GeometryRegion {
         let status = dynamics.player_status(ignore);
         self.validate_placement_for(cell, position, shape, dynamics, ignore, status)
     }
+    /// The world owner supplies the moving actor's authoritative PK status
+    /// when portal transit excludes that actor from the obstacle list.
+    pub fn validate_placement_with_player_status(
+        &self,
+        cell: u32,
+        position: Vec3,
+        shape: &CollisionShape,
+        dynamics: &[DynamicSphere],
+        ignore: u32,
+        player_status: Option<u32>,
+    ) -> Result<(), GeometryError> {
+        self.validate_placement_for(
+            cell,
+            position,
+            shape,
+            DynamicColliders::Slice(dynamics),
+            ignore,
+            player_status,
+        )
+    }
     /// Source-authored stationary portals can intersect the terrain they are
     /// mounted in. Keep their cell, primary-sphere and terrain support checks;
     /// their collision shape remains present for movement queries.

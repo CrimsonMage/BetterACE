@@ -1,14 +1,52 @@
 use super::*;
-use bace_gameplay_api::visibility::{
-    AcceptedMotionAction, AcceptedMotionDomain, AcceptedObjectMotion, AcceptedObjectView,
-};
+use bace_gameplay_api::visibility::{AcceptedObjectMotion, AcceptedObjectView};
 use bace_replication::SequenceKind;
+
+#[test]
+fn death_without_announcement_still_queues_the_exact_preparation_request() {
+    let mut deaths = DeathRuntime::new();
+    let actor = EntityId(0x5000_0001);
+    deaths.accept_event(PlayerDeathEvent::Prepare {
+        operation: 7,
+        actor,
+        before_revision: 23,
+        killer: Some(actor),
+        killer_is_olthoi: false,
+        corpse_killer: None,
+        olthoi: None,
+        announcement: None,
+    });
+    assert!(deaths.deliveries.is_empty());
+    assert!(deaths.has_pending());
+    let request = deaths.requests.pop_front().unwrap();
+    assert_eq!(
+        (request.actor, request.operation, request.before),
+        (actor, 7, 23)
+    );
+}
+
+#[test]
+fn presentation_pressure_leaves_space_for_the_receipt_that_unlocks_the_corpse() {
+    let mut deaths = DeathRuntime::new();
+    for id in 1..LIMIT {
+        assert!(deaths.room());
+        deaths.accept_event(PlayerDeathEvent::ProtectionExpired {
+            actor: EntityId(id as u32),
+            recipient: None,
+        });
+    }
+    assert!(!deaths.room());
+    assert!(deaths.completion_room());
+    deaths.deliveries.pop_front();
+    assert!(deaths.room());
+}
 
 #[tokio::test]
 async fn death_start_uses_exact_motion_bytes_before_advancing_private_or_observer_owners() {
     // Pinned ACE GameMessageUpdateMotion is queue 10 and shares its object
     // counter across private and observer publication. The accepted death
-    // action is frozen; this test applies tight retained-output pressure.
+    // substate is frozen. See bace-world/tests/locomotion.rs for the
+    // simulation-owned projection of Dead without action callbacks.
     let (_cluster, _directory, mut runtime, _key, binding) =
         crate::game_runtime::portals::tests::output_runtime().await;
     let actor = binding.actor;
@@ -23,18 +61,12 @@ async fn death_start_uses_exact_motion_bytes_before_advancing_private_or_observe
         held: false,
         motion: Ok(Some(AcceptedObjectMotion {
             autonomous: false,
-            style: 0x3d,
-            forward_motion: 0,
-            forward_rate: 0.,
+            style: 0x8000_003d,
+            forward_motion: 0x4000_0011, // ACE MotionCommand.Dead
+            forward_rate: 1.,
             sidestep_rate: 0.,
             turn_rate: 0.,
-            actions: vec![AcceptedMotionAction {
-                domain: AcceptedMotionDomain::Death,
-                owner: 7,
-                sequence: 1,
-                motion: 0x4000_0011, // ACE MotionCommand.Dead
-                speed: 1.,
-            }],
+            actions: vec![],
             goal: None,
         })),
     };

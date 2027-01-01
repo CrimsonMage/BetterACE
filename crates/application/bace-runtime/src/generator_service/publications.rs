@@ -123,14 +123,7 @@ pub(super) fn prepare(
             equipment,
             missile_combat: false,
         });
-        if let Some(npc) = crate::npc_sources::prepare_generated_registration(
-            entity,
-            request.intent.key.generator.incarnation,
-            request.landblock,
-            region.generation.clone(),
-            region.source_manifest,
-            source,
-        )? {
+        if let Some(npc) = prepare_registration(region, request, entity, source)? {
             npcs.insert(entity, npc);
         }
     }
@@ -193,6 +186,29 @@ pub(super) fn prepare(
     }
     Ok(publications)
 }
+
+pub(super) fn prepare_registration(
+    region: &PreparedRegionActivation,
+    request: &GeneratorHostRequest,
+    entity: EntityId,
+    source: &WeenieV1,
+) -> Result<Option<PreparedNpcRegistration>, String> {
+    if request.landblock != region.fence.landblock {
+        return Err("generated NPC source region mismatch".into());
+    }
+    // A nested generator's incarnation is the parent's spawn occurrence.
+    // Script retirement compares against the resident region activation,
+    // while visibility and spawn receipts still use the generator identity.
+    crate::npc_sources::prepare_generated_registration(
+        entity,
+        region.fence.activation_epoch,
+        request.landblock,
+        region.generation.clone(),
+        region.source_manifest,
+        source,
+    )
+}
+
 fn add_creatures(
     raw: &materialization::Materialized,
     ids: &[EntityId],

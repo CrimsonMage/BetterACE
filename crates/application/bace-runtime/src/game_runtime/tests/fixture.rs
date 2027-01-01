@@ -111,6 +111,26 @@ pub(in crate::game_runtime) async fn fixture_with_limits(
     )
     .unwrap();
     let assets = GameRuntimeStartupAssets {
+        vitae_template: bace_magic::EnchantmentEntry {
+            spell: 666,
+            caster: 0,
+            school: bace_magic::MagicSchool::Creature,
+            spec: bace_magic::EnchantmentSpec {
+                category: 204,
+                power: 30,
+                duration: -1.,
+                layer: 0,
+                stat_type: 10_510_354,
+                stat_key: 0,
+                value: 1.,
+                beneficial: false,
+                set_id: None,
+            },
+            start_time: 0.,
+            is_set_spell: false,
+            is_level8_aura: false,
+            metadata: Default::default(),
+        },
         quests: vec![],
         events: vec![],
         contracts: vec![],

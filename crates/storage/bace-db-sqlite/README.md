@@ -2,14 +2,28 @@
 
 Implemented: SQLx SQLite pool, migration, binary candidate publication journal, accepted heads, rejection diagnostics, opaque entity snapshots, CAS writes and idempotent atomic multi-object operations. SQL and connections are confined to this adapter.
 
-A store and its reserved save writer share a FIFO mutex for player lease,
+The runtime selects [CP05](../../../docs/journal-v5.md) by default via
+`with_player_journal`. The adapter dispatches player methods to one native
+handle shared with its reserved writer. Content and pack metadata stay in
+SQLite. A plain connection retains the SQLite implementation.
+
+In SQLite mode a store and its reserved save writer share a FIFO mutex for player lease,
 login-instance and owned snapshot transactions. Each obtains a connection
 from its own pool before requesting a turn. This keeps spare save capacity
 independent of readers and prevents the busy timeout from deciding fairness
 between those writers. Other stores and other write paths still contend at
 SQLite. Immediate transactions, full WAL synchronization, revision checks
 and uncertain-commit handling remain required.
-See the [durable group cost experiment](../../../docs/login-performance.md).
+The [original durable group probe](../../../docs/login-performance.md) and
+[owned save comparison](../../../docs/journal-performance.md) run only in tests.
+The grouped comparison uses the production lease, ancestry, identity and write
+checks in one immediate transaction with per-owner savepoints. Any SQL failure
+aborts the entire group. Definite owner conflicts roll back only that savepoint.
+The live worker continues to commit individual owner batches.
+The [entry benchmark](../../../docs/journal-rolling.md) uses one recursive
+read-only SQL statement on a fixed-lease fixture. The concurrent profile uses
+a separate reader connection. Production login fencing and repair remain
+in the existing inventory loader.
 
 Direct SQL writes use the candidate views. An insert into
 `content_candidates(wcid,class_name,weenie_type,payload)` assigns one revision
@@ -398,3 +412,8 @@ HandleBanlist`, `AuthenticationHandler.HandleLoginRequest`, and
 `AuthenticationDatabase.GetListofBannedAccounts` at the repository pin. The
 database API is a durable boundary; staff policy, online boot and auth output
 remain with their application owners.
+
+The [portable comparison](benchmarks/README.md) runs fresh synthetic V3
+journal saves and entry reads against grouped SQLite, an optional DB-API
+driver or a trusted custom adapter. Those test drivers have no production
+dependency or server configuration.

@@ -159,7 +159,7 @@ async fn player(store: &SqliteStore) -> (PlayerSaveV6, CharacterLease) {
 #[tokio::test]
 async fn default_buy_commits_coin_player_vendor_grant_and_marker_as_one_receipt() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 6).await.unwrap();
+    let store = cluster.connect(6).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     let (mut buyer, lease) = player(&store).await;

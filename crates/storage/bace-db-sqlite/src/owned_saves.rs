@@ -10,46 +10,18 @@ impl SqliteStore {
         &self,
         batch: &OwnedSaveBatch,
     ) -> Result<Vec<SaveAck>, StoreError> {
-        crate::writes::validate(&batch.snapshots)?;
-        if batch.participants.is_empty()
-            || batch.participants.len() > 1024
-            || batch.leases.len() > 1024
-        {
-            return Err(StoreError::Invalid("owned batch bounds"));
+        if let Some(game) = &self.game {
+            let batch = batch.to_owned();
+            return game
+                .call(move |tx| tx.save_owned_batch(&batch))
+                .await
+                .map_err(Into::into);
         }
-        let participants: BTreeSet<_> = batch.participants.iter().copied().collect();
-        if participants.len() != batch.participants.len()
-            || participants.contains(&0)
-            || batch.snapshots.iter().any(|s| {
-                s.expected_version == 0
-                    || s.bytes.is_empty()
-                    || s.bytes.len() > 17 * 1024 * 1024
-                    || !participants.contains(&s.object_id)
-            })
-        {
-            return Err(StoreError::Invalid(
-                "owned batch participant or fresh aggregate",
-            ));
-        }
-        let mut leased = BTreeSet::new();
-        for lease in &batch.leases {
-            if !participants.contains(&lease.character_id)
-                || !leased.insert(lease.character_id)
-                || lease.epoch < 0
-                || !matches!(
-                    lease.state,
-                    OwnershipState::Online | OwnershipState::Offline
-                )
-            {
-                return Err(StoreError::OwnershipConflict);
-            }
-        }
+
+        let guards = Guards::new(batch)?;
         let (_turn, mut connection) = self.player_writer().await?;
         let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
-        check_identities(&mut tx, batch, &participants, &leased).await?;
-        check_leases(&mut tx, &participants, &batch.leases).await?;
-        crate::inventory::check_ancestries(&mut tx, &participants).await?;
-        let acks = crate::writes::write_all_unchecked(&mut tx, &batch.snapshots).await?;
+        let acks = guards.write(&mut tx, batch).await?;
         tx.commit().await.map_err(crate::store::commit_error)?;
         Ok(acks)
     }
@@ -63,6 +35,14 @@ impl SqliteStore {
         lease: bace_persistence::CharacterLease,
         request: &bace_persistence::SaveSnapshot,
     ) -> Result<Option<SaveAck>, StoreError> {
+        if let Some(game) = &self.game {
+            let request = request.to_owned();
+            return game
+                .call(move |tx| tx.resolve_owned_routine(lease, &request))
+                .await
+                .map_err(Into::into);
+        }
+
         use sqlx::Row;
         crate::writes::validate(std::slice::from_ref(request))?;
         if request.object_id != lease.character_id
@@ -109,6 +89,14 @@ impl SqliteStore {
         &self,
         batch: &OwnedSaveBatch,
     ) -> Result<Option<Vec<SaveAck>>, StoreError> {
+        if let Some(game) = &self.game {
+            let batch = batch.to_owned();
+            return game
+                .call(move |tx| tx.resolve_owned_batch(&batch))
+                .await
+                .map_err(Into::into);
+        }
+
         use sqlx::Row;
         crate::writes::validate(&batch.snapshots)?;
         let ids: BTreeSet<_> = batch.participants.iter().copied().collect();
@@ -257,3 +245,68 @@ async fn check_identities(
     }
     Ok(())
 }
+
+struct Guards {
+    participants: BTreeSet<u32>,
+    leased: BTreeSet<u32>,
+}
+impl Guards {
+    fn new(batch: &OwnedSaveBatch) -> Result<Self, StoreError> {
+        crate::writes::validate(&batch.snapshots)?;
+        if batch.participants.is_empty()
+            || batch.participants.len() > 1024
+            || batch.leases.len() > 1024
+        {
+            return Err(StoreError::Invalid("owned batch bounds"));
+        }
+        let participants: BTreeSet<_> = batch.participants.iter().copied().collect();
+        if participants.len() != batch.participants.len()
+            || participants.contains(&0)
+            || batch.snapshots.iter().any(|s| {
+                s.expected_version == 0
+                    || s.bytes.is_empty()
+                    || s.bytes.len() > 17 * 1024 * 1024
+                    || !participants.contains(&s.object_id)
+            })
+        {
+            return Err(StoreError::Invalid(
+                "owned batch participant or fresh aggregate",
+            ));
+        }
+        let mut leased = BTreeSet::new();
+        for lease in &batch.leases {
+            if !participants.contains(&lease.character_id)
+                || !leased.insert(lease.character_id)
+                || lease.epoch < 0
+                || !matches!(
+                    lease.state,
+                    OwnershipState::Online | OwnershipState::Offline
+                )
+            {
+                return Err(StoreError::OwnershipConflict);
+            }
+        }
+        Ok(Self {
+            participants,
+            leased,
+        })
+    }
+
+    async fn write(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        batch: &OwnedSaveBatch,
+    ) -> Result<Vec<SaveAck>, StoreError> {
+        let Self {
+            participants,
+            leased,
+        } = self;
+        check_identities(tx, batch, participants, leased).await?;
+        check_leases(tx, participants, &batch.leases).await?;
+        crate::inventory::check_ancestries(tx, participants).await?;
+        crate::writes::write_all_unchecked(tx, &batch.snapshots).await
+    }
+}
+
+#[cfg(test)]
+mod comparison;

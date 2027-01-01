@@ -80,16 +80,18 @@ impl World {
                 .body;
             if let Some(shape) = body.collision_shape() {
                 let region = self.geometry.as_ref().ok_or(WorldError::MissingGeometry)?;
-                if self.actor_player_status(request.actor).is_some() {
+                let player_status = self.actor_player_status(request.actor);
+                if player_status.is_some() {
                     self.validate_player_cell_entry(request.actor, request.destination)?;
                 }
                 region
-                    .validate_placement(
+                    .validate_placement_with_player_status(
                         request.destination.0,
                         request.position,
                         shape,
                         if shape.is_ethereal() { &[] } else { &dynamics },
                         request.actor.0,
+                        player_status,
                     )
                     .map_err(PhysicsError::from)?;
             } else {

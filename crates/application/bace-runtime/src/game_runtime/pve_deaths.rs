@@ -32,7 +32,7 @@ enum Phase {
     Saving,
     Committing,
     CommitSent(u64),
-    Finalizing,
+    Finalizing(u64),
     Finalized,
 }
 struct Pending {
@@ -355,7 +355,7 @@ impl GameRuntime {
                     if let Some(identity) = outcome.retired_script {
                         self.npc.note_dead_source(p.proposal.victim, identity);
                     }
-                    p.phase = Phase::Finalizing;
+                    p.phase = Phase::Finalizing(outcome.tick);
                 }
                 Err(error) if stage => {
                     p.phase = Phase::Cold;
@@ -756,6 +756,9 @@ impl GameRuntime {
                     let Some(world) = self.world.as_mut() else {
                         return Ok(());
                     };
+                    if world.regions.source_publication_pending() {
+                        return Ok(());
+                    }
                     if p.proposal.no_corpse {
                         world
                             .regions
@@ -797,7 +800,7 @@ impl GameRuntime {
                     }
                 }
             }
-            Phase::Finalizing => {
+            Phase::Finalizing(tick) => {
                 let prepared = p
                     .prepared
                     .as_ref()
@@ -817,8 +820,8 @@ impl GameRuntime {
                     }) {
                         return Err("PVE root visibility source receipt mismatch".into());
                     }
-                    let tick = u64::try_from(elapsed.as_nanos().saturating_mul(30) / 1_000_000_000)
-                        .map_err(|_| "PVE visibility tick overflow")?;
+                    // The simulation can skip wall deadlines. Keep the owner's
+                    // admission tick across retries and all roots in this commit.
                     visible
                         .register(&mut self.visibility.service, tick)
                         .map_err(|e| format!("PVE root visibility registration: {e:?}"))?;

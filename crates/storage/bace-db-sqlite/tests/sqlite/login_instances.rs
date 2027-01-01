@@ -3,7 +3,7 @@ use bace_persistence::{CharacterLease, OwnershipState};
 #[tokio::test]
 async fn online_instance_is_durable_fenced_once_per_successful_login() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let offline = store
         .create_owned_character(&snapshot(9001, 0, b"counter-owner"))
@@ -41,7 +41,7 @@ async fn online_instance_is_durable_fenced_once_per_successful_login() {
     let second = store.finish_login_receipt(loading).await.unwrap();
     assert_eq!(second.total_logins, 2, "aborted loading must not count");
     drop(store);
-    let reopened = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
+    let reopened = cluster.connect(2).await.unwrap();
     assert_eq!(
         reopened.online_login_receipt(second.lease).await.unwrap(),
         second
@@ -57,34 +57,10 @@ async fn online_instance_is_durable_fenced_once_per_successful_login() {
     );
 }
 #[tokio::test]
-async fn counter_exhaustion_cannot_partially_transition_online() {
-    let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
-    store.migrate().await.unwrap();
-    let offline = store
-        .create_owned_character(&snapshot(9002, 0, b"counter-limit"))
-        .await
-        .unwrap();
-    let connection = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
-    sqlx::query("UPDATE character_ownership SET total_logins=2147483647 WHERE character_id=9002")
-        .execute(&connection)
-        .await
-        .unwrap();
-    let loading = store.begin_login(offline).await.unwrap().lease;
-    assert!(matches!(
-        store.finish_login_receipt(loading).await,
-        Err(StoreError::Invalid("character login counter exhausted"))
-    ));
-    assert_eq!(store.character_lease(9002).await.unwrap(), Some(loading));
-    assert_eq!(loading.state, OwnershipState::Loading);
-    store.abort_loading(loading).await.unwrap();
-}
-
-#[tokio::test]
 async fn reserved_saves_and_lease_transitions_both_progress_under_contention() {
     use std::time::Duration;
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = cluster.connect(2).await.unwrap();
     store.migrate().await.unwrap();
     let writer = store.reserved_writer(Duration::from_secs(5)).await.unwrap();
     let offline = store

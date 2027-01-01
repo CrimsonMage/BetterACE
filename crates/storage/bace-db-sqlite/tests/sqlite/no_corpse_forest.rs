@@ -4,7 +4,7 @@ use super::Cluster;
 use bace_auth::{
     AccountName, AccountRepository, CreateAccountOutcome, NewAccount, PasswordService,
 };
-use bace_db_sqlite::{SqliteStore, StoreError};
+use bace_db_sqlite::StoreError;
 use bace_persistence::{
     DurableItemPlace, InventoryLoadLimits, OperationOutcome, PlacementChange, PlacementOperation,
     SaveSnapshot, WorldPlacementOperation,
@@ -62,7 +62,7 @@ fn item(id: u32, kind: u32, origin: u8, placement: ItemPlacementV2) -> ItemSaveV
 #[tokio::test]
 async fn selected_container_and_retained_child_commit_replay_or_roll_back_together() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     let CreateAccountOutcome::Created(account) = store

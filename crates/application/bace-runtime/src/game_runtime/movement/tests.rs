@@ -7,6 +7,26 @@ use bace_types::{AccountId, EntityId};
 use bace_wire::WirePosition;
 
 #[test]
+fn deferred_motion_logging_is_bounded_per_live_session() {
+    let mut movement = MovementRuntime::new();
+    for attempt in 1..=128 {
+        for id in 1..=1_000 {
+            let key = SessionKey { id, generation: 1 };
+            assert_eq!(movement.diagnose(key, 3), attempt <= 3 || attempt == 128);
+        }
+    }
+    let key = SessionKey {
+        id: 1,
+        generation: 1,
+    };
+    assert!(!movement.diagnose(key, 3));
+    assert!(movement.diagnose(key, 2));
+    movement.forget_diagnostics(key);
+    assert_eq!(movement.diagnostic_counts.len(), 999);
+    assert!(movement.diagnose(key, 3));
+}
+
+#[test]
 fn ordinary_retail_prediction_does_not_ratchet_force_position() {
     // GDLE ClientEvents.cpp MoveToState uses >=10m and AutonomousPosition >=25m
     // for a forced correction. A key press can predict ahead of the server tick.

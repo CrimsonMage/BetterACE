@@ -97,6 +97,30 @@ impl CombatLayout {
         Ok(Self { encounters })
     }
 
+    /// Keep each group around a single checked spawn. Fill halls in order
+    /// for the concentrated combat workload, with four separate positions.
+    pub(in crate::game_runtime::tests::entered) fn group_seats(
+        &self,
+    ) -> Vec<(Position, Encounter)> {
+        let mut targets: Vec<_> = self
+            .encounters
+            .iter()
+            .filter(|target| target.positions.len() >= 4)
+            .collect();
+        targets.sort_by_key(|target| target.encounter.cell >> 16);
+        targets
+            .into_iter()
+            .flat_map(|target| {
+                target
+                    .positions
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .map(|position| (position, target.encounter))
+            })
+            .collect()
+    }
+
     pub(in crate::game_runtime::tests::entered) fn seat(
         &self,
         ordinal: usize,

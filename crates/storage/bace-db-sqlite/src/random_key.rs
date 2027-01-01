@@ -3,6 +3,12 @@ impl SqliteStore {
     /// Bind a public fingerprint to a version. Existing streams cannot silently
     /// switch keys after local key loss. The master key is never accepted here.
     pub async fn bind_random_key(&self, version: u32, sha256: [u8; 32]) -> Result<(), StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.bind_random_key(version, sha256))
+                .await
+                .map_err(Into::into);
+        }
         if version == 0 {
             return Err(StoreError::Invalid("random key version"));
         }

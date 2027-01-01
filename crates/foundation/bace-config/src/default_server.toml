@@ -7,6 +7,10 @@ bind_address = "127.0.0.1:9000"
 # Name shown to game clients during login (1-128 printable ASCII characters).
 world_name = "BetterACE"
 
+# The journal lives beside the content database. Choose "sqlite" for SQL players.
+# Changing this setting selects a separate player database. No automatic migration.
+player_storage = "journal"
+
 # A nonempty SQLite URL in this environment variable takes precedence.
 database_url_env = "BACE_DATABASE_URL"
 database_url = "sqlite://.local/betterace.sqlite3"
@@ -30,3 +34,11 @@ database_connections = 4
 # Portal/Language archives to prepare transfer metadata and can take minutes.
 [dat_distribution]
 enabled = false
+
+# Read-only integrations. Uses independent client credentials and loopback only.
+[storage_api]
+enabled = false
+bind_address = "127.0.0.1:8082"
+content = false
+player_summaries = false
+credentials_file = "state/storage-api/clients.toml"

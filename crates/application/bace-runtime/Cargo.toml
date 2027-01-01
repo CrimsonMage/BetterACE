@@ -11,6 +11,7 @@ description = "Service composition, workers, startup and shutdown"
 workspace = true
 
 [dependencies]
+bace-db-journal.workspace = true
 bace-world.workspace = true
 bace-social.workspace = true
 bace-allegiance.workspace = true

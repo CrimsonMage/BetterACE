@@ -10,6 +10,13 @@ impl SqliteStore {
         max_items: usize,
         max_bytes: usize,
     ) -> Result<Vec<StoredAggregate>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_world_items(cell, max_items, max_bytes))
+                .await
+                .map_err(Into::into);
+        }
+
         if cell == 0 || max_items > 4096 || max_bytes > 64 * 1024 * 1024 {
             return Err(StoreError::Invalid("world item load limits"));
         }

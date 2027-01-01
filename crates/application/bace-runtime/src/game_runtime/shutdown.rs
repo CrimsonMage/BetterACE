@@ -105,6 +105,7 @@ impl GameRuntimeShutdown {
 }
 async fn stop(runtime: Box<GameRuntime>, threads: Vec<std::thread::JoinHandle<()>>) -> Finished {
     let GameRuntime {
+        storage_api,
         mut bootstrap,
         simulation,
         network,
@@ -117,6 +118,9 @@ async fn stop(runtime: Box<GameRuntime>, threads: Vec<std::thread::JoinHandle<()
         mut shard,
         ..
     } = *runtime;
+    if let Some(api) = storage_api {
+        api.shutdown().await;
+    }
     let mut recovery = Recovery::default();
     let mut failures = Vec::new();
     #[cfg(test)]
@@ -279,6 +283,16 @@ async fn stop(runtime: Box<GameRuntime>, threads: Vec<std::thread::JoinHandle<()
             _bootstrap: Some(bootstrap),
             _recovery: recovery,
             failure: Some(failures.join("; ")),
+            #[cfg(test)]
+            measurements,
+        };
+    }
+    if let Err(error) = bootstrap.store.drain_player_journal().await {
+        recovery._shard = Some(shard);
+        return Finished {
+            _bootstrap: Some(bootstrap),
+            _recovery: recovery,
+            failure: Some(format!("player journal drain failed: {error}")),
             #[cfg(test)]
             measurements,
         };

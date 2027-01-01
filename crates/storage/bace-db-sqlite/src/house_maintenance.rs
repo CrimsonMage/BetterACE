@@ -8,6 +8,13 @@ impl SqliteStore {
         after: u32,
         limit: u16,
     ) -> Result<Vec<HouseMaintenanceSnapshot>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.house_maintenance_page(after, limit))
+                .await
+                .map_err(Into::into);
+        }
+
         if limit == 0 || limit > 128 {
             return Err(StoreError::Invalid("housing maintenance page"));
         }

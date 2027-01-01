@@ -4,6 +4,7 @@ use super::*;
 mod allocation;
 mod definition;
 mod fixture;
+mod npc_registration;
 mod seed_budget;
 use crate::saves::{SaveWorkerConfig, spawn_save_worker};
 use crate::simulation::{SimulationConfig, SimulationWorker};

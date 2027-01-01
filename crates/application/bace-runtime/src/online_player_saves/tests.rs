@@ -147,6 +147,13 @@ fn npc_item_only_commit_preserves_the_player_revision_and_pending_save() {
     let pending = snapshot(actor, 2, 1);
     service.dirty.mark(pending.clone()).unwrap();
     service.begin_critical(&[actor]).unwrap();
+    let mut conflicting = saved(actor, 2);
+    conflicting.ui.spellbook_filters = 3;
+    assert!(
+        service
+            .inventory_operation_player_row(&conflicting)
+            .is_err()
+    );
     assert!(
         service
             .inventory_operation_player_row(&saved(actor, 1))
@@ -759,7 +766,7 @@ fn bounded_routine_captures_keep_age_order_and_exact_out_of_order_retry_ownershi
 }
 
 #[test]
-fn thousand_registered_players_can_capture_nine_due_saves_in_age_order() {
+fn thousand_registered_players_capture_ten_due_saves_in_age_order() {
     let mut saves = OnlinePlayerSaveService::new(1_000, 16 * 1024 * 1024, Instant::now()).unwrap();
     let first = 0x50000001;
     let last = first + 999;
@@ -777,10 +784,10 @@ fn thousand_registered_players_can_capture_nine_due_saves_in_age_order() {
     .unwrap();
     let input = worker.input();
     let now = Duration::from_secs(8);
-    for token in 1..=9 {
+    for token in 1..=10 {
         assert!(saves.request_capture(&input, token, now, false).unwrap());
     }
-    assert!(!saves.request_capture(&input, 10, now, false).unwrap());
+    assert!(!saves.request_capture(&input, 11, now, false).unwrap());
     assert_eq!(
         saves
             .captures
@@ -796,10 +803,11 @@ fn thousand_registered_players_can_capture_nine_due_saves_in_age_order() {
             first + 4,
             first + 5,
             first + 6,
-            first + 7
+            first + 7,
+            first + 8
         ]
     );
-    for token in 1..=9 {
+    for token in 1..=10 {
         let outcome = worker
             .player_snapshot_outcomes()
             .recv_timeout(Duration::from_secs(3))

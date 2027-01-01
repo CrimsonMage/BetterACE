@@ -207,6 +207,7 @@ impl GameRuntime {
                     self.forget_magic_session(key)?;
                     self.entry_pending.remove(&key);
                     self.deferred_entry_actions.remove(&key);
+                    self.movement.forget_diagnostics(key);
                     self.sessions.remove(&key);
                 }
                 Ok(_) => {}

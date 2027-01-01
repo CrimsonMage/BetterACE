@@ -199,6 +199,7 @@ impl VerifiedRegionAssets {
             .portal
             .read_spell_table(&mut budget)
             .map_err(|e| e.to_string())?;
+        let vitae_template = prepare_vitae_template(&spells, &rows)?;
         let staff_magic = Arc::new(crate::staff_magic_assets::prepare_staff_magic_assets(
             &spells, &rows,
         )?);
@@ -294,8 +295,21 @@ impl VerifiedRegionAssets {
             self.prepare_projectile_visibility_templates(&projectile_sources)?;
         drop(_step);
         let _step = trace.map(|trace| trace.step("prepare startup treasure assets"));
-        let template_ids = bace_loot::pinned_treasure_templates()
+        let mut template_ids = bace_loot::pinned_treasure_templates()
             .map_err(|e| format!("treasure source closure: {e:?}"))?;
+        // ACE 47edade3 LootGenerationFactory_Scroll.cs:29 resolves a rolled
+        // spell against world scrolls, beyond the fixed ScrollWcids table.
+        // Narrow Patches candidates using the already verified class index.
+        // prepare_treasure_assets requires type 34 and DID 28 for the map.
+        for entry in &classes.entries {
+            let name = &entry.class_name;
+            if name.contains("scroll") || name.contains("inscription") || name.contains("auraof") {
+                if template_ids.len() >= 16384 {
+                    return Err("startup treasure and scroll capacity".into());
+                }
+                template_ids.push(entry.template);
+            }
+        }
         let header = self.portal.header();
         let version = bace_dat::DatTableVersion {
             engine_version: header.engine_version,
@@ -342,6 +356,7 @@ impl VerifiedRegionAssets {
             },
             recall_locations,
             staff_magic,
+            vitae_template,
             levels,
             quests,
             events,
@@ -352,4 +367,51 @@ impl VerifiedRegionAssets {
             aetheria_drop_rate: policy.aetheria_drop_rate,
         })
     }
+}
+
+// Pinned ACE 47edade3 EnchantmentManager.BuildEntry and UpdateVitae.
+// First death needs a template even when no player has spell 666 yet.
+// The registry installs the actor, layer, Vitae mask and policy value.
+fn prepare_vitae_template(
+    spells: &bace_dat::SpellTable,
+    rows: &BTreeMap<u32, bace_content::SpellRowV1>,
+) -> Result<bace_magic::EnchantmentEntry, String> {
+    const VITAE: u32 = 666;
+    let base = spells
+        .spells
+        .get(&VITAE)
+        .filter(|spell| spell.meta_type == 1 && spell.meta_id == VITAE)
+        .ok_or("missing DAT Vitae enchantment 666")?;
+    let (duration, _, _) = base.enchantment.ok_or("missing Vitae duration")?;
+    let def = crate::player_assets::player_enchantment_definition(VITAE, spells, rows)
+        .ok_or("missing or invalid startup Vitae spell 666")?;
+    let row = rows.get(&VITAE).ok_or("missing accepted Vitae spell 666")?;
+    if duration != -1.0 || row.stat_mod_type.is_none() || row.stat_mod_key.is_none() {
+        return Err("invalid permanent Vitae spell 666".into());
+    }
+    Ok(bace_magic::EnchantmentEntry {
+        spell: VITAE,
+        caster: 0,
+        school: def.school,
+        spec: bace_magic::EnchantmentSpec {
+            category: def.category,
+            power: def.power,
+            duration,
+            layer: 0,
+            stat_type: def.stat_type,
+            stat_key: def.stat_key,
+            value: row.stat_mod_val.ok_or("missing Vitae stat value")?,
+            beneficial: def.beneficial,
+            set_id: None,
+        },
+        start_time: 0.,
+        is_set_spell: def.is_set_spell,
+        is_level8_aura: def.is_level8_aura,
+        metadata: bace_magic::EnchantmentMetadata {
+            enchantment_category: base.meta_type,
+            degrade_modifier: def.degrade_modifier,
+            degrade_limit: def.degrade_limit,
+            ..Default::default()
+        },
+    })
 }

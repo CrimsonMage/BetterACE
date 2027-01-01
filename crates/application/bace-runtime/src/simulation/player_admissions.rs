@@ -30,7 +30,7 @@ pub(super) fn channels(capacity: usize) -> (PlayerAdmissionSenders, PlayerAdmiss
     let batch = capacity.clamp(1, PLAYER_ADMISSION_BATCH);
     let (outcomes, receiver) = mpsc::sync_channel(batch);
     let (entered, entered_receiver) = mpsc::sync_channel(batch);
-    let (detached, detached_receiver) = mpsc::sync_channel(1);
+    let (detached, detached_receiver) = mpsc::sync_channel(batch);
     (
         PlayerAdmissionSenders {
             outcomes,
@@ -46,15 +46,20 @@ pub(super) fn channels(capacity: usize) -> (PlayerAdmissionSenders, PlayerAdmiss
 }
 impl PlayerAdmissionSenders {
     pub(super) fn flush(&self, kernel: &mut Kernel, budget: usize) {
-        if let Some(outcome) = kernel.take_player_detach_outcome()
-            && let Err(
+        for _ in 0..budget {
+            let Some(outcome) = kernel.take_player_detach_outcome() else {
+                break;
+            };
+            if let Err(
                 mpsc::TrySendError::Full(outcome) | mpsc::TrySendError::Disconnected(outcome),
             ) = self.detached.try_send(outcome)
-        {
-            assert!(
-                kernel.restore_player_detach_outcome(outcome).is_ok(),
-                "single-owner drained detach slot"
-            );
+            {
+                assert!(
+                    kernel.restore_player_detach_outcome(outcome).is_ok(),
+                    "single owner can restore the head of the bounded detach queue"
+                );
+                break;
+            }
         }
         for _ in 0..budget {
             let Some(outcome) = kernel.peek_player_entered_outcome() else {

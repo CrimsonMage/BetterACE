@@ -253,9 +253,12 @@ dependencies = [
  "bace-observability",
  "bace-types",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "rand_core",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -416,11 +419,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "bace-db-journal"
+version = "0.1.0"
+dependencies = [
+ "bace-auth",
+ "bace-content",
+ "bace-persistence",
+ "bace-storage-codec",
+ "bace-types",
+ "postcard",
+ "serde",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "bace-db-sqlite"
 version = "0.1.0"
 dependencies = [
  "bace-auth",
  "bace-content",
+ "bace-db-journal",
  "bace-persistence",
  "bace-storage-codec",
  "bace-types",
@@ -608,6 +629,7 @@ dependencies = [
  "bace-crafting",
  "bace-dat",
  "bace-dat-service",
+ "bace-db-journal",
  "bace-db-sqlite",
  "bace-emotes",
  "bace-entity",

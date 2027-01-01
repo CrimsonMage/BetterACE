@@ -135,8 +135,9 @@ pub fn prepare_magic_damage_profile(
         (64, 240),
         (65, 241),
         (66, 242),
-        (67, 244),
+        // DamageType 8 (Cold) precedes 16 (Fire), unlike PropertyFloat.
         (68, 245),
+        (67, 244),
         (69, 243),
         (70, 246),
         (166, 327),

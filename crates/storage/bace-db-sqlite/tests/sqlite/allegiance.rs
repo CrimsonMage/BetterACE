@@ -2,14 +2,14 @@ use super::Cluster;
 use bace_auth::{
     AccountName, AccountRepository, CreateAccountOutcome, NewAccount, PasswordService,
 };
-use bace_db_sqlite::{SqliteStore, StoreError};
+use bace_db_sqlite::StoreError;
 use bace_persistence::{AllegianceCommit, AllegianceOperation, AllegianceWrite, SaveSnapshot};
 use bace_storage_codec::{AllegianceNodeV1, EntitySaveV1, PlayerSaveV1};
 
 #[tokio::test]
 async fn allegiance_edges_xp_and_receipts_commit_together_and_reject_stale_or_cyclic_patches() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let CreateAccountOutcome::Created(account) = store
         .create(NewAccount {

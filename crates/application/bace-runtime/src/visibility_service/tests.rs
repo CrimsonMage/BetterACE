@@ -2,6 +2,7 @@ use super::*;
 mod doors;
 mod dwelling;
 mod ground;
+mod retirements;
 use bace_gameplay_api::SessionId;
 use bace_types::AccountId;
 use bace_wire::*;
@@ -55,23 +56,23 @@ pub(crate) fn description(id: u32) -> Arc<ObjectDescription> {
 #[test]
 fn observer_batch_caps_phases_and_wraps_past_a_removed_cursor() {
     let mut service = VisibilityService::new(VisibilityLimits {
-        observers: 18,
+        observers: 66,
         ..limits()
     })
     .unwrap();
-    for id in 1..=18 {
+    for id in 1..=66 {
         service.bind(key(id), binding(u32::from(id))).unwrap();
     }
 
     let first: Vec<_> = service.observer_batch().into_iter().flatten().collect();
-    assert_eq!(first, (1..=16).map(key).collect::<Vec<_>>());
+    assert_eq!(first, (1..=64).map(key).collect::<Vec<_>>());
     service.cursor = first.last().copied();
-    service.unbind(key(16));
+    service.unbind(key(64));
 
     let next: Vec<_> = service.observer_batch().into_iter().flatten().collect();
-    assert_eq!(next, (17..=18).chain(1..=14).map(key).collect::<Vec<_>>());
+    assert_eq!(next, (65..=66).chain(1..=62).map(key).collect::<Vec<_>>());
     service.cursor = next.last().copied();
-    for id in 4..=18 {
+    for id in 4..=66 {
         service.unbind(key(id));
     }
     assert_eq!(
@@ -87,11 +88,11 @@ fn observer_batch_caps_phases_and_wraps_past_a_removed_cursor() {
 #[test]
 fn visibility_reads_wait_for_adoption_before_admitting_another_batch() {
     let mut service = VisibilityService::new(VisibilityLimits {
-        observers: 18,
+        observers: 66,
         ..limits()
     })
     .unwrap();
-    for id in 1..=18 {
+    for id in 1..=66 {
         service.bind(key(id), binding(u32::from(id))).unwrap();
     }
     let worker = SimulationWorker::spawn(
@@ -108,9 +109,9 @@ fn visibility_reads_wait_for_adoption_before_admitting_another_batch() {
     for _ in 0..2 {
         service.drive(&input, &network, &BTreeSet::new()).unwrap();
     }
-    assert!(service.observers[&key(16)].query.is_some());
-    assert!(service.observers[&key(17)].query.is_none());
-    assert!(service.observers[&key(18)].query.is_none());
+    assert!(service.observers[&key(64)].query.is_some());
+    assert!(service.observers[&key(65)].query.is_none());
+    assert!(service.observers[&key(66)].query.is_none());
 
     let first = worker
         .visibility_outcomes()
@@ -119,10 +120,10 @@ fn visibility_reads_wait_for_adoption_before_admitting_another_batch() {
     assert_eq!(service.observers[&key(1)].query, Some(first.correlation));
     service.accept_visibility(first).unwrap();
     service.drive(&input, &network, &BTreeSet::new()).unwrap();
-    assert!(service.observers[&key(17)].query.is_some());
-    assert!(service.observers[&key(18)].query.is_none());
+    assert!(service.observers[&key(65)].query.is_some());
+    assert!(service.observers[&key(66)].query.is_none());
 
-    for _ in 0..16 {
+    for _ in 0..64 {
         let outcome = worker
             .visibility_outcomes()
             .recv_timeout(std::time::Duration::from_secs(3))

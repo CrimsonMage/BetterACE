@@ -272,7 +272,9 @@ impl GameRuntime {
                 break;
             };
             match event {
-                bace_simulation::GeneratorWorldEvent::Spawned { key, entity, .. } => {
+                bace_simulation::GeneratorWorldEvent::Spawned {
+                    key, entity, birth, ..
+                } => {
                     let Some(publication) = self
                         .world
                         .as_ref()
@@ -285,6 +287,16 @@ impl GameRuntime {
                     if publication.key != key || publication.entity != entity {
                         return Err("generated visibility publication key mismatch".into());
                     }
+                    // PVS snapshots carry simulation ticks. A delayed host completion
+                    // must not hide an already accepted birth until wall time catches up.
+                    let tick = match birth {
+                        Some(birth) if birth.view.entity == entity => birth.tick,
+                        Some(_) => return Err("generated visibility birth mismatch".into()),
+                        None => u64::try_from(
+                            self.last_elapsed.as_nanos().saturating_mul(30) / 1_000_000_000,
+                        )
+                        .map_err(|_| "generated visibility tick overflow")?,
+                    };
                     if let Some(registration) = publication.npc.clone() {
                         let identity = registration.script_identity();
                         self.enqueue_generated_npc_registration(registration)
@@ -293,10 +305,6 @@ impl GameRuntime {
                             break;
                         }
                     }
-                    let tick = u64::try_from(
-                        self.last_elapsed.as_nanos().saturating_mul(30) / 1_000_000_000,
-                    )
-                    .map_err(|_| "generated visibility tick overflow")?;
                     publication
                         .visibility
                         .register(&mut self.visibility.service, tick)
@@ -323,11 +331,10 @@ impl GameRuntime {
                         E::SuppressedInitial { .. } | E::Invalidated { .. } => None,
                     };
                     if let Some(id) = id {
-                        let tick = u64::try_from(
-                            self.last_elapsed.as_nanos().saturating_mul(30) / 1_000_000_000,
-                        )
-                        .map_err(|_| "generated retirement tick overflow")?;
-                        self.visibility.retirements.insert(id, tick);
+                        // Lifecycle effects have no simulation tick. Preserve the
+                        // observer's last accepted tick in stage_retirement, as
+                        // for combat removals. Wall time can run ahead of PVS.
+                        self.visibility.retirements.entry(id).or_insert(0);
                     }
                     self.world
                         .as_mut()
@@ -373,7 +380,23 @@ mod publication_tests {
             occurrence: 1,
         };
         let spawn = bace_simulation::GeneratorWorldEvent::Spawned {
-            birth: None,
+            birth: Some(Arc::new(
+                bace_gameplay_api::visibility::AcceptedObjectBirth {
+                    tick: 19,
+                    view: bace_gameplay_api::visibility::AcceptedObjectView {
+                        entity,
+                        cell: 0x0101_0001,
+                        position: [0.; 3],
+                        velocity: [0.; 3],
+                        heading_radians: 0.,
+                        grounded: true,
+                        epoch: 1,
+                        held: false,
+                        motion: Ok(None),
+                    },
+                    observers: vec![],
+                },
+            )),
             key,
             entity,
             template: 1,
@@ -430,7 +453,12 @@ mod publication_tests {
                 npc: None,
                 retained_bytes: 1,
             });
+        runtime.last_elapsed = Duration::from_secs(20);
         runtime.poll_generator_publications().unwrap();
+        assert_eq!(
+            runtime.visibility.service.test_admitted_tick(entity),
+            Some(19)
+        );
         assert!(runtime.world.as_ref().unwrap().events.is_empty());
         assert!(
             runtime
@@ -462,6 +490,9 @@ mod publication_tests {
         );
         runtime.poll_generator_publications().unwrap();
         assert!(runtime.world.as_ref().unwrap().events.is_empty());
+        // With 20 seconds of host time, a wall-clock stamp here would reject
+        // fresh simulation reads until tick 600, including the new corpse.
+        assert_eq!(runtime.visibility.retirements.get(&entity), Some(&0));
         runtime.poll_visibility().unwrap();
         assert_eq!(
             runtime.visibility.service.registered_object_name(entity),

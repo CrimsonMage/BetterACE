@@ -26,9 +26,10 @@ impl CorpseLocationOutput {
             .find(|row| row.object_id == ticket.corpse.0)
             .ok_or("death corpse location receipt absent")?;
         let corpse = CorpseSaveV5::decode(&corpse_row.bytes).map_err(|e| e.to_string())?;
-        if corpse_row.expected_version != 0
+        if corpse_row.expected_version != 1
             || corpse_row.mutation_revision != corpse.corpse.entity.mutation_revision
             || corpse.corpse.entity.object_id != ticket.corpse.0
+            || corpse.source != Some(ticket.actor.0)
             || corpse.operation != Some(ticket.operation)
         {
             return Err("death corpse location receipt identity mismatch".into());
@@ -41,7 +42,8 @@ impl CorpseLocationOutput {
             .find(|row| row.object_id == ticket.actor.0)
             .ok_or("death player location receipt absent")?;
         let player = PlayerSaveV6::decode(&player_row.bytes).map_err(|e| e.to_string())?;
-        if player_row.mutation_revision != ticket.after_revision
+        if player_row.expected_version <= 0
+            || player_row.mutation_revision != ticket.after_revision
             || player.player.entity.object_id != ticket.actor.0
             || player.player.entity.mutation_revision != ticket.after_revision
             || crate::player_death_state::restore_player_death_state(&player)
@@ -306,11 +308,42 @@ pub(super) mod tests {
             SaveSnapshot {
                 object_id: corpse_id.0,
                 mutation_revision: 1,
-                expected_version: 0,
+                expected_version: 1,
                 bytes: corpse.encode().unwrap(),
             },
         ];
         (ticket, rows)
+    }
+
+    #[test]
+    fn corpse_source_and_location_share_the_first_committed_version() {
+        use crate::game_runtime::deaths::sources;
+        use crate::player_death_service::{PlayerDeathCompletion, PlayerDeathWork};
+        let (ticket, committed) = fixture(true, false, PlayerDeathKind::Ordinary);
+        let mut completion = PlayerDeathCompletion {
+            work: PlayerDeathWork {
+                epoch: 1,
+                binding: bace_gameplay_api::CharacterBinding {
+                    actor: ticket.actor,
+                    account: bace_types::AccountId(1),
+                    session: bace_gameplay_api::SessionId(1),
+                },
+                ticket,
+                fresh_items: vec![],
+                positions: Default::default(),
+            },
+            committed,
+        };
+        let sources = sources::committed(&completion).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].item.persisted_version, 1);
+        let ticket = &completion.work.ticket;
+        CorpseLocationOutput::prepare(ticket, &completion.committed).unwrap();
+        for version in [0, 2] {
+            completion.committed[1].expected_version = version;
+            assert!(sources::committed(&completion).is_err());
+            assert!(CorpseLocationOutput::prepare(ticket, &completion.committed).is_err());
+        }
     }
 
     #[test]

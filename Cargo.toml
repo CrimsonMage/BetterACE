@@ -75,6 +75,7 @@ bace-world-events = { path = "crates/gameplay/bace-world-events" }
 bace-activities = { path = "crates/gameplay/bace-activities" }
 bace-persistence = { path = "crates/storage/bace-persistence" }
 bace-storage-codec = { path = "crates/storage/bace-storage-codec" }
+bace-db-journal = { path = "crates/storage/bace-db-journal" }
 bace-db-sqlite = { path = "crates/storage/bace-db-sqlite" }
 bace-admin = { path = "crates/application/bace-admin" }
 bace-tooling = { path = "crates/application/bace-tooling" }

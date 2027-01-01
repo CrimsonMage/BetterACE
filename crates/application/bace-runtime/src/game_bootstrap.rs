@@ -100,6 +100,16 @@ impl GameBootstrap {
             let _step = trace.step("apply SQLite migrations");
             store.migrate().await.map_err(|e| e.to_string())?;
         }
+        let store = match config.player_storage {
+            bace_config::PlayerStorage::Sqlite => store,
+            bace_config::PlayerStorage::Journal => {
+                let _step = trace.step("open player journal");
+                store
+                    .with_player_journal()
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+        };
         let _step = trace.step("load gameplay random key");
         let random = crate::game_random::load_and_bind(
             &store,

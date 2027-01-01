@@ -2,17 +2,17 @@ use super::Cluster;
 use bace_auth::{
     AccountName, AccountRepository, CreateAccountOutcome, NewAccount, PasswordService,
 };
-use bace_db_sqlite::SqliteStore;
+
 use bace_persistence::*;
 use bace_storage_codec::{npc_values_v1::*, npc_workflow_v1::*, *};
-const NPC: u32 = 0x80000001;
+pub(super) const NPC: u32 = 0x80000001;
 #[tokio::test]
 async fn source_inventory_commits_with_head_and_later_tombstone_is_never_recreated() {
     use bace_storage_codec::npc_workflow_v3::{
         NpcSourceInventoryItemV3, NpcSourceInventoryV3, NpcSourceLocationV3,
     };
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     store.bind_random_key(1, [44; 32]).await.unwrap();
@@ -266,7 +266,7 @@ async fn source_inventory_commits_with_head_and_later_tombstone_is_never_recreat
     owner.close().await.unwrap();
     store.close().await;
 }
-fn checkpoint(target: u32) -> NpcWorkflowSaveV1 {
+pub(super) fn checkpoint(target: u32) -> NpcWorkflowSaveV1 {
     NpcWorkflowSaveV1 {
         invocation: [7; 16],
         source: NPC,
@@ -326,7 +326,7 @@ fn stage(id: &str, version: i64, checkpoint: &NpcWorkflowSaveV1) -> NpcStageOper
 #[tokio::test]
 async fn npc_stages_commit_effect_and_continuation_together_without_rolling_back_earlier_stages() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     assert_eq!(owner.epoch(), 1);
@@ -491,7 +491,7 @@ fn stage_v3(
 #[tokio::test]
 async fn source_head_cas_orders_overlapping_invocations_and_retains_completed_version() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     store.bind_random_key(1, [44; 32]).await.unwrap();
@@ -579,32 +579,9 @@ async fn source_head_cas_orders_overlapping_invocations_and_retains_completed_ve
     store.close().await;
 }
 #[tokio::test]
-async fn ambiguous_legacy_source_histories_are_not_recovered_in_invocation_order() {
-    let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
-    store.migrate().await.unwrap();
-    store.bind_random_key(1, [44; 32]).await.unwrap();
-    let pool = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
-    for invocation in [[7; 16], [8; 16]] {
-        let mut value = checkpoint(0x50000001);
-        value.invocation = invocation;
-        sqlx::query("INSERT INTO npc_workflows(invocation,source_id,version,stage,program_hash,content_generation,key_version,completed,checkpoint) VALUES(?1,?2,1,0,?3,?4,1,false,?5)").bind(invocation.as_slice()).bind(i64::from(NPC)).bind(value.program_hash.as_slice()).bind(value.content_generation.as_slice()).bind(value.encode().unwrap()).execute(&pool).await.unwrap();
-    }
-    assert_eq!(
-        store.pending_npc_source_ids(None, 16).await.unwrap(),
-        vec![NPC]
-    );
-    assert!(store.npc_source_head(NPC).await.is_err());
-    assert!(store.pending_npc_workflows(NPC, None, 16).await.is_err());
-    assert!(store.pending_npc_source_ids(None, 257).await.is_err());
-    pool.close().await;
-    store.close().await;
-}
-
-#[tokio::test]
 async fn completed_archived_source_stays_suppressed_after_continuation_finishes() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     store.bind_random_key(1, [44; 32]).await.unwrap();

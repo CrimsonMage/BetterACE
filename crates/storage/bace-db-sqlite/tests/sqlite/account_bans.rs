@@ -1,11 +1,12 @@
 use super::*;
-use bace_auth::{
-    AccessLevel, AccountAdminChange, AccountAdminOperation, AccountAdminRepository, AccountName,
-    AccountRepository, NewAccount, PasswordService,
-};
+use bace_auth::{AccountName, AccountRepository, NewAccount, PasswordService};
 use bace_persistence::{AccountBanChange, AccountBanOperation, AccountBanVerdict};
 
-async fn account(store: &SqliteStore, name: &str, password: &bace_auth::PasswordHashRecord) -> u64 {
+pub(super) async fn account(
+    store: &SqliteStore,
+    name: &str,
+    password: &bace_auth::PasswordHashRecord,
+) -> u64 {
     let bace_auth::CreateAccountOutcome::Created(created) = store
         .create(NewAccount {
             name: AccountName::parse(name).unwrap(),
@@ -22,7 +23,7 @@ async fn account(store: &SqliteStore, name: &str, password: &bace_auth::Password
 #[tokio::test]
 async fn bans_commit_replay_cas_and_expire_before_login() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let password = PasswordService::new(1).unwrap().hash(b"secret").unwrap();
     let issuer = account(&store, "issuer", &password).await;
@@ -116,140 +117,5 @@ async fn bans_commit_replay_cas_and_expire_before_login() {
         store.apply_account_ban(&mismatch).await,
         Err(StoreError::OperationMismatch)
     ));
-    store.close().await;
-}
-
-#[tokio::test]
-async fn reban_reason_staff_revision_and_failed_mutations_are_atomic() {
-    let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
-    store.migrate().await.unwrap();
-    let password = PasswordService::new(1).unwrap().hash(b"secret").unwrap();
-    let target = account(&store, "alpha", &password).await;
-    let second = account(&store, "beta", &password).await;
-    let first = AccountBanOperation {
-        operation_id: [10; 16],
-        account_id: target,
-        expected_revision: 1,
-        issuer_account_id: None,
-        change: AccountBanChange::Ban {
-            started_unix_millis: 100,
-            expires_unix_millis: 200,
-            reason: Some("retained".into()),
-        },
-    };
-    store.apply_account_ban(&first).await.unwrap();
-    let reban = AccountBanOperation {
-        operation_id: [11; 16],
-        expected_revision: 2,
-        change: AccountBanChange::Ban {
-            started_unix_millis: 150,
-            expires_unix_millis: 250,
-            reason: None,
-        },
-        ..first.clone()
-    };
-    let rebanned = store.apply_account_ban(&reban).await.unwrap();
-    assert_eq!(
-        rebanned.ban.as_ref().unwrap().reason.as_deref(),
-        Some("retained")
-    );
-    let stale = AccountBanOperation {
-        operation_id: [12; 16],
-        expected_revision: 2,
-        change: AccountBanChange::Unban,
-        ..first.clone()
-    };
-    assert!(matches!(
-        store.apply_account_ban(&stale).await,
-        Err(StoreError::OwnershipConflict)
-    ));
-    assert_eq!(
-        store
-            .account_for_admin(&AccountName::parse("alpha").unwrap())
-            .await
-            .unwrap()
-            .unwrap()
-            .revision,
-        3
-    );
-    let admin = AccountAdminOperation {
-        operation_id: [13; 16],
-        issuer: None,
-        change: AccountAdminChange::Update {
-            account: bace_types::AccountId(target),
-            expected_revision: 3,
-            access: Some(AccessLevel::Sentinel),
-            password_hash: None,
-        },
-    };
-    store.apply_account_admin(&admin).await.unwrap();
-    let unban = AccountBanOperation {
-        operation_id: [14; 16],
-        expected_revision: 4,
-        ..stale
-    };
-    let unbanned = store.apply_account_ban(&unban).await.unwrap();
-    assert_eq!(unbanned.account_revision, 5);
-    assert!(unbanned.ban.is_none());
-    assert_eq!(store.apply_account_ban(&unban).await.unwrap(), unbanned);
-    let cannot_unban = AccountBanOperation {
-        operation_id: [15; 16],
-        expected_revision: 5,
-        ..unban
-    };
-    assert!(matches!(
-        store.apply_account_ban(&cannot_unban).await,
-        Err(StoreError::OwnershipConflict)
-    ));
-    let second_ban = AccountBanOperation {
-        operation_id: [16; 16],
-        account_id: second,
-        expected_revision: 1,
-        issuer_account_id: None,
-        change: AccountBanChange::Ban {
-            started_unix_millis: 100,
-            expires_unix_millis: 300,
-            reason: None,
-        },
-    };
-    store.apply_account_ban(&second_ban).await.unwrap();
-    let first_page = store.list_active_account_bans(200, None, 1).await.unwrap();
-    assert_eq!(first_page.len(), 1);
-    assert_eq!(first_page[0].canonical_name, "beta");
-    assert!(
-        store
-            .list_active_account_bans(200, Some("beta"), 1)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let raw = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
-    sqlx::query("UPDATE accounts SET disabled=true WHERE id=?1")
-        .bind(second as i64)
-        .execute(&raw)
-        .await
-        .unwrap();
-    assert_eq!(
-        store.account_ban_verdict(second, 200).await.unwrap(),
-        AccountBanVerdict::Disabled
-    );
-    assert!(store.list_active_account_bans(200, None, 0).await.is_err());
-    let overlong = AccountBanOperation {
-        operation_id: [17; 16],
-        account_id: target,
-        expected_revision: 5,
-        issuer_account_id: None,
-        change: AccountBanChange::Ban {
-            started_unix_millis: 100,
-            expires_unix_millis: 300,
-            reason: Some("x".repeat(2049)),
-        },
-    };
-    assert!(matches!(
-        store.apply_account_ban(&overlong).await,
-        Err(StoreError::Invalid(_))
-    ));
-    raw.close().await;
     store.close().await;
 }

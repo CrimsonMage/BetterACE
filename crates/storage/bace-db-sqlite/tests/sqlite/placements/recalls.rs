@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn account_recall_needs_current_ownership_and_cannot_move_items() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 4).await.unwrap();
+    let store = c.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (mut alice, lease) = player(&store, 1).await;
     let (mut bob, other) = player(&store, 2).await;
@@ -89,7 +89,7 @@ async fn account_recall_needs_current_ownership_and_cannot_move_items() {
 #[tokio::test]
 async fn mansion_recall_checks_the_current_monarch_and_membership_without_the_owners_lease() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 4).await.unwrap();
+    let store = c.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (alice, lease) = player(&store, 1).await;
     let (mut bob, other) = player(&store, 2).await;

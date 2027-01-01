@@ -73,6 +73,29 @@ impl SqliteStore {
         {
             return Err(StoreError::Invalid("projectile reservation"));
         }
+        if let Some(game) = &self.game {
+            let prior: Vec<_> = retired
+                .iter()
+                .map(|r| (r.lease.alias.0, r.lease.instance))
+                .collect();
+            let rows = game
+                .call(move |tx| {
+                    tx.reserve_projectiles(epoch, count, uptime >= PROJECTILE_QUARANTINE, &prior)
+                })
+                .await?;
+            return Ok(rows
+                .into_iter()
+                .map(|(id, instance)| ProjectileLease {
+                    epoch,
+                    instance,
+                    alias: EntityId(id),
+                    previous: retired
+                        .iter()
+                        .find(|r| r.lease.alias.0 == id)
+                        .and_then(|r| r.lease.previous),
+                })
+                .collect());
+        }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let current: i64 =
             sqlx::query_scalar("SELECT epoch FROM world_execution_epoch WHERE singleton")

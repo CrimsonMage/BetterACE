@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 pub struct Arguments {
     #[arg(long, default_value = "BACE_DATABASE_URL", global = true)]
     database_url_env: String,
+    /// Offline account and random-key commands must match the game server.
+    #[arg(long,global=true,value_parser=["journal","sqlite"],default_value="journal")]
+    player_storage: String,
     /// Private installation used only for disposable legacy SQL staging.
     #[arg(long, global = true)]
     mariadb_basedir: Option<PathBuf>,
@@ -164,8 +167,13 @@ pub async fn execute(args: Arguments) -> Result<(), Box<dyn std::error::Error>> 
         }
         Command::LootSample { input, events } => crate::loot_tools::sample(&input, events)?,
         Command::RngInit { key_file, version } => {
-            let key = bace_runtime::random_keys::initialize_random_key(&key_file, version)?;
             let store = connect(&args.database_url_env).await?;
+            let store = if args.player_storage == "journal" {
+                store.with_player_journal().await?
+            } else {
+                store
+            };
+            let key = bace_runtime::random_keys::initialize_random_key(&key_file, version)?;
             store.bind_random_key(version, key.fingerprint).await?;
             store.close().await;
             println!(
@@ -207,6 +215,11 @@ pub async fn execute(args: Arguments) -> Result<(), Box<dyn std::error::Error>> 
             })
             .await??;
             let store = connect(&args.database_url_env).await?;
+            let store = if args.player_storage == "journal" {
+                store.with_player_journal().await?
+            } else {
+                store
+            };
             let outcome = store
                 .create(NewAccount {
                     name,

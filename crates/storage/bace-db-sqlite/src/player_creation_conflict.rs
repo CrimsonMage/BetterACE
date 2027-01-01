@@ -7,6 +7,9 @@ pub enum PlayerCreationConflict {
 }
 impl StoreError {
     pub fn player_creation_conflict(&self) -> Option<PlayerCreationConflict> {
+        if matches!(self, Self::NameConflict) {
+            return Some(PlayerCreationConflict::Name);
+        }
         if matches!(self, Self::CharacterSlotsFull) {
             return Some(PlayerCreationConflict::Slot);
         }

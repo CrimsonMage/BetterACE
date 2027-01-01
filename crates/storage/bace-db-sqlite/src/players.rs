@@ -8,6 +8,15 @@ impl SqliteStore {
     /// Bounded durable reservation for starting gear, spawns, corpses and loot.
     /// Sequence values are never rolled back or recycled after cancellation.
     pub async fn allocate_dynamic_ids(&self, count: u16) -> Result<Vec<u32>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.try_allocate_dynamic_ids(count))
+                .await?
+                .ok_or(StoreError::Invalid(
+                    "dense imported dynamic IDs; retry allocation",
+                ));
+        }
+
         if count == 0 || count > 1024 {
             return Err(StoreError::Invalid("dynamic ID allocation count"));
         }
@@ -20,6 +29,13 @@ impl SqliteStore {
     }
     /// Server-only identity allocation. A failed creation may leave a harmless gap.
     pub async fn allocate_player_id(&self) -> Result<u32, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.allocate_player_id())
+                .await
+                .map_err(Into::into);
+        }
+
         let id: i64 = sqlx::query_scalar("UPDATE object_ids SET next_id=next_id+1 WHERE kind='player' AND next_id<=1610612735 RETURNING next_id-1")
             .fetch_one(&self.pool)
             .await?;
@@ -38,6 +54,16 @@ impl SqliteStore {
         maximum_slots: u16,
         items: &[(EntitySaveV1, u32)],
     ) -> Result<CharacterLease, StoreError> {
+        if let Some(game) = &self.game {
+            let player = player.to_owned();
+            let slot = slot.into();
+            let items = items.to_owned();
+            return game
+                .call(move |tx| tx.create_player(&player, slot, maximum_slots, &items))
+                .await
+                .map_err(Into::into);
+        }
+
         self.create_player_inner(player, slot.into(), maximum_slots, items, false)
             .await
     }
@@ -52,6 +78,17 @@ impl SqliteStore {
         maximum_slots: u16,
         templates: &[(EntitySaveV1, u32)],
     ) -> Result<CharacterLease, StoreError> {
+        if let Some(game) = &self.game {
+            let player = player.to_owned();
+            let templates = templates.to_owned();
+            return game
+                .call(move |tx| {
+                    tx.create_player_with_starters(&player, slot, maximum_slots, &templates)
+                })
+                .await
+                .map_err(Into::into);
+        }
+
         self.create_player_inner(player, slot, maximum_slots, templates, true)
             .await
     }
@@ -252,6 +289,13 @@ impl SqliteStore {
         account_id: u64,
         now: Option<i64>,
     ) -> Result<Vec<PlayerSummary>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.players_for_account_time(account_id, now))
+                .await
+                .map_err(Into::into);
+        }
+
         let account = i64::try_from(account_id).map_err(|_| StoreError::Invalid("account ID"))?;
         let expired: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM players WHERE account_id=?1 AND retired=0
@@ -301,6 +345,14 @@ impl SqliteStore {
         now: u64,
         delete: bool,
     ) -> Result<(), StoreError> {
+        if let Some(game) = &self.game {
+            let expected = expected.to_owned();
+            return game
+                .call(move |tx| tx.change_character_deletion(&expected, now, delete))
+                .await
+                .map_err(Into::into);
+        }
+
         let account =
             i64::try_from(expected.account_id).map_err(|_| StoreError::Invalid("account ID"))?;
         let now = i64::try_from(now).map_err(|_| StoreError::Invalid("roster clock"))?;
@@ -364,6 +416,13 @@ impl SqliteStore {
         account_id: u64,
         character_id: u32,
     ) -> Result<bool, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.account_owns_player(account_id, character_id))
+                .await
+                .map_err(Into::into);
+        }
+
         let account = i64::try_from(account_id).map_err(|_| StoreError::Invalid("account ID"))?;
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM players WHERE account_id=?1 AND object_id=?2
@@ -425,6 +484,13 @@ impl SqliteStore {
         lease: CharacterLease,
         account_id: u64,
     ) -> Result<bool, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.player_is_plussed(lease, account_id))
+                .await
+                .map_err(Into::into);
+        }
+
         if !matches!(
             lease.state,
             OwnershipState::Loading | OwnershipState::Online

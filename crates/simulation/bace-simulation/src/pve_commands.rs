@@ -25,6 +25,8 @@ pub struct PveServiceCommand {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PveServiceOutcome {
+    /// Simulation tick at which the owner applied or rejected this command.
+    pub tick: u64,
     /// Only a committed, generated death can release a live script binding.
     pub retired_script: Option<crate::NpcScriptIdentity>,
     pub correlation: u64,

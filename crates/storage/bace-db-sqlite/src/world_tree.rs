@@ -21,6 +21,14 @@ impl SqliteStore {
         cells: &[u32],
         limits: InventoryLoadLimits,
     ) -> Result<Vec<LocatedSnapshot>, StoreError> {
+        if let Some(game) = &self.game {
+            let cells = cells.to_owned();
+            return game
+                .call(move |tx| tx.load_world_item_trees(&cells, limits))
+                .await
+                .map_err(Into::into);
+        }
+
         if cells.is_empty()
             || cells.len() > 1024
             || cells.contains(&0)

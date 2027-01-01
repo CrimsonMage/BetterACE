@@ -20,6 +20,13 @@ struct PlacementExtensions<'a> {
 }
 impl SqliteStore {
     pub async fn item_place(&self, item: u32) -> Result<Option<Place>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.item_place(item))
+                .await
+                .map_err(Into::into);
+        }
+
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let value = read_place(&mut tx, item).await?;
         tx.rollback().await?;
@@ -29,12 +36,28 @@ impl SqliteStore {
         &self,
         operation: &PlacementOperation,
     ) -> Result<OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let operation = operation.to_owned();
+            return game
+                .call(move |tx| tx.placement_operation(&operation))
+                .await
+                .map_err(Into::into);
+        }
+
         execute(self, operation, None, None, None, None).await
     }
     pub async fn world_placement_operation(
         &self,
         operation: &bace_persistence::WorldPlacementOperation,
     ) -> Result<OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let operation = operation.to_owned();
+            return game
+                .call(move |tx| tx.world_placement_operation(&operation))
+                .await
+                .map_err(Into::into);
+        }
+
         execute(
             self,
             &operation.inventory,
@@ -49,6 +72,14 @@ impl SqliteStore {
         &self,
         operation: &HousingOperation,
     ) -> Result<OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let operation = operation.to_owned();
+            return game
+                .call(move |tx| tx.housing_operation(&operation))
+                .await
+                .map_err(Into::into);
+        }
+
         execute(
             self,
             &operation.inventory,
@@ -931,59 +962,4 @@ pub(crate) fn decode_placed_snapshot(bytes: &[u8]) -> Result<(u32, ItemPlacement
 }
 
 #[cfg(test)]
-mod death_marker_tests {
-    use super::*;
-    use bace_persistence::{PlacementChange, SaveSnapshot};
-
-    fn operation() -> PlacementOperation {
-        let event_id = [7; 16];
-        let marker = bace_storage_codec::PveDeathReceiptV1 {
-            marker_object_id: 0x8000_0010,
-            event_id,
-            victim_object_id: 0x5000_0001,
-            position: bace_content::Position {
-                obj_cell_id: 0x1234_0100,
-                position_x: 1.,
-                position_y: 2.,
-                position_z: 3.,
-                rotation_w: 1.,
-                rotation_x: 0.,
-                rotation_y: 0.,
-                rotation_z: 0.,
-            },
-            world_epoch: 9,
-            killed: true,
-        };
-        PlacementOperation {
-            operation_id: format!("native-no-corpse-{:032x}", u128::from_le_bytes(event_id)),
-            snapshots: vec![SaveSnapshot {
-                object_id: marker.marker_object_id,
-                mutation_revision: 1,
-                expected_version: 0,
-                bytes: marker.encode().unwrap(),
-            }],
-            participants: vec![marker.marker_object_id],
-            leases: vec![],
-            changes: vec![],
-            storage_views: vec![],
-        }
-    }
-
-    #[test]
-    fn unplaced_zero_drop_death_requires_exact_world_fence_and_identity() {
-        let valid = operation();
-        assert!(validate_death_receipt_marker(&valid, Some(9)).is_ok());
-        assert!(validate_death_receipt_marker(&valid, Some(8)).is_err());
-        assert!(validate_death_receipt_marker(&valid, None).is_err());
-        let mut mismatched = valid.clone();
-        mismatched.operation_id = "native-no-corpse-other".into();
-        assert!(validate_death_receipt_marker(&mismatched, Some(9)).is_err());
-        let mut placed = valid;
-        placed.changes.push(PlacementChange {
-            item: 0x8000_0010,
-            expected: None,
-            destination: Place::World { cell: 0x1234_0100 },
-        });
-        assert!(validate_death_receipt_marker(&placed, Some(9)).is_err());
-    }
-}
+mod death_marker_tests;

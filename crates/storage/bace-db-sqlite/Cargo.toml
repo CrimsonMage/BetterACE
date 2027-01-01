@@ -11,6 +11,7 @@ description = "SQL, migrations, transactions and publication journal"
 workspace = true
 
 [dependencies]
+bace-db-journal.workspace = true
 bace-storage-codec.workspace = true
 bace-persistence.workspace = true
 bace-auth.workspace = true

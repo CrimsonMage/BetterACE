@@ -161,6 +161,13 @@ impl SqliteStore {
         source: u32,
         source_version: u64,
     ) -> Result<Vec<LocatedSnapshot>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_npc_source_inventory(source, source_version))
+                .await
+                .map_err(Into::into);
+        }
+
         if source == 0 || source_version == 0 || source_version > i64::MAX as u64 {
             return Err(StoreError::Invalid("NPC source inventory head"));
         }

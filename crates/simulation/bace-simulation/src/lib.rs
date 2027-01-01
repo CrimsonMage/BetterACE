@@ -15,7 +15,7 @@ mod scenario;
 pub use bace_economy::{VendorBuyLine, VendorBuyQuote, VendorBuyRequest, vendor_buy_cost};
 pub use characters::CharacterRegistrationError;
 pub use combat::{CombatEvent, DeathBlow};
-pub use kernel::{Command, Kernel, SimulationError};
+pub use kernel::{Command, Kernel, LOCOMOTION_BATCH, SimulationError, VIEW_OUTCOME_BATCH};
 pub use kernel::{
     CreatureAssessment, ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues,
     WeaponAppraisalModifiers,

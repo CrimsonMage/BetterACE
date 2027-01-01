@@ -1,5 +1,5 @@
 use super::Cluster;
-use bace_db_sqlite::{SqliteStore, StoreError};
+use bace_db_sqlite::StoreError;
 use bace_persistence::{
     ConstructedCreaturePromotionOperation, DurableItemPlace, OperationOutcome, PlacementChange,
     PlacementOperation, SaveSnapshot, WorldPlacementOperation,
@@ -85,7 +85,7 @@ fn durable_contained(container: u32, equipped: u32) -> DurableItemPlace {
 #[tokio::test]
 async fn constructed_promotion_requires_complete_v5_graph_before_exact_receipt() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 6).await.unwrap();
+    let store = cluster.connect(6).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     let parent = 0x8000_2600;
@@ -283,7 +283,7 @@ async fn constructed_promotion_requires_complete_v5_graph_before_exact_receipt()
 #[tokio::test]
 async fn nested_creature_promotion_partitions_each_equipment_owner() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 6).await.unwrap();
+    let store = cluster.connect(6).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     let parent = 0x8000_2700;

@@ -314,3 +314,80 @@ fn test_outputs(
         door_events,
     }
 }
+
+#[test]
+fn visibility_and_detach_batches_survive_a_full_worker_channel_in_order() {
+    use bace_gameplay_api::{CharacterBinding, SessionId, visibility::VisibilityRequest};
+    use bace_simulation::{PLAYER_ADMISSION_BATCH, PlayerDetachRequest, VIEW_OUTCOME_BATCH};
+    let binding = CharacterBinding {
+        actor: EntityId(99),
+        account: bace_types::AccountId(3),
+        session: SessionId(5),
+    };
+    // Missing character forces correlated rejections without any real assets.
+    // Leave the receiver untouched through two steps. The second batch must
+    // remain recoverable behind the first one without blocking other lanes.
+    let mut kernel = bace_simulation::synthetic_scenario(1, 0).unwrap();
+    let views = VIEW_OUTCOME_BATCH as u64;
+    let detaches = PLAYER_ADMISSION_BATCH as u64;
+    for step in 0..2 {
+        for i in 1..=views {
+            kernel
+                .enqueue(Command::Visibility(Box::new(VisibilityRequest {
+                    correlation: step * views + i,
+                    binding,
+                    limit: 1,
+                    candidates: Vec::new(),
+                })))
+                .unwrap();
+        }
+        for i in 1..=detaches {
+            kernel
+                .enqueue(Command::DetachPlayer(PlayerDetachRequest {
+                    correlation: step * detaches + i,
+                    binding,
+                    expected_revision: 1,
+                    capture_final: true,
+                    expected_items: vec![],
+                }))
+                .unwrap();
+        }
+    }
+    let mut exit = SimulationWorker::spawn_with_output_capacity(
+        kernel,
+        SimulationConfig {
+            command_capacity: 256,
+            tick_limit: Some(2),
+            real_time: false,
+        },
+        VIEW_OUTCOME_BATCH,
+    )
+    .unwrap()
+    .wait_recover()
+    .unwrap();
+    assert_eq!(exit.kernel.queued_commands(), 0);
+    assert_eq!(exit.visibility.outcomes.len(), VIEW_OUTCOME_BATCH);
+    assert_eq!(
+        exit.player_admissions.detached.len(),
+        PLAYER_ADMISSION_BATCH
+    );
+    for (i, result) in exit.visibility.outcomes.iter().enumerate() {
+        assert_eq!(result.correlation, i as u64 + 1);
+        assert_eq!(
+            exit.kernel.take_visibility_outcome().unwrap().correlation,
+            views + i as u64 + 1
+        );
+    }
+    for (i, result) in exit.player_admissions.detached.iter().enumerate() {
+        assert_eq!(result.correlation, i as u64 + 1);
+        assert_eq!(
+            exit.kernel
+                .take_player_detach_outcome()
+                .unwrap()
+                .correlation,
+            detaches + i as u64 + 1
+        );
+    }
+    assert!(exit.kernel.take_visibility_outcome().is_none());
+    assert!(exit.kernel.take_player_detach_outcome().is_none());
+}

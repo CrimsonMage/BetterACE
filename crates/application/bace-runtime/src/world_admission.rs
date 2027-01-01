@@ -4,6 +4,8 @@ use bace_dat::{Animation, AnimationHookPayload, CombatManeuverTable, MotionData,
 use bace_geometry::Vec3;
 use bace_motion::{MotionHook, MotionHookPayload, MotionSegment, PreparedMotion};
 use std::collections::BTreeMap;
+#[cfg(test)]
+mod creature_tests;
 mod rest;
 
 #[derive(Clone, Copy, Debug)]
@@ -303,6 +305,18 @@ pub fn prepare_animated_locomotion(
     scale: f32,
 ) -> Result<std::sync::Arc<bace_motion::AnimatedLocomotion>, String> {
     prepare_animated_locomotion_for(table, style, animations, scale, false)
+}
+
+/// The approved Mite table has Ready but no Walk or Run in NonCombat.
+/// Pinned GDLE 353cbab5 MonsterAI.cpp:820 and Monster.cpp:2476 select
+/// HandCombat for unarmed pursuit. BetterACE admits the Mite in that
+/// mobile stance so its body and attack assets use the same real cycles.
+pub(super) fn npc_locomotion_style(table: &MotionTable) -> u32 {
+    if table.id == 0x0900_000b && table.default_style == 0x8000_003d {
+        0x8000_003c
+    } else {
+        table.default_style
+    }
 }
 
 pub(crate) fn prepare_npc_animated_locomotion(
@@ -614,6 +628,32 @@ pub fn transition_data(
         })
         .ok_or_else(|| "missing transition motion".into())
 }
+/// The approved humanoid CMTs list optional weapon attacks that some NPC
+/// bodies cannot play. GDLE 353cbab5 MonsterAI.cpp:465–536 selects attacks
+/// by stance. Only expose verified links for these known DAT pairs. Keep
+/// every hand-combat row and let preparation reject missing required links
+/// or animation records. Player preparation remains strict for every row.
+pub(super) fn retain_creature_maneuvers(table: &mut CombatManeuverTable, motions: &MotionTable) {
+    if !matches!(
+        (motions.id, table.id),
+        (0x0900_000a, 0x3000_000c) // Tumerok
+            | (0x0900_0017, 0x3000_0000) // Zombie
+            | (0x0900_0025, 0x3000_0000) // Skeleton
+            | (0x0900_0068, 0x3000_0019) // Sclavus
+            | (0x0900_008f, 0x3000_0000) // Elemental
+            | (0x0900_0093, 0x3000_0028) // Shadow
+    ) {
+        return;
+    }
+    table.maneuvers.retain(|m| {
+        m.style == 0x8000_003c
+            || motions
+                .style_defaults
+                .get(&m.style)
+                .is_some_and(|&ready| transition_data(motions, m.style, ready, m.motion).is_ok())
+    });
+}
+
 pub fn prepare_combat_maneuvers(
     table: &CombatManeuverTable,
     motions: &MotionTable,

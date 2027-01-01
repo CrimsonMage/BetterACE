@@ -15,6 +15,13 @@ impl SqliteStore {
         account_id: u64,
         now_unix_millis: i64,
     ) -> Result<AccountBanVerdict, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.account_ban_verdict(account_id, now_unix_millis))
+                .await
+                .map_err(Into::into);
+        }
+
         let id = account_id_sql(account_id)?;
         if now_unix_millis < 0 {
             return Err(StoreError::Invalid("account ban clock"));
@@ -45,6 +52,14 @@ impl SqliteStore {
         &self,
         op: &AccountBanOperation,
     ) -> Result<AccountBanReceipt, StoreError> {
+        if let Some(game) = &self.game {
+            let op = op.to_owned();
+            return game
+                .call(move |tx| tx.apply_account_ban(&op))
+                .await
+                .map_err(Into::into);
+        }
+
         let digest = fingerprint(op)?;
         let account_id = account_id_sql(op.account_id)?;
         let expected_revision = account_id_sql(op.expected_revision)?;
@@ -112,6 +127,16 @@ impl SqliteStore {
         after_name: Option<&str>,
         limit: usize,
     ) -> Result<Vec<AccountBanListEntry>, StoreError> {
+        if let Some(game) = &self.game {
+            let after_name = after_name.map(str::to_owned);
+            return game
+                .call(move |tx| {
+                    tx.list_active_account_bans(now_unix_millis, after_name.as_deref(), limit)
+                })
+                .await
+                .map_err(Into::into);
+        }
+
         if now_unix_millis < 0
             || !(1..=100).contains(&limit)
             || after_name.is_some_and(|name| {

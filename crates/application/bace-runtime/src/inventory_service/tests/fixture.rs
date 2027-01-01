@@ -82,10 +82,10 @@ pub(super) fn fixture() -> (
     OnlinePlayerSaveService,
     InventoryWork,
 ) {
-    fixture_with_dirty_ui(true)
+    fixture_with_queued_capture(false)
 }
-pub(super) fn fixture_with_dirty_ui(
-    dirty: bool,
+pub(super) fn fixture_with_queued_capture(
+    queued: bool,
 ) -> (
     bace_simulation::Kernel,
     OnlinePlayerSaveService,
@@ -214,11 +214,13 @@ pub(super) fn fixture_with_dirty_ui(
     online
         .register_inventory(ACTOR.0, vec![(source.clone(), 4), (target.clone(), 4)])
         .unwrap();
-    if dirty {
-        kernel
-            .apply_ui(action(1), bace_gameplay_api::UiRequest::Filters(3))
-            .unwrap();
-        online.mark_dirty(ACTOR.0, Duration::from_secs(1)).unwrap();
+    kernel
+        .apply_ui(action(1), bace_gameplay_api::UiRequest::Filters(3))
+        .unwrap();
+    online.mark_dirty(ACTOR.0, Duration::from_secs(1)).unwrap();
+    if queued {
+        let capture = kernel.read_player_snapshot(binding).unwrap();
+        online.stage_test_capture(&capture, Duration::from_secs(6), 10_000);
     }
     let mut template = source.entity.state.clone();
     template.properties.strings.clear();

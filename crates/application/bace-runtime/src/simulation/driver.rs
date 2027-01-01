@@ -3,7 +3,7 @@ use super::*;
 
 // Service several owners per tick while each channel retains the remaining
 // receipts in FIFO order under pressure.
-const PLAYER_RECEIPTS_PER_PASS: usize = 16;
+const PLAYER_RECEIPTS_PER_PASS: usize = bace_simulation::VIEW_OUTCOME_BATCH;
 
 pub(super) struct SimulationOutputs {
     pub(super) social: super::social::SocialSenders,
@@ -163,7 +163,7 @@ pub(super) fn drive_owned(
             .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
         outputs
             .locomotion
-            .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
+            .flush(&mut kernel, bace_simulation::LOCOMOTION_BATCH);
         outputs.physical_resource.flush(&mut kernel, 1);
         outputs.magic_resource.flush(&mut kernel, 1);
         // Preserve output before draining new inputs. A stalled consumer applies
@@ -440,7 +440,7 @@ pub(super) fn drive_owned(
             .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
         outputs
             .locomotion
-            .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
+            .flush(&mut kernel, bace_simulation::LOCOMOTION_BATCH);
         outputs.physical_resource.flush(&mut kernel, 1);
         outputs.magic_resource.flush(&mut kernel, 1);
         flush_outputs(
@@ -730,7 +730,7 @@ pub(super) fn drive_owned(
         .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
     outputs
         .locomotion
-        .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
+        .flush(&mut kernel, bace_simulation::LOCOMOTION_BATCH);
     outputs.physical_resource.flush(&mut kernel, 1);
     outputs.magic_resource.flush(&mut kernel, 1);
     SimulationExit {

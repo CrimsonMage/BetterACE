@@ -1,5 +1,5 @@
 use super::Cluster;
-use bace_db_sqlite::{SqliteStore, StoreError};
+use bace_db_sqlite::StoreError;
 use bace_persistence::{
     DurableItemPlace, OperationOutcome, PlacementChange, PlacementOperation, SaveSnapshot,
     VendorStockOperation, VendorStockWrite, WorldPlacementOperation,
@@ -59,7 +59,7 @@ fn snapshot(id: u32, bytes: Vec<u8>) -> SaveSnapshot {
 #[tokio::test]
 async fn stock_marker_and_shop_items_commit_or_rollback_together() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 6).await.unwrap();
+    let store = cluster.connect(6).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     let vendor = 0x8000_1400;

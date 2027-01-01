@@ -45,6 +45,7 @@ pub(super) fn select(
     npc: &Npc,
     awareness: Awareness,
     profiles: &impl Fn(EntityId) -> (bool, Option<u32>),
+    candidates: &[(EntityId, Option<CellId>)],
     mut draw: impl FnMut(u64) -> Result<u64, PveError>,
 ) -> Result<Option<(EntityId, Vec3)>, PveError> {
     let (cell, state) = world
@@ -66,10 +67,21 @@ pub(super) fn select(
             .ok()
             .map(|(cell, state)| (id, cell, state))
     });
-    for (id, target_cell, target_state) in current
-        .into_iter()
-        .chain(world.states().filter(|(id, _, _)| Some(*id) != npc.target))
-    {
+    let others = candidates.iter().filter_map(|&(id, stable_cell)| {
+        if Some(id) == npc.target
+            || stable_cell.is_some_and(|target_cell| {
+                cell != target_cell
+                    && !world
+                        .cells_share_visibility(cell, target_cell)
+                        .unwrap_or(false)
+            })
+        {
+            return None;
+        }
+        let (target_cell, state) = world.actor_state(id).ok()?;
+        Some((id, target_cell, state))
+    });
+    for (id, target_cell, target_state) in current.into_iter().chain(others) {
         if id == actor {
             continue;
         }

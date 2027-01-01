@@ -86,7 +86,7 @@ fn operation(
 #[tokio::test]
 async fn staff_gag_journal_fences_offline_login_and_replays_exact_receipt_after_online() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (player, offline) = fixture(&store).await;
     let loaded = store
@@ -127,7 +127,7 @@ async fn staff_gag_journal_fences_offline_login_and_replays_exact_receipt_after_
 #[tokio::test]
 async fn staff_gag_offline_scope_and_stale_snapshot_fail_without_receipt_or_partial_write() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (player, lease) = fixture(&store).await;
     let valid = operation(&player, lease, 1, 4, true);

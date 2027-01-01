@@ -8,6 +8,13 @@ impl SqliteStore {
     /// One read snapshot of occupied dwelling roots for the available-house
     /// list. Unowned rows survive abandonment and eviction and remain findable.
     pub async fn occupied_house_ids(&self) -> Result<Vec<u32>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.occupied_house_ids())
+                .await
+                .map_err(Into::into);
+        }
+
         let ids:Vec<i64>=sqlx::query_scalar("SELECT object_id FROM house_ownership WHERE owner_id IS NOT NULL ORDER BY object_id LIMIT 65537").fetch_all(&self.pool).await?;
         if ids.len() > 65536 {
             return Err(StoreError::Invalid("house finder limit"));
@@ -19,6 +26,13 @@ impl SqliteStore {
 
     /// Indexed account ownership lookup used by purchases and the house panel.
     pub async fn account_house(&self, account: u64) -> Result<Option<u32>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.account_house(account))
+                .await
+                .map_err(Into::into);
+        }
+
         let account = i64::try_from(account).map_err(|_| StoreError::OwnershipConflict)?;
         let row: Option<i64> = sqlx::query_scalar(
             "SELECT h.object_id FROM players p JOIN house_ownership h ON h.owner_id=p.object_id WHERE p.account_id=?1 ORDER BY h.object_id LIMIT 1",
@@ -31,6 +45,13 @@ impl SqliteStore {
     }
 
     pub async fn housing_owner_identity(&self, owner: u32) -> Result<(u64, String), StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.housing_owner_identity(owner))
+                .await
+                .map_err(Into::into);
+        }
+
         let row = sqlx::query("SELECT account_id,name FROM players WHERE object_id=?1")
             .bind(i64::from(owner))
             .fetch_optional(&self.pool)
@@ -51,6 +72,15 @@ impl SqliteStore {
         house: &HouseSaveV1,
         expected_version: i64,
     ) -> Result<OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let operation_id = operation_id.to_owned();
+            let house = house.to_owned();
+            return game
+                .call(move |tx| tx.save_house(&operation_id, owner, &house, expected_version))
+                .await
+                .map_err(Into::into);
+        }
+
         if operation_id.is_empty()
             || operation_id.len() > 128
             || owner.character_id != house.owner_id

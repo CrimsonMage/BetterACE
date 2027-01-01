@@ -4,6 +4,13 @@ use sha2::{Digest, Sha256};
 use sqlx::{Row, Sqlite, Transaction};
 impl SqliteStore {
     pub async fn load(&self, object_id: u32) -> Result<Option<StoredAggregate>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load(object_id))
+                .await
+                .map_err(Into::into);
+        }
+
         let row = sqlx::query("SELECT version,payload FROM entity_snapshots WHERE object_id=?1")
             .bind(i64::from(object_id))
             .fetch_optional(&self.pool)
@@ -16,6 +23,14 @@ impl SqliteStore {
     }
     /// All-or-nothing bounded batch; callers retain dirty snapshots until acknowledged.
     pub async fn save_batch(&self, snapshots: &[SaveSnapshot]) -> Result<Vec<SaveAck>, StoreError> {
+        if let Some(game) = &self.game {
+            let snapshots = snapshots.to_owned();
+            return game
+                .call(move |tx| tx.save_batch(&snapshots))
+                .await
+                .map_err(Into::into);
+        }
+
         validate(snapshots)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let acks = write_all(&mut tx, snapshots).await?;
@@ -28,6 +43,15 @@ impl SqliteStore {
         operation_id: &str,
         snapshots: &[SaveSnapshot],
     ) -> Result<OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let operation_id = operation_id.to_owned();
+            let snapshots = snapshots.to_owned();
+            return game
+                .call(move |tx| tx.valuable(&operation_id, &snapshots))
+                .await
+                .map_err(Into::into);
+        }
+
         validate(snapshots)?;
         let fingerprint = request_fingerprint(snapshots);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -56,6 +80,14 @@ impl SqliteStore {
         &self,
         operation_id: &str,
     ) -> Result<Option<Vec<u8>>, StoreError> {
+        if let Some(game) = &self.game {
+            let operation_id = operation_id.to_owned();
+            return game
+                .call(move |tx| tx.resolve_operation(&operation_id))
+                .await
+                .map_err(Into::into);
+        }
+
         Ok(sqlx::query_scalar(
             "SELECT request_fingerprint FROM durable_operations WHERE operation_id=?1",
         )

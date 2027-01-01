@@ -39,3 +39,4 @@ pub use http::{console_router, serve_console};
 
 mod command_compatibility;
 pub use command_compatibility::{CommandCompatibility, command_compatibility};
+pub mod storage;

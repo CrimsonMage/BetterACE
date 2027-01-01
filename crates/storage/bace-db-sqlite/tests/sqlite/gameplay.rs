@@ -1,12 +1,12 @@
 use super::{Cluster, snapshot};
-use bace_db_sqlite::{SqliteStore, StoreError};
+use bace_db_sqlite::StoreError;
 use bace_persistence::OperationOutcome;
 
 #[tokio::test]
 async fn inventory_transfers_are_fenced_atomic_and_replay_safe() {
     use bace_persistence::{InventoryOperation, ItemLocation, ItemTransfer, OwnershipState};
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let offline = store
         .create_owned_character(&snapshot(100, 0, b"player"))
@@ -158,7 +158,7 @@ async fn inventory_transfers_are_fenced_atomic_and_replay_safe() {
 async fn inventory_cycle_and_unreserved_ancestor_roll_back() {
     use bace_persistence::{InventoryOperation, ItemLocation, ItemTransfer};
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = cluster.connect(2).await.unwrap();
     store.migrate().await.unwrap();
     let cycle = InventoryOperation {
         operation_id: "cycle".into(),
@@ -209,7 +209,7 @@ async fn player_offline_housing_and_item_saves_survive_reconnect() {
     use bace_persistence::{InventoryOperation, ItemLocation, ItemTransfer};
     use bace_storage_codec::{EntitySaveV1, HouseAccessV1, HouseSaveV1, PlayerSaveV1};
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let account = store
         .create(NewAccount {
@@ -399,7 +399,7 @@ async fn player_offline_housing_and_item_saves_survive_reconnect() {
         Err(StoreError::OwnershipConflict)
     ));
     store.close().await;
-    let reopened = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
+    let reopened = cluster.connect(2).await.unwrap();
     assert_eq!(
         HouseSaveV1::decode(
             &reopened
@@ -425,7 +425,7 @@ async fn player_offline_housing_and_item_saves_survive_reconnect() {
 #[tokio::test]
 async fn exclusive_world_restart_fences_old_online_and_offline_leases() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let offline = store
         .create_owned_character(&snapshot(10, 0, b"durable"))
@@ -468,7 +468,7 @@ async fn exclusive_world_restart_fences_old_online_and_offline_leases() {
 #[tokio::test]
 async fn dynamic_ids_are_bounded_unique_and_do_not_recycle() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = cluster.connect(2).await.unwrap();
     store.migrate().await.unwrap();
     assert!(store.allocate_dynamic_ids(0).await.is_err());
     assert!(store.allocate_dynamic_ids(1025).await.is_err());
@@ -493,7 +493,7 @@ async fn dynamic_ids_are_bounded_unique_and_do_not_recycle() {
 #[tokio::test]
 async fn imported_objects_do_not_burn_the_rest_of_a_dynamic_block() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let start = 0x8000_0000;
     let imported = [start, start + 511, start + 1023, start + 1024];
@@ -511,7 +511,7 @@ async fn imported_objects_do_not_burn_the_rest_of_a_dynamic_block() {
         assert_eq!(store.load(id).await.unwrap().unwrap().bytes, b"imported");
     }
     store.close().await;
-    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = cluster.connect(2).await.unwrap();
     assert_eq!(store.allocate_dynamic_ids(1).await.unwrap(), [start + 1028]);
     store.close().await;
 }
@@ -519,7 +519,7 @@ async fn imported_objects_do_not_burn_the_rest_of_a_dynamic_block() {
 #[tokio::test]
 async fn dense_import_has_bounded_progress_without_partial_allocations() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = cluster.connect(2).await.unwrap();
     store.migrate().await.unwrap();
     let start = 0x8000_0000;
     let rows: Vec<_> = (start..start + 1024)

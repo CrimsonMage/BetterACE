@@ -1,22 +1,9 @@
 //! SQLite integration tests using isolated temporary database files.
 use bace_db_sqlite::{SqliteStore, StoreError};
 use bace_persistence::{ContentCandidate, OperationOutcome, SaveSnapshot};
-struct Cluster {
-    directory: tempfile::TempDir,
-}
-impl Cluster {
-    fn start() -> Self {
-        Self {
-            directory: tempfile::tempdir().unwrap(),
-        }
-    }
-    fn url(&self) -> String {
-        format!(
-            "sqlite://{}/betterace.sqlite3",
-            self.directory.path().display()
-        )
-    }
-}
+#[path = "sqlite/fixture.rs"]
+mod fixture;
+type Cluster = fixture::Fixture<false>;
 fn candidate(wcid: u32, bytes: &[u8]) -> ContentCandidate {
     ContentCandidate {
         wcid,
@@ -669,3 +656,6 @@ mod constructed_promotion;
 mod object_guids;
 #[path = "sqlite/projectile_aliases.rs"]
 mod projectile_aliases;
+
+#[path = "sqlite/relational.rs"]
+mod relational;

@@ -7,6 +7,13 @@ use bace_storage_codec::HouseSaveV3;
 impl SqliteStore {
     /// ACE Allegiance.GetHouse uses the monarch's character, not account alts.
     pub async fn monarch_house(&self, monarch: u32) -> Result<Option<u32>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.monarch_house(monarch))
+                .await
+                .map_err(Into::into);
+        }
+
         let row: Option<i64> = sqlx::query_scalar(
             "SELECT object_id FROM house_ownership WHERE owner_id=?1 ORDER BY object_id LIMIT 1",
         )

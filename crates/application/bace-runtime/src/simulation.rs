@@ -295,9 +295,13 @@ impl SimulationWorker {
         let (pve_service_output, pve_services) = pve_service_outputs::channels(output_capacity);
         let (npc_service_output, npc_services) = npc_service_outputs::channels(output_capacity);
         let (inventory_sender, inventory_output) = inventory_outputs::channels(output_capacity);
-        let (visibility_output, visibility) = visibility_outputs::channels(1);
-        let (object_view_output, object_view) = object_view_outputs::channels(1);
-        let (locomotion_output, locomotion) = locomotion_outputs::channels(1);
+        // Transfer one bounded step without waiting for the game poll between
+        // receipts. A single slot here can stall every subsequent FIFO command.
+        let view_batch = output_capacity.min(bace_simulation::VIEW_OUTCOME_BATCH);
+        let (visibility_output, visibility) = visibility_outputs::channels(view_batch);
+        let (object_view_output, object_view) = object_view_outputs::channels(view_batch);
+        let (locomotion_output, locomotion) =
+            locomotion_outputs::channels(output_capacity.min(bace_simulation::LOCOMOTION_BATCH));
         let (physical_resource_output, physical_resource) = physical_resource_outputs::channels(1);
         let (magic_resource_output, magic_resource) = magic_resource_outputs::channels(1);
         let (sender, receiver) = mpsc::sync_channel(config.command_capacity);

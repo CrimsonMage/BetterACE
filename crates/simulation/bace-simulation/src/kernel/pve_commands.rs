@@ -226,6 +226,7 @@ impl Kernel {
         }
         self.pve_service_outcomes
             .push_back(crate::PveServiceOutcome {
+                tick: self.tick,
                 retired_script,
                 correlation: command.correlation,
                 result,

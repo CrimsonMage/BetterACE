@@ -133,6 +133,14 @@ impl PreparedRegionSources {
     }
 }
 impl RegionService {
+    /// The submitted activation owns the next source-cache update until
+    /// simulation acknowledges it. Retain any concurrent death receipts.
+    pub(crate) fn source_publication_pending(&self) -> bool {
+        self.loading
+            .as_ref()
+            .is_some_and(|l| l.phase == Phase::Submitted)
+    }
+
     pub(crate) fn source_epoch(&self, block: u16) -> Option<u64> {
         Some(self.active.get(&block)?.fence.activation_epoch)
     }
@@ -144,12 +152,7 @@ impl RegionService {
         landblock: u16,
         sources: Vec<RegionItemSource>,
     ) -> Result<(), String> {
-        if sources.len() > 1024
-            || self
-                .loading
-                .as_ref()
-                .is_some_and(|l| l.phase == Phase::Submitted)
-        {
+        if sources.len() > 1024 || self.source_publication_pending() {
             return Err("committed world item source batch bounds".into());
         }
         let mut ids = std::collections::BTreeSet::new();
@@ -224,13 +227,7 @@ impl RegionService {
         landblock: u16,
         sources: Vec<RegionItemSource>,
     ) -> Result<(), String> {
-        if sources.is_empty()
-            || sources.len() > 1024
-            || self
-                .loading
-                .as_ref()
-                .is_some_and(|l| l.phase == Phase::Submitted)
-        {
+        if sources.is_empty() || sources.len() > 1024 || self.source_publication_pending() {
             return Err("committed corpse source batch bounds".into());
         }
         let root = &sources[0];
@@ -317,10 +314,7 @@ impl RegionService {
         batch: PreparedRegionSources,
     ) -> Result<(), Box<PreparedRegionSources>> {
         if !self.active.contains_key(&landblock)
-            || self
-                .loading
-                .as_ref()
-                .is_some_and(|l| l.phase == Phase::Submitted)
+            || self.source_publication_pending()
             || self
                 .unload
                 .as_ref()

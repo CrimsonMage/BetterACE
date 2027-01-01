@@ -1,12 +1,12 @@
 use super::Cluster;
-use bace_db_sqlite::SqliteStore;
+
 use bace_persistence::*;
 use bace_storage_codec::*;
 
 #[tokio::test]
 async fn item_source_destination_survives_save_and_cannot_be_rewritten() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = cluster.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let id = 0x80000032;
     let position = bace_content::Position {

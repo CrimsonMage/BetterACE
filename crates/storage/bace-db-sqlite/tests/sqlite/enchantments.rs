@@ -104,7 +104,7 @@ fn registry() -> Vec<FrozenEnchantmentV1> {
 #[tokio::test]
 async fn world_corpse_and_item_v3_reload_transfer_and_downgrade_fences() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 4).await.unwrap();
+    let store = c.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (player, lease) = player(&store, 73).await;
     let corpse = CorpseSaveV3 {
@@ -305,7 +305,7 @@ async fn world_corpse_and_item_v3_reload_transfer_and_downgrade_fences() {
 #[tokio::test]
 async fn house_v3_registry_survives_fenced_routine_save_and_old_writer_rejection() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 4).await.unwrap();
+    let store = c.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (player, lease) = player(&store, 74).await;
     let old = HouseSaveV1 {

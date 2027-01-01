@@ -62,7 +62,8 @@ Every row names separate packages, not modules of a monolithic server. The compl
 | Gameplay | `bace-activities` | Chess and minigames |
 | Storage | `bace-persistence` | Save coordination, repository ports and durable results |
 | Storage | `bace-storage-codec` | Frozen binary schemas, envelopes and migrations |
-| Storage | `bace-db-sqlite` | Production SQL, migrations, pools and transactions |
+| Storage | `bace-db-journal` | CP05 game database, typed indexes, world and lease epochs, atomic gameplay updates, receipts and rolling checkpoints. Separate CP01–04 experiments |
+| Storage | `bace-db-sqlite` | Production SQL, migrations, pools and transactions. The store adapter selects one player backend for an entire world |
 | Application | `bace-admin` | Administrative command policy and handling |
 | Application | `bace-tooling` | Maintenance workflow orchestration |
 | Application | `bace-content-studio` | Desktop content authoring, offline candidate packs, DAT and landblock inspection |

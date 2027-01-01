@@ -278,8 +278,6 @@ impl GameRuntime {
                     announcement: Some(announcement),
                     ..
                 }) => (delivery.sequence, *actor, announcement.clone()),
-                // Missing accepted blow metadata and later lifecycle stages
-                // retain their distinct presentation obligations.
                 _ => break,
             };
             let victim = self.players.replication(actor);
@@ -425,9 +423,9 @@ impl GameRuntime {
         let Some(motion) = accepted.motion.as_ref().ok().and_then(Option::as_ref) else {
             return Ok(false);
         };
-        if !motion.actions.iter().any(|action| {
-            action.domain == bace_gameplay_api::visibility::AcceptedMotionDomain::Death
-        }) {
+        // World projects MotionCommand.Dead as the accepted forward
+        // substate. Only CM_Action motions appear in the action list.
+        if motion.forward_motion != 0x4000_0011 || motion.goal.is_some() {
             return Ok(false);
         }
         let view = bace_replication::project_accepted_server_motion(accepted)

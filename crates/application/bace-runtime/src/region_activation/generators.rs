@@ -11,6 +11,19 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootSource {
+    Instance,
+    Encounter,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settlement {
+    Fixed,
+    Shallow,
+    TerrainGenerator,
+}
+
 pub struct PreparedGeneratorActivation {
     pub admission: PreparedGeneratorRegion,
     pub held: Vec<(u32, String)>,
@@ -146,6 +159,7 @@ impl PreparedRegionActivation {
             if let Err(error) = owner.prepare_root(
                 &mut admission,
                 &instance.template,
+                RootSource::Instance,
                 EntityId(source.guid),
                 location,
                 &links,
@@ -176,6 +190,7 @@ impl PreparedRegionActivation {
                     if let Err(error) = self.prepare_root(
                         &mut admission,
                         &encounter.template,
+                        RootSource::Encounter,
                         entity,
                         GeneratorLocation {
                             cell,
@@ -202,6 +217,7 @@ impl PreparedRegionActivation {
         &self,
         batch: &mut PreparedGeneratorRegion,
         template: &bace_content::WeenieV1,
+        source: RootSource,
         entity: EntityId,
         location: GeneratorLocation,
         links: &[bace_gameplay_api::GeneratorLink],
@@ -287,15 +303,26 @@ impl PreparedRegionActivation {
                 &physical.shape,
             )
         } else {
-            let can_settle = template.weenie_type == 19
-                || (creature.is_some() && (1..=64).contains(&(location.cell & 0xffff)));
+            // A procedural encounter starts at sampled ground height. Its
+            // collision sphere can penetrate a slope even at that exact Z.
+            // Preserve fixed instance coordinates for authored generators.
+            let terrain_generator =
+                source == RootSource::Encounter && !template.properties.generators.is_empty();
+            let outdoor = (1..=64).contains(&(location.cell & 0xffff));
+            let settlement = if template.weenie_type == 19 || (outdoor && creature.is_some()) {
+                Settlement::Shallow
+            } else if outdoor && terrain_generator {
+                Settlement::TerrainGenerator
+            } else {
+                Settlement::Fixed
+            };
             checked_root_position(
                 &self.geometry,
                 location.cell,
                 position,
                 &physical.shape,
                 entity,
-                can_settle,
+                settlement,
             )
             .map(|accepted| location.origin[2] = accepted.z)
         }
@@ -445,7 +472,7 @@ impl PreparedRegionActivation {
 }
 
 /// ACE PhysicsObj.enter_world and GDLE CPhysicsObj::enter_world both try
-/// placement with sliding. Cold roots only recover shallow floor contacts
+/// placement with sliding. Cold roots only recover floor contacts
 /// straight up in their resolved cell, using their unchanged collision shape.
 fn checked_root_position(
     geometry: &GeometryRegion,
@@ -453,15 +480,36 @@ fn checked_root_position(
     position: Vec3,
     shape: &CollisionShape,
     entity: EntityId,
-    can_settle: bool,
+    settlement: Settlement,
 ) -> Result<Vec3, GeometryError> {
     let validate = |candidate| geometry.validate_placement(cell, candidate, shape, &[], entity.0);
     match validate(position) {
         Ok(()) => return Ok(position),
-        Err(GeometryError::Invalid) if can_settle => {}
+        Err(GeometryError::Invalid) if settlement != Settlement::Fixed => {}
         Err(error) => return Err(error),
     }
-    for step in 1_u16..=20 {
+    // On cliffs the generator's fallback sphere can overlap both triangles
+    // at a seam. A single ground normal cannot determine its clearance.
+    // Only extend the 100 mm search to 500 mm for an ethereal encounter
+    // sampled on bare terrain. Never lift through scenery or from below ground.
+    let steps = if settlement == Settlement::TerrainGenerator
+        && shape.is_ethereal()
+        && geometry.cell(cell).is_some_and(|c| {
+            c.terrain
+                && c.restriction.is_none()
+                && c.faces.len() == 2
+                && c.faces.iter().all(|face| face.object.is_none())
+                && c.solids.is_empty()
+                && c.static_primitives.is_empty()
+        })
+        && !geometry.has_building(cell)?
+        && geometry.ground_at(cell, position)?.0 == position.z
+    {
+        100
+    } else {
+        20
+    };
+    for step in 1_u16..=steps {
         let candidate = position + Vec3::new(0.0, 0.0, f32::from(step) * 0.005);
         match validate(candidate) {
             Ok(()) => return Ok(candidate),

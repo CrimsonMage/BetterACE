@@ -17,6 +17,13 @@ impl SqliteStore {
         &self,
         alias: EntityId,
     ) -> Result<Option<ObjectIdentity>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.identity_for_alias(alias))
+                .await
+                .map_err(Into::into);
+        }
+
         let key: Option<i64> = sqlx::query_scalar("SELECT guid FROM object_guids WHERE alias=?1")
             .bind(i64::from(alias.0))
             .fetch_optional(&self.pool)
@@ -31,6 +38,13 @@ impl SqliteStore {
         &self,
         guid: ObjectGuid,
     ) -> Result<Option<ObjectIdentity>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.identity_for_guid(guid))
+                .await
+                .map_err(Into::into);
+        }
+
         let alias: Option<u32> = sqlx::query_scalar("SELECT alias FROM object_guids WHERE guid=?1")
             .bind(durable_key(guid)?)
             .fetch_optional(&self.pool)
@@ -45,6 +59,13 @@ impl SqliteStore {
         &self,
         identity: ObjectIdentity,
     ) -> Result<Option<StoredAggregate>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.load_identity(identity))
+                .await
+                .map_err(Into::into);
+        }
+
         let row = sqlx::query(
             "SELECT version,payload FROM object_guids g
             JOIN entity_snapshots s ON s.object_id=g.alias WHERE g.guid=?1 AND g.alias=?2",
@@ -67,6 +88,14 @@ impl SqliteStore {
         identity: ObjectIdentity,
         snapshot: &SaveSnapshot,
     ) -> Result<SaveAck, StoreError> {
+        if let Some(game) = &self.game {
+            let snapshot = snapshot.to_owned();
+            return game
+                .call(move |tx| tx.save_identity(identity, &snapshot))
+                .await
+                .map_err(Into::into);
+        }
+
         if snapshot.object_id != identity.alias.0 || snapshot.expected_version == 0 {
             return Err(StoreError::OwnershipConflict);
         }
@@ -98,6 +127,14 @@ impl SqliteStore {
         &self,
         aliases: &[EntityId],
     ) -> Result<Vec<ObjectIdentity>, StoreError> {
+        if let Some(game) = &self.game {
+            let aliases = aliases.to_owned();
+            return game
+                .call(move |tx| tx.identities_for_aliases(&aliases))
+                .await
+                .map_err(Into::into);
+        }
+
         if aliases.len() > 4096 {
             return Err(StoreError::Invalid("object identity batch capacity"));
         }

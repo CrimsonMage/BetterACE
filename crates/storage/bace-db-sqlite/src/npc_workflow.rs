@@ -10,6 +10,14 @@ impl SqliteStore {
         &self,
         operation: &NpcStageOperation,
     ) -> Result<OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let operation = operation.to_owned();
+            return game
+                .call(move |tx| tx.npc_stage(&operation))
+                .await
+                .map_err(Into::into);
+        }
+
         crate::placements::execute(
             self,
             &operation.inventory,

@@ -7,9 +7,21 @@ mod tests;
 use bace_inventory::ItemPlace;
 use bace_simulation::{InventoryOperation, PlayerSnapshotOutcome};
 
-#[derive(Default)]
+// Each independent owner waits for a proposal, a snapshot and a durable
+// receipt. Keep these slots on the heap and cap both work and retained state.
+const MAX_CARRIED_MOVES: usize = 64;
+impl Default for CarriedMoves {
+    fn default() -> Self {
+        Self {
+            lanes: std::iter::repeat_with(|| None)
+                .take(MAX_CARRIED_MOVES)
+                .collect(),
+            queue: VecDeque::new(),
+        }
+    }
+}
 pub(super) struct CarriedMoves {
-    lanes: [Option<(SessionKey, CarriedMove)>; MAX_PARALLEL_INVENTORY_LANES],
+    lanes: Box<[Option<(SessionKey, CarriedMove)>]>,
     queue: VecDeque<CarriedIntent>,
 }
 
@@ -332,8 +344,13 @@ impl GameRuntime {
         let mut first_error = None;
         let now = self.last_elapsed;
         let occupied = self.inventory.carried.lanes.iter().flatten().count();
-        let mut admissions = inventory_lane_budget(self.sessions.len(), occupied);
-        for index in 0..MAX_PARALLEL_INVENTORY_LANES {
+        let mut admissions = self
+            .sessions
+            .len()
+            .div_ceil(16)
+            .clamp(4, MAX_CARRIED_MOVES)
+            .saturating_sub(occupied);
+        for index in 0..MAX_CARRIED_MOVES {
             if admissions != 0
                 && self.inventory.carried.lanes[index].is_none()
                 && !self.inventory.carried.queue.is_empty()

@@ -5,6 +5,14 @@ impl SqliteStore {
     /// Missing identities and transitional states remain explicit. This is a
     /// before-image, never authority to skip the transaction's lease locks.
     pub async fn character_leases(&self, ids: &[u32]) -> Result<Vec<CharacterLease>, StoreError> {
+        if let Some(game) = &self.game {
+            let ids = ids.to_owned();
+            return game
+                .call(move |tx| tx.character_leases(&ids))
+                .await
+                .map_err(Into::into);
+        }
+
         if ids.len() > 1024
             || ids.contains(&0)
             || ids

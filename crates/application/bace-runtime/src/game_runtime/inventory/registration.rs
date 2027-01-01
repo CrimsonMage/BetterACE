@@ -108,13 +108,31 @@ impl GameRuntime {
                     .character_assets
                     .as_ref()
                     .ok_or("ground character assets missing")?;
+                let epoch = world
+                    .regions
+                    .source_epoch(block)
+                    .ok_or("inactive drop region")?;
+                let incarnation = if let Some(corpse) = corpse {
+                    let previous = world
+                        .regions
+                        .corpse_source(EntityId(id))
+                        .and_then(|root| root.corpse.as_ref())
+                        .ok_or("missing accepted corpse source")?;
+                    if previous.source != corpse.source || previous.operation != corpse.operation {
+                        return Err("committed corpse identity mismatch".into());
+                    }
+                    self.visibility.service.corpse_incarnation(
+                        EntityId(id),
+                        corpse.operation.ok_or("missing corpse death operation")?,
+                        epoch,
+                    )?
+                } else {
+                    epoch
+                };
                 let model = crate::visibility_assets::prepare_visibility_object(
                     crate::visibility_assets::VisibilitySource {
                         entity: EntityId(id),
-                        incarnation: world
-                            .regions
-                            .source_epoch(block)
-                            .ok_or("inactive drop region")?,
+                        incarnation,
                         revision: u64::try_from((*version).max(1))
                             .map_err(|_| "ground revision")?,
                         source: &saved.entity.state,

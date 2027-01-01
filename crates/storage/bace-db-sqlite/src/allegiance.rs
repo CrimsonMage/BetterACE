@@ -15,18 +15,42 @@ impl SqliteStore {
         &self,
         ids: &[u32],
     ) -> Result<Vec<StoredAllegiance>, StoreError> {
+        if let Some(game) = &self.game {
+            let ids = ids.to_owned();
+            return game
+                .call(move |tx| tx.load_allegiance_nodes(&ids))
+                .await
+                .map_err(Into::into);
+        }
+
         load(self, ids, false).await
     }
     pub async fn load_allegiance_metadata(
         &self,
         ids: &[u32],
     ) -> Result<Vec<StoredAllegiance>, StoreError> {
+        if let Some(game) = &self.game {
+            let ids = ids.to_owned();
+            return game
+                .call(move |tx| tx.load_allegiance_metadata(&ids))
+                .await
+                .map_err(Into::into);
+        }
+
         load(self, ids, true).await
     }
     pub async fn allegiance_operation(
         &self,
         op: &AllegianceOperation,
     ) -> Result<AllegianceCommit, StoreError> {
+        if let Some(game) = &self.game {
+            let op = op.to_owned();
+            return game
+                .call(move |tx| tx.allegiance_operation(&op))
+                .await
+                .map_err(Into::into);
+        }
+
         validate(op)?;
         let hash = fingerprint(op);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;

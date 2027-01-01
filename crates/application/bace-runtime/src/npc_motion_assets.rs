@@ -22,7 +22,7 @@ pub struct NpcMotionWork {
 }
 pub struct NpcMotionResult {
     pub work: Arc<NpcMotionWork>,
-    /// Only an unlinked self gesture can return Ok(None).
+    /// Only unlinked or posture-inapplicable self gestures return Ok(None).
     pub result: Result<Option<Arc<bace_motion::PreparedMotionChain>>, String>,
 }
 pub struct NpcMotionWorker {

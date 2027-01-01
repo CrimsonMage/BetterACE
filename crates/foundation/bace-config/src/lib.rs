@@ -3,6 +3,8 @@
 //! See ARCHITECTURE.md for dependency and implementation contracts.
 
 mod chat;
+mod storage;
+pub use storage::StorageApiConfig;
 mod host;
 mod network;
 mod settings;
@@ -12,7 +14,7 @@ mod world_defaults;
 pub use chat::ChatApiConfig;
 pub use host::HostConfig;
 pub use network::{AccountConfig, DatDistributionConfig, NetworkConfig};
-pub use settings::{ConfigError, ServerConfig};
+pub use settings::{ConfigError, PlayerStorage, ServerConfig};
 pub use world::{
     PlayerDeathConfig, PreloadEntry, PreloadingConfig, RecallConfig, WorldConfig, ZoneRulesConfig,
 };

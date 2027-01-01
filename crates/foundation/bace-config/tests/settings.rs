@@ -36,3 +36,35 @@ fn host_defaults_are_local_and_resource_limits_are_validated() {
     config.max_sessions = 100000;
     assert!(config.validate().is_err());
 }
+
+#[test]
+fn storage_selection_never_silently_falls_back() {
+    let source = include_str!("../../../../tests/fixtures/config/server.toml");
+    use bace_config::PlayerStorage;
+    for (suffix, expected) in [
+        ("", PlayerStorage::Journal),
+        (r#"player_storage = "sqlite""#, PlayerStorage::Sqlite),
+        (r#"player_storage = "journal""#, PlayerStorage::Journal),
+    ] {
+        assert_eq!(
+            ServerConfig::parse(&format!("{source}\n{suffix}"))
+                .unwrap()
+                .player_storage,
+            expected
+        );
+    }
+    assert!(ServerConfig::parse(&format!("{source}\nplayer_storage = \"typo\"")).is_err());
+}
+
+#[test]
+fn storage_api_requires_opt_in_and_loopback() {
+    let source = include_str!("../../../../tests/fixtures/config/server.toml");
+    let mut cfg = ServerConfig::parse(source).unwrap();
+    assert!(!cfg.storage_api.enabled);
+    cfg.storage_api.enabled = true;
+    assert!(cfg.validate().is_err());
+    cfg.storage_api.content = true;
+    cfg.validate().unwrap();
+    cfg.storage_api.bind_address = "0.0.0.0:8082".parse().unwrap();
+    assert!(cfg.validate().is_err());
+}

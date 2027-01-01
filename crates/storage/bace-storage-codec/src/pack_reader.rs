@@ -2,7 +2,10 @@ use crate::pack_format::*;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 
 #[derive(Debug)]
 pub struct MappedPack {
@@ -11,6 +14,9 @@ pub struct MappedPack {
     directory_offset: usize,
     pages: usize,
     index_start: usize,
+    // Success only, scoped to this immutable mapping. No decoded pages or
+    // payloads are retained. Concurrent first readers may both verify a page.
+    verified: Box<[AtomicU32]>,
     limits: PackLimits,
 }
 
@@ -36,6 +42,12 @@ impl RecordHandle {
     /// Borrow remains tied to this owning handle; no self-referential objects.
     pub fn bytes(&self) -> &[u8] {
         &self.owner.map[self.offset..self.offset + self.length]
+    }
+}
+
+impl AsRef<[u8]> for RecordHandle {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
     }
 }
 
@@ -145,6 +157,7 @@ impl MappedPack {
             directory_offset,
             pages,
             index_start,
+            verified: (0..pages.div_ceil(32)).map(|_| AtomicU32::new(0)).collect(),
             limits,
         }))
     }
@@ -158,14 +171,15 @@ impl MappedPack {
         if page_index == self.pages {
             return Ok(PackLookup::Missing);
         }
-        let page = self.checked_page(page_index)?;
-        for entry in page.chunks_exact(ENTRY) {
-            let found = key(entry)?;
-            if found == wanted {
-                return self.handle(entry);
-            }
-            if found > wanted {
-                break;
+        let page = self.checked_page(page_index, false)?;
+        let (mut low, mut high) = (0, page.len() / ENTRY);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let entry = slice(page, mid * ENTRY, ENTRY)?;
+            match key(entry)?.cmp(&wanted) {
+                std::cmp::Ordering::Less => low = mid + 1,
+                std::cmp::Ordering::Greater => high = mid,
+                std::cmp::Ordering::Equal => return self.handle(entry),
             }
         }
         Ok(PackLookup::Missing)
@@ -179,6 +193,15 @@ impl MappedPack {
         after: Option<PackKey>,
         limit: usize,
     ) -> Result<Vec<(PackKey, PackLookup)>, PackError> {
+        self.scan_bounded(after, limit, self.limits.max_scan_bytes)
+    }
+
+    pub(crate) fn scan_bounded(
+        self: &Arc<Self>,
+        after: Option<PackKey>,
+        limit: usize,
+        byte_limit: usize,
+    ) -> Result<Vec<(PackKey, PackLookup)>, PackError> {
         if limit == 0 || limit > self.limits.max_scan_records {
             return Err(PackError::Limit("scan records"));
         }
@@ -189,7 +212,7 @@ impl MappedPack {
             None => 0,
         };
         for page_index in start..self.pages {
-            let page = self.checked_page(page_index)?;
+            let page = self.checked_page(page_index, false)?;
             for entry in page.chunks_exact(ENTRY) {
                 let found = key(entry)?;
                 if after.is_some_and(|key| found <= key) {
@@ -198,7 +221,7 @@ impl MappedPack {
                 let length = usize_at(u64_at(entry, 32)?)?;
                 if payload_bytes
                     .checked_add(length)
-                    .is_none_or(|n| n > self.limits.max_scan_bytes)
+                    .is_none_or(|n| n > byte_limit.min(self.limits.max_scan_bytes))
                 {
                     if records.is_empty() {
                         return Err(PackError::Limit("scan payload bytes"));
@@ -237,10 +260,18 @@ impl MappedPack {
         }
         Ok(low)
     }
-    fn checked_page(&self, index: usize) -> Result<&[u8], PackError> {
+    fn checked_page(&self, index: usize, recheck: bool) -> Result<&[u8], PackError> {
         let root = self.root(index)?;
         let count = u32_at(root, 40)? as usize;
         let page = slice(&self.map, usize_at(u64_at(root, 32)?)?, count * ENTRY)?;
+        // The bit only records a fact about immutable bytes, never publishes
+        // mutable data. A stale zero just repeats validation. Range checks
+        // above and the selected payload digest below are never skipped.
+        let word = &self.verified[index / 32];
+        let mask = 1u32 << (index % 32);
+        if !recheck && word.load(Ordering::Relaxed) & mask != 0 {
+            return Ok(page);
+        }
         if digest(page) != root[48..80] {
             return Err(PackError::Integrity);
         }
@@ -272,6 +303,7 @@ impl MappedPack {
         if key(page)? != key(root)? || previous != Some(key(&root[16..])?) {
             return Err(PackError::Order);
         }
+        word.fetch_or(mask, Ordering::Relaxed);
         Ok(page)
     }
     fn handle(self: &Arc<Self>, entry: &[u8]) -> Result<PackLookup, PackError> {
@@ -290,5 +322,48 @@ impl MappedPack {
             offset,
             length,
         }))
+    }
+}
+
+/// Forward-only physical scan for the pack worker. Avoid a root search,
+/// allocation and replay of all preceding keys for every compacted row.
+pub(crate) struct PackCursor<'a> {
+    pack: &'a Arc<MappedPack>,
+    next_page: usize,
+    entries: std::slice::ChunksExact<'a, u8>,
+}
+
+impl<'a> PackCursor<'a> {
+    pub(crate) fn new(pack: &'a Arc<MappedPack>) -> Self {
+        Self {
+            pack,
+            next_page: 0,
+            entries: [].chunks_exact(ENTRY),
+        }
+    }
+
+    pub(crate) fn advance(&mut self) -> Result<Option<(PackKey, PackLookup)>, PackError> {
+        if self.pack.limits.max_scan_records == 0 {
+            return Err(PackError::Limit("scan records"));
+        }
+        if self.entries.len() == 0 {
+            if self.next_page == self.pack.pages {
+                return Ok(None);
+            }
+            // Always verify the source index again before publishing a new file.
+            self.entries = self
+                .pack
+                .checked_page(self.next_page, true)?
+                .chunks_exact(ENTRY);
+            self.next_page += 1;
+        }
+        let entry = self
+            .entries
+            .next()
+            .ok_or(PackError::Format("empty index page"))?;
+        if usize_at(u64_at(entry, 32)?)? > self.pack.limits.max_scan_bytes {
+            return Err(PackError::Limit("scan payload bytes"));
+        }
+        Ok(Some((key(entry)?, self.pack.handle(entry)?)))
     }
 }

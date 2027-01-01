@@ -17,6 +17,7 @@ pub struct GameRuntimeStartupAssets {
     pub recall_locations: Arc<bace_simulation::PreparedRecallLocations>,
     pub runtime: GameRuntimeAssets,
     pub staff_magic: Arc<crate::staff_magic_assets::PreparedStaffMagicAssets>,
+    pub vitae_template: bace_magic::EnchantmentEntry,
     pub levels: Arc<bace_character::CharacterLevelTable>,
     pub quests: Vec<(String, bace_quests::QuestDefinition)>,
     pub events: Vec<bace_content::EventRowV1>,
@@ -31,6 +32,7 @@ pub struct GameRuntimeStartupAssets {
 /// owner and every service already constructed, including a rejected kernel.
 #[must_use = "startup retains the database world owner and any started services"]
 pub struct GameRuntimeStartup {
+    storage_api: Option<crate::storage_api::Service>,
     bootstrap: Option<GameBootstrap>,
     assets: GameRuntimeStartupAssets,
     limits: GameRuntimeLimits,
@@ -87,6 +89,7 @@ impl GameRuntimeStartup {
             kernel: None,
             kernel_configured: false,
             chat: None,
+            storage_api: None,
             chat_started: false,
             simulation: None,
             simulation_failure: None,
@@ -193,6 +196,11 @@ impl GameRuntimeStartup {
                 std::mem::take(&mut self.assets.quests),
                 std::mem::take(&mut self.assets.events),
             )?;
+            self.kernel
+                .as_mut()
+                .ok_or("startup kernel missing")?
+                .register_vitae_template(self.assets.vitae_template.clone())
+                .map_err(|error| format!("player death Vitae startup: {error:?}"))?;
             self.kernel
                 .as_mut()
                 .ok_or("startup kernel missing")?
@@ -342,6 +350,28 @@ impl GameRuntimeStartup {
             self.chat_started = true;
             return Ok(None);
         }
+        if bootstrap.config.storage_api.enabled && self.storage_api.is_none() {
+            let cfg = bootstrap.config.storage_api.clone();
+            let players = if cfg.player_summaries {
+                Some(crate::storage_api::Players::Sqlite(
+                    bootstrap
+                        .store
+                        .summary_reader()
+                        .await
+                        .map_err(|e| e.to_string())?,
+                ))
+            } else {
+                None
+            };
+            self.storage_api = crate::storage_api::Service::start(
+                cfg,
+                &bootstrap.pack,
+                bootstrap.save_pressure.clone(),
+                players,
+            )
+            .await?;
+            return Ok(None);
+        }
         if self.network.is_none() {
             let mut peer = bace_transport::PeerConfig {
                 server_id: 0xB,
@@ -415,7 +445,8 @@ impl GameRuntimeStartup {
     }
     fn finish(&mut self, owners: GameRuntimeOwners) -> Result<Option<Box<GameRuntime>>, String> {
         match GameRuntime::new(owners, self.assets.runtime.clone(), self.limits, self.clock) {
-            Ok(runtime) => {
+            Ok(mut runtime) => {
+                runtime.storage_api = self.storage_api.take();
                 self.failure = None;
                 Ok(Some(runtime))
             }

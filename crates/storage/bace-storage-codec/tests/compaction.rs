@@ -89,3 +89,95 @@ fn three_pack_generation_compacts_latest_values_without_invalidating_readers() {
     );
     assert_eq!(manifest.open(dir.path(), limits).unwrap().revision(), 9);
 }
+
+#[test]
+fn physical_cursor_merges_page_boundaries_and_enforces_source_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = PackLimits::default();
+    let base = compile_pack(
+        dir.path(),
+        (0..1050).map(|id| record(id, Some(b"base"))),
+        limits,
+    )
+    .unwrap();
+    let delta = compile_pack(
+        dir.path(),
+        (0..1050).step_by(2).map(|id| record(id, None)),
+        limits,
+    )
+    .unwrap();
+    let latest = compile_pack(
+        dir.path(),
+        (0..1050).step_by(32).map(|id| record(id, Some(b""))),
+        limits,
+    )
+    .unwrap();
+    let manifest = PackManifest {
+        version: 1,
+        generation: 3,
+        base,
+        deltas: vec![delta, latest],
+    };
+    let cancel = AtomicBool::new(false);
+    for constrained in [
+        PackLimits {
+            max_scan_bytes: 3,
+            ..limits
+        },
+        PackLimits {
+            max_scan_records: 0,
+            ..limits
+        },
+    ] {
+        let generation = manifest.open(dir.path(), constrained).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            generation.compact(out.path(), limits, &cancel),
+            Err(PackError::Limit(_))
+        ));
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+    let generation = manifest.open(dir.path(), limits).unwrap();
+    let compact = generation.compact(dir.path(), limits, &cancel).unwrap();
+    let expected = compile_pack(
+        dir.path(),
+        (0..1050).filter_map(|id| {
+            if id % 32 == 0 {
+                Some(record(id, Some(b"")))
+            } else if id % 2 == 1 {
+                Some(record(id, Some(b"base")))
+            } else {
+                None
+            }
+        }),
+        limits,
+    )
+    .unwrap();
+    assert_eq!(compact, expected);
+}
+
+#[test]
+fn damaged_overridden_payload_still_blocks_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let limits = PackLimits::default();
+    let base = compile_pack(dir.path(), [record(1, Some(b"old"))], limits).unwrap();
+    let delta = compile_pack(dir.path(), [record(1, Some(b"new"))], limits).unwrap();
+    let path = dir.path().join(&base.file_name);
+    let mut raw = std::fs::read(&path).unwrap();
+    raw[128] ^= 1;
+    std::fs::write(path, raw).unwrap();
+    let generation = PackManifest {
+        version: 1,
+        generation: 2,
+        base,
+        deltas: vec![delta],
+    }
+    .open(dir.path(), limits)
+    .unwrap();
+    assert!(matches!(
+        generation.compact(out.path(), limits, &AtomicBool::new(false)),
+        Err(PackError::Integrity)
+    ));
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+}

@@ -25,5 +25,5 @@ frequency counts without player state; `loot-publish` queues binary namespace
 46/47 candidates in the durable publication journal. Publication is a separate
 validated runtime operation, not implied by successful queueing. `rng-init`
 provisions a private versioned key (Unix helper) and binds its immutable fingerprint
-in SQLite. No uncertain rare probability is enabled. See
+in the selected player store. Both `account-create` and `rng-init` default to the offline journal. Pass `--player-storage sqlite` for SQLite players. No uncertain rare probability is enabled. See
 `docs/native-loot-and-rares.md` for examples and remaining integration boundaries.

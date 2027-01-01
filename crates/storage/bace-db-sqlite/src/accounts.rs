@@ -10,12 +10,27 @@ impl AccountRepository for SqliteStore {
     type Error = StoreError;
 
     async fn find_by_name(&self, name: &AccountName) -> Result<Option<AccountRecord>, Self::Error> {
+        if let Some(game) = &self.game {
+            let name = name.to_owned();
+            return game
+                .call(move |tx| tx.find_by_name(&name))
+                .await
+                .map_err(Into::into);
+        }
+
         let row = sqlx::query("SELECT id,canonical_name,password_phc,access_level,disabled FROM accounts WHERE canonical_name=?1")
             .bind(name.as_str()).fetch_optional(&self.pool).await?;
         row.map(decode_account).transpose()
     }
 
     async fn create(&self, account: NewAccount) -> Result<CreateAccountOutcome, Self::Error> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.create(account))
+                .await
+                .map_err(Into::into);
+        }
+
         // Fresh accounts are always ordinary players, even when the account table is empty.
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let row = sqlx::query("INSERT INTO accounts(canonical_name,password_phc,access_level,disabled) VALUES(?1,?2,0,false) ON CONFLICT(canonical_name) DO NOTHING RETURNING id,canonical_name,password_phc,access_level,disabled")
@@ -64,6 +79,13 @@ impl SqliteStore {
         &self,
         account: AccountId,
     ) -> Result<Option<i64>, StoreError> {
+        if let Some(game) = &self.game {
+            return game
+                .call(move |tx| tx.account_creation_time(account))
+                .await
+                .map_err(Into::into);
+        }
+
         let id = i64::try_from(account.0)
             .ok()
             .filter(|id| *id > 0)

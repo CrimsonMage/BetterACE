@@ -83,7 +83,7 @@ fn place(id: u32) -> DurableItemPlace {
 #[tokio::test]
 async fn zero_drop_no_corpse_has_an_exact_unplaced_death_receipt() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 6).await.unwrap();
+    let store = cluster.connect(6).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     let event_id = [7; 16];
@@ -152,7 +152,7 @@ async fn zero_drop_no_corpse_has_an_exact_unplaced_death_receipt() {
 #[tokio::test]
 async fn world_drop_pickup_race_receipts_and_reload_are_atomic() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 6).await.unwrap();
+    let store = c.connect(6).await.unwrap();
     store.migrate().await.unwrap();
     let (alice, a) = player(&store, 1).await;
     let (bob, b) = player(&store, 2).await;
@@ -248,7 +248,7 @@ mod recalls;
 #[tokio::test]
 async fn key_fingerprint_is_immutable_and_idempotent() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 3).await.unwrap();
+    let store = c.connect(3).await.unwrap();
     store.migrate().await.unwrap();
     store.bind_random_key(1, [7; 32]).await.unwrap();
     store.bind_random_key(1, [7; 32]).await.unwrap();
@@ -260,7 +260,7 @@ async fn key_fingerprint_is_immutable_and_idempotent() {
 #[tokio::test]
 async fn registered_v2_snapshots_cannot_be_downgraded_by_legacy_writers() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 4).await.unwrap();
+    let store = c.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (player, offline) = player(&store, 9).await;
     let mut v2 = PlayerSaveV2::migrate_v1(player.clone()).unwrap();
@@ -362,7 +362,7 @@ async fn registered_v2_snapshots_cannot_be_downgraded_by_legacy_writers() {
 #[tokio::test]
 async fn corpse_tree_reload_preserves_receipt_and_cannot_delete_nonempty_contents() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 3).await.unwrap();
+    let store = c.connect(3).await.unwrap();
     store.migrate().await.unwrap();
     let corpse = CorpseSaveV2::migrate_v1(
         CorpseSaveV1 {
@@ -541,7 +541,7 @@ async fn corpse_tree_reload_preserves_receipt_and_cannot_delete_nonempty_content
 #[tokio::test]
 async fn rare_identity_and_ordinals_cannot_be_erased_reseeded_or_rewound() {
     let c = Cluster::start();
-    let store = SqliteStore::connect(&c.url(), 4).await.unwrap();
+    let store = c.connect(4).await.unwrap();
     store.migrate().await.unwrap();
     let (player, lease) = player(&store, 33).await;
     let mut v2 = PlayerSaveV2::migrate_v1(player).unwrap();
@@ -609,7 +609,7 @@ async fn rare_identity_and_ordinals_cannot_be_erased_reseeded_or_rewound() {
 #[tokio::test]
 async fn generated_acquisition_is_atomic_epoch_fenced_and_exactly_replayable() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 6).await.unwrap();
+    let store = cluster.connect(6).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     let (alice, lease) = player(&store, 31).await;
@@ -670,7 +670,7 @@ async fn generated_acquisition_is_atomic_epoch_fenced_and_exactly_replayable() {
 #[tokio::test]
 async fn generated_world_remainder_retirement_is_atomic_and_replays_after_epoch_restart() {
     let cluster = Cluster::start();
-    let store = SqliteStore::connect(&cluster.url(), 6).await.unwrap();
+    let store = cluster.connect(6).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     let (alice, offline) = player(&store, 32).await;

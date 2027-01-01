@@ -19,7 +19,7 @@ struct Pending {
 pub(super) struct MovementRuntime {
     pending: BTreeMap<SessionKey, Pending>,
     unexpected: Option<Arc<LocomotionOutcome>>,
-    diagnostic_counts: BTreeMap<(SessionKey, u8), u32>,
+    diagnostic_counts: BTreeMap<SessionKey, [u32; 18]>,
     last_state: BTreeMap<SessionKey, bace_gameplay_api::locomotion::RawLocomotionState>,
 }
 pub(super) enum MovementIngress {
@@ -39,14 +39,18 @@ impl MovementRuntime {
     pub(super) fn has_pending(&self) -> bool {
         !self.pending.is_empty() || self.unexpected.is_some()
     }
+    pub(super) fn forget_diagnostics(&mut self, key: SessionKey) {
+        self.diagnostic_counts.remove(&key);
+        self.last_state.remove(&key);
+    }
+
     fn diagnose(&mut self, key: SessionKey, kind: u8) -> bool {
-        if self.diagnostic_counts.len() >= 512
-            && !self.diagnostic_counts.contains_key(&(key, kind))
-            && let Some(oldest) = self.diagnostic_counts.keys().next().copied()
-        {
-            self.diagnostic_counts.remove(&oldest);
-        }
-        let count = self.diagnostic_counts.entry((key, kind)).or_default();
+        // One bounded row per connected session. Evicting a live counter
+        // on every retry lets deferred movements flood the diagnostic log.
+        let counts = self.diagnostic_counts.entry(key).or_default();
+        let Some(count) = counts.get_mut(usize::from(kind)) else {
+            return false;
+        };
         *count = count.saturating_add(1);
         *count <= 3 || (*count).is_multiple_of(128)
     }
@@ -244,12 +248,6 @@ impl GameRuntime {
                     if let bace_gameplay_api::locomotion::LocomotionRequest::State(state) =
                         input.request
                     {
-                        if self.movement.last_state.len() >= 512
-                            && !self.movement.last_state.contains_key(&key)
-                            && let Some(oldest) = self.movement.last_state.keys().next().copied()
-                        {
-                            self.movement.last_state.remove(&oldest);
-                        }
                         self.movement.last_state.insert(key, state) != Some(state)
                     } else {
                         false

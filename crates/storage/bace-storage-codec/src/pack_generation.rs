@@ -1,3 +1,4 @@
+use crate::pack_reader::PackCursor;
 use crate::{MappedPack, PackError, PackKey, PackLimits, PackLookup};
 use std::sync::Arc;
 
@@ -62,15 +63,29 @@ impl PackGeneration {
         after: Option<PackKey>,
         limit: usize,
     ) -> Result<Vec<(PackKey, PackLookup)>, PackError> {
-        if limit == 0 || limit > 1024 {
+        self.scan_bounded(after, limit, 64 * 1024 * 1024)
+    }
+
+    /// Limit both each physical segment and the merged page before decoding.
+    pub fn scan_bounded(
+        &self,
+        after: Option<PackKey>,
+        limit: usize,
+        byte_limit: usize,
+    ) -> Result<Vec<(PackKey, PackLookup)>, PackError> {
+        let byte_limit = byte_limit.min(64 * 1024 * 1024);
+        if byte_limit == 0 || limit == 0 || limit > 1024 {
             return Err(PackError::Limit("generation scan records"));
+        }
+        if self.deltas.is_empty() {
+            return self.base.scan_bounded(after, limit, byte_limit);
         }
         let mut rows = std::collections::BTreeMap::new();
         // A per-segment byte bound can shorten a scan before `limit`; never
         // advance past an unobserved row from that segment.
         let mut last_complete = None;
         for segment in std::iter::once(&self.base).chain(&self.deltas) {
-            let batch = segment.scan(after, limit)?;
+            let batch = segment.scan_bounded(after, limit, byte_limit)?;
             if let Some((last, _)) = batch.last() {
                 last_complete = Some(last_complete.map_or(*last, |old: PackKey| old.min(*last)));
             }
@@ -88,7 +103,7 @@ impl PackGeneration {
                 let next = bytes
                     .checked_add(record.bytes().len())
                     .ok_or(PackError::Limit("generation scan bytes"))?;
-                if next > 64 * 1024 * 1024 {
+                if next > byte_limit {
                     if result.is_empty() {
                         return Err(PackError::Limit("generation scan bytes"));
                     }
@@ -126,10 +141,12 @@ impl PackGeneration {
         limits: PackLimits,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<crate::PackDescriptor, PackError> {
-        let segments: Vec<_> = std::iter::once(&self.base).chain(&self.deltas).collect();
-        let mut cursors = vec![None; segments.len()];
-        let mut heads: Vec<Option<(PackKey, PackLookup)>> = vec![None; segments.len()];
-        let mut exhausted = vec![false; segments.len()];
+        let mut cursors: Vec<_> = std::iter::once(&self.base)
+            .chain(&self.deltas)
+            .map(PackCursor::new)
+            .collect();
+        let mut heads: Vec<Option<(PackKey, PackLookup)>> = vec![None; cursors.len()];
+        let mut exhausted = vec![false; cursors.len()];
         let mut failed = false;
         let records = std::iter::from_fn(|| {
             loop {
@@ -140,11 +157,11 @@ impl PackGeneration {
                     failed = true;
                     return Some(Err(PackError::Format("compaction cancelled")));
                 }
-                for index in 0..segments.len() {
+                for index in 0..cursors.len() {
                     if heads[index].is_none() && !exhausted[index] {
-                        match segments[index].scan(cursors[index], 1) {
-                            Ok(mut rows) => {
-                                heads[index] = rows.pop();
+                        match cursors[index].advance() {
+                            Ok(row) => {
+                                heads[index] = row;
                                 if heads[index].is_none() {
                                     exhausted[index] = true;
                                 }
@@ -158,21 +175,16 @@ impl PackGeneration {
                 }
                 let key = heads.iter().filter_map(|h| h.as_ref().map(|h| h.0)).min()?;
                 let mut winner = None;
-                for index in 0..heads.len() {
-                    if heads[index].as_ref().is_some_and(|h| h.0 == key) {
-                        winner = heads[index].take().map(|h| h.1);
-                        cursors[index] = Some(key);
+                for head in &mut heads {
+                    if head.as_ref().is_some_and(|h| h.0 == key) {
+                        winner = head.take().map(|h| h.1);
                     }
                 }
                 if let Some(PackLookup::Record(record)) = winner {
-                    return Some(Ok(crate::PackRecord {
-                        key,
-                        schema: record.schema(),
-                        value: Some(record.bytes().to_vec()),
-                    }));
+                    return Some(Ok((key, record.schema(), Some(record))));
                 }
             }
         });
-        crate::compile_pack(directory, records, limits)
+        crate::pack_writer::write_pack(directory, records, limits)
     }
 }

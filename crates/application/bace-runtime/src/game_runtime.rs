@@ -167,6 +167,7 @@ struct Session {
 /// Remains on one adapter executor. Rc only shares channel handles; all physical
 /// state remains exclusively in SimulationWorker's dedicated owner thread.
 pub struct GameRuntime {
+    storage_api: Option<crate::storage_api::Service>,
     bootstrap: GameBootstrap,
     publication: publication::PublicationRuntime,
     social: social::SocialRuntime,
@@ -325,6 +326,7 @@ impl GameRuntime {
         } = owners;
         players.enable_turbine_chat();
         Ok(Box::new(Self {
+            storage_api: None,
             bootstrap,
             publication: publication::PublicationRuntime::new(),
             shard: shard::ShardRuntime::new(
@@ -708,6 +710,10 @@ impl GameRuntime {
             "waiting for generator lifecycle"
         } else if self.npc.has_pending() {
             "waiting for NPC lifecycle"
+        } else if self.pve_deaths.has_pending() {
+            "waiting for creature death processing"
+        } else if self.deaths.has_pending() {
+            "waiting for player death processing"
         } else if self.appraisal.has_pending() {
             "waiting for item appraisal query"
         } else if self.players.requires_drain() || self.online_saves.requires_drain() {

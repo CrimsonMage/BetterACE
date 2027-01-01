@@ -26,11 +26,14 @@ pub(super) fn committed(
         if !matches!(header.kind, 101 | 102) {
             continue;
         }
-        let version = snapshot
-            .expected_version
-            .checked_add(1)
-            .ok_or("death committed source version overflow")?;
-        let item = FrozenInventoryItem::decode(&snapshot.bytes, None, version)
+        // PlayerDeathService advances the CAS version on every committed row.
+        // The corpse is newly created. Existing drops retain their own version.
+        if snapshot.expected_version <= 0
+            || (snapshot.object_id == corpse_id && snapshot.expected_version != 1)
+        {
+            return Err("death committed source version mismatch".into());
+        }
+        let item = FrozenInventoryItem::decode(&snapshot.bytes, None, snapshot.expected_version)
             .map_err(|e| e.to_string())?;
         if item.entity.object_id != snapshot.object_id
             || item.entity.mutation_revision != snapshot.mutation_revision

@@ -3,6 +3,8 @@ use super::*;
 pub(in crate::kernel) mod definition;
 #[path = "fixture.rs"]
 mod fixture;
+#[path = "kill_tests.rs"]
+mod kill_tests;
 #[path = "placement_tests.rs"]
 mod placement_tests;
 #[path = "profile.rs"]
@@ -784,6 +786,7 @@ fn generated_script_lives_until_death_work_and_exact_corpse_receipt_finish() {
     assert!(k.npcs.has_source(actor));
     let accepted = submit(&mut k, receipt(None));
     assert_eq!(accepted.result, Ok(()));
+    assert_eq!(accepted.tick, k.tick);
     assert_eq!(accepted.retired_script, Some(identity));
     assert!(!k.npcs.has_source(actor));
     assert!(k.world.body(actor).is_err());

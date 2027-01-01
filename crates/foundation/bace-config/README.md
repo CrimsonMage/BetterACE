@@ -61,3 +61,12 @@ bot credentials remain in a separate private file.
 `[chat_api]` bot authorization. Defaults match `PropertyManager`: all disable,
 echo and age flags false, `inform_reject=true`, numeric age/level thresholds zero.
 Negative numeric thresholds and unknown keys are rejected.
+
+The top-level `player_storage` defaults to `"journal"` even if omitted.
+Set it to `"sqlite"` to open SQLite player records. The
+[stores](../../../docs/journal-v5.md) are independent. There is no automatic
+migration or fallback. Unknown values fail validation.
+
+The [storage API](../../../docs/storage-api-design.md) defaults to disabled.
+An enabled service requires loopback, an independent client file and at
+least one resource. It does not change the player storage selection.

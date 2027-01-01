@@ -29,11 +29,15 @@ async fn export_standalone_encounter_plan() {
             .await
             .expect("encounter plan worker")
             .expect("accepted native Academy layout");
+    let groups = std::env::var("BACE_COMPARE_GROUPED").as_deref() == Ok("1");
+    let grouped = groups.then(|| layout.group_seats());
     let seats = (0..combat_roles(players))
         .map(|ordinal| {
-            let (position, encounter) = layout
-                .seat(ordinal)
-                .expect("one validated seat for each combat role");
+            let (position, encounter) = match &grouped {
+                Some(positions) => positions.get(ordinal).cloned(),
+                None => layout.seat(ordinal),
+            }
+            .expect("one validated seat for each combat role");
             CombatSeat {
                 index: ordinal * 4,
                 position,
@@ -46,12 +50,11 @@ async fn export_standalone_encounter_plan() {
         })
         .collect();
     let plan = EncounterPlan {
-        version: 1,
+        version: if groups { 2 } else { 1 },
         players,
         seats,
     };
-    plan.validate(players)
-        .expect("distinct accepted encounters");
+    plan.validate(players).expect("valid accepted encounters");
     fixture.shutdown().await;
     let encoded = toml::to_string(&plan).expect("encode synthetic encounter plan");
     OpenOptions::new()

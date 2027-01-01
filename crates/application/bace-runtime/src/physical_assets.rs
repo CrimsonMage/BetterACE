@@ -100,7 +100,15 @@ pub fn prepare_physical_motion_assets_with_previous_style(
     if profile.player || assets.table.style_defaults.contains_key(&0x80000049) {
         targets.push(0x80000049);
     }
-    if profile.player || assets.table.style_defaults.contains_key(&0x8000003d) {
+    let mobile_style = if profile.player {
+        assets.table.default_style
+    } else {
+        crate::world_admission::npc_locomotion_style(assets.table)
+    };
+    if profile.player
+        || (mobile_style == assets.table.default_style
+            && assets.table.style_defaults.contains_key(&0x8000003d))
+    {
         targets.push(0x8000003d);
     }
     targets.sort_unstable();
@@ -134,7 +142,7 @@ pub fn prepare_physical_motion_assets_with_previous_style(
             result.push((target, 1.0, chain));
         }
     }
-    let mut live_styles = vec![assets.table.default_style, profile.style];
+    let mut live_styles = vec![mobile_style, profile.style];
     if let Some(style) = previous_style {
         if !assets.table.style_defaults.contains_key(&style) {
             return Err("prior equipment motion style absent".into());
@@ -204,7 +212,10 @@ pub fn prepare_npc_motion_assets(
     ),
     String,
 > {
-    let mut styles = vec![assets.table.default_style, profile.style];
+    let mut styles = vec![
+        crate::world_admission::npc_locomotion_style(assets.table),
+        profile.style,
+    ];
     if assets.table.style_defaults.contains_key(&0x80000049) {
         styles.push(0x80000049);
     }

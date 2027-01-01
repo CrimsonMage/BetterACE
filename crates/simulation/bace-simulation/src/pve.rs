@@ -214,6 +214,7 @@ pub(crate) struct Population {
     native: native::NativeLoot,
     thought_at: u64,
     melee_candidates: Vec<(EntityId, EntityId)>,
+    target_candidates: Vec<(EntityId, Option<CellId>)>,
     native_error: Option<PveError>,
 }
 impl Population {
@@ -238,6 +239,7 @@ impl Population {
             native: native::NativeLoot::new(),
             thought_at: u64::MAX,
             melee_candidates: Vec::with_capacity(capacity),
+            target_candidates: Vec::new(),
             native_error: None,
         }
     }
@@ -447,12 +449,24 @@ impl Population {
     ) {
         self.thought_at = tick;
         self.melee_candidates.clear();
+        // Membership and player/pet classification are stable during this
+        // pass. Only NPCs can teleport as part of their return-home logic.
+        // Record IDs in world order so ties draw in the original order.
+        self.target_candidates.clear();
+        if !self.npcs.is_empty() {
+            self.target_candidates
+                .extend(world.states().filter_map(|(id, cell, _)| {
+                    let candidate = world.combatant(id)?;
+                    (candidate.profile().player || profiles(id).0)
+                        .then(|| (id, (!self.npcs.contains_key(&id)).then_some(cell)))
+                }));
+        }
         for (&actor, npc) in &mut self.npcs {
             if !npc.combat_ai
                 || npc.tolerance & retaliation::NO_ATTACK != 0
                 || (!npc.awake && npc.tolerance & (1 | 2 | 8 | 64) != 0)
-                || world.actor_region_dormant(actor)
                 || tick < npc.next_think
+                || world.actor_region_dormant(actor)
                 || world.combatant(actor).is_none_or(|c| c.health() == 0)
             {
                 continue;
@@ -527,27 +541,35 @@ impl Population {
                 continue;
             }
             let mut stream = None;
-            let selected = targeting::select(world, actor, npc, awareness, &profiles, |bound| {
-                if stream.is_none() {
-                    let root = self.native.root.as_ref().ok_or(PveError::InvalidRandom)?;
-                    let event = self
-                        .native
-                        .aces
-                        .get(&actor)
+            let selected = targeting::select(
+                world,
+                actor,
+                npc,
+                awareness,
+                &profiles,
+                &self.target_candidates,
+                |bound| {
+                    if stream.is_none() {
+                        let root = self.native.root.as_ref().ok_or(PveError::InvalidRandom)?;
+                        let event = self
+                            .native
+                            .aces
+                            .get(&actor)
+                            .ok_or(PveError::InvalidRandom)?
+                            .event;
+                        stream = Some(
+                            root.event_stream(event, bace_random::Domain::Npc)
+                                .and_then(|stream| stream.fork(b"target-selection", tick))
+                                .map_err(|_| PveError::InvalidRandom)?,
+                        );
+                    }
+                    stream
+                        .as_mut()
                         .ok_or(PveError::InvalidRandom)?
-                        .event;
-                    stream = Some(
-                        root.event_stream(event, bace_random::Domain::Npc)
-                            .and_then(|stream| stream.fork(b"target-selection", tick))
-                            .map_err(|_| PveError::InvalidRandom)?,
-                    );
-                }
-                stream
-                    .as_mut()
-                    .ok_or(PveError::InvalidRandom)?
-                    .below(bound)
-                    .map_err(|_| PveError::InvalidRandom)
-            });
+                        .below(bound)
+                        .map_err(|_| PveError::InvalidRandom)
+                },
+            );
             let selected = match selected {
                 Ok(choice) => choice,
                 Err(error) => {

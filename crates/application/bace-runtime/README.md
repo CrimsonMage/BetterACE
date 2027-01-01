@@ -14,6 +14,23 @@ Creature loot profiles in a prepared region share one immutable lookup of
 global and regional templates. Regional records take precedence. Archived NPC
 recovery builds its lookup from the selected historical region catalog.
 
+For procedural outdoor generators, a sphere touching sloped ground at its
+bottom point can still intersect the slope. BetterACE retries the unchanged
+shape at 5 mm vertical intervals up to 100 mm, keeping the same cell and
+horizontal coordinates. Only ethereal encounter generators sampled exactly
+on bare terrain qualify for up to 500 mm. Every candidate requires full
+collision approval. Missing geometry still blocks admission.
+
+This is a local approximation. At [the ACE pin](../../../docs/baselines.toml),
+`Entity/Landblock.cs` lines 269–300 sample the terrain. For ordinary objects
+`Physics/Common/LandCell.cs` line 65 and `Physics/ObjectInfo.cs` lines 124–169
+check a bottom point and can adjust height. With sliding enabled,
+`Physics/Transition.cs` lines 336–447 can try expanding rings around a
+failed placement. The approved regressions
+`procedural_encounter_on_1ab6_slope_requires_one_validated_lift` and
+`approved_steep_encounters_retain_their_cells_and_collision_shapes`
+cover the local policy. Exact ACE sliding remains unverified.
+
 Cold NPC preparation retains an equipped launcher with no equipped ammunition
 and supplies no missile attack specification for it. This follows the admission
 checks in pinned GDLE `Monster.cpp` and ACE `Monster_Missile.cs` at the commits
@@ -400,7 +417,7 @@ commits the new death with its own receipt while exact retries recover the
 original results.
 Pinned ACE `Creature_Death.CreateCorpse` allocates dynamic GUIDs through
 `WorldObjectFactory.CreateNewWorldObject` for actual corpse and loot objects.
-BetterACE's SQLite journal keys the durable death receipt by the execution
+BetterACE keys the durable death receipt by the execution
 epoch, accepted death operation and victim. Deaths that write a corpse or
 world drops allocate IDs for those objects. A zero-drop NoCorpse death still
 uses the frozen V1 receipt marker so the world placement writer has a
@@ -610,7 +627,7 @@ a conflicting component leaves the complete base operation unchanged.
 levelable/set objects and transfers it with the drained player owner.
 
 `StaffAccountService` routes the pinned account commands through the auth policy,
-bounded password workers and SQLite operation journal. It rechecks game
+bounded password workers and the configured player database. It rechecks game
 account authority, freezes a CAS request before submission, and retains that same
 request across cancellation and uncertain outcomes. Host credentials remain a
 separate trust boundary. Real SQLite tests cover cancellation, retry and
@@ -697,8 +714,8 @@ and Audit messages to the scoped HTTP feed once, while retaining client output.
 
 `OnlinePlayerSaveService` owns bounded admitted player/item baselines and five-second,
 age-ordered captures through the simulation's immutable snapshot lane. The
-routine capture limit grows from three to nine as the population grows. The
-twelve-result lane reserves capacity for entry and critical work. Each correlation owns one actor
+routine capture limit grows from three to ten at 1,000 players and caps at
+29. The 32-result lane reserves at least three slots for entry and critical work. Each correlation owns one actor
 and its descendants until the result arrives. Routine writes for that hierarchy
 wait for the read, so no receipt advances its baseline during capture. A transient
 durability hold retains the original dirty age and retries after 100 ms. Complete
@@ -858,9 +875,20 @@ the post-construction IgnoreCollisions/ReportCollisions/Hidden override.
 `oracle/entry_state.py` compiles the original methods and property wrappers into
 528 vectors. The helper currently requires accepted grounded NonCombat/Ready
 motion; moving-entry projection needs a complete accepted movement snapshot.
-The simulation worker transfers up to four entered receipts per tick in FIFO
-order. A full runtime receiver leaves the exact next receipt with the simulation
-owner until capacity returns.
+The simulation worker transfers up to four entry receipts and four detach
+receipts per tick. Visibility and object views each have 64 slots, locomotion
+has 256 shared handles and player snapshots have 32 slots. Each channel keeps
+FIFO order. A full receiver leaves the next receipt with the simulation owner
+until capacity returns. Independent carried item moves use up to 64 heap
+slots. The equipment limit remains 16. These limits bound queued work.
+Throughput depends on the workload.
+
+Random scrolls need spell-indexed templates beyond the fixed treasure table.
+Startup uses the class index to find Patches names containing `scroll`,
+`inscription` or `auraof`. Only type 34 with DID 28 supplies a mapping.
+The existing 16,384-template and 128 MiB preparation limits apply. Custom
+names outside those patterns need an explicit template dependency. The
+approved startup test checks spell 1719 against Patches WCID 5960.
 
 `CraftingService` holds a single authoritative tinker/salvage ticket, waits for any
 preceding routine save, captures the exact reserved before-state, and retains one
@@ -1601,3 +1629,13 @@ names to WCIDs using DualDidMapper. The pending resource operation keeps the
 sampled order and repeats. Only a committed burn projects the stack updates
 and message. See `game_runtime/magic/resources.rs` and
 `game_runtime/magic/output.rs`. Missing display names suppress only the text.
+
+Game bootstrap selects the [CP05 journal](../../../docs/journal-v5.md) by
+default. SQLite remains available for player operations and always holds
+content metadata. Shutdown drains the journal before releasing world ownership.
+The [optional query service](../../../docs/storage-api-design.md) follows the
+game child's accepted pack generation and sheds reads under save pressure.
+The separate [CP04 session worker](src/journal_players.rs) implements the
+native account repository, login leases, contained inventory transfers and
+fenced routine save dispatcher for standalone testing. It does not select
+the live game backend.

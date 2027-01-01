@@ -391,4 +391,88 @@ fn paged_generation_scan_retains_overrides_tombstones_and_cursor_progress() {
     assert!(matches!(found[1].1, PackLookup::Tombstone));
     assert!(generation.scan(None, 0).is_err());
     assert!(generation.scan(None, 1025).is_err());
+    // A partial delta scan must not expose an older version of a key
+    // beyond the scanned prefix. The next page still sees the tombstone.
+    let first = generation.scan_bounded(None, 64, 6).unwrap();
+    assert_eq!(first.iter().map(|r| r.0).collect::<Vec<_>>(), vec![key(1)]);
+    let second = generation.scan_bounded(Some(key(1)), 64, 6).unwrap();
+    assert_eq!(
+        second.iter().map(|r| r.0).collect::<Vec<_>>(),
+        vec![key(2), key(3)]
+    );
+    assert!(matches!(second[1].1, PackLookup::Tombstone));
+    assert!(matches!(
+        generation.scan_bounded(Some(key(1)), 64, 5),
+        Err(PackError::Limit(_))
+    ));
+}
+
+#[test]
+fn concurrent_page_checks_cover_bitmap_boundaries_and_key_gaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = PackLimits::default();
+    let rows = 32 * 33 + 1;
+    let descriptor = compile_pack(
+        dir.path(),
+        (0..rows).map(|i: u64| record(2 * i, Some(&i.to_le_bytes()))),
+        limits,
+    )
+    .unwrap();
+    let map = MappedPack::open(dir.path(), &descriptor, limits).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for i in (0..rows).rev() {
+                    let row = bytes(map.lookup(key(2 * i)).unwrap());
+                    assert_eq!(row.bytes(), i.to_le_bytes());
+                    assert!(matches!(
+                        map.lookup(key(2 * i + 1)).unwrap(),
+                        PackLookup::Missing
+                    ));
+                }
+            });
+        }
+    });
+    let mut after = None;
+    let mut total = 0;
+    while total < rows {
+        let batch = map.scan(after, 33).unwrap();
+        assert!(!batch.is_empty());
+        for (k, row) in batch {
+            assert_eq!(k, key(2 * total));
+            assert_eq!(bytes(row).bytes(), total.to_le_bytes());
+            after = Some(k);
+            total += 1;
+        }
+    }
+    assert_eq!(total, rows);
+}
+
+#[test]
+fn validation_is_local_to_each_mapping_and_never_caches_failed_checks() {
+    let clean = tempfile::tempdir().unwrap();
+    let bad = tempfile::tempdir().unwrap();
+    let limits = PackLimits::default();
+    let descriptor = compile_pack(
+        clean.path(),
+        (1..=65).map(|id| record(id, Some(b"a"))),
+        limits,
+    )
+    .unwrap();
+    let good = MappedPack::open(clean.path(), &descriptor, limits).unwrap();
+    assert_eq!(bytes(good.lookup(key(33)).unwrap()).bytes(), b"a");
+    let mut raw = std::fs::read(clean.path().join(&descriptor.file_name)).unwrap();
+    let directory = u64_at(&raw, 32) as usize;
+    let page_two = u64_at(&raw, directory + 80 + 32) as usize;
+    raw[page_two + 18] ^= 1;
+    raw[128] ^= 1;
+    std::fs::write(bad.path().join(&descriptor.file_name), raw).unwrap();
+    let corrupt = MappedPack::open(bad.path(), &descriptor, limits).unwrap();
+    for _ in 0..2 {
+        // A verified page does not exempt its individual payloads from hashing.
+        assert_eq!(bytes(corrupt.lookup(key(2)).unwrap()).bytes(), b"a");
+        assert!(matches!(corrupt.lookup(key(1)), Err(PackError::Integrity)));
+        assert!(matches!(corrupt.lookup(key(33)), Err(PackError::Integrity)));
+        assert_eq!(bytes(corrupt.lookup(key(65)).unwrap()).bytes(), b"a");
+    }
 }

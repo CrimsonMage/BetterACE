@@ -1,9 +1,18 @@
-//! Cold dependency closure for the original typed WCID leaves, including gems
-//! and scrolls. No world-template scan or runtime source parser is required.
+//! Cold dependency closure for typed WCID leaves and direct loot selections.
+//! No world-template scan or runtime source parser is required.
 use crate::{TreasureError, ace_tables};
 use std::collections::BTreeSet;
 pub fn pinned_treasure_templates() -> Result<Vec<u32>, TreasureError> {
     let mut ids = BTreeSet::new();
+    // RollWcid selects coins and encapsulated spirits by enum without
+    // consulting any of the chance tables traversed below.
+    for name in ["coinstack", "ace49485_encapsulatedspirit"] {
+        let id = crate::treasure_tables::en("WeenieClassName", name)?;
+        if id <= 0 {
+            return Err(TreasureError::Bounds);
+        }
+        ids.insert(id as u32);
+    }
     let leaves = ace_tables::template_leaf_tables()
         .ok_or_else(|| TreasureError::MissingSourceTable("accepted template leaf fields".into()))?;
     for name in leaves {

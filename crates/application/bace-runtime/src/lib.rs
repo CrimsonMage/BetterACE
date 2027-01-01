@@ -222,4 +222,6 @@ pub mod npc_items;
 
 pub mod npc_combat_assets;
 
+pub mod journal_players;
 pub mod npc_motion_assets;
+pub mod storage_api;

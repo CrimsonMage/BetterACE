@@ -531,20 +531,8 @@ impl VerifiedRegionAssets {
                 .map_err(|error| error.to_string())
             })
             .transpose()?;
-        // The generic humanoid CMT also lists optional weapon attacks that
-        // the skeleton motion table cannot play. Keep only real links for
-        // these stances. Required unarmed attacks still fail closed below.
-        if let Some(table) = &mut cmt
-            && table.id == 0x3000_0000
-            && motions.id == 0x0900_0025
-        {
-            table.maneuvers.retain(|m| {
-                m.style == 0x8000_003c
-                    || motions.style_defaults.get(&m.style).is_some_and(|&ready| {
-                        crate::world_admission::transition_data(&motions, m.style, ready, m.motion)
-                            .is_ok()
-                    })
-            });
+        if let Some(table) = &mut cmt {
+            crate::world_admission::retain_creature_maneuvers(table, &motions);
         }
         if self.skills.is_none() {
             self.skills = Some(
@@ -665,12 +653,18 @@ fn prepare_source_locomotion(
     animations: &BTreeMap<u32, Animation>,
     scale: f32,
 ) -> Result<(Arc<bace_motion::AnimatedLocomotion>, bool), String> {
-    let prepare = if crate::generator_preparation::is_creature_template(template.weenie_type) {
-        crate::world_admission::prepare_npc_animated_locomotion
+    let prepared = if crate::generator_preparation::is_creature_template(template.weenie_type) {
+        let style = crate::world_admission::npc_locomotion_style(table);
+        crate::world_admission::prepare_npc_animated_locomotion(table, style, animations, scale)
     } else {
-        crate::world_admission::prepare_animated_locomotion
+        crate::world_admission::prepare_animated_locomotion(
+            table,
+            table.default_style,
+            animations,
+            scale,
+        )
     };
-    match prepare(table, table.default_style, animations, scale) {
+    match prepared {
         Ok(locomotion) => Ok((locomotion, false)),
         Err(_) if crate::generator_preparation::is_passive_npc(template) => {
             crate::world_admission::prepare_stationary_locomotion(table, animations, scale)

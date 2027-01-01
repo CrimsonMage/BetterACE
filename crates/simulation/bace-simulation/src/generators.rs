@@ -94,6 +94,8 @@ pub(crate) struct Generators {
     pub(crate) events: VecDeque<GeneratorWorldEvent>,
     pub(crate) effects: VecDeque<GeneratorLifecycleEffect>,
     pub(crate) lifecycle_frames: BTreeMap<EntityId, VecDeque<GeneratorLifecycleEffect>>,
+    /// Leave the victim presentation registered until its durable PVE receipt.
+    pub(crate) pending_kills: BTreeMap<EntityId, GeneratorLifecycleEffect>,
     pub(crate) root: Option<Arc<RandomRoot>>,
     pub(crate) epoch: i64,
     pub(crate) is_day: bool,
@@ -116,6 +118,7 @@ impl Generators {
             events: VecDeque::with_capacity(capacity),
             effects: VecDeque::with_capacity(capacity),
             lifecycle_frames: BTreeMap::new(),
+            pending_kills: BTreeMap::new(),
             root: None,
             epoch: 0,
             is_day: true,
@@ -128,6 +131,7 @@ impl Generators {
         self.ids.contains(&id)
             || self.requests.values().any(|r| r.entities.contains(&id))
             || self.machines.contains_key(&id)
+            || self.pending_kills.contains_key(&id)
     }
     pub(crate) fn has_state(&self) -> bool {
         !self.ids.is_empty()
@@ -135,6 +139,7 @@ impl Generators {
             || !self.requests.is_empty()
             || !self.effects.is_empty()
             || !self.lifecycle_frames.is_empty()
+            || !self.pending_kills.is_empty()
             || !self.events.is_empty()
     }
     pub(crate) fn adopt(

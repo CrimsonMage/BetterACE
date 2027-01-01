@@ -41,3 +41,40 @@ fn scaled_plan_requires_one_distinct_approved_seat_per_combat_role() {
     plan.seats[1].anchor.authored = plan.seats[0].anchor.authored;
     assert!(plan.validate(count).is_err());
 }
+
+#[test]
+fn group_plan_requires_four_separate_positions_at_each_exact_anchor() {
+    let players = 1_000;
+    let mut plan = EncounterPlan {
+        version: 2,
+        players,
+        seats: (0..combat_roles(players))
+            .map(|i| {
+                let cell = 0x8602_026c + (i / 4) as u32;
+                let (x, y) = [(1., 0.), (0., 1.), (-1., 0.), (0., -1.)][i % 4];
+                CombatSeat {
+                    index: i * 4,
+                    position: Position {
+                        obj_cell_id: cell,
+                        position_x: x,
+                        position_y: y,
+                        rotation_w: 1.,
+                        ..Default::default()
+                    },
+                    anchor: EncounterAnchor {
+                        authored: 0x7860_206b + (i / 4) as u32,
+                        cell,
+                        origin: [0.; 3],
+                    },
+                }
+            })
+            .collect(),
+    };
+    assert!(plan.validate(players).is_ok());
+    plan.seats[1].position = plan.seats[0].position.clone();
+    assert!(plan.validate(players).is_err());
+    plan.seats[1].position.position_x = -1.5;
+    assert!(plan.validate(players).is_ok());
+    plan.seats[1].anchor.origin[1] = 0.1;
+    assert!(plan.validate(players).is_err());
+}

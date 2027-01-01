@@ -76,6 +76,9 @@ impl GameRuntime {
             world
                 .regions
                 .adopt_content_generation(pack.generation.clone(), hash, changed_keys)?;
+            if let Some(api) = &self.storage_api {
+                api.publish(pack, hash);
+            }
             self.bootstrap.pack = self
                 .publication
                 .adopt

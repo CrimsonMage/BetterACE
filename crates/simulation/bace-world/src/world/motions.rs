@@ -39,21 +39,28 @@ fn queue_cancellation(
     actor: EntityId,
     owned: &OwnedMotion,
 ) -> bool {
-    let count = owned.playback.pending_tokens().count();
-    if events.len() + count.max(1) > 4096 {
+    // A respawn teleport invalidates the old Death cursor. Its owner never
+    // consumes callbacks, but an earlier action in the same chain may need one.
+    let callbacks = || {
+        let mut tokens = owned.playback.pending_tokens().peekable();
+        let fallback = tokens.peek().is_none().then_some(owned.playback.token);
+        tokens
+            .chain(fallback)
+            .map(|token| MotionPlaybackEvent {
+                token,
+                event: MotionExecutionEvent::Cancelled,
+            })
+            .filter(requires_motion_callback)
+    };
+    if events.len() + callbacks().count() > 4096 {
         return false;
     }
-    let event = |token| WorldMotionEvent {
+    events.extend(callbacks().map(|event| WorldMotionEvent {
         actor,
         epoch: owned.epoch,
-        token,
-        event: MotionExecutionEvent::Cancelled,
-    };
-    if count == 0 {
-        events.push_back(event(owned.playback.token));
-    } else {
-        events.extend(owned.playback.pending_tokens().map(event));
-    }
+        token: event.token,
+        event: event.event,
+    }));
     true
 }
 

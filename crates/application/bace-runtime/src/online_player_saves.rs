@@ -289,6 +289,20 @@ impl OnlinePlayerSaveService {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn stage_test_capture(
+        &mut self,
+        snapshot: &bace_simulation::PlayerReadSnapshot,
+        now: Duration,
+        unix_millis: u64,
+    ) {
+        let actor = snapshot.binding().actor.0;
+        let player = self.players.get_mut(&actor).unwrap();
+        player.requested_notice = player.notice;
+        self.stage_capture(actor, snapshot, now, unix_millis)
+            .unwrap();
+    }
+
     fn stage_capture(
         &mut self,
         id: u32,

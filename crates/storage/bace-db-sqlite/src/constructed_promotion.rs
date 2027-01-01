@@ -13,6 +13,14 @@ impl SqliteStore {
         &self,
         operation: &ConstructedCreaturePromotionOperation,
     ) -> Result<OperationOutcome, StoreError> {
+        if let Some(game) = &self.game {
+            let operation = operation.to_owned();
+            return game
+                .call(move |tx| tx.constructed_creature_promotion(&operation))
+                .await
+                .map_err(Into::into);
+        }
+
         crate::placements::execute_constructed_promotion(
             self,
             &operation.inventory,

@@ -198,7 +198,41 @@ impl DeathRuntime {
         Ok(())
     }
     fn room(&self) -> bool {
+        // One death service owns one completion at a time. A queued corpse
+        // cannot publish until that completion is inserted in front of it.
+        self.deliveries.len() < LIMIT - 1 && self.next < u64::MAX - 1
+    }
+    fn completion_room(&self) -> bool {
         self.deliveries.len() < LIMIT && self.next < u64::MAX
+    }
+    fn accept_event(&mut self, event: PlayerDeathEvent) {
+        if let PlayerDeathEvent::Prepare {
+            operation,
+            actor,
+            before_revision,
+            corpse_killer,
+            killer_is_olthoi,
+            olthoi,
+            announcement,
+            ..
+        } = &event
+        {
+            self.requests.push_back(Request {
+                operation: *operation,
+                actor: *actor,
+                before: *before_revision,
+                killer: corpse_killer.clone(),
+                killer_is_olthoi: *killer_is_olthoi,
+                olthoi: *olthoi,
+            });
+            // A missing blow or name yields no announcement. The request
+            // still owns the full capture, commit and respawn lifecycle.
+            if announcement.is_none() {
+                return;
+            }
+        }
+        self.service.observe_event(&event);
+        self.push(DeathDeliveryWork::Event(event));
     }
     fn push(&mut self, work: DeathDeliveryWork) {
         self.next += 1;
@@ -306,27 +340,7 @@ impl GameRuntime {
             let Ok(event) = self.simulation.player_death_events().try_recv() else {
                 break;
             };
-            if let PlayerDeathEvent::Prepare {
-                operation,
-                actor,
-                before_revision,
-                corpse_killer,
-                killer_is_olthoi,
-                olthoi,
-                ..
-            } = &event
-            {
-                self.deaths.requests.push_back(Request {
-                    operation: *operation,
-                    actor: *actor,
-                    before: *before_revision,
-                    killer: corpse_killer.clone(),
-                    killer_is_olthoi: *killer_is_olthoi,
-                    olthoi: *olthoi,
-                });
-            }
-            self.deaths.service.observe_event(&event);
-            self.deaths.push(DeathDeliveryWork::Event(event));
+            self.deaths.accept_event(event);
             self.register_death_portal_watches()?;
         }
         if self.deaths.orphan_cold.is_some()
@@ -403,7 +417,7 @@ impl GameRuntime {
                 }
             }
         }
-        if self.deaths.room() {
+        if self.deaths.completion_room() {
             if self.deaths.orphan_completion.is_none() {
                 self.deaths.orphan_completion = self.deaths.service.take_completion().map(Box::new);
             }
@@ -417,8 +431,17 @@ impl GameRuntime {
                     return Err("death completion source owner missing".into());
                 }
                 let Some(world) = self.world.as_mut() else {
+                    // poll_world lends the region owner to its job on alternate
+                    // polls. Keep both the durable completion and its proof
+                    // until we can install the sources, as for monster corpses.
+                    if self.world_job.is_some() {
+                        return Ok(());
+                    }
                     return Err("death completed region owner missing".into());
                 };
+                if world.regions.source_publication_pending() {
+                    return Ok(());
+                }
                 if let Some(plan) = &completion.work.ticket.no_corpse {
                     let sources = sources::committed_world_drops(completion)?;
                     world.regions.record_committed_world_item_sources(

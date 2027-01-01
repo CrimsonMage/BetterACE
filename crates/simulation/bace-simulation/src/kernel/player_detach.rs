@@ -8,7 +8,9 @@ impl Kernel {
         &mut self,
         outcome: crate::PlayerDetachOutcome,
     ) -> Result<(), Box<crate::PlayerDetachOutcome>> {
-        if !self.player_detach_outcomes.is_empty() {
+        if self.player_detach_outcomes.len()
+            >= self.outcome_capacity.min(crate::PLAYER_ADMISSION_BATCH)
+        {
             return Err(Box::new(outcome));
         }
         self.player_detach_outcomes.push_front(outcome);

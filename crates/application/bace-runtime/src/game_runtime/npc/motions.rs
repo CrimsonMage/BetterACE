@@ -140,6 +140,19 @@ pub(super) fn accept(
                 *state = Motion::Running;
             }
         }
+        // Inventory capture can block after preview takes a journal hold.
+        // Retry the exact ticket so the kernel reuses its hold and logical time.
+        // Inspection and start fences both precede motion execution.
+        Err(bace_gameplay_api::NpcFailure::DurabilityPending)
+            if matches!(state, Motion::SkipPreview) =>
+        {
+            *state = Motion::Skip;
+        }
+        Err(bace_gameplay_api::NpcFailure::DurabilityPending)
+            if matches!(state, Motion::Inspecting | Motion::Starting { .. }) =>
+        {
+            *state = Motion::Inspect;
+        }
         Err(bace_gameplay_api::NpcFailure::Conflict)
             if matches!(state, Motion::Inspecting | Motion::Starting { .. }) =>
         {
@@ -271,8 +284,6 @@ impl GameRuntime {
                 };
             }
             Motion::Skip => {
-                let ticket = work.proposal.ticket;
-                let retries = work.motion_retries;
                 self.npc
                     .coordinator
                     .enqueue(
@@ -283,14 +294,6 @@ impl GameRuntime {
                     )
                     .map_err(|_| "NPC motion skip preview pressure")?;
                 *state = Motion::SkipPreview;
-                self.diagnostic(
-                    "warn",
-                    "game.npc_motion_skipped",
-                    &format!(
-                        "source {:#010x}, ticket {}, failed starts {}; advancing ACE-conditional motion through durable stage",
-                        source.0, ticket, retries
-                    ),
-                );
             }
             Motion::SkipReady => {
                 let (binding, workflow_version) = self
@@ -330,6 +333,16 @@ impl GameRuntime {
                 ));
                 work.phase = Phase::Saving;
                 *state = Motion::SkipSaving;
+                let ticket = work.proposal.ticket;
+                let retries = work.motion_retries;
+                self.diagnostic(
+                    "warn",
+                    "game.npc_motion_skipped",
+                    &format!(
+                        "source {:#010x}, ticket {}, failed starts {}; advancing ACE-conditional motion through durable stage",
+                        source.0, ticket, retries
+                    ),
+                );
             }
             Motion::Running => {
                 self.npc
@@ -352,11 +365,12 @@ impl GameRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bace_gameplay_api::NpcContext;
+    use crate::online_player_saves::OnlinePlayerSaveService;
+    use bace_gameplay_api::{NpcContext, NpcFailure};
+    use bace_simulation::{NpcServiceOutcome, NpcSourceCheckpoint};
     use tokio::time::Instant;
 
-    #[test]
-    fn transient_start_conflicts_reinspect_then_skip_without_lifecycle_hold() {
+    fn fixture(motion: Motion) -> (NpcRuntime, EntityId, OnlinePlayerSaveService) {
         let source = EntityId(0x8000_0001);
         let proposal = NpcProposal {
             ticket: 7,
@@ -375,14 +389,91 @@ mod tests {
         };
         let mut npc = NpcRuntime::new();
         let mut work = super::super::effects::Work::new(proposal);
-        work.motion = Some(Motion::Inspecting);
+        work.motion = Some(motion);
+        work.phase = Phase::Preparing;
         npc.work.insert(source, work);
-        let online =
-            crate::online_player_saves::OnlinePlayerSaveService::new(1, 1024, Instant::now())
-                .unwrap();
-        let conflict = bace_simulation::NpcServiceOutcome {
+        let online = OnlinePlayerSaveService::new(1, 1024, Instant::now()).unwrap();
+        (npc, source, online)
+    }
+
+    #[test]
+    fn durability_fence_retries_the_same_skip_until_a_checkpoint_arrives() {
+        let (mut npc, source, online) = fixture(Motion::SkipPreview);
+        let proposal = npc.work[&source].proposal.clone();
+        for correlation in 1..=5 {
+            let pending = NpcServiceOutcome {
+                correlation,
+                result: Err(NpcFailure::DurabilityPending),
+            };
+            accept(&mut npc, source, &pending, &online).unwrap();
+            let work = npc.work.get_mut(&source).unwrap();
+            assert_eq!(work.proposal, proposal);
+            assert!(matches!(work.motion, Some(Motion::Skip)));
+            assert!(matches!(work.phase, Phase::Preparing));
+            assert_eq!(work.motion_retries, 0);
+            assert!(work.checkpoint.is_none() && work.frozen.is_none());
+            assert!(npc.failure.is_none());
+            work.motion = Some(Motion::SkipPreview);
+        }
+        let checkpoint = NpcSourceCheckpoint {
+            inventory: None,
+            location: None,
+            properties: None,
+            source_quests: None,
+            archive: None,
+            source,
+            active_operation: proposal.context.operation,
+            invocations: vec![],
+            logical_now: 2.0,
+            event_id: [7; 16],
+            key_version: 1,
+            random_position: 0,
+            vm: bace_emotes::NativeCheckpoint {
+                order: 0,
+                remaining: 100,
+                work: vec![],
+                pending: vec![],
+                detached: vec![],
+            },
+            pending: vec![],
+        };
+        let preview = NpcServiceOutcome {
+            correlation: 6,
+            result: Ok(R::Checkpoint(checkpoint)),
+        };
+        accept(&mut npc, source, &preview, &online).unwrap();
+        let work = &npc.work[&source];
+        assert!(matches!(work.motion, Some(Motion::SkipReady)));
+        assert!(matches!(work.phase, Phase::Ready));
+        assert_eq!(work.checkpoint.as_ref().unwrap().source, source);
+        assert!(work.frozen.is_none() && work.committed.is_none());
+    }
+
+    #[test]
+    fn skip_conflicts_and_unexpected_post_start_fences_still_hold() {
+        for (motion, error) in [
+            (Motion::SkipPreview, NpcFailure::Conflict),
+            (Motion::Polling, NpcFailure::DurabilityPending),
+        ] {
+            let (mut npc, source, online) = fixture(motion);
+            let outcome = NpcServiceOutcome {
+                correlation: 1,
+                result: Err(error),
+            };
+            accept(&mut npc, source, &outcome, &online).unwrap();
+            let work = &npc.work[&source];
+            assert!(matches!(work.motion, Some(Motion::Held(_))));
+            assert!(work.checkpoint.is_none() && work.frozen.is_none());
+            assert!(npc.failure.is_some());
+        }
+    }
+
+    #[test]
+    fn transient_start_conflicts_reinspect_then_skip_without_lifecycle_hold() {
+        let (mut npc, source, online) = fixture(Motion::Inspecting);
+        let conflict = NpcServiceOutcome {
             correlation: 1,
-            result: Err(bace_gameplay_api::NpcFailure::Conflict),
+            result: Err(NpcFailure::Conflict),
         };
         for attempt in 1..=MAX_STALE_MOTION_REPREPARES {
             accept(&mut npc, source, &conflict, &online).unwrap();
