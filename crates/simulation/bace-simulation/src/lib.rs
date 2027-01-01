@@ -146,7 +146,9 @@ pub use npc::{NpcPendingCheckpoint, NpcSourceCheckpoint};
 
 mod pets;
 pub use bace_ai::{PetUseError, PetUseRequirements, PetUser};
-pub use pets::{PetError, PetEvent, PreparedCombatPet, PreparedPassivePet};
+pub use pets::{
+    PetError, PetEvent, PreparedCombatPet, PreparedPassivePet, PreparedPassivePetSpell,
+};
 mod pet_commands;
 pub use pet_commands::{PetAction, PetCommand, PetDecision, PetOutcome};
 

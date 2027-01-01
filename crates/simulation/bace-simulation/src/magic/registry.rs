@@ -460,3 +460,37 @@ impl Magic {
         });
     }
 }
+
+impl Magic {
+    /// Passive pet TryCastSpell is instant and uses its own identifier as the
+    /// caster. Reserve the private update before changing the player's registry.
+    pub(crate) fn apply_pet_enchantment(
+        &mut self,
+        actor: EntityId,
+        entry: EnchantmentEntry,
+        now: f64,
+    ) -> Result<(), CastRejection> {
+        if self.events.len() >= self.capacity {
+            return Err(CastRejection::Capacity);
+        }
+        if now < self.current_time
+            || self.registry_clocks.get(&actor).is_none_or(|clock| {
+                !clock.active || clock.reserved || clock.error.is_some() || clock.next_due <= now
+            })
+        {
+            return Err(CastRejection::Busy);
+        }
+        let registry = self
+            .registries
+            .get_mut(&actor)
+            .ok_or(CastRejection::MissingActor)?;
+        let update = registry
+            .add(entry, now, false)
+            .map_err(|_| CastRejection::InvalidState)?;
+        self.events.push_back(MagicEvent::Enchantment {
+            actor,
+            entry: update.entry,
+        });
+        Ok(())
+    }
+}

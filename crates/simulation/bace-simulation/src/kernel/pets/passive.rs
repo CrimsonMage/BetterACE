@@ -1,6 +1,7 @@
 //! Passive Pet has its own body/follow owner and never registers combat state.
 //! PetDevice inventory changes still use the exact pet valuable operation.
 use super::*;
+mod spells;
 use crate::PreparedPassivePet;
 use crate::pets::{ActivePassivePet, PendingPassivePet};
 
@@ -87,6 +88,7 @@ impl Kernel {
         self.world
             .validate_actor(&actor)
             .map_err(|_| PetError::Geometry)?;
+        let owner_spell = self.prepare_passive_spell(owner, &profile)?;
         self.prepare_inventory_time()
             .map_err(|_| PetError::Reserved)?;
         let items: Vec<_> = self.inventory.items().cloned().collect();
@@ -110,6 +112,7 @@ impl Kernel {
                 actor,
                 owner,
                 device,
+                owner_spell,
                 committed: false,
             },
         );
@@ -157,6 +160,12 @@ impl Kernel {
                 ActivePassivePet {
                     owner: pending.owner,
                     device: pending.device,
+                    owner_spell: pending.owner_spell.map(|mut spell| {
+                        // Match the distributed initial heartbeat used by native NPCs.
+                        let phase = id.0.wrapping_mul(0x9e37_79b9) % 150;
+                        spell.due = self.tick.saturating_add(u64::from(phase));
+                        spell
+                    }),
                     sequence: 0,
                 },
             );
@@ -203,6 +212,7 @@ impl Kernel {
             let Some(((_, pet), (_, owner_state))) = states else {
                 continue;
             };
+            self.pulse_passive_spell(id);
             let delta = owner_state.position() - pet.position();
             let direction = if delta.length_squared() > 2.0 * 2.0 {
                 delta.horizontal_clamped()

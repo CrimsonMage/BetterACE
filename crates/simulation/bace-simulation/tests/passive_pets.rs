@@ -77,6 +77,7 @@ fn setup() -> (Kernel, Arc<PreparedPassivePet>, PetUser) {
     kernel.register_pet_owner(EntityId(1), user).unwrap();
     let profile = Arc::new(PreparedPassivePet {
         template: 900,
+        owner_spell: None,
         shape: Arc::new(
             CollisionShape::prepare(
                 vec![CollisionSphere {
@@ -192,4 +193,187 @@ fn passive_pet_receipt_and_toggle_stow_have_no_combat_owner() {
     assert!(
         matches!(kernel.take_pet_event(), Some(PetEvent::Despawned { pet: id, .. }) if id == pet)
     );
+}
+
+const TIMER: &str = "PetGolemCastSpellOnOwner";
+
+fn golem_actions() -> Vec<bace_content::Emote> {
+    use bace_content::{Emote, EmoteAction};
+    let quest_action = |ty| EmoteAction {
+        r#type: ty,
+        message: Some(TIMER.into()),
+        ..Default::default()
+    };
+    vec![
+        Emote {
+            category: 5,
+            probability: 1.,
+            style: Some(0x8000003d),
+            substyle: Some(0x41000003),
+            actions: vec![quest_action(80)],
+            ..Default::default()
+        },
+        Emote {
+            category: 13,
+            probability: 1.,
+            quest: Some(TIMER.into()),
+            actions: vec![
+                EmoteAction {
+                    r#type: 73,
+                    spell_id: Some(4048),
+                    ..Default::default()
+                },
+                quest_action(81),
+            ],
+            ..Default::default()
+        },
+    ]
+}
+
+fn inspiration() -> Arc<bace_simulation::PreparedMagicDefinition> {
+    let mut spell = spell(
+        4048,
+        SpellEffect::Enchantment(bace_magic::EnchantmentSpec {
+            category: 524,
+            power: 30,
+            duration: 30.,
+            layer: 1,
+            stat_type: 0x9010,
+            stat_key: 39,
+            value: 30.,
+            beneficial: true,
+            set_id: None,
+        }),
+    );
+    spell.spell.school = MagicSchool::Creature;
+    Arc::new(bace_simulation::PreparedMagicDefinition {
+        spell,
+        mana_modifier: 0,
+        metadata: Some(bace_magic::EnchantmentMetadata {
+            enchantment_category: 12,
+            ..Default::default()
+        }),
+        formula_level: 1,
+        category: 524,
+        flags: 0,
+        target_mask: 0,
+    })
+}
+
+#[test]
+fn a_missing_or_different_stamp_cannot_bypass_the_source_timer() {
+    use bace_simulation::PreparedPassivePetSpell as P;
+    let mut sets = golem_actions();
+    sets[1].actions[1].message = Some("Elsewhere".into());
+    assert!(P::prepare(900, &sets, 5., inspiration()).is_err());
+    sets[1].actions.pop();
+    assert!(P::prepare(900, &sets, 5., inspiration()).is_err());
+    let mut sets = golem_actions();
+    sets[0].actions[0].delay = 2.;
+    assert!(P::prepare(900, &sets, 5., inspiration()).is_err());
+    let mut sets = golem_actions();
+    sets[1].actions[0].spell_id = Some(4050);
+    assert!(P::prepare(900, &sets, 5., inspiration()).is_err());
+}
+
+#[test]
+fn golem_buffs_its_owner_only_after_commit_and_refreshes_on_its_own_quest_timer() {
+    let (mut kernel, mut profile, _) = setup();
+    let pet = EntityId(0x8000_0050);
+    let owner = EntityId(1);
+    let device = EntityId(10);
+    kernel
+        .register_character_ui(
+            CharacterBinding {
+                session: SessionId(7),
+                account: AccountId(1),
+                actor: owner,
+            },
+            bace_simulation::OwnedUiState {
+                state: Default::default(),
+                known_spells: vec![],
+                component_templates: vec![],
+                entered: true,
+            },
+        )
+        .unwrap();
+    Arc::make_mut(&mut profile).owner_spell = Some(Arc::new(
+        bace_simulation::PreparedPassivePetSpell::prepare(900, &golem_actions(), 5., inspiration())
+            .unwrap(),
+    ));
+    assert!(matches!(
+        kernel.propose_passive_pet(owner, device, pet, profile.clone()),
+        Err(bace_simulation::PetError::InvalidProfile)
+    ));
+    kernel
+        .configure_npc_services_with_quests(
+            Arc::new(bace_random::RandomRoot::new([8; 32], 1).unwrap()),
+            1000,
+            vec![(
+                TIMER.into(),
+                bace_quests::QuestDefinition::new(TIMER, 30, -1),
+            )],
+        )
+        .unwrap();
+    let mana = kernel.world().vital(owner, EntityVital::Mana).unwrap();
+    let operation = kernel
+        .propose_passive_pet(owner, device, pet, profile)
+        .unwrap();
+    let ticket = kernel.take_inventory_proposal().unwrap();
+    assert_eq!(operation, ticket.operation);
+    let pulse = |k: &mut Kernel| {
+        let events = step(k);
+        events.iter().any(|event| {
+            matches!(event, MagicEvent::Enchantment {actor,entry}
+                if *actor==owner && entry.caster==pet.0 && entry.spell==4048)
+        })
+    };
+    for _ in 0..155 {
+        assert!(!pulse(&mut kernel));
+    }
+    kernel
+        .confirm_inventory_committed(&receipt(&ticket))
+        .unwrap();
+    assert!((0..155).any(|_| pulse(&mut kernel)));
+    assert!(kernel.world().combatant(pet).is_none());
+    assert!(kernel.npc_quest(owner, TIMER).is_none());
+    let registry = kernel.magic_registry(owner).unwrap();
+    let cooking = bace_magic::enchantment_modifiers(registry, 0x8010, 39);
+    assert_eq!(cooking.len(), 1);
+    assert_eq!(cooking[0].spec.value, 30.);
+    assert!(bace_magic::enchantment_modifiers(registry, 0x8010, 37).is_empty());
+    assert!(
+        kernel
+            .magic_registry(EntityId(2))
+            .unwrap()
+            .entries()
+            .is_empty()
+    );
+    assert_eq!(
+        kernel.world().vital(owner, EntityVital::Mana).unwrap(),
+        mana
+    );
+    for _ in 0..899 {
+        assert!(!pulse(&mut kernel));
+    }
+    assert!(pulse(&mut kernel));
+    assert_eq!(kernel.magic_registry(owner).unwrap().entries().len(), 1);
+    assert!(matches!(
+        kernel.take_pet_event(),
+        Some(PetEvent::Spawned { .. })
+    ));
+    kernel.request_pet_stow(owner).unwrap();
+    let Some(PetEvent::ReleaseProposed { ticket, .. }) = kernel.take_pet_event() else {
+        panic!("stow must hold a receipt")
+    };
+    for _ in 0..1050 {
+        assert!(!pulse(&mut kernel));
+    }
+    kernel
+        .confirm_inventory_committed(&receipt(&ticket))
+        .unwrap();
+    for _ in 0..1050 {
+        assert!(!pulse(&mut kernel));
+    }
+    assert!(kernel.magic_registry(owner).unwrap().entries().is_empty());
 }

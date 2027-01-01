@@ -22,7 +22,15 @@ pub struct PreparedCombatPet {
     pub cooldown_seconds: f64,
 }
 #[derive(Clone, Debug)]
+pub struct PreparedPassivePetSpell {
+    pub(crate) template: u32,
+    pub(crate) spell: Arc<crate::PreparedMagicDefinition>,
+    pub(crate) quest: String,
+    pub(crate) heartbeat: u64,
+}
+#[derive(Clone, Debug)]
 pub struct PreparedPassivePet {
+    pub owner_spell: Option<Arc<PreparedPassivePetSpell>>,
     pub template: u32,
     pub shape: Arc<CollisionShape>,
     pub capabilities: Capabilities,
@@ -81,13 +89,22 @@ pub(crate) struct ActivePet {
     pub next_attack: f64,
     pub sequence: u32,
 }
+pub(crate) struct PassiveSpell {
+    pub owner: bace_gameplay_api::CharacterBinding,
+    pub prepared: Arc<PreparedPassivePetSpell>,
+    pub timer: bace_quests::QuestDefinition,
+    pub stamp: Option<bace_quests::QuestProgress>,
+    pub due: u64,
+}
 pub(crate) struct PendingPassivePet {
+    pub owner_spell: Option<PassiveSpell>,
     pub actor: Actor,
     pub owner: EntityId,
     pub device: EntityId,
     pub committed: bool,
 }
 pub(crate) struct ActivePassivePet {
+    pub owner_spell: Option<PassiveSpell>,
     pub owner: EntityId,
     pub device: EntityId,
     pub sequence: u32,

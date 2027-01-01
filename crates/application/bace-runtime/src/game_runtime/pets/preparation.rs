@@ -125,6 +125,7 @@ pub(super) fn prepare(
     }
     let profile = if passive {
         PreparedPetProfile::Passive(Arc::new(PreparedPassivePet {
+            owner_spell: owner_spell(&source, &manifest, &generation, pet)?,
             template,
             shape: npc.geometry.shape,
             capabilities: npc.blueprint.capabilities,
@@ -171,4 +172,51 @@ fn set<T: Clone>(properties: &mut Vec<Property<T>>, id: u32, value: T) {
         properties.push(Property { id, value });
         properties.sort_by_key(|property| property.id);
     }
+}
+
+fn owner_spell(
+    source: &WeenieV1,
+    manifest: &RegionAssetManifest,
+    generation: &Arc<PackGeneration>,
+    actor: EntityId,
+) -> Result<Option<Arc<bace_simulation::PreparedPassivePetSpell>>, String> {
+    let Some(action) = source
+        .properties
+        .emotes
+        .iter()
+        .filter(|set| set.category == 13)
+        .flat_map(|set| &set.actions)
+        .find(|a| a.r#type == 73)
+    else {
+        return Ok(None);
+    };
+    let spell = action
+        .spell_id
+        .and_then(|id| u32::try_from(id).ok())
+        .ok_or("passive pet spell id")?;
+    let mut assets = crate::server_magic_assets::ServerMagicAssets::open(manifest)?;
+    let magic = assets.prepare(&crate::server_magic_assets::ServerMagicWork {
+        token: 1,
+        actor,
+        source_revision: 0,
+        source: Arc::new(source.clone()),
+        generation: generation.clone(),
+        spell,
+        instant: true,
+        motion: None,
+    })?;
+    let interval = source
+        .properties
+        .floats
+        .iter()
+        .find(|p| p.id == 1)
+        .map_or(5., |p| p.value);
+    let profile = bace_simulation::PreparedPassivePetSpell::prepare(
+        source.weenie_id,
+        &source.properties.emotes,
+        interval,
+        Arc::new(magic.spell.definition),
+    )
+    .map_err(|e| format!("invalid passive pet owner spell {spell}: {e:?}"))?;
+    Ok(Some(Arc::new(profile)))
 }

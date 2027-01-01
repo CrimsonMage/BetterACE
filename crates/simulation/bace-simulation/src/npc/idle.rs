@@ -3,6 +3,11 @@ use super::*;
 #[cfg(test)]
 mod tests;
 impl Npcs {
+    /// Temporary pet quest state uses the same startup catalog as static scripts.
+    pub(crate) fn pet_quest(&self, key: &str) -> Option<QuestDefinition> {
+        self.definitions.get(key).copied()
+    }
+
     /// Ordinary body retirement may discard only a fully acknowledged script.
     /// DeleteSelf archives have a separate continuation owner and never enter
     /// this path, even after their last row has completed.

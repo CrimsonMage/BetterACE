@@ -340,3 +340,90 @@ async fn no_charges_uses_source_chat_then_use_done() {
     );
     assert!(runtime.pets.use_pending.is_none());
 }
+
+#[test]
+#[ignore = "requires approved DATs and the complete ACE-World 0.9.295 pack"]
+fn approved_golem_devices_resolve_their_actual_owner_enchantments() {
+    use bace_storage_codec::{PackKey, PackLookup};
+    use std::path::PathBuf;
+    let path = PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = Arc::new(
+        bace_storage_codec::load_manifest(&path, Default::default())
+            .unwrap()
+            .open(path.parent().unwrap(), Default::default())
+            .unwrap(),
+    );
+    let dat =
+        PathBuf::from(std::env::var_os("BACE_DAT_DIRECTORY").expect("approved DAT directory"));
+    let mut assets = crate::region_activation::RegionAssetManifest {
+        portal: dat.join("client_portal.dat"),
+        cell: dat.join("client_cell_1.dat"),
+        portal_sha256: "dc6e500ba22e6b186db7171e3f3345238b6444c85d798adc85e550973b8d12e4".into(),
+        cell_sha256: "6db0abf00fbceed62c3f1ee842ee7c1f423d732bed77a5b7c102ee89a52ab99e".into(),
+        store: None,
+    };
+    let portal =
+        bace_dat::DatArchive::open_verified(&assets.portal, &assets.portal_sha256).unwrap();
+    let cell = bace_dat::DatArchive::open_verified(&assets.cell, &assets.cell_sha256).unwrap();
+    let language = bace_dat::DatArchive::open_verified(
+        dat.join("client_local_English.dat"),
+        "e85c820280c88fac7df6c8043f5e24596e9c8774193af4123d756546f78fb2bb",
+    )
+    .unwrap();
+    assets.store = Some(Arc::new(
+        bace_dat::DatStore::new(portal, cell, language).unwrap(),
+    ));
+    let world =
+        crate::region_activation::startup::load_startup_world_index(&generation, 1).unwrap();
+    assert!(
+        world
+            .quests
+            .iter()
+            .any(|(quest, timer)| quest == "PetGolemCastSpellOnOwner"
+                && timer.minimum_delta_seconds == 30
+                && timer.maximum_solves == -1)
+    );
+    let policy = crate::generator_preparation::CreatureAdmissionPolicy {
+        corpse_template: world.corpse_template,
+        think_interval: 30,
+        corpse_decay_ticks: 900,
+    };
+    for (device, template, spell) in [
+        (34917, 87711, 4047),
+        (34918, 34900, 4048),
+        (34919, 34901, 4049),
+        (34920, 34902, 4050),
+        (34925, 87713, 4051),
+        (87717, 34908, 4052),
+        (34927, 87718, 4053),
+        (34928, 87719, 4054),
+        (34921, 87712, 4055),
+        (87715, 87716, 4056),
+        (34923, 87714, 4057),
+        (87720, 34906, 4058),
+    ] {
+        let PackLookup::Record(row) = generation
+            .lookup(PackKey {
+                namespace: 1,
+                id: device,
+            })
+            .unwrap()
+        else {
+            panic!("missing device {device}")
+        };
+        let w = bace_content_tools::decode(row.bytes()).unwrap();
+        let prepared = preparation::prepare(
+            generation.clone(),
+            assets.clone(),
+            policy,
+            w,
+            EntityId(0x80000005),
+        )
+        .unwrap_or_else(|e| panic!("device {device} {e}"));
+        let preparation::PreparedPetProfile::Passive(profile) = prepared.profile else {
+            panic!("expected passive golem")
+        };
+        assert_eq!(profile.template, template);
+        assert_eq!(profile.owner_spell.as_ref().unwrap().spell_id(), spell);
+    }
+}
