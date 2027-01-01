@@ -390,6 +390,38 @@ fn freeze(
         return Err("healing player revision mismatch".into());
     }
     scroll::freeze(&mut player, ticket, online)?;
+    if let Some(contract) = &ticket.contract {
+        use bace_simulation::{NpcAggregateFence, NpcEffect};
+        let actor = binding.actor;
+        let revision = ticket.actor_revision;
+        let after = revision
+            .checked_add(1)
+            .ok_or("contract revision overflow")?;
+        // Both before-images must match the same frozen actor snapshot. Only
+        // one revision is published, including the cooldown and item debit.
+        let mut registry = crate::npc_persistence::freeze_player_effect(
+            &player,
+            &NpcEffect::Contract {
+                actor,
+                before_revision: revision,
+                change: contract.membership.clone(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        player = crate::npc_persistence::freeze_player_effect(
+            &player,
+            &NpcEffect::Quest {
+                actor,
+                aggregate: Some(NpcAggregateFence {
+                    before_revision: revision,
+                    after_revision: after,
+                }),
+                change: contract.stamp.clone(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        player.contracts = std::mem::take(&mut registry.contracts);
+    }
     if let Some(patch) = &ticket.proficiency {
         if !ticket.success
             || patch.change.usage.skill != if ticket.unlock.is_some() { 23 } else { 21 }

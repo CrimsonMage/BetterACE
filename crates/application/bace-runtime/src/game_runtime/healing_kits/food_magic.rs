@@ -112,6 +112,7 @@ impl Output {
                     .additive
                     .into_iter()
                     .chain(projected.multiplicative)
+                    .chain(projected.cooldown)
                     .next()
                     .ok_or("empty food spell projection")?;
                 bace_wire::MagicEvent::UpdateEnchantment(self.update.insert(update))
@@ -245,6 +246,7 @@ mod tests {
                             patient: None,
                             unlock: None,
                             learned_spell: None,
+                            contract: None,
                             inventory: None,
                             actor_revision: 1,
                             vitals: vec![],

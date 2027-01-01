@@ -289,7 +289,28 @@ impl GameRuntime {
                 } else {
                     let ticket = &completion.ticket;
                     use_done = true;
-                    if let Some((sound, boost)) = p.food {
+                    if let Some(contract) = &ticket.contract {
+                        food_output.append(ticket, &mut steps)?;
+                        let (saved, _, _) = self
+                            .online_saves
+                            .baseline(binding.actor.0)
+                            .ok_or("contract actor unavailable")?;
+                        let now =
+                            crate::game_runtime::contracts::now(self.clock, self.last_elapsed)?;
+                        use crate::game_runtime::contracts::Update;
+                        let update = if contract.membership.before != contract.membership.after {
+                            Update::Membership {
+                                id: contract.profile.contract,
+                                delete: false,
+                                display: false,
+                            }
+                        } else {
+                            Update::Quest(contract.stamp.name.clone())
+                        };
+                        let events = self.assets.contract_catalog.updates(saved, &update, now)?;
+                        steps.extend(events.into_iter().map(P::Contract));
+                        append_stack_change(&mut steps, ticket, p.item)?;
+                    } else if let Some((sound, boost)) = p.food {
                         append_vitals(&mut steps, ticket, binding.actor);
                         if let Some(vital) = p.vital {
                             let verb = if boost < 0 { "takes" } else { "restores" };

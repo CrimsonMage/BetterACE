@@ -40,6 +40,9 @@ fn item(id: EntityId, template: u32, burden: u32) -> InventoryItem {
     }
 }
 fn setup() -> Kernel {
+    setup_with(41718)
+}
+fn setup_with(template: u32) -> Kernel {
     let mut k = kernel_fixture(32, false, false);
     k.register_character_ui(
         CharacterBinding {
@@ -67,7 +70,8 @@ fn setup() -> Kernel {
         generation: 1,
     })
     .unwrap();
-    k.register_inventory_item(item(INGOT, 41718, 10)).unwrap();
+    k.register_inventory_item(item(INGOT, template, 10))
+        .unwrap();
     k
 }
 fn use_item(sequence: u32, reward: InventoryItem) -> C {
@@ -169,4 +173,129 @@ fn give_and_delete_rollback_retry_and_commit_exactly_once() {
     assert_eq!(k.inventory_item(WEAPON), Some(&weapon));
     assert!(send(&mut k, use_item(7, item(EntityId(0x80000012), 33111, 200))).is_err());
     assert!(k.inventory_item(EntityId(0x80000012)).is_none());
+}
+
+const QUEST: &str = "SandMiniOne_CanEnter_0511";
+fn tablet_setup(full: bool) -> Kernel {
+    let mut k = setup_with(44293);
+    k.register_quest_registry(OWNER, bace_quests::QuestRegistry::new(32).unwrap())
+        .unwrap();
+    k.configure_npc_services_with_quests(
+        std::sync::Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+        1000,
+        vec![(
+            QUEST.into(),
+            bace_quests::QuestDefinition::new(QUEST, 72000, -1),
+        )],
+    )
+    .unwrap();
+    let entries = if full {
+        (101..=200)
+            .map(|id| bace_quests::ContractState { id, display: false })
+            .collect()
+    } else {
+        vec![]
+    };
+    k.register_npc_character_services(
+        OWNER,
+        bace_character::CharacterServiceState {
+            level: 1,
+            total_experience: 0,
+            total_skill_credits: None,
+            titles: vec![],
+            enlightenment: 0,
+            sanctuary: None,
+        },
+        bace_quests::ContractRegistry::restore(entries).unwrap(),
+    )
+    .unwrap();
+    k.register_npc_contract_definitions(vec![50]).unwrap();
+    k
+}
+
+fn tablet(sequence: u32, source: EntityId) -> C {
+    C::ActivateContract {
+        correlation: sequence.into(),
+        context: context(sequence),
+        item: source,
+        item_revision: 1,
+        profile: Box::new(bace_simulation::PreparedItemContract {
+            template: 44293,
+            contract: 50,
+            quest: QUEST.into(),
+            group: 100,
+            seconds: 2.,
+        }),
+    }
+}
+
+#[test]
+fn full_contract_list_preserves_the_tablet_and_quest() {
+    let mut k = tablet_setup(true);
+    assert!(matches!(send(&mut k, tablet(1, INGOT)), Err(E::Capacity)));
+    assert_eq!(k.inventory_item(INGOT), Some(&item(INGOT, 44293, 10)));
+    assert_eq!(k.npc_quest(OWNER, QUEST), None);
+    assert_eq!(k.npc_contracts(OWNER).unwrap().entries().len(), 100);
+    assert!(k.magic_registry(OWNER).unwrap().entries().is_empty());
+}
+#[test]
+fn tablet_quest_membership_consumption_and_cooldown_share_the_receipt() {
+    let mut k = tablet_setup(false);
+    let D::Proposed(ticket) = send(&mut k, tablet(1, INGOT)).unwrap() else {
+        panic!()
+    };
+    send(
+        &mut k,
+        C::Reject {
+            correlation: 2,
+            operation: ticket.operation,
+        },
+    )
+    .unwrap();
+    assert_eq!(k.inventory_item(INGOT), Some(&item(INGOT, 44293, 10)));
+    assert_eq!(k.npc_quest(OWNER, QUEST), None);
+    assert!(k.npc_contracts(OWNER).unwrap().entries().is_empty());
+    assert!(k.magic_registry(OWNER).unwrap().entries().is_empty());
+    let D::Proposed(ticket) = send(&mut k, tablet(3, INGOT)).unwrap() else {
+        panic!()
+    };
+    let operation = ticket.operation;
+    assert_eq!(k.npc_quest(OWNER, QUEST), None);
+    let commit = C::Commit {
+        operation,
+        correlation: 4,
+        receipt: Some(InventoryReceipt {
+            operation,
+            revisions: ticket
+                .inventory
+                .unwrap()
+                .proposal
+                .changes
+                .iter()
+                .map(|c| (c.after.id, c.after.revision))
+                .collect(),
+        }),
+    };
+    assert!(matches!(send(&mut k, commit.clone()), Ok(D::Committed(_))));
+    assert!(matches!(send(&mut k, commit), Err(E::Receipt)));
+    assert_eq!(k.npc_quest(OWNER, QUEST).unwrap().completions, 1);
+    assert_eq!(
+        k.npc_contracts(OWNER).unwrap().entries(),
+        &[bace_quests::ContractState {
+            id: 50,
+            display: false
+        }]
+    );
+    assert!(
+        k.magic_registry(OWNER)
+            .unwrap()
+            .entries()
+            .iter()
+            .any(|e| e.spell == 0x8064)
+    );
+    let another = EntityId(12);
+    k.register_inventory_item(item(another, 44293, 10)).unwrap();
+    assert!(matches!(send(&mut k, tablet(5, another)), Err(E::Cooldown)));
+    assert_eq!(k.inventory_item(another), Some(&item(another, 44293, 10)));
+    assert_eq!(k.npc_quest(OWNER, QUEST).unwrap().completions, 1);
 }

@@ -57,16 +57,33 @@ the ignored `approved_redeem_templates` test checks all 52 authored
 outcomes and `authenticated_silveran_redeem_commits_once` exercises the
 authenticated Use route and SQLite result using a private starter slot.
 
+## Activation-only contract items
+
+The four Ancient Tablets (44293–44296) and two Frozen Fortress attunement
+shards (51341 and 51370) have ActivationResponse.Emote alone. Their only
+Activation row adds the contract, stamps access and deletes the source,
+with shared cooldown 100 for two seconds. No Gem.ActOnUse follows.
+See `WorldObject_Use.cs` lines 96–125, `Managers/EmoteManager.cs`
+lines 103–108 and 313–324, and `Managers/ContractManager.cs` lines
+119–160.
+
+A single actor revision and item receipt publish the membership, quest,
+cooldown and deletion. The private tracker uses the committed quest
+state. BetterACE rejects a full registry before spending the item, even
+though ACE can continue to DeleteSelf when AddContract fails.
+
+The `redeem_items` tests check full lists, rollback, replay and shared
+cooldown on another object. The ignored `approved_attunement_activation_rows`
+checks all six approved scripts and rejects reordered or mismatched ones.
+The ignored `authenticated_attunement_activation_stamps_once` checks the
+private tracker and durable character and item rows. Run authenticated
+fixtures in separate processes for the process-wide startup catalogs.
+
 ## Remaining Use programs
 
 The 16 player-origin signals are documented in [Signal gems](signal-gems.md).
-Four Ancient Tablets (44293–44296) and two Frozen Fortress attunement
-shards (51341 and 51370) use ActivationResponse.Emote alone. Their
-Activation rows require AddContract, StampQuest and DeleteSelf, plus
-shared cooldown 100. They need a single character and inventory receipt,
-including the private tracker update after commit. The Facility Hub
-portal gem (49563) has unlimited uses. It needs a level check, cooldown
-221, an inquiry and conditional stamp for `FaciltyHubFound_1111` and
-spell 5175 through the authoritative portal transition. These programs
-remain unsupported here. This audit does not verify a retail client
-session or every receiver quest.
+The Facility Hub portal gem (49563) has unlimited uses. It needs a level
+check, cooldown 221, an inquiry and conditional stamp for
+`FaciltyHubFound_1111` and spell 5175 through the authoritative portal
+transition. That program remains unsupported here. This audit does not
+verify a retail client session or every receiver quest.

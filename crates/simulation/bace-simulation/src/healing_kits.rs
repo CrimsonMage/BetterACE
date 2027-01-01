@@ -81,8 +81,33 @@ pub struct PreparedSignalGem {
     pub announcement: Option<String>,
 }
 
+/// An immediate activation-only AddContract / StampQuest / DeleteSelf program.
+#[derive(Clone, Debug)]
+pub struct PreparedItemContract {
+    pub template: u32,
+    pub contract: u32,
+    pub quest: String,
+    pub group: u16,
+    pub seconds: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ItemContractChange {
+    pub source: EntityId,
+    pub profile: PreparedItemContract,
+    pub membership: bace_quests::ContractChange,
+    pub stamp: bace_quests::QuestChange,
+}
+
 #[derive(Clone, Debug)]
 pub enum HealingKitCommand {
+    ActivateContract {
+        correlation: u64,
+        context: ActionContext,
+        item: EntityId,
+        item_revision: u64,
+        profile: Box<PreparedItemContract>,
+    },
     /// A complete Give and consumption program selected on the cold owner.
     Redeem {
         correlation: u64,
@@ -149,6 +174,24 @@ pub enum HealingKitCommand {
 impl HealingKitCommand {
     pub fn valid_bounds(&self) -> bool {
         match self {
+            Self::ActivateContract {
+                correlation,
+                context,
+                item,
+                item_revision,
+                profile,
+            } => {
+                *correlation != 0
+                    && context.actor.0 != 0
+                    && item.0 != 0
+                    && *item_revision != 0
+                    && profile.template != 0
+                    && profile.contract != 0
+                    && (1..0x8000).contains(&profile.group)
+                    && (0.0..=86400.).contains(&profile.seconds)
+                    && profile.seconds > 0.
+                    && bace_quests::quest_key(&profile.quest).is_ok()
+            }
             Self::Redeem {
                 correlation,
                 context,
@@ -291,6 +334,7 @@ impl HealingKitCommand {
         match self {
             Self::Use { correlation, .. }
             | Self::UseKey { correlation, .. }
+            | Self::ActivateContract { correlation, .. }
             | Self::Redeem { correlation, .. }
             | Self::CraftToolSound { correlation, .. }
             | Self::SignalGem { correlation, .. }
@@ -308,6 +352,7 @@ pub struct HealingKitTicket {
     pub target: EntityId,
     pub patient: Option<(CharacterBinding, u64)>,
     pub learned_spell: Option<u16>,
+    pub contract: Option<Box<ItemContractChange>>,
     pub unlock: Option<EntityId>,
     pub inventory: Option<InventoryTicket>,
     pub actor_revision: u64,

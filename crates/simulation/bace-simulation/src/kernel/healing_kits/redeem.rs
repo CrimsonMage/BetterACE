@@ -81,6 +81,16 @@ impl Kernel {
         operation: u64,
         owner_spell: Option<(EntityId, &crate::PreparedMagicDefinition)>,
     ) -> Result<HealingKitTicket, E> {
+        self.claim_item_effect(context, operation, owner_spell, None)
+    }
+
+    pub(super) fn claim_item_effect(
+        &mut self,
+        context: ActionContext,
+        operation: u64,
+        owner_spell: Option<(EntityId, &crate::PreparedMagicDefinition)>,
+        contract: Option<Box<ItemContractChange>>,
+    ) -> Result<HealingKitTicket, E> {
         let actor = context.actor;
         let result = (|| {
             self.inventory.claim(operation).map_err(|_| E::Receipt)?;
@@ -94,7 +104,10 @@ impl Kernel {
                     self.prepare_registry_spell(actor, definition, operation, pet, b"pet_give")?
                         .ok_or(E::Content)?,
                 ),
-                None => None,
+                None => contract
+                    .as_deref()
+                    .map(|change| self.item_contract_cooldown(actor, change))
+                    .transpose()?,
             };
             let actor_revision = self
                 .characters
@@ -106,6 +119,7 @@ impl Kernel {
                 target: actor,
                 patient: None,
                 learned_spell: None,
+                contract,
                 unlock: None,
                 inventory: Some(inventory),
                 actor_revision,

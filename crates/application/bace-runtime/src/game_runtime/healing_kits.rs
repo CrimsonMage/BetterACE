@@ -1,5 +1,6 @@
 //! ACE Healer UseWithTarget route. One retained action survives cold content,
 //! simulation output, exact durable receipt and canonical client publication.
+mod contracts;
 mod feed_pet;
 pub(super) mod food_magic;
 mod keys;
@@ -259,7 +260,11 @@ impl GameRuntime {
             .then(|| signal_gem::tool_sound(&saved.entity.state))
             .flatten();
         let redemption = kind == 18 && redeem::candidate(&saved.entity.state);
-        if !redemption
+        let contract = (kind == 18)
+            .then(|| contracts::prepare(&saved.entity.state))
+            .flatten();
+        if contract.is_none()
+            && !redemption
             && tool_sound.is_none()
             && !signal
             && !matches!(
@@ -361,7 +366,15 @@ impl GameRuntime {
             correlation,
             motion: None,
             return_style: None,
-            phase: if let Some((template, sound)) = tool_sound {
+            phase: if let Some(profile) = contract {
+                Phase::Ready(Box::new(Some(HealingKitCommand::ActivateContract {
+                    correlation,
+                    context,
+                    item,
+                    item_revision: revision,
+                    profile: Box::new(profile),
+                })))
+            } else if let Some((template, sound)) = tool_sound {
                 Phase::Ready(Box::new(Some(HealingKitCommand::CraftToolSound {
                     correlation,
                     context,

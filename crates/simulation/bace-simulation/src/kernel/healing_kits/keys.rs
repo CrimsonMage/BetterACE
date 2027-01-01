@@ -205,6 +205,7 @@ impl Kernel {
             patient: None,
             unlock: Some(target),
             learned_spell: None,
+            contract: None,
             inventory,
             actor_revision,
             vitals: proficiency

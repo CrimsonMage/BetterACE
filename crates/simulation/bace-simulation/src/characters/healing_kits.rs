@@ -73,3 +73,22 @@ impl Characters {
         Ok(())
     }
 }
+
+impl Characters {
+    /// The contract, quest, item and cooldown share a single actor revision.
+    pub(crate) fn commit_item_contract(
+        &mut self,
+        ticket: &crate::HealingKitTicket,
+        change: &bace_quests::ContractChange,
+    ) -> Result<(), ()> {
+        let actor = ticket.context.actor;
+        let mut after = self.contracts(actor).ok_or(())?.clone();
+        after.adopt(change.clone()).map_err(|_| ())?;
+        self.commit_healing_kit(actor, ticket.operation, ticket.actor_revision)?;
+        self.entries
+            .get_mut(&actor)
+            .expect("validated contract owner")
+            .contracts = Some(after);
+        Ok(())
+    }
+}

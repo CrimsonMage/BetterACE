@@ -10,6 +10,7 @@ use bace_motion::{MotionDomain, MotionExecutionEvent, MotionToken, PreparedMotio
 use bace_world::{VitalReservationDomain, VitalReservationToken};
 use std::sync::Arc;
 
+mod contracts;
 mod effects;
 mod feed_pet;
 mod food_damage;
@@ -50,7 +51,8 @@ impl Kernel {
     pub(super) fn apply_healing_kit_command(&mut self, command: C) -> HealingKitOutcome {
         let correlation = command.correlation();
         let context = match &command {
-            C::Redeem { context, .. }
+            C::ActivateContract { context, .. }
+            | C::Redeem { context, .. }
             | C::CraftToolSound { context, .. }
             | C::SignalGem { context, .. }
             | C::FeedPet { context, .. }
@@ -59,6 +61,15 @@ impl Kernel {
             _ => None,
         };
         let result = match command {
+            C::ActivateContract {
+                context,
+                item,
+                item_revision,
+                profile,
+                ..
+            } => self
+                .propose_contract_item(context, item, item_revision, *profile)
+                .map(D::Proposed),
             C::Redeem {
                 context,
                 item,
@@ -581,6 +592,7 @@ impl Kernel {
             context,
             target,
             patient,
+            contract: None,
             learned_spell,
             unlock: None,
             inventory,
@@ -728,7 +740,19 @@ impl Kernel {
                 .check_scroll_book(ticket.context.actor, spell)
                 .map_err(|_| E::Receipt)?;
         }
-        self.commit_healing_skill(&ticket)?;
+        if let Some(contract) = &ticket.contract {
+            let actor = ticket.context.actor;
+            self.npcs
+                .validate_item_quests(actor, std::slice::from_ref(&contract.stamp))
+                .map_err(|_| E::Receipt)?;
+            self.characters
+                .commit_item_contract(&ticket, &contract.membership)
+                .map_err(|_| E::Receipt)?;
+            self.npcs
+                .adopt_item_quests(actor, vec![contract.stamp.clone()]);
+        } else {
+            self.commit_healing_skill(&ticket)?;
+        }
         if let Some(spell) = ticket.learned_spell {
             self.characters
                 .adopt_scroll_spell(ticket.context.actor, spell);
