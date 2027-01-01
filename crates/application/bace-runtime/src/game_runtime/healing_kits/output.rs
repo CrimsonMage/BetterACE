@@ -20,7 +20,10 @@ impl GameRuntime {
             .get(&key)
             .is_none_or(|session| session.disconnected || session.terminated)
         {
-            if matches!(p.phase, Phase::Rejected(_) | Phase::Finished) {
+            if matches!(
+                p.phase,
+                Phase::Rejected(_) | Phase::Finished | Phase::Signaled(_)
+            ) {
                 self.healing_kits.pending = None;
             }
             return Ok(());
@@ -33,7 +36,10 @@ impl GameRuntime {
             account: p.context.account,
             session: p.context.session,
         };
-        let terminal = matches!(p.phase, Phase::Rejected(_) | Phase::Finished);
+        let terminal = matches!(
+            p.phase,
+            Phase::Rejected(_) | Phase::Finished | Phase::Signaled(_)
+        );
         let ready = p.return_style.filter(|_| terminal).map(|style| (style, 3));
         if let Some((style, command)) = p.motion.or(ready) {
             if !self.observer_room(1, 4096) {
@@ -145,6 +151,15 @@ impl GameRuntime {
                     }));
                 }
             }
+            Phase::Signaled(ref announcement) => {
+                if let Some(message) = announcement {
+                    steps.push(P::System {
+                        text: message,
+                        chat_type: 0,
+                    });
+                }
+                steps.push(P::Simple(SimpleGameEvent::UseDone(0)));
+            }
             Phase::Rejected(error) => {
                 let code = match error {
                     bace_simulation::HealingKitError::Key(code) => code as u32,
@@ -155,6 +170,12 @@ impl GameRuntime {
                             code: 0x0053,
                             text: &p.target_name,
                         }));
+                        0
+                    }
+                    bace_simulation::HealingKitError::Cooldown => {
+                        steps.push(P::Social(bace_wire::SocialEvent::Transient(
+                            "You have used this item too recently",
+                        )));
                         0
                     }
                     bace_simulation::HealingKitError::Busy => 0x001d,

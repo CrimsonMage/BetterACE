@@ -19,6 +19,7 @@ mod patient;
 #[cfg(test)]
 mod proficiency_tests;
 mod scroll;
+mod signal_gem;
 
 fn token(operation: u64) -> VitalReservationToken {
     VitalReservationToken {
@@ -48,12 +49,21 @@ impl Kernel {
     pub(super) fn apply_healing_kit_command(&mut self, command: C) -> HealingKitOutcome {
         let correlation = command.correlation();
         let context = match &command {
-            C::FeedPet { context, .. } | C::Use { context, .. } | C::UseKey { context, .. } => {
-                Some(*context)
-            }
+            C::SignalGem { context, .. }
+            | C::FeedPet { context, .. }
+            | C::Use { context, .. }
+            | C::UseKey { context, .. } => Some(*context),
             _ => None,
         };
         let result = match command {
+            C::SignalGem {
+                correlation,
+                context,
+                item,
+                item_revision,
+                event,
+                profile,
+            } => self.use_signal_gem(context, item, item_revision, (event, correlation), *profile),
             C::FeedPet {
                 context,
                 item,

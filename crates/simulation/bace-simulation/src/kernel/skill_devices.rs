@@ -221,7 +221,7 @@ impl Kernel {
         }
         Ok(())
     }
-    fn check_skill_device_activation(
+    pub(super) fn check_skill_device_activation(
         &self,
         actor: EntityId,
         requirements: &bace_inventory::ActivationRequirements,

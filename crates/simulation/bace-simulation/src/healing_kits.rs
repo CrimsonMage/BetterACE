@@ -71,8 +71,26 @@ pub struct PreparedKey {
     pub activation: Option<ActivationRequirements>,
 }
 
+/// Authored Gem.ActOnUse signal and optional immediate activation broadcast.
+#[derive(Clone, Debug)]
+pub struct PreparedSignalGem {
+    pub template: u32,
+    pub activation: ActivationRequirements,
+    pub seconds: f64,
+    pub signal: String,
+    pub announcement: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum HealingKitCommand {
+    SignalGem {
+        correlation: u64,
+        context: ActionContext,
+        item: EntityId,
+        item_revision: u64,
+        event: [u8; 16],
+        profile: Box<PreparedSignalGem>,
+    },
     /// Give one item for a pet's authored owner buff using one durable receipt.
     FeedPet {
         correlation: u64,
@@ -113,6 +131,35 @@ pub enum HealingKitCommand {
 impl HealingKitCommand {
     pub fn valid_bounds(&self) -> bool {
         match self {
+            Self::SignalGem {
+                correlation,
+                context,
+                item,
+                item_revision,
+                event,
+                profile,
+            } => {
+                *correlation != 0
+                    && context.actor.0 != 0
+                    && item.0 != 0
+                    && *item_revision != 0
+                    && *event != [0; 16]
+                    && profile.template != 0
+                    && profile
+                        .activation
+                        .cooldown
+                        .is_some_and(|g| (1..0x8000).contains(&g))
+                    && profile.seconds.is_finite()
+                    && profile.seconds > 0.
+                    && profile.seconds <= 86400.
+                    && profile.signal.len() <= 4096
+                    && !profile.signal.trim().is_empty()
+                    && !profile.signal.contains('\0')
+                    && profile
+                        .announcement
+                        .as_ref()
+                        .is_none_or(|t| t.len() <= 4096 && !t.is_empty() && !t.contains('\0'))
+            }
             Self::FeedPet {
                 correlation,
                 context,
@@ -190,6 +237,7 @@ impl HealingKitCommand {
         match self {
             Self::Use { correlation, .. }
             | Self::UseKey { correlation, .. }
+            | Self::SignalGem { correlation, .. }
             | Self::FeedPet { correlation, .. }
             | Self::Commit { correlation, .. }
             | Self::Reject { correlation, .. } => *correlation,
@@ -218,6 +266,10 @@ pub struct HealingKitTicket {
 
 #[derive(Clone, Debug)]
 pub enum HealingKitDecision {
+    Signaled {
+        recipients: usize,
+        announcement: Option<String>,
+    },
     Approaching,
     MotionStarted {
         actor: EntityId,
@@ -230,6 +282,7 @@ pub enum HealingKitDecision {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealingKitError {
+    Cooldown,
     Key(bace_interactions::KeyUseError),
     Ownership,
     UnsupportedTarget,

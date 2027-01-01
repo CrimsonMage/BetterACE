@@ -6,6 +6,7 @@ mod keys;
 mod output;
 pub(in crate::game_runtime) mod preparation;
 mod scroll;
+mod signal_gem;
 use super::*;
 use crate::healing_kit_service::{HealingKitCompletion, HealingKitService};
 use bace_gameplay_api::{ActionContext, CharacterBinding};
@@ -43,6 +44,7 @@ enum Phase {
     Animating,
     Saving,
     Finished,
+    Signaled(Option<String>),
     Rejected(bace_simulation::HealingKitError),
 }
 struct Pending {
@@ -248,10 +250,13 @@ impl GameRuntime {
         else {
             return Ok(I::Unsupported);
         };
-        if !matches!(
-            (kind, saved.entity.state.weenie_type),
-            (18, 18 | 34) | (28, 28 | 22 | 23)
-        ) {
+        let signal = kind == 18 && signal_gem::is_signal_gem(&saved.entity.state);
+        if !signal
+            && !matches!(
+                (kind, saved.entity.state.weenie_type),
+                (18, 18 | 34) | (28, 28 | 22 | 23)
+            )
+        {
             return Ok(I::Unsupported);
         }
         if self.healing_kits.has_pending()
@@ -322,7 +327,9 @@ impl GameRuntime {
         };
         let revision = saved.entity.mutation_revision;
         let weenie_type = saved.entity.state.weenie_type;
+        let signal_profile = signal.then(|| signal_gem::prepare(&saved.entity.state));
         let correlation = self.token()?;
+        self.healing_kits.failures.remove(&key);
         self.healing_kits.pending = Some(Pending {
             key,
             context,
@@ -343,7 +350,28 @@ impl GameRuntime {
             correlation,
             motion: None,
             return_style: None,
-            phase: if is_key && lock_incarnation.is_none() {
+            phase: if let Some(profile) = signal_profile {
+                match profile {
+                    Ok(profile) => {
+                        let mut event = [0; 16];
+                        OsRng
+                            .try_fill_bytes(&mut event)
+                            .map_err(|e| e.to_string())?;
+                        Phase::Ready(Box::new(Some(HealingKitCommand::SignalGem {
+                            correlation,
+                            context,
+                            item,
+                            item_revision: revision,
+                            event,
+                            profile: Box::new(profile),
+                        })))
+                    }
+                    Err(error) => {
+                        self.healing_kits.failures.insert(key, error);
+                        Phase::Rejected(bace_simulation::HealingKitError::Content)
+                    }
+                }
+            } else if is_key && lock_incarnation.is_none() {
                 Phase::Rejected(bace_simulation::HealingKitError::Key(
                     bace_interactions::KeyUseError::CannotLockOrUnlock,
                 ))
@@ -355,7 +383,6 @@ impl GameRuntime {
             ticket: None,
             completion: None,
         });
-        self.healing_kits.failures.remove(&key);
         self.diagnostic(
             "info",
             "game.healing_kit_use",
@@ -409,6 +436,11 @@ impl GameRuntime {
                 );
             }
             match outcome.result {
+                Ok(HealingKitDecision::Signaled { announcement, .. })
+                    if pending.weenie_type == 38 =>
+                {
+                    pending.phase = Phase::Signaled(announcement);
+                }
                 Ok(HealingKitDecision::Approaching) if pending.patient.is_some() => {}
                 Ok(HealingKitDecision::MotionStarted {
                     actor,

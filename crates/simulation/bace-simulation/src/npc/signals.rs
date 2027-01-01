@@ -4,25 +4,6 @@ use super::*;
 #[cfg(test)]
 mod tests;
 use bace_entity::{PropertyFamily, PropertyValue};
-pub(super) fn cylinder(
-    world: &World,
-    id: EntityId,
-) -> Result<bace_emotes::SignalCylinder, NpcFailure> {
-    let body = world.body(id).map_err(|_| NpcFailure::MissingActor)?;
-    let (radius, height) = if let Some(shape) = body.collision_shape() {
-        (
-            shape.nominal_radius().ok_or(NpcFailure::MissingContent)?,
-            shape.nominal_height().ok_or(NpcFailure::MissingContent)?,
-        )
-    } else {
-        (body.collision_radius(), body.collision_radius() * 2.0)
-    };
-    Ok(bace_emotes::SignalCylinder {
-        position: body.accepted().position(),
-        radius,
-        height,
-    })
-}
 /// ACE WorldObject_Use.IsWithinUseRadiusOf preserves signed Float54 and
 /// compares the float-cast signed cylinder distance. Negative radii are valid
 /// authored thresholds, not malformed actors or a request for a default.
@@ -52,30 +33,55 @@ impl Npcs {
         let NpcEffect::Service(NpcOperation::Signal(ref message)) = expected.effect else {
             return Err(NpcFailure::Unsupported);
         };
+        let emitter = expected.context.source;
+        let event = self
+            .sources
+            .get(&emitter)
+            .ok_or(NpcFailure::MissingActor)?
+            .event_id;
+        self.emit_local_signal(
+            world,
+            tick,
+            inventory,
+            emitter,
+            (event, expected.ticket),
+            message,
+        )
+    }
+
+    /// The caller authenticates either an NPC service or an owned signal gem.
+    /// The player emitting a gem signal does not need an NPC script of their own.
+    pub(crate) fn emit_local_signal(
+        &mut self,
+        world: &World,
+        tick: u64,
+        inventory: &crate::inventory::Inventory,
+        emitter: EntityId,
+        (event, ticket): ([u8; 16], u64),
+        message: &str,
+    ) -> Result<usize, NpcFailure> {
         if message.trim().is_empty() {
             return Ok(0);
         }
         if message.len() > 4096 {
             return Err(NpcFailure::InvalidInput);
         }
-        let emitter = expected.context.source;
         let emitter_cell = world
             .actor_state(emitter)
             .map_err(|_| NpcFailure::MissingActor)?
             .0;
-        let emitter_shape = cylinder(world, emitter)?;
         let root = self.root.as_ref().ok_or(NpcFailure::MissingContent)?;
-        let event = self
-            .sources
-            .get(&emitter)
-            .ok_or(NpcFailure::MissingActor)?
-            .event_id;
         let stream = root
             .event_stream(event, Domain::Npc)
             .map_err(|_| NpcFailure::InvalidInput)?;
         let scope = stream
-            .fork(b"local-signal", expected.ticket)
+            .fork(b"local-signal", ticket)
             .map_err(|_| NpcFailure::InvalidInput)?;
+        let trigger = NativeTrigger {
+            category: 37,
+            quest: Some(message.to_owned()),
+            ..Default::default()
+        };
         let mut deliveries = Vec::new();
         for &actor in &self.source_order {
             if actor == emitter {
@@ -110,10 +116,7 @@ impl Npcs {
             if cell.0 >> 16 != emitter_cell.0 >> 16 {
                 continue;
             }
-            if bace_emotes::cylinder_distance(emitter_shape, cylinder(world, actor)?)
-                .map_err(|_| NpcFailure::InvalidInput)?
-                > f64::from(radius)
-            {
+            if !within_use_radius(world, emitter, actor, radius as f32)? {
                 continue;
             }
             let mut identity = scope
@@ -141,11 +144,6 @@ impl Npcs {
                 .active_operation
                 .checked_add(1)
                 .ok_or(NpcFailure::Capacity)?;
-            let trigger = NativeTrigger {
-                category: 37,
-                quest: Some(message.clone()),
-                ..Default::default()
-            };
             let Some(checkpoint) = source
                 .manager
                 .preview_trigger(
