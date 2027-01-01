@@ -115,6 +115,7 @@ fn ordinary_retirement_waits_for_terminal_checkpoint_and_observer_output() {
     );
     owner.mark_checkpoint_complete(actor);
     owner.notifications.push_back(NpcNotification {
+        audience: None,
         context: NpcContext {
             source: actor,
             target: Some(EntityId(3)),

@@ -29,6 +29,8 @@ pub struct AcceptedChat {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SocialRequest {
+    ChannelIndex,
+    ChannelList(u32),
     Talk(String),
     Tell {
         text: String,
@@ -172,6 +174,14 @@ pub struct SocialSquelch {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum SocialEvent {
+    ChannelIndex {
+        binding: crate::CharacterBinding,
+        lists: Vec<Vec<String>>,
+    },
+    ChannelList {
+        binding: crate::CharacterBinding,
+        names: Vec<String>,
+    },
     EquipmentMana {
         recipient: EntityId,
         name: String,
@@ -185,6 +195,7 @@ pub enum SocialEvent {
     Fellowship {
         recipients: Vec<EntityId>,
         snapshot: FellowshipSnapshot,
+        announce_lock: bool,
     },
     FellowshipLeft {
         recipients: Vec<EntityId>,

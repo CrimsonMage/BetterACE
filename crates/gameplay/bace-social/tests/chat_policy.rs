@@ -259,3 +259,34 @@ fn audit_requires_live_access_and_preserves_explicit_channel_opt_out() {
         Err(SocialError::Forbidden)
     );
 }
+
+#[test]
+fn admin_emotes_require_permission_and_an_active_subscription() {
+    use bace_gameplay_api::social::SocialRequest;
+    let actor = EntityId(1);
+    let mut directory = SocialDirectory::new(2).unwrap();
+    let mut staff = presence(1);
+    staff.access = 5;
+    directory
+        .register(staff.clone(), SocialPreferences::default())
+        .unwrap();
+    assert!(!directory.receives_admin_emote(actor));
+    for (request, expected) in [
+        (SocialRequest::AddChannel(2), true),
+        (SocialRequest::RemoveChannel(2), false),
+        (SocialRequest::AddChannel(2), true),
+    ] {
+        let before = directory.preferences(actor).unwrap().clone();
+        let after = directory.propose_preferences(actor, &request).unwrap();
+        directory.adopt_preferences(actor, &before, after).unwrap();
+        assert_eq!(directory.receives_admin_emote(actor), expected);
+        assert!(directory.receives_audit(actor));
+    }
+    staff.access = 2;
+    directory.update_presence(staff).unwrap();
+    assert!(!directory.receives_admin_emote(actor));
+    assert_eq!(
+        directory.propose_preferences(actor, &SocialRequest::AddChannel(2)),
+        Err(SocialError::Forbidden)
+    );
+}

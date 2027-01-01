@@ -47,7 +47,22 @@ fn setup_with_fellow(entered: bool) -> Kernel {
         let actor = n.character;
         online(&mut k, n);
         k.world
-            .register_combatant(actor, Combatant::new(profile(true)).unwrap())
+            .register_combatant(
+                actor,
+                Combatant::new(profile(true))
+                    .unwrap()
+                    .with_resources(
+                        Some(bace_entity::VitalPool {
+                            current: 50,
+                            maximum: 50,
+                        }),
+                        Some(bace_entity::VitalPool {
+                            current: 50,
+                            maximum: 50,
+                        }),
+                    )
+                    .unwrap(),
+            )
             .unwrap();
         let character = CharacterProgression::new(&[], tables.clone(), 0, 3)
             .unwrap()
@@ -502,4 +517,167 @@ fn portal_transit_on_either_end_hides_peer_without_redistributing_share() {
             10
         );
     }
+}
+
+#[test]
+fn npc_audience_filters_membership_login_and_thirty_metre_range() {
+    use bace_gameplay_api::{NpcContext, NpcOperation, NpcTextKind as Text};
+    let source = EntityId(1);
+    let snapshot = |k: &Kernel, kind, target| {
+        let mut notice = crate::NpcNotification {
+            audience: None,
+            context: NpcContext {
+                source,
+                target,
+                operation: 1,
+            },
+            operation: NpcOperation::Text {
+                kind,
+                text: "hi".into(),
+                extent: 0.0,
+            },
+        };
+        k.bind_npc_audience(&mut notice);
+        notice
+            .audience
+            .unwrap()
+            .iter()
+            .map(|b| b.actor.0)
+            .collect::<Vec<_>>()
+    };
+    let k = setup_with_fellow(false);
+    assert_eq!(snapshot(&k, Text::FellowTell, Some(source)), [1]);
+    assert_eq!(snapshot(&k, Text::World, None), [1, 2, 3]);
+    let mut k = setup();
+    assert_eq!(snapshot(&k, Text::FellowBroadcast, Some(source)), [1, 4]);
+    assert!(snapshot(&k, Text::FellowTell, Some(EntityId(3))).is_empty());
+    assert!(snapshot(&k, Text::Admin, None).is_empty());
+    let (cell, pose) = k.world.actor_state(source).unwrap();
+    let origin = pose.position();
+    for (distance, included) in [(30.0, true), (30.01, false)] {
+        k.world
+            .teleport(
+                EntityId(4),
+                cell,
+                origin + bace_geometry::Vec3::new(distance, 0., 0.),
+            )
+            .unwrap();
+        assert_eq!(snapshot(&k, Text::Act, None).contains(&4), included);
+    }
+}
+
+// ACE 47edade3 EmoteManager.LockFellow, StampFellowQuest, InqFellowQuest
+// and UpdateFellowQuest all address the target's current fellowship.
+#[test]
+fn npc_fellowship_stamp_is_shared_and_lock_updates_all_members() {
+    use bace_content::{Emote, EmoteAction};
+    use bace_emotes::{NativeLimits, NativeProgram, NativeTrigger};
+    use bace_gameplay_api::social::SocialEvent;
+    let mut k = setup();
+    k.configure_npc_services_with_quests(
+        Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+        1000,
+        vec![(
+            "flag".into(),
+            bace_quests::QuestDefinition::new("flag", 30, -1),
+        )],
+    )
+    .unwrap();
+    let action = |code, key: &str| EmoteAction {
+        r#type: code,
+        message: Some(key.into()),
+        ..Default::default()
+    };
+    let set = |category, quest: Option<&str>, actions| Emote {
+        category,
+        quest: quest.map(str::to_owned),
+        actions,
+        probability: 1.,
+        ..Default::default()
+    };
+    let invoke = |k: &mut Kernel, source, target, actions, branches: Vec<Emote>| {
+        let mut sets = vec![set(7, None, actions)];
+        sets.extend(branches);
+        k.register_native_npc(
+            EntityId(source),
+            Arc::new(NativeProgram::prepare(sets, NativeLimits::default()).unwrap()),
+            3.,
+        )
+        .unwrap();
+        assert!(
+            k.start_npc_emote(
+                EntityId(source),
+                Some(EntityId(target)),
+                NativeTrigger {
+                    category: 7,
+                    ..Default::default()
+                },
+                [source as u8; 16],
+                source.into(),
+                false
+            )
+            .unwrap()
+        );
+        for _ in 0..4 {
+            assert_eq!(k.step_native_npcs(), vec![]);
+        }
+        assert!(k.take_npc_proposal().is_none());
+    };
+    k.fellowships
+        .groups
+        .get_mut(&1)
+        .unwrap()
+        .change_openness(EntityId(1), true)
+        .unwrap();
+    let capacity = k.social.capacity;
+    k.social.capacity = 0;
+    invoke(
+        &mut k,
+        2,
+        4,
+        vec![action(66, ""), action(61, "flag")],
+        vec![],
+    );
+    assert!(k.fellowships.groups[&1].locked());
+    assert!(!k.fellowships.groups[&1].open());
+    assert_eq!(k.fellowships.quests[&1].get("flag").unwrap().completions, 1);
+    assert!(k.take_social_event().is_none());
+    k.social.capacity = capacity;
+    invoke(
+        &mut k,
+        3,
+        1,
+        vec![action(58, "flag"), action(60, "flag")],
+        vec![
+            set(12, Some("flag"), vec![action(61, "seen")]),
+            set(13, Some("flag"), vec![action(61, "denied")]),
+        ],
+    );
+    let shared = &k.fellowships.quests[&1];
+    for name in ["seen", "denied", "flag"] {
+        assert_eq!(
+            shared
+                .get(name)
+                .unwrap_or_else(|| panic!("{name} missing"))
+                .completions,
+            1
+        );
+        for member in [EntityId(1), EntityId(4)] {
+            assert!(k.npc_quest(member, name).is_none());
+        }
+    }
+    let Some(SocialEvent::Fellowship {
+        recipients,
+        snapshot,
+        announce_lock: true,
+    }) = k.take_social_event()
+    else {
+        panic!("missing lock refresh")
+    };
+    assert_eq!(recipients, [EntityId(1), EntityId(4)]);
+    assert!(snapshot.locked && !snapshot.open);
+    assert_eq!(snapshot.locks, [("Undefined".into(), 1000, 1)]);
+    assert!(k.take_social_event().is_none());
+    k.fellowships.disband(1).unwrap();
+    assert!(k.fellowships.quests.is_empty());
 }

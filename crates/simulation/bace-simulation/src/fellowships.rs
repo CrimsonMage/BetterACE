@@ -8,6 +8,8 @@ pub(crate) struct Fellowships {
     pub(crate) groups: BTreeMap<u64, Fellowship>,
     pub(crate) members: BTreeMap<EntityId, u64>,
     pub(crate) quests: BTreeMap<u64, QuestRegistry>,
+    pub(crate) lock_cursor: u64,
+    pub(crate) pending_locks: std::collections::BTreeSet<u64>,
     pub(crate) panels: std::collections::BTreeSet<EntityId>,
     pub(crate) capacity: usize,
     pub(crate) next: u64,
@@ -18,6 +20,8 @@ impl Fellowships {
             groups: BTreeMap::new(),
             members: BTreeMap::new(),
             quests: BTreeMap::new(),
+            lock_cursor: 0,
+            pending_locks: Default::default(),
             panels: Default::default(),
             capacity: capacity.min(4096),
             next: 0,
@@ -75,6 +79,7 @@ impl Fellowships {
             self.members.insert(*id, after.id);
         }
         if after.members().is_empty() {
+            self.pending_locks.remove(&after.id);
             self.groups.remove(&after.id);
             self.quests.remove(&after.id);
         } else {
@@ -89,6 +94,7 @@ impl Fellowships {
             self.members.remove(actor);
             self.panels.remove(actor);
         }
+        self.pending_locks.remove(&id);
         self.quests.remove(&id);
         Ok(members)
     }

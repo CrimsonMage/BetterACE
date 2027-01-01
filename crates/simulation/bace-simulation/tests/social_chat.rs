@@ -518,7 +518,7 @@ fn live_fellowship_option_controls_recruitment_without_a_new_session() {
     .unwrap();
     assert!(
         std::iter::from_fn(|| k.take_social_event()).any(|event| matches!(
-            event, SocialEvent::Fellowship { recipients, snapshot }
+            event, SocialEvent::Fellowship { recipients, snapshot, .. }
                 if recipients == vec![EntityId(1), EntityId(2)] && snapshot.members.len() == 2
         ))
     );
@@ -557,7 +557,7 @@ fn direct_presence_handoff_leaves_fellowship_and_preserves_ordered_departure_out
     ));
     assert!(matches!(
         k.take_social_event(),
-        Some(SocialEvent::Fellowship { recipients, snapshot })
+        Some(SocialEvent::Fellowship { recipients, snapshot, .. })
             if recipients == vec![EntityId(1)] && snapshot.members.len() == 1
                 && snapshot.members[0].actor == EntityId(1)
     ));

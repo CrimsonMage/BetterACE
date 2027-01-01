@@ -83,7 +83,8 @@ fn whole_fellowship_batch_preserves_event_sequence_on_pressure() {
     let b = binding();
     let mut events = EventSequencer::new(b, 9);
     let mut seq = Sequences::new(8).unwrap();
-    let event = SocialEvent::Fellowship {
+    let mut event = SocialEvent::Fellowship {
+        announce_lock: false,
         recipients: vec![b.actor],
         snapshot: FellowshipSnapshot {
             id: 1,
@@ -118,6 +119,42 @@ fn whole_fellowship_batch_preserves_event_sequence_on_pressure() {
         .unwrap();
     assert_eq!(batch.messages.len(), 1);
     assert_eq!(events.next_sequence(), 10);
+    let SocialEvent::Fellowship {
+        snapshot,
+        announce_lock,
+        ..
+    } = &mut event
+    else {
+        unreachable!()
+    };
+    snapshot.locked = true;
+    snapshot.locks.push(("Test".into(), 1000, 2));
+    *announce_lock = true;
+    small.max_messages = 1;
+    assert!(
+        events
+            .project_social_event(b, &event, &mut seq, small)
+            .is_err()
+    );
+    assert_eq!(events.next_sequence(), 10);
+    let batch = events
+        .project_social_event(b, &event, &mut seq, limits())
+        .unwrap();
+    assert_eq!(events.next_sequence(), 12);
+    assert_eq!(batch.messages.len(), 2);
+    // ACE 47edade3 Fellowship.SendBroadcastAndUpdate and FellowshipLockData.Write
+    assert_eq!(
+        &batch.messages[0].bytes[8..24],
+        &[10, 0, 0, 0, 0x47, 1, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        &batch.messages[1].bytes[8..16],
+        &[11, 0, 0, 0, 0xbe, 2, 0, 0]
+    );
+    assert!(batch.messages[1].bytes.ends_with(&[
+        1, 0, 32, 0, 4, 0, b'T', b'e', b's', b't', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xe8,
+        3, 0, 0, 2, 0, 0, 0
+    ]));
 }
 
 #[test]
@@ -224,4 +261,57 @@ fn accented_text_limit_uses_windows_1252_bytes_not_utf8_bytes() {
             .project_social_event(b, &over, &mut seq, limits())
             .is_err()
     );
+}
+
+#[test]
+fn channel_directory_preserves_count_padding_and_generation() {
+    let b = binding();
+    let mut events = EventSequencer::new(b, 9);
+    let mut props = Sequences::new(4).unwrap();
+    let wrong = SocialEvent::ChannelList {
+        binding: CharacterBinding {
+            session: SessionId(99),
+            ..b
+        },
+        names: vec![],
+    };
+    assert!(
+        events
+            .project_social_event(b, &wrong, &mut props, limits())
+            .is_err()
+    );
+    let list = SocialEvent::ChannelList {
+        binding: b,
+        names: vec!["Amy".into()],
+    };
+    let index = SocialEvent::ChannelIndex {
+        binding: b,
+        lists: vec![vec!["Admin".into()], vec!["Help".into()]],
+    };
+    // ACE 47edade3 GameEventChannelList/Index. Lists concatenate with no outer count.
+    for (e, opcode, body) in [
+        (
+            list,
+            0x148u32,
+            vec![1, 0, 0, 0, 3, 0, b'A', b'm', b'y', 0, 0, 0],
+        ),
+        (
+            index,
+            0x149,
+            vec![
+                1, 0, 0, 0, 5, 0, b'A', b'd', b'm', b'i', b'n', 0, 1, 0, 0, 0, 4, 0, b'H', b'e',
+                b'l', b'p', 0, 0,
+            ],
+        ),
+    ] {
+        let batch = events
+            .project_social_event(b, &e, &mut props, limits())
+            .unwrap();
+        assert_eq!(batch.messages[0].queue, 9);
+        let mut bytes = vec![0xb0, 0xf7, 0, 0, 1, 0, 0, 0];
+        bytes.extend((9 + opcode - 0x148).to_le_bytes());
+        bytes.extend(opcode.to_le_bytes());
+        bytes.extend(body);
+        assert_eq!(batch.messages[0].bytes, bytes);
+    }
 }

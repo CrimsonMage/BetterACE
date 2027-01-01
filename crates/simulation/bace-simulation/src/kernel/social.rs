@@ -1,4 +1,5 @@
 //! Authenticated bounded social routing, with accepted output retained until delivery.
+mod directory;
 use super::Kernel;
 use bace_gameplay_api::{
     ActionContext,
@@ -230,6 +231,10 @@ impl Kernel {
             return Err(E::Gagged);
         }
         match request {
+            SocialRequest::ChannelList(channel) => {
+                self.request_channel_directory(actor, Some(channel))
+            }
+            SocialRequest::ChannelIndex => self.request_channel_directory(actor, None),
             SocialRequest::Talk(text) => {
                 self.route_social(actor, ChatChannel::Local, text, None, (W::Speech, None))
             }

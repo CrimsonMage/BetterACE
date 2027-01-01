@@ -32,6 +32,25 @@ pub fn decode_social_action(
     }
     let e = GameActionEnvelope::decode(bytes, max_payload).map_err(DispatchError::Wire)?;
     binding.sequence = e.sequence;
+    if matches!(
+        e.action,
+        bace_wire::opcode::GameActionType::ListChannels
+            | bace_wire::opcode::GameActionType::IndexChannels
+    ) {
+        let input = bace_wire::ChannelRequest::decode(e.action, e.payload, max_payload)
+            .map_err(DispatchError::Wire)?;
+        let action = match input.action {
+            bace_wire::ChannelAction::ListChannels { channel } => {
+                SocialRequest::ChannelList(channel)
+            }
+            bace_wire::ChannelAction::IndexChannels => SocialRequest::ChannelIndex,
+        };
+        return Ok(DispatchedSocial {
+            context: binding,
+            request: SocialDispatch::Social(action),
+            trailing_bytes: input.trailing_bytes,
+        });
+    }
     match bace_wire::SocialRequest::decode(e.action, e.payload, max_payload, max_string) {
         Ok(input) => Ok(DispatchedSocial {
             context: binding,

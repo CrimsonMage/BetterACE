@@ -62,3 +62,39 @@ fn corpse_consent_name_is_only_a_proposal_under_the_authenticated_binding() {
     );
     assert!(decode_social_action(SessionState::AuthConnected, binding, &bytes, 128, 16).is_err());
 }
+
+#[test]
+fn channel_directory_decodes_only_on_the_bound_world_session() {
+    use bace_gameplay_api::social::SocialRequest;
+    let binding = ActionContext {
+        actor: EntityId(1),
+        account: AccountId(2),
+        session: SessionId(3),
+        sequence: 0,
+    };
+    for (id, payload, expected) in [
+        (0x148u32, &[4u8, 0, 0, 0][..], SocialRequest::ChannelList(4)),
+        (0x149, &[][..], SocialRequest::ChannelIndex),
+    ] {
+        let mut bytes = vec![0xb1, 0xf7, 0, 0, 10, 0, 0, 0];
+        bytes.extend(id.to_le_bytes());
+        bytes.extend(payload);
+        let result =
+            decode_social_action(SessionState::WorldConnected, binding, &bytes, 100, 100).unwrap();
+        assert_eq!(
+            result.context,
+            ActionContext {
+                sequence: 10,
+                ..binding
+            }
+        );
+        assert_eq!(result.request, SocialDispatch::Social(expected));
+        assert!(
+            decode_social_action(SessionState::AuthConnected, binding, &bytes, 100, 100).is_err()
+        );
+        bytes.pop();
+        assert!(
+            decode_social_action(SessionState::WorldConnected, binding, &bytes, 100, 100).is_err()
+        );
+    }
+}

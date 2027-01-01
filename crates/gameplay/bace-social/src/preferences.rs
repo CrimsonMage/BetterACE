@@ -45,6 +45,17 @@ impl SocialDirectory {
                 .is_some_and(|p| p.active_channels.is_none_or(|mask| mask & 4 != 0))
     }
 
+    /// ACE PlayerManager.BroadcastToChannelFromEmote, Channel.Admin.
+    /// Saved subscriptions alone never grant administrative access.
+    pub fn receives_admin_emote(&self, actor: EntityId) -> bool {
+        self.presence(actor)
+            .is_some_and(|p| p.online && legal_legacy_channel(p.access, 2))
+            && self.preferences(actor).is_some_and(|p| {
+                p.active_channels
+                    .map_or_else(|| p.channels.contains(&2), |mask| mask & 2 != 0)
+            })
+    }
+
     pub fn propose_preferences(
         &self,
         actor: EntityId,
@@ -74,14 +85,16 @@ impl SocialDirectory {
                     return Err(E::Forbidden);
                 }
                 result.channels.insert(*channel);
-                if *channel == 4 {
-                    result.active_channels = Some(result.active_channels.unwrap_or(0) | 4);
+                if matches!(*channel, 2 | 4) {
+                    result.active_channels =
+                        Some(result.active_channels.unwrap_or(4) | *channel as i32);
                 }
             }
             SocialRequest::RemoveChannel(channel) => {
                 result.channels.remove(channel);
-                if *channel == 4 && legal_legacy_channel(source.access, 4) {
-                    result.active_channels = Some(result.active_channels.unwrap_or(0) & !4);
+                if matches!(*channel, 2 | 4) && legal_legacy_channel(source.access, *channel) {
+                    result.active_channels =
+                        Some(result.active_channels.unwrap_or(4) & !(*channel as i32));
                 }
             }
             SocialRequest::GlobalSquelch {

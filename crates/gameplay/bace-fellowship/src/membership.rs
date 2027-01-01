@@ -8,6 +8,7 @@ pub struct Fellowship {
     pub(crate) members: Vec<EntityId>,
     pub(crate) locked: bool,
     pub(crate) lock_name: Option<String>,
+    locks: Vec<(String, u64, u32)>,
     pub(crate) share_xp: bool,
     pub(crate) share_loot: bool,
     pub(crate) revision: u64,
@@ -41,6 +42,7 @@ impl Fellowship {
             members: vec![leader],
             locked: false,
             lock_name: None,
+            locks: Vec::new(),
             share_xp,
             share_loot: false,
             revision: 0,
@@ -90,11 +92,15 @@ impl Fellowship {
         self.revision = revision;
         Ok(())
     }
+    pub fn locks(&self) -> &[(String, u64, u32)] {
+        &self.locks
+    }
+    // ACE 47edade3 Entity/Fellowship.UpdateLock and Network/Structure/FellowshipLockData.
     pub fn lock_from_emote(
         &mut self,
         actor: EntityId,
-        locked: bool,
         name: Option<String>,
+        timestamp: u32,
     ) -> Result<(), FellowshipError> {
         if !self.members.contains(&actor) {
             return Err(FellowshipError::NotMember);
@@ -106,8 +112,23 @@ impl Fellowship {
             .revision
             .checked_add(1)
             .ok_or(FellowshipError::Overflow)?;
-        self.locked = locked;
-        self.lock_name = name;
+        let name = name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Undefined".into());
+        if let Some((_, time, seq)) = self.locks.iter_mut().find(|entry| entry.0 == name) {
+            *seq = seq.checked_add(1).ok_or(FellowshipError::Overflow)?;
+            *time = timestamp.into();
+        } else {
+            // Bound the complete lock table sent with every group update.
+            if self.locks.len() >= 32 {
+                return Err(FellowshipError::Capacity);
+            }
+            self.locks.push((name.clone(), timestamp.into(), 1));
+        }
+        self.open = false;
+        self.departed.clear();
+        self.locked = true;
+        self.lock_name = Some(name);
         self.revision = revision;
         Ok(())
     }

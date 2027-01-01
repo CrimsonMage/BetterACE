@@ -1,6 +1,7 @@
 //! Single-owner kernel npc operations.
 mod admission;
 mod appraisal;
+mod audience;
 mod augmentations;
 mod casting;
 mod commands;
@@ -213,7 +214,9 @@ impl Kernel {
         self.npcs.take_proposal()
     }
     pub fn take_npc_notification(&mut self) -> Option<crate::NpcNotification> {
-        self.npcs.take_notification()
+        let mut notification = self.npcs.take_notification()?;
+        self.bind_npc_audience(&mut notification);
+        Some(notification)
     }
     pub fn confirm_npc_committed(
         &mut self,

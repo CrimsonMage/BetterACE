@@ -393,6 +393,30 @@ impl Kernel {
         }
         Ok(())
     }
+    // At most one outstanding refresh per live group. A full queue retains the
+    // update, and any earlier roster refresh also consumes the announcement.
+    pub(super) fn flush_fellowship_locks(&mut self) {
+        for _ in 0..self.fellowships.pending_locks.len().min(32) {
+            if self.social.events.len() >= self.social.capacity {
+                break;
+            }
+            let locks = &self.fellowships.pending_locks;
+            let Some(&id) = locks
+                .range(self.fellowships.lock_cursor..)
+                .next()
+                .or_else(|| locks.first())
+            else {
+                break;
+            };
+            self.fellowships.lock_cursor = id.wrapping_add(1);
+            if let Some(group) = self.fellowships.groups.get(&id) {
+                // Missing online state keeps the group pending until it is
+                // projectable again or the group disbands.
+                let _ = self.emit_fellowship(group.leader());
+            }
+        }
+    }
+
     pub(in crate::kernel) fn emit_fellowship(&mut self, actor: EntityId) -> Result<(), E> {
         if self.social.events.len() >= self.social.capacity {
             return Err(E::Capacity);
@@ -454,10 +478,11 @@ impl Kernel {
             open: group.open(),
             locked: group.locked(),
             departed: group.departed().collect(),
-            locks: Vec::new(),
+            locks: group.locks().to_vec(),
         };
         self.social.events.push_back(SocialEvent::Fellowship {
             recipients: group.members().to_vec(),
+            announce_lock: self.fellowships.pending_locks.remove(&snapshot.id),
             snapshot,
         });
         Ok(())

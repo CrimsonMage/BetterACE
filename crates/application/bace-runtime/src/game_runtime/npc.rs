@@ -84,7 +84,7 @@ pub(super) struct NpcRuntime {
     proposals: VecDeque<NpcProposal>,
     notifications: VecDeque<NpcNotification>,
     notifications_drained: bool,
-    unsupported_notification: bool,
+    audience_cursor: usize,
     retired: VecDeque<EntityId>,
     handins: BTreeMap<EntityId, handin::HandIn>,
     uses: BTreeMap<EntityId, handin::Use>,
@@ -176,7 +176,7 @@ impl NpcRuntime {
             proposals: VecDeque::new(),
             notifications: VecDeque::new(),
             notifications_drained: false,
-            unsupported_notification: false,
+            audience_cursor: 0,
             retired: VecDeque::new(),
             handins: BTreeMap::new(),
             uses: BTreeMap::new(),
@@ -331,6 +331,7 @@ impl GameRuntime {
             return Err("NPC notification receipt mismatch".into());
         }
         self.npc.notifications.pop_front();
+        self.npc.audience_cursor = 0;
         Ok(())
     }
     pub(super) fn npc_owns_capture(&self, outcome: &PlayerSnapshotOutcome) -> bool {

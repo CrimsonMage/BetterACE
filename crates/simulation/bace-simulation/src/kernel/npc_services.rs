@@ -129,13 +129,15 @@ impl Kernel {
             portals: &self.portals,
             housing: &self.housing,
         };
-        self.npcs.step(
+        let failures = self.npcs.step(
             &mut self.world,
             &mut self.characters,
             &mut self.fellowships,
             self.tick,
             &services,
-        )
+        );
+        self.flush_fellowship_locks();
+        failures
     }
 }
 

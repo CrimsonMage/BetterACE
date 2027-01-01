@@ -429,7 +429,7 @@ impl NativeEmoteHost for Host<'_> {
                             .contract_definitions
                             .get(&id)
                             .ok_or(NpcFailure::MissingContent)?;
-                        self.state.notifications.push_back(NpcNotification{context:c,operation:NpcOperation::Text{kind:NpcTextKind::Direct,text:format!("You currently have the maximum amount of contracts for this character and cannot take on another! You must abandon at least one contract before you can accept the contract for {name}."),extent:1.0}});
+                        self.state.notifications.push_back(NpcNotification{audience:None,context:c,operation:NpcOperation::Text{kind:NpcTextKind::Direct,text:format!("You currently have the maximum amount of contracts for this character and cannot take on another! You must abandon at least one contract before you can accept the contract for {name}."),extent:1.0}});
                         return Ok(completed);
                     }
                     Err(_) => return Err(NpcFailure::InvalidInput),
@@ -449,6 +449,7 @@ impl NativeEmoteHost for Host<'_> {
                     return Err(NpcFailure::Capacity);
                 }
                 self.state.notifications.push_back(NpcNotification {
+                    audience: None,
                     context: c,
                     operation,
                 });
@@ -562,7 +563,11 @@ impl NativeEmoteHost for Host<'_> {
                     let now = self.now()?;
                     let key =
                         bace_quests::quest_key(&name).map_err(|_| NpcFailure::InvalidInput)?;
-                    let quests = &self.fellowships.quests[&id];
+                    let quests = self
+                        .fellowships
+                        .quests
+                        .get_mut(&id)
+                        .ok_or(NpcFailure::MissingActor)?;
                     let definition = self.state.definitions.get(&key);
                     let completion = if mutation == NpcQuestMutation::Update {
                         if quests.get(&name).is_some()
@@ -584,14 +589,10 @@ impl NativeEmoteHost for Host<'_> {
                     let change = quests
                         .propose(&name, kind, definition, now)
                         .map_err(|_| NpcFailure::InvalidInput)?;
-                    return self.pending(
-                        c,
-                        NpcEffect::FellowQuest {
-                            fellowship: id,
-                            change,
-                        },
-                        completion,
-                    );
+                    // The registry belongs to the active fellowship, never a character save.
+                    // Commit before the next emote can query this shared stamp.
+                    quests.adopt(change).map_err(|_| NpcFailure::InvalidInput)?;
+                    return Ok(completion);
                 }
                 let actor = self.actor(c, subject)?;
                 let now = self.now()?;
@@ -787,19 +788,17 @@ impl NativeEmoteHost for Host<'_> {
                 let Some(id) = self.fellowships.members.get(&actor).copied() else {
                     return Ok(completed);
                 };
-                if self.state.notifications.len() >= self.state.capacity {
-                    return Err(NpcFailure::Capacity);
-                }
+                let now = self.now()?;
                 self.fellowships
                     .groups
                     .get_mut(&id)
                     .ok_or(NpcFailure::MissingActor)?
-                    .lock_from_emote(actor, true, quest.clone())
-                    .map_err(|_| NpcFailure::InvalidInput)?;
-                self.state.notifications.push_back(NpcNotification {
-                    context: c,
-                    operation: NpcOperation::LockFellow { quest },
-                });
+                    .lock_from_emote(actor, quest, now)
+                    .map_err(|e| match e {
+                        bace_fellowship::FellowshipError::Capacity => NpcFailure::Capacity,
+                        _ => NpcFailure::InvalidInput,
+                    })?;
+                self.fellowships.pending_locks.insert(id);
                 Ok(completed)
             }
             NpcOperation::Reward {
@@ -836,6 +835,7 @@ impl NativeEmoteHost for Host<'_> {
                         return Err(NpcFailure::Capacity);
                     }
                     self.state.notifications.push_back(NpcNotification {
+                        audience: None,
                         context: c,
                         operation: NpcOperation::Text {
                             kind: NpcTextKind::Direct,

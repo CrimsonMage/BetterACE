@@ -679,6 +679,10 @@ impl PlayerService {
             .replication
             .as_mut()
             .ok_or("world actor awaiting durable online lease")?;
+        if matches!(event, SocialEvent::ChannelList {binding,..} | SocialEvent::ChannelIndex {binding,..} if *binding != r.binding)
+        {
+            return Ok(None);
+        }
         crate::social_service::project_social_for_session(
             key,
             r.binding,

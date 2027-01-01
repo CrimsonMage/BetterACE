@@ -159,6 +159,9 @@ pub(crate) struct NpcMoveState {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct NpcNotification {
+    /// Filled by the simulation at handoff for multi-recipient text only.
+    /// A binding snapshot prevents redirection to a later login under pressure.
+    pub audience: Option<std::sync::Arc<[bace_gameplay_api::CharacterBinding]>>,
     pub context: NpcContext,
     pub operation: NpcOperation,
 }

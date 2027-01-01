@@ -64,6 +64,11 @@ pub enum NpcPrivateEvent<'a> {
         text: &'a str,
     },
     Popup(&'a str),
+    Channel {
+        channel: u32,
+        sender_name: &'a str,
+        text: &'a str,
+    },
 }
 impl From<WireError> for SessionProjectionError {
     fn from(value: WireError) -> Self {
@@ -85,7 +90,23 @@ impl EventSequencer {
     ) -> Result<ReplicationMessage, SessionProjectionError> {
         self.check_binding(binding)?;
         let actor = binding.actor.0;
+        let social_limits = SocialCodecLimits {
+            max_message_bytes: limits.max_message_bytes,
+            max_entries: 0,
+            max_filters: 0,
+            max_string_bytes: limits.max_string_bytes,
+        };
         let bytes = match event {
+            NpcPrivateEvent::Channel {
+                channel,
+                sender_name,
+                text,
+            } => SocialEvent::ChannelBroadcast {
+                channel,
+                sender_name,
+                text,
+            }
+            .encode(actor, self.next, social_limits)?,
             NpcPrivateEvent::Tell { source, name, text } => SocialEvent::Tell {
                 text,
                 sender_name: name,
@@ -93,16 +114,7 @@ impl EventSequencer {
                 target_id: actor,
                 chat_type: bace_wire::ChatMessageType::Tell as u32,
             }
-            .encode(
-                actor,
-                self.next,
-                SocialCodecLimits {
-                    max_message_bytes: limits.max_message_bytes,
-                    max_entries: 0,
-                    max_filters: 0,
-                    max_string_bytes: limits.max_string_bytes,
-                },
-            )?,
+            .encode(actor, self.next, social_limits)?,
             NpcPrivateEvent::Popup(message) => {
                 if message.chars().count() > limits.max_string_bytes {
                     return Err(SessionProjectionError::Limit);

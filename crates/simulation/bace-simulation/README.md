@@ -830,3 +830,22 @@ reserve all formula entries, including repetitions, even on zero burns.
 components, partial optional stock and duplicate receipts. Only an actual
 reserved debit enters the runtime save queue. The simulation applies the
 mana and stack changes together on a matching receipt.
+
+### NPC audiences and fellowship actions
+
+At ACE 47edade3, see `WorldObjects/Managers/EmoteManager.cs` for Act, World,
+Admin, FellowTell, FellowBroadcast, LockFellow and the fellowship quest actions.
+The simulation resolves the audience when draining a notification. Runtime
+delivery checks the admitted session, with bounded fanout across polls. See
+`kernel/allegiances/tests/rewards.rs` for recipient filters and group actions,
+and runtime `game_runtime/npc/notifications.rs` for message vectors.
+
+StampFellowQuest and UpdateFellowQuest change the current group's transient
+registry. InqFellowQuest reads that same registry for every member. The registry
+expires with the group. Repeated locks update the named sequence and timestamp,
+close recruitment and clear prior departures. Lock refreshes coalesce by group
+under pressure. See ACE `Entity/Fellowship.cs` and
+`Network/Structure/FellowshipLockData.cs`. BetterACE announces ten minutes to
+match the enforced 600-second rejoin window. The upstream text says fifteen.
+The replication test `whole_fellowship_batch_preserves_event_sequence_on_pressure`
+checks the channel event and roster bytes together. Live retail replay is pending.

@@ -280,6 +280,22 @@ impl EventSequencer {
                 };
                 bace_wire::SocialEvent::Squelch(&table).encode(binding.actor.0, self.next, l)?
             }
+            SocialEvent::ChannelList {
+                binding: intended,
+                names,
+            } => {
+                self.check_binding(*intended)?;
+                event_count = 1;
+                bace_wire::SocialEvent::ChannelList(names).encode(binding.actor.0, self.next, l)?
+            }
+            SocialEvent::ChannelIndex {
+                binding: intended,
+                lists,
+            } => {
+                self.check_binding(*intended)?;
+                event_count = 1;
+                bace_wire::SocialEvent::ChannelIndex(lists).encode(binding.actor.0, self.next, l)?
+            }
             SocialEvent::Channels {
                 recipient,
                 allegiance,

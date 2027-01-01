@@ -18,14 +18,17 @@ impl EventSequencer {
         };
         let fellowship;
         let allegiance;
+        let mut announce = false;
         let event = match event {
             SocialEvent::Fellowship {
                 recipients,
                 snapshot,
+                announce_lock,
             } => {
                 if !recipients.contains(&binding.actor) {
                     return Err(SessionProjectionError::WrongBinding);
                 }
+                announce = *announce_lock;
                 fellowship = crate::group_profile::fellowship(snapshot)?;
                 GroupEvent::Fellowship(&fellowship)
             }
@@ -84,13 +87,25 @@ impl EventSequencer {
             }
             _ => return Err(SessionProjectionError::InvalidProjection),
         };
-        let bytes = event.encode(binding.actor.0, self.next, wire_limits)?;
+        let mut next = self.next;
         let mut messages = Vec::new();
         let mut total = 0;
+        if announce {
+            // ACE 47edade3 Fellowship.SendBroadcastAndUpdate. Report the actual
+            // AddSeconds(600) limit enforced by both servers.
+            let broadcast = bace_wire::SocialEvent::ChannelBroadcast {
+                channel: 0x0400_0000,
+                sender_name: "",
+                text: "Your fellowship is now locked.  You may not recruit new members.  If you leave the fellowship, you have 10 minutes to be recruited back into the fellowship.",
+            }.encode(binding.actor.0, next, wire_limits)?;
+            crate::session_output::push(&mut messages, &mut total, 9, broadcast, limits)?;
+            next = next.wrapping_add(1);
+        }
+        let bytes = event.encode(binding.actor.0, next, wire_limits)?;
         crate::session_output::push(&mut messages, &mut total, 9, bytes, limits)?;
         // Pinned ACE sends Update and UpdateDone together. Neither the
         // counter nor a partial reply may escape if the second push fails.
-        let mut next = self.next.wrapping_add(1);
+        next = next.wrapping_add(1);
         if matches!(event, GroupEvent::Allegiance { .. }) {
             let done = GroupEvent::AllegianceDone(0).encode(binding.actor.0, next, wire_limits)?;
             crate::session_output::push(&mut messages, &mut total, 9, done, limits)?;
