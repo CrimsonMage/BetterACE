@@ -670,3 +670,134 @@ fn earned_level_credit_freezes_both_counters_and_preserves_nullable_total() {
         assert_eq!(after.player.entity.mutation_revision, 5);
     }
 }
+
+#[test]
+fn npc_skill_experience_freezes_ranks_credits_and_level_without_debiting_available() {
+    use bace_character::{
+        CharacterLevelTable, CharacterProgression, ProgressionTables, RankTable, SkillCosts,
+        SkillTrainingRules, TraitProgress, TraitState,
+    };
+    use bace_gameplay_api::{
+        NpcOperation, NpcRewardKind, ProgressionTarget, SkillAdvancement, TraitDetails,
+    };
+    use bace_runtime::npc_persistence::{
+        NpcCheckpointBinding, NpcSkillResetStageInput, freeze_skill_reset_stage,
+    };
+    use std::sync::Arc;
+    let mut player = saved();
+    let props = &mut player.player.entity.state.properties;
+    props.ints.extend([
+        Property { id: 23, value: 10 },
+        Property { id: 24, value: 5 },
+    ]);
+    props.ints.sort_by_key(|p| p.id);
+    props.skills.push(Property {
+        id: 6,
+        value: bace_content::Skill {
+            sac: 2,
+            ..Default::default()
+        },
+    });
+    let reward = NpcOperation::Reward {
+        kind: NpcRewardKind::SkillExperience,
+        amount: 50,
+        stat: Some(6),
+        percent: 0.,
+        minimum: 0,
+        maximum: 0,
+    };
+    let actor = EntityId(0x50000001);
+    let npc = bace_simulation::NpcProposal {
+        ticket: 3,
+        context: bace_gameplay_api::NpcContext {
+            source: EntityId(0x80000002),
+            target: Some(actor),
+            operation: 1,
+        },
+        effect: NpcEffect::Service(reward.clone()),
+    };
+    let table = RankTable::new(&[0, 10, 50, 100]).unwrap();
+    let c = CharacterProgression::with_state(
+        &[TraitState {
+            progress: TraitProgress {
+                target: ProgressionTarget::Skill(6),
+                experience_spent: 0,
+                advancement: SkillAdvancement::Trained,
+            },
+            details: TraitDetails::Skill {
+                initial_level: 0,
+                resistance_at_last_check: 0,
+                last_used_time: 0.,
+            },
+        }],
+        Arc::new(ProgressionTables {
+            attributes: table.clone(),
+            vitals: table.clone(),
+            trained_skills: table.clone(),
+            specialized_skills: table,
+        }),
+        30,
+        4,
+    )
+    .unwrap()
+    .with_training(
+        Arc::new(
+            SkillTrainingRules::new(&[SkillCosts {
+                skill: 6,
+                trained_cost: 4,
+                specialized_cost: 6,
+            }])
+            .unwrap(),
+        ),
+        5,
+        &[],
+    )
+    .unwrap();
+    let state = bace_runtime::native_player::restore_services(&player).unwrap();
+    let levels = CharacterLevelTable::prepare(vec![0, 0, 140, 300], vec![0, 0, 1, 0]).unwrap();
+    let (proposal, earned) = c.propose_emote_skill(&state, &levels, &reward).unwrap();
+    let mut ticket = bace_simulation::NpcSkillResetTicket {
+        earned: Some(Box::new(earned)),
+        npc: npc.clone(),
+        actor,
+        change: proposal.change(),
+        before_revision: proposal.expected_revision(),
+    };
+    let freeze = |ticket: &bace_simulation::NpcSkillResetTicket| {
+        freeze_skill_reset_stage(NpcSkillResetStageInput {
+            binding: NpcCheckpointBinding {
+                source_version: 0,
+                source_template: 100,
+                invocation: [1; 16],
+                source: 0x80000002,
+                program_hash: [2; 32],
+                content_generation: [3; 32],
+            },
+            world_epoch: 7,
+            workflow_version: 0,
+            ticket,
+            committed_checkpoint: service_checkpoint(npc.clone()),
+            player: &player,
+            player_version: 3,
+            lease: bace_persistence::CharacterLease {
+                character_id: actor.0,
+                epoch: 2,
+                state: bace_persistence::OwnershipState::Online,
+            },
+        })
+    };
+    let frozen = freeze(&ticket).unwrap();
+    let after = PlayerSaveV6::decode(&frozen.operation().inventory.snapshots[0].bytes).unwrap();
+    let p = &after.player.entity.state.properties;
+    let value = |id| p.ints.iter().find(|p| p.id == id).unwrap().value;
+    assert_eq!([value(23), value(24), value(25)], [11, 6, 2]);
+    assert_eq!(p.int64s.iter().find(|p| p.id == 1).unwrap().value, 150);
+    assert_eq!(p.int64s.iter().find(|p| p.id == 2).unwrap().value, 30);
+    assert_eq!(
+        (p.skills[0].value.pp, p.skills[0].value.level_from_pp),
+        (50, 2)
+    );
+    assert_eq!(after.player.entity.mutation_revision, 5);
+    ticket.change.after.experience_spent += 1;
+    assert!(freeze(&ticket).is_err());
+}

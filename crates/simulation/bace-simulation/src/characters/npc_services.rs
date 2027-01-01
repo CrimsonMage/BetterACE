@@ -18,11 +18,19 @@ impl Characters {
         &mut self,
         actor: EntityId,
         proposal: bace_character::SkillProposal,
+        earned: Option<&bace_character::EarnedExperienceChange>,
     ) -> Result<(), Box<bace_character::StaleSkillProposal>> {
         let Some(entry) = self.entries.get_mut(&actor) else {
             return Err(Box::new(bace_character::StaleSkillProposal(proposal)));
         };
-        entry.progression.adopt_skill_proposal(proposal).map(|_| ())
+        if earned.is_some_and(|e| entry.native_services.as_ref() != Some(&e.services.before)) {
+            return Err(Box::new(bace_character::StaleSkillProposal(proposal)));
+        }
+        entry.progression.adopt_skill_proposal(proposal)?;
+        if let Some(e) = earned {
+            entry.native_services = Some(e.services.after.clone());
+        }
+        Ok(())
     }
     pub(crate) fn prepare_npc_training_credits(
         &self,

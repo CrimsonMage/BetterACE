@@ -143,6 +143,8 @@ pub struct NpcTrainingCreditTicket {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct NpcSkillResetTicket {
+    /// Emote XP earned and applied to the skill in this same actor revision.
+    pub earned: Option<Box<bace_character::EarnedExperienceChange>>,
     pub npc: NpcProposal,
     pub actor: EntityId,
     pub change: bace_character::SkillTransitionChange,
@@ -229,7 +231,7 @@ pub(crate) struct Npcs {
     sources: BTreeMap<EntityId, Source>,
     quests: BTreeMap<EntityId, QuestRegistry>,
     definitions: BTreeMap<String, QuestDefinition>,
-    level_table: Option<Arc<bace_character::CharacterLevelTable>>,
+    pub(crate) level_table: Option<Arc<bace_character::CharacterLevelTable>>,
     xp_rates: Option<(f64, f64)>,
     contract_catalog_loaded: bool,
     contract_definitions: BTreeMap<u32, String>,

@@ -57,7 +57,7 @@ mod inventory;
 pub use inventory::InventoryProjection;
 
 mod training_notice;
-pub use training_notice::project_training_notice;
+pub use training_notice::{project_training_notice, skill_name};
 
 mod object_views;
 pub use object_views::{ObjectProjection, physics_sequences, project_accepted_server_motion};

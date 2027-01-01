@@ -1,5 +1,6 @@
 //! One accepted NPC award, after both durable commit and simulation adoption.
 use super::*;
+mod skills;
 use bace_replication::InventoryProjection as P;
 
 pub(super) struct Delivery {
@@ -8,6 +9,7 @@ pub(super) struct Delivery {
 }
 
 enum Reward {
+    Skill(Box<bace_simulation::NpcSkillResetTicket>),
     Title(u32),
     Spell(u16),
     Credit(Box<NpcEffect>),
@@ -16,6 +18,31 @@ enum Reward {
 impl Delivery {
     pub(super) fn prepare(work: &effects::Work) -> Result<Option<Self>, String> {
         let (actor, reward) = match &work.proposal.effect {
+            NpcEffect::Service(NpcOperation::Reward {
+                kind:
+                    NpcRewardKind::SkillExperience
+                    | NpcRewardKind::SkillPoints
+                    | NpcRewardKind::LevelSkillExperience,
+                ..
+            }) => {
+                let effects::Owner::Skill(ticket) = &work.owner else {
+                    return Err("NPC skill award ticket missing".into());
+                };
+                if ticket.npc != work.proposal || work.proposal.context.target != Some(ticket.actor)
+                {
+                    return Err("NPC skill award proposal mismatch".into());
+                }
+                if ticket
+                    .earned
+                    .as_ref()
+                    .ok_or("missing skill award XP")?
+                    .credited
+                    == 0
+                {
+                    return Ok(None);
+                }
+                (ticket.actor, Reward::Skill(Box::new(ticket.clone())))
+            }
             NpcEffect::Service(NpcOperation::Reward {
                 kind: NpcRewardKind::TeachSpell,
                 amount,
@@ -126,6 +153,7 @@ impl GameRuntime {
         let mut text = String::new();
         let mut steps = Vec::with_capacity(2);
         match &delivery.reward {
+            Reward::Skill(ticket) => skills::append(ticket, &mut text, &mut steps)?,
             Reward::Spell(spell) => append_spell(*spell, &mut steps),
             Reward::Title(title) => append_title(*title, &mut steps),
             Reward::Credit(effect) => rewards::append_reward(effect, &mut text, &mut steps)?,

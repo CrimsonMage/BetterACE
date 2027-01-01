@@ -1,4 +1,4 @@
-//! UntrainSkill delegates to the character ResetSkill proposal and derived
+//! Skill awards and UntrainSkill delegate to character proposals and derived
 //! profile validation, without forging a player action sequence.
 use super::Kernel;
 use crate::{NpcEffect, NpcProposal, npc::NpcSkillResetTicket};
@@ -12,11 +12,13 @@ impl Kernel {
         if self.npcs.skill_resets.contains_key(&expected.ticket) {
             return Err(E::Conflict);
         }
-        let NpcEffect::Service(NpcOperation::Reward {
-            kind: NpcRewardKind::UntrainSkill,
-            stat: Some(skill),
-            ..
-        }) = expected.effect
+        let NpcEffect::Service(
+            operation @ NpcOperation::Reward {
+                kind,
+                stat: Some(skill),
+                ..
+            },
+        ) = &expected.effect
         else {
             return Err(E::Unsupported);
         };
@@ -31,16 +33,43 @@ impl Kernel {
         }
         self.prepare_inventory_time()
             .map_err(|_| E::DurabilityPending)?;
-        let proposal = self
-            .characters
-            .get(actor)
-            .ok_or(E::MissingActor)?
-            .propose_reset_skill(skill)
-            .map_err(|_| E::InvalidInput)?;
+        let character = self.characters.get(actor).ok_or(E::MissingActor)?;
+        let (proposal, earned) = match kind {
+            NpcRewardKind::UntrainSkill => (
+                character
+                    .propose_reset_skill(*skill)
+                    .map_err(|_| E::InvalidInput)?,
+                None,
+            ),
+            NpcRewardKind::SkillExperience
+            | NpcRewardKind::SkillPoints
+            | NpcRewardKind::LevelSkillExperience => {
+                if self.player_death_pending(actor)
+                    || self.world.combatant(actor).is_some_and(|c| c.health() == 0)
+                {
+                    return Err(E::DurabilityPending);
+                }
+                let state = self
+                    .characters
+                    .native_services(actor)
+                    .ok_or(E::MissingActor)?;
+                let levels = self
+                    .npcs
+                    .level_table
+                    .as_ref()
+                    .ok_or(E::InvalidInput)?;
+                let (proposal, earned) = character
+                    .propose_emote_skill(state, levels, operation)
+                    .map_err(|_| E::InvalidInput)?;
+                (proposal, Some(Box::new(earned)))
+            }
+            _ => return Err(E::Unsupported),
+        };
         self.validate_proposed_skill_refresh(actor, proposal.proposed_state())
             .map_err(|_| E::Conflict)?;
         let ticket = NpcSkillResetTicket {
             npc: expected.clone(),
+            earned,
             actor,
             change: proposal.change(),
             before_revision: proposal.expected_revision(),
@@ -78,10 +107,11 @@ impl Kernel {
                 .get_mut(&ticket.npc.ticket)
                 .and_then(|(_, p)| p.take())
                 .ok_or(E::Conflict)?;
-            if let Err(stale) = self
-                .characters
-                .adopt_npc_skill_reset(ticket.actor, proposal)
-            {
+            if let Err(stale) = self.characters.adopt_npc_skill_reset(
+                ticket.actor,
+                proposal,
+                ticket.earned.as_deref(),
+            ) {
                 self.npcs
                     .skill_resets
                     .get_mut(&ticket.npc.ticket)

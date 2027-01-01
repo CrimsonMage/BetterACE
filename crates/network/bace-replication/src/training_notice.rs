@@ -84,3 +84,7 @@ pub fn project_training_notice(
     .encode()
     .map_err(|_| ProgressionProjectionError::InvalidProjection)
 }
+/// Pinned Skill.ToSentence used by skill awards and training.
+pub fn skill_name(skill: u32) -> Option<&'static str> {
+    NAMES.get(skill as usize).copied()
+}

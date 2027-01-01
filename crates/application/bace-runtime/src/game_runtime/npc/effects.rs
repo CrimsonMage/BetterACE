@@ -285,7 +285,7 @@ pub(super) fn accept(
     }
     if finished {
         let reward = if work.committed == Some(true)
-            && matches!(work.owner, Owner::Player | Owner::Book(_))
+            && matches!(work.owner, Owner::Player | Owner::Book(_) | Owner::Skill(_))
         {
             match super::reward_output::Delivery::prepare(work) {
                 Ok(delivery) => delivery,
@@ -507,7 +507,11 @@ impl GameRuntime {
                         }
                         (
                             NpcEffect::Service(NpcOperation::Reward {
-                                kind: NpcRewardKind::UntrainSkill,
+                                kind:
+                                    NpcRewardKind::UntrainSkill
+                                    | NpcRewardKind::SkillExperience
+                                    | NpcRewardKind::SkillPoints
+                                    | NpcRewardKind::LevelSkillExperience,
                                 ..
                             }),
                             Owner::Player,

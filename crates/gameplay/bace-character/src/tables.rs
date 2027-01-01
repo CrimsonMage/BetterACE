@@ -40,6 +40,9 @@ impl RankTable {
         (self.thresholds.partition_point(|xp| *xp <= experience) - 1) as u16
     }
 
+    pub(crate) fn threshold(&self, rank: u16) -> Option<u32> {
+        self.thresholds.get(usize::from(rank)).copied()
+    }
     pub fn maximum_rank(&self) -> u16 {
         (self.thresholds.len() - 1) as u16
     }

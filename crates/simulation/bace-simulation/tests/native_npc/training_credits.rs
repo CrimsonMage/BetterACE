@@ -123,8 +123,7 @@ fn npc_credit_debit_uses_canonical_owner_and_joint_receipt() {
     assert!(k.confirm_npc_training_credits_committed(&ticket).is_err());
 }
 
-#[test]
-fn npc_full_skill_reset_uses_existing_character_proposal_and_exact_receipt() {
+fn skill_kernel(pp: u32) -> Kernel {
     use bace_gameplay_api::{ProgressionTarget, SkillAdvancement, TraitDetails};
     let mut k = kernel(16);
     k.take_character(binding()).unwrap();
@@ -134,7 +133,7 @@ fn npc_full_skill_reset_uses_existing_character_proposal_and_exact_receipt() {
             progress: bace_character::TraitProgress {
                 target: ProgressionTarget::Skill(6),
                 advancement: SkillAdvancement::Trained,
-                experience_spent: 50,
+                experience_spent: pp,
             },
             details: TraitDetails::Skill {
                 initial_level: 0,
@@ -166,6 +165,12 @@ fn npc_full_skill_reset_uses_existing_character_proposal_and_exact_receipt() {
     )
     .unwrap();
     k.register_character(binding(), character).unwrap();
+    k
+}
+#[test]
+fn npc_full_skill_reset_uses_existing_character_proposal_and_exact_receipt() {
+    use bace_gameplay_api::{ProgressionTarget, SkillAdvancement};
+    let mut k = skill_kernel(50);
     install(
         &mut k,
         vec![set(
@@ -213,4 +218,125 @@ fn npc_full_skill_reset_uses_existing_character_proposal_and_exact_receipt() {
         Some(24)
     );
     assert!(k.confirm_npc_skill_reset_committed(&retry).is_err());
+}
+
+fn award_kernel(pp: u32, total: u64, action: EmoteAction) -> Kernel {
+    let mut k = skill_kernel(pp);
+    k.register_npc_character_services(
+        EntityId(1),
+        bace_character::CharacterServiceState {
+            level: if total >= 300 {
+                3
+            } else if total >= 100 {
+                2
+            } else {
+                1
+            },
+            total_experience: total,
+            total_skill_credits: Some(28),
+            titles: vec![],
+            enlightenment: 0,
+            sanctuary: None,
+        },
+        bace_quests::ContractRegistry::restore(vec![]).unwrap(),
+    )
+    .unwrap();
+    // XP type Emote is a direct grant. Neither quest nor kill rates apply.
+    k.register_npc_experience_table(
+        Arc::new(
+            bace_character::CharacterLevelTable::prepare(vec![0, 0, 100, 300], vec![0, 0, 3, 0])
+                .unwrap(),
+        ),
+        2.,
+        4.,
+    )
+    .unwrap();
+    install(&mut k, vec![set(7, None, vec![action])]);
+    k.step().unwrap();
+    k
+}
+#[test]
+fn npc_skill_emotes_credit_only_the_target_and_adopt_one_exact_revision() {
+    use bace_gameplay_api::ProgressionTarget;
+    // ACE Player_Skills.cs uses next *remaining* rank XP for points and
+    // whole-rank width for proportional awards. These amounts cross level 2.
+    for (kind, amount, percent, min, max, expected) in [
+        (28, 30, 0., 0, 0, 30),
+        (29, 1, 0., 0, 0, 35),
+        (29, 2, 0., 0, 0, 70),
+        (50, 0, 0.5, 0, 0, 20),
+        (50, 0, 0.3125, 0, 0, 12),
+        (50, 0, 0.75, 0, 15, 15),
+        (50, 0, 0.1, 17, 0, 17),
+    ] {
+        let mut k = award_kernel(
+            15,
+            90,
+            EmoteAction {
+                r#type: kind,
+                stat: Some(6),
+                amount: Some(amount),
+                percent: Some(percent),
+                min: Some(min),
+                max: Some(max),
+                ..Default::default()
+            },
+        );
+        let p = k.take_npc_proposal().unwrap();
+        let ticket = k.prepare_npc_skill_reset(&p).unwrap();
+        let earned = ticket.earned.as_ref().unwrap();
+        assert_eq!(earned.credited, u64::from(expected));
+        let actor = EntityId(1);
+        assert_eq!(
+            k.npc_character_services(actor).unwrap().total_experience,
+            90
+        );
+        assert_eq!(k.character(actor).unwrap().available_experience(), 100);
+        let mut wrong = ticket.clone();
+        wrong.earned.as_mut().unwrap().credited += 1;
+        assert!(k.confirm_npc_skill_reset_committed(&wrong).is_err());
+        k.reject_npc_skill_reset(&ticket).unwrap();
+        let retry = k.prepare_npc_skill_reset(&p).unwrap();
+        assert_eq!(retry, ticket);
+        k.confirm_npc_skill_reset_committed(&ticket).unwrap();
+        assert!(k.confirm_npc_skill_reset_committed(&ticket).is_err());
+        let state = k.npc_character_services(actor).unwrap();
+        assert_eq!(state.total_experience, 90 + u64::from(expected));
+        assert_eq!(state.total_skill_credits, Some(31));
+        assert_eq!(state.level, 2);
+        let c = k.character(actor).unwrap();
+        assert_eq!(c.available_skill_credits(), Some(23));
+        assert_eq!(c.available_experience(), 100);
+        assert_eq!(
+            c.projection(ProgressionTarget::Skill(6))
+                .unwrap()
+                .experience_spent,
+            15 + expected
+        );
+        assert_eq!(c.revision(), 5);
+    }
+}
+#[test]
+fn npc_skill_caps_never_consume_preexisting_character_xp() {
+    for (pp, total, grant) in [(90, 150, 10), (100, 150, 0), (50, 297, 3), (50, 300, 0)] {
+        let mut k = award_kernel(
+            pp,
+            total,
+            EmoteAction {
+                r#type: 28,
+                stat: Some(6),
+                amount: Some(50),
+                ..Default::default()
+            },
+        );
+        let p = k.take_npc_proposal().unwrap();
+        let ticket = k.prepare_npc_skill_reset(&p).unwrap();
+        assert_eq!(ticket.earned.as_ref().unwrap().credited, u64::from(grant));
+        assert_eq!(ticket.change.after.experience_spent, pp + grant);
+        k.confirm_npc_skill_reset_committed(&ticket).unwrap();
+        assert_eq!(
+            k.character(EntityId(1)).unwrap().available_experience(),
+            100
+        );
+    }
 }
