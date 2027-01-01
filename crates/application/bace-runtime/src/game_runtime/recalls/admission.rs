@@ -25,6 +25,30 @@ impl GameRuntime {
         let dispatched =
             match decode_authenticated_recall(context, &message.bytes, self.limits.message_bytes) {
                 Ok(v) => v,
+                // GameActionDie reads no payload. decode_recall has already
+                // validated the envelope and bounded any trailing bytes.
+                Err(bace_session::DispatchError::UnsupportedAction(op))
+                    if op == bace_wire::opcode::GameActionType::Suicide.0 =>
+                {
+                    if binding.account != session.account.id || binding.session.0 != key.generation
+                    {
+                        return Err("die authenticated binding mismatch".into());
+                    }
+                    if session.terminated || session.disconnected {
+                        return Ok(ProgressionIngress::Unsupported);
+                    }
+                    return match self
+                        .simulation
+                        .input()
+                        .try_submit(Command::Recall(RecallCommand::Die { context }))
+                    {
+                        Ok(()) => Ok(ProgressionIngress::Accepted),
+                        Err(TrySendError::Full(_)) => Ok(ProgressionIngress::Blocked),
+                        Err(TrySendError::Disconnected(_)) => {
+                            Err("die simulation disconnected".into())
+                        }
+                    };
+                }
                 Err(bace_session::DispatchError::UnsupportedAction(_)) => {
                     return Ok(ProgressionIngress::Unsupported);
                 }

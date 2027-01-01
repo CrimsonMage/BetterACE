@@ -236,3 +236,34 @@ async fn house_recall_lands_at_the_purchased_slumlord_over_udp() {
     assert!((pose.position_x - pos.origin[0]).hypot(pose.position_y - pos.origin[1]) < 0.001);
     f.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "requires SQLite, approved DATs, and the accepted native pack"]
+async fn die_speech_blocks_recall_and_detaches_cleanly_over_udp() {
+    // ACE 47edade3 GameActionDie 0x0279, Player_Death.HandleSuicide and
+    // Player_Location.HandleActionTeleToMarketPlace.
+    use crate::game_runtime::housing::tests::{event, request};
+    let mut f = Box::pin(graduated(Vec::new(), 0, None)).await;
+    let start = f.client.messages.len();
+    request(&mut f, A(0x279), &[]);
+    poll_until(&mut f.runtime, &mut f.client, |_, client| {
+        client.messages[start..].iter().any(|m| {
+            m.bytes.starts_with(&0x02bbu32.to_le_bytes())
+                && m.bytes[4..].starts_with(b"\x0f\x00I feel faint...")
+                && m.bytes.ends_with(&2u32.to_le_bytes())
+        })
+    })
+    .await;
+    request(&mut f, A::TeleToMarketPlace, &[]);
+    poll_until(&mut f.runtime, &mut f.client, |_, client| {
+        client.messages[start..].iter().any(|m| {
+            event(&m.bytes, GameEventType::WeenieError) && m.bytes[16..] == 0x1du32.to_le_bytes()
+        })
+    })
+    .await;
+    assert!(!f.client.messages[start..].iter().any(|m| {
+        m.bytes
+            .starts_with(&GameMessageOpcode::PlayerTeleport.0.to_le_bytes())
+    }));
+    f.shutdown().await;
+}

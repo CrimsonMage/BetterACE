@@ -2,6 +2,8 @@
 mod completion;
 mod consent;
 mod corpse_access;
+#[cfg(test)]
+mod die_tests;
 mod no_corpse;
 mod olthoi;
 mod preparation;

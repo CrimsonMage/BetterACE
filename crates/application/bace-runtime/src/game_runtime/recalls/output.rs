@@ -4,6 +4,7 @@ use super::*;
 use bace_interactions::RecallError;
 use bace_replication::{BatchLimits, InventoryProjection as P};
 use bace_wire::SimpleGameEvent;
+mod die;
 impl GameRuntime {
     pub(super) fn project_recall_output(&mut self) -> Result<(), String> {
         for _ in 0..self.limits.work_per_poll {
@@ -13,6 +14,13 @@ impl GameRuntime {
             let Some(event) = self.recalls.event.clone() else {
                 break;
             };
+            if let RecallEvent::DeathCountdown { context, speech } = event {
+                if !self.project_die_message(context, speech)? {
+                    break;
+                }
+                self.recalls.event = None;
+                continue;
+            }
             if self.recalls.bindings.matches_event(&event) {
                 if self.recalls.bindings.is_pk_event(&event) {
                     if !self.project_pk_binding_event(&event)? {

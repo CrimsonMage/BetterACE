@@ -21,7 +21,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Assess Person and Assess Creature | Queued | Contest, cooldown, wake and public profile |
 | Books and inscriptions | Verified in UDP | Owned blank book, edit permissions and SQLite saves. See [scope](player-exchange-and-books.md). |
 | House finder, guest boots and hidden hook use | Focused tests passed | [Housing coverage](house-finder-and-activation.md) includes UDP and SQLite for listing and storage. Live guest transit and mounted use unverified. |
-| Player /die | Queued | Countdown, cancellation and recall policy |
+| Player /die | Verified in UDP | [Countdown, interruption and recall policy](die-command.md). Full death tested in simulation. |
 | Finish barber | Queued | Validate selected appearance and persist |
 | Abandon contract | Verified in UDP | Login tracker, abandon reply, retained quest history and regrant after a later stamp |
 | Channel index and list | Focused tests passed | Authorized requests, role checks, generation and packet layouts. Live playback pending. |

@@ -1,4 +1,5 @@
 mod bindings;
+mod die;
 mod motion;
 mod pk;
 use super::*;
@@ -192,6 +193,10 @@ impl Kernel {
             return Err(RecallError::Capacity);
         }
         match command {
+            RecallCommand::Die { context } => {
+                self.start_die(context);
+                Ok(())
+            }
             RecallCommand::StartPrepared {
                 dwelling,
                 context,
@@ -394,7 +399,7 @@ impl Kernel {
                 || self.inventory.reserved(actor)
                 || self.housing.reserved(actor)
                 || self.npcs.reserved(actor),
-            suicide_in_progress: false,
+            suicide_in_progress: self.recalls.dying.contains_key(&actor),
         })
     }
     fn start_recall(
@@ -573,6 +578,7 @@ impl Kernel {
         }
     }
     pub(in crate::kernel) fn step_recalls(&mut self) {
+        self.step_die();
         self.step_recall_motions();
         self.step_binding_approaches();
         self.step_bindings();

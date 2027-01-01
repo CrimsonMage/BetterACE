@@ -33,6 +33,9 @@ pub struct PreparedDwellingRecall {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecallCommand {
+    Die {
+        context: ActionContext,
+    },
     /// Live adapter input uses the captured revision and a verified DAT chain.
     StartPrepared {
         dwelling: Option<PreparedDwellingRecall>,
@@ -67,6 +70,12 @@ pub enum RecallCommand {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecallEvent {
+    /// A private busy error has no speech and must not be broadcast.
+    DeathCountdown {
+        context: ActionContext,
+        speech: Option<&'static str>,
+    },
+
     /// Cold evidence changed before authorization. The exact client action may
     /// be recaptured and retried; its sequence has not been consumed.
     Retry {
@@ -162,7 +171,17 @@ pub(crate) struct PendingBindingApproach {
     pub motion: Option<Arc<bace_motion::PreparedMotionChain>>,
     pub movement: crate::kernel::world_use::WorldApproach,
 }
+#[derive(Clone, Copy)]
+pub(crate) struct PendingDie {
+    pub context: ActionContext,
+    pub deaths: u32,
+    pub epoch: u16,
+    pub due: u64,
+    pub next: usize,
+    pub applied: bool,
+}
 pub(crate) struct Recalls {
+    pub dying: BTreeMap<EntityId, PendingDie>,
     pub bindings: BTreeMap<EntityId, PreparedBindingObject>,
     pub binding_approaches: BTreeMap<EntityId, PendingBindingApproach>,
     pub pending_bindings: BTreeMap<EntityId, PendingBinding>,
@@ -181,6 +200,7 @@ impl Recalls {
         let capacity = capacity.min(4096);
         Self {
             bindings: BTreeMap::new(),
+            dying: BTreeMap::new(),
             binding_approaches: BTreeMap::new(),
             pending_bindings: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -196,6 +216,7 @@ impl Recalls {
     }
     pub fn has_state(&self) -> bool {
         !self.pending.is_empty()
+            || !self.dying.is_empty()
             || !self.pending_bindings.is_empty()
             || !self.binding_approaches.is_empty()
             || !self.events.is_empty()
