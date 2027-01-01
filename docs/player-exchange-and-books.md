@@ -34,8 +34,8 @@ marks offered inventory unavailable for conflicting operations. During final
 acceptance it rechecks each offered identity, revision and amount, and
 replaces those temporary flags with the complete placement reservation.
 Invalid ownership, attunement, active pets, forbidden quest items, duplicates,
-overburden and capacity violations reject the operation. Equipped items and
-nonempty packs are unsupported for transfer. Empty packs use the pack lane.
+overburden and capacity violations reject the operation. Equipped items must be put away before transfer. Empty and loaded packs
+use the pack lane.
 
 The adapter holds a single bounded pending exchange. Trade-only descriptions
 are sent to the partner and removed on cancellation. An idle negotiation is
@@ -47,6 +47,48 @@ operation. The simulation receives the exact commit receipt before either
 client gets success. The online item graph then adopts the new versions.
 No second copy of a live bag, temporary world drop or client-directed escrow
 is created. Independent network queues may be received at different times.
+
+## Loaded bags
+
+Dragging a loaded bag into the retail trade window offers the individual
+items. The sender keeps the bag. The indexed client source at `da50a013`,
+`gmSecureTradeUI.cpp` 1093–1146 and 1259–1261, walks the item list and
+`ClientTradeSystem.cpp` 87–89 sends AddToTrade for each item. An empty bag
+can itself be offered. ACE `GameActionAddToTrade.cs` 6–12 passes each ID
+to `Player_Trade.cs` 116–175. The server never expands those offers a
+second time. The opt-in UDP regression
+`retail_bag_drag_offers_both_stacks_and_keeps_the_pack` replays two item
+IDs and checks both previews, the retained bag and both saved stacks.
+
+A gift or an explicit offer naming the bag itself transfers the whole
+bag (ACE `Player_Inventory.cs` 3260–3375 and `Player_Trade.cs` 116–178
+and 218–282). Such an offer uses one slot. The contents retain their IDs,
+parents, stack sizes and internal slots. BetterACE records each descendant's revision, parent, slot, lane
+and quantity when the offer is made. The simulation checks the complete
+tree again on acceptance. Reset, cancellation and disconnect release all
+offer reservations. An active pet device in a bag blocks the transfer just
+as it does when offered directly.
+
+The two leases and changed item rows must fit in the 1,024-participant
+placement limit. The final inventory of each player is limited to 1,023
+items. ACE checks available space before removing outgoing offers
+(`Container.cs` 411–464). BetterACE retains its atomic swap rule, crediting
+outgoing space and burden when both final inventories fit.
+
+Only the root is previewed. Before saving, a blocking worker validates the
+private descriptions against the proposed rows. On commit the recipient
+gets the root, ViewContents in placement order, the child descriptions
+and the root ContainId. Both players receive burden and any changed coin
+total. See `Player_Inventory.cs` 90–114, `GameEventViewContents.cs` 10–26
+and `Player_Commerce.cs` 319–333. The old owner drops the sequence state
+for the entire tree.
+
+The inventory, economy and simulation exchange tests exercise changed
+membership, overlapping offers, restrictions, full pack swaps, capacity
+and release. The opt-in UDP test
+`loaded_bag_gift_then_trade_back_preserves_children_and_private_views`
+checks both owners, preview privacy, reset, child movement while reserved,
+and SQLite placement for a bag containing 100 Pyreals.
 
 ## Books
 

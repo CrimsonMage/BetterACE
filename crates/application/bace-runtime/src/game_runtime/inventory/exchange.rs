@@ -9,6 +9,7 @@ use bace_simulation::{
 use bace_wire::{InventoryAction as Input, opcode::GameActionType as Op};
 use std::time::Instant;
 
+mod contents;
 mod output;
 mod save;
 
@@ -67,6 +68,9 @@ struct Settlement {
     ticket: InventoryTicket,
     transfers: Vec<(EntityId, EntityId)>,
     burden: [u64; 2],
+    coins: [Option<i32>; 2],
+    preparing: Option<Job<Result<contents::Contents, String>>>,
+    contents: Option<contents::Contents>,
     save: PendingPlacementSave,
     submitted: bool,
     retry: Option<Instant>,

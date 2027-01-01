@@ -52,7 +52,12 @@ impl GameRuntime {
         .map_err(|e| format!("exchange freeze: {e:?}"))?;
         let save = PendingPlacementSave::new(op)
             .map_err(|e| format!("exchange operation bounds: {e:?}"))?;
+        let preparing = contents::Contents::prepare(self, &ticket, &transfers, &save, ids)?;
+        let coins = self.exchange_coins(&items, &ticket, &transfers, ids)?;
         Ok(Settlement {
+            coins,
+            preparing,
+            contents: None,
             ticket,
             transfers,
             burden,
@@ -63,6 +68,23 @@ impl GameRuntime {
     }
     pub(super) fn poll_exchange_save(&mut self, w: &mut Work) -> Result<Option<A>, String> {
         let s = w.settlement.as_mut().ok_or("missing exchange settlement")?;
+        if s.preparing.is_some() {
+            // No write has been attempted yet. A disconnect during DAT
+            // preparation can still safely unwind both reservations.
+            if (0..2).any(|i| !self.endpoint_online(w.pair, i)) {
+                return Ok(Some(A::Reject(s.ticket.operation)));
+            }
+            let Some(prepared) = ready(&mut s.preparing) else {
+                return Ok(None);
+            };
+            match prepared {
+                Ok(contents) => s.contents = Some(contents),
+                Err(reason) => {
+                    self.diagnostic("warn", "game.exchange_appearance", &reason);
+                    return Ok(Some(A::Reject(s.ticket.operation)));
+                }
+            }
+        }
         if s.retry.is_some_and(|t| Instant::now() < t) {
             return Ok(None);
         }
@@ -104,5 +126,72 @@ impl GameRuntime {
                 Ok(None)
             }
         }
+    }
+}
+
+// Player_Commerce.UpdateCoinValue sums Value across all carried coin stacks.
+// Derive the net change from the frozen transfers, including coins in bags.
+impl GameRuntime {
+    fn exchange_coins(
+        &self,
+        items: &[crate::game_inventory::FrozenInventoryItem],
+        ticket: &InventoryTicket,
+        transfers: &[(EntityId, EntityId)],
+        actors: [u32; 2],
+    ) -> Result<[Option<i32>; 2], String> {
+        let mut before = [0i64; 2];
+        let mut coins = std::collections::BTreeSet::new();
+        for row in items.iter().filter(|r| r.entity.state.weenie_type == 9) {
+            let id = row.entity.object_id;
+            coins.insert(id);
+            if row.placement.is_none() {
+                continue;
+            }
+            let owner = self
+                .online_saves
+                .item_baseline(id)
+                .ok_or("missing coin owner")?
+                .0;
+            let value = row
+                .entity
+                .state
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == 19)
+                .map_or(0, |p| p.value);
+            before[usize::from(owner == actors[1])] += i64::from(value);
+        }
+        let mut after = before;
+        for &(id, from) in transfers {
+            if !coins.contains(&id.0) {
+                continue;
+            }
+            let item = &ticket
+                .proposal
+                .changes
+                .iter()
+                .find(|c| c.after.id == id)
+                .ok_or("missing coin transfer")?
+                .after;
+            let amount = i64::from(
+                item.unit_value
+                    .checked_mul(item.stack)
+                    .ok_or("invalid coin amount")?,
+            );
+            let giver = usize::from(from.0 == actors[1]);
+            after[giver] -= amount;
+            after[1 - giver] += amount;
+        }
+        let mut result = [None; 2];
+        for i in 0..2 {
+            if before[i] != after[i] {
+                if after[i] < 0 {
+                    return Err("negative coin balance".into());
+                }
+                result[i] = Some(i32::try_from(after[i]).map_err(|_| "coin balance overflow")?);
+            }
+        }
+        Ok(result)
     }
 }

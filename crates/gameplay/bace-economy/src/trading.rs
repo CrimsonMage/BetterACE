@@ -2,7 +2,7 @@
 //! validates offers against live inventory and rechecks every revision at commit.
 use bace_gameplay_api::CharacterBinding;
 use bace_types::EntityId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_SIDE: usize = 32;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,12 +14,7 @@ pub enum TradeError {
     Empty,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Offer {
-    pub item: EntityId,
-    pub revision: u64,
-    pub stack: u32,
-}
+pub use bace_gameplay_api::ExchangeOffer as Offer;
 
 #[derive(Default)]
 struct Side {
@@ -82,7 +77,7 @@ impl Trades {
         Ok(trade
             .sides
             .iter()
-            .flat_map(|s| s.items.iter().map(|offer| offer.item)))
+            .flat_map(|s| s.items.iter().flat_map(Offer::item_ids)))
     }
     pub fn paired(&mut self, parties: [CharacterBinding; 2]) -> bool {
         self.find(parties).is_ok()
@@ -110,14 +105,20 @@ impl Trades {
     }
     pub fn add(&mut self, parties: [CharacterBinding; 2], offer: Offer) -> Result<(), TradeError> {
         let (trade, i) = self.find(parties)?;
-        if trade
+        // A loaded bag occupies one visible slot. All of its private
+        // descendants still count against the atomic settlement limit.
+        let mut held: BTreeSet<_> = trade
             .sides
             .iter()
-            .any(|s| s.items.iter().any(|o| o.item == offer.item))
-        {
+            .flat_map(|side| side.items.iter().flat_map(Offer::item_ids))
+            .collect();
+        if offer.descendants.len() >= Offer::MAX_ITEMS {
+            return Err(TradeError::Full);
+        }
+        if offer.item_ids().any(|id| !held.insert(id)) {
             return Err(TradeError::Duplicate);
         }
-        if trade.sides[i].items.len() >= MAX_SIDE {
+        if trade.sides[i].items.len() >= MAX_SIDE || held.len() > Offer::MAX_ITEMS {
             return Err(TradeError::Full);
         }
         trade.sides[i].items.push(offer);

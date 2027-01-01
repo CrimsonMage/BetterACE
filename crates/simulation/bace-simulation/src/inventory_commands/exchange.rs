@@ -63,7 +63,9 @@ pub enum ExchangeDecision {
     Notice(ExchangeNotice),
     Pending {
         ticket: InventoryTicket,
-        /// Exact ownership changes in source order, before any slot shifts.
+        /// Exact (item, former actor) pairs in offer order. A bag is
+        /// immediately followed by its descendants, parent before child.
+        /// Unrelated slot shifts are carried only by the ticket.
         transfers: Vec<(EntityId, EntityId)>,
         burden: [u64; 2],
     },

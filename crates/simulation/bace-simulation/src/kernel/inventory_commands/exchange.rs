@@ -2,10 +2,32 @@
 //! journal owns the atomic write, the simulation owns offers and both bags.
 use super::*;
 use crate::{ExchangeAction as A, ExchangeCommand, ExchangeDecision as D, ExchangeNotice as N};
-use bace_economy::trading::{Offer, TradeError};
+use bace_economy::trading::TradeError;
 use bace_inventory::{ExchangeOffer, InventoryView};
 
 impl Kernel {
+    fn reserve_offer(
+        &mut self,
+        parties: [CharacterBinding; 2],
+        offer: ExchangeOffer,
+    ) -> Result<(), E> {
+        if offer.item_ids().any(|id| self.inventory.reserved(id)) {
+            return Err(E::Busy);
+        }
+        let ids: Vec<_> = offer.item_ids().collect();
+        self.inventory_commands
+            .trades
+            .add(parties, offer)
+            .map_err(|error| match error {
+                TradeError::Full => E::Capacity,
+                TradeError::Missing => E::NotBound,
+                _ => E::TradeReserved,
+            })?;
+        for id in ids {
+            self.inventory.set_trade_reserved(id, true);
+        }
+        Ok(())
+    }
     fn release_offers(&mut self, parties: [CharacterBinding; 2]) -> Result<(), E> {
         for id in self
             .inventory_commands
@@ -275,38 +297,13 @@ impl Kernel {
                     .begin_offer(parties)
                     .map_err(|_| E::NotBound)?;
                 let offer = view.exchange_offer(actor, item, None)?;
-                if self.inventory.reserved(item) {
-                    return Err(E::Busy);
-                }
-                self.inventory_commands
-                    .trades
-                    .add(
-                        parties,
-                        Offer {
-                            item,
-                            revision: offer.revision,
-                            stack: offer.amount,
-                        },
-                    )
-                    .map_err(|_| E::TradeReserved)?;
-                self.inventory.set_trade_reserved(item, true);
+                view.check_exchange_uniques(peer, &offer)?;
+                self.reserve_offer(parties, offer)?;
                 return notice(N::Added(item));
             }
             A::Accept => match self.inventory_commands.trades.accept(parties) {
                 Ok(None) => return notice(N::Accepted),
-                Ok(Some(offers)) => (
-                    offers.map(|items| {
-                        items
-                            .into_iter()
-                            .map(|o| ExchangeOffer {
-                                item: o.item,
-                                revision: o.revision,
-                                amount: o.stack,
-                            })
-                            .collect()
-                    }),
-                    None,
-                ),
+                Ok(Some(offers)) => (offers, None),
                 Err(TradeError::Empty) => return notice(N::Refused(0x459)),
                 _ => return Err(E::InvalidState),
             },
@@ -317,8 +314,13 @@ impl Kernel {
         if !is_gift {
             self.release_offers(parties)?;
             for item in &mut items {
-                if offers.iter().flatten().any(|o| o.item == item.id) {
-                    item.trade_reserved = false;
+                // Only clear flags released by this pair. Any unrelated
+                // reservation remains authoritative during final preflight.
+                if item.trade_reserved {
+                    item.trade_reserved = self
+                        .inventory
+                        .item(item.id)
+                        .is_some_and(|i| i.trade_reserved);
                 }
             }
         }
@@ -356,3 +358,6 @@ impl Kernel {
         result
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -5,7 +5,7 @@ use super::*;
 use bace_replication::{InventoryProjection as P, Sequences};
 use bace_wire::{InventoryEvent as Event, PropertyValue, SimpleGameEvent::WeenieError};
 
-fn sequences() -> Result<Sequences, String> {
+pub(super) fn sequences() -> Result<Sequences, String> {
     Sequences::new(256).map_err(|e| format!("exchange object sequences: {e:?}"))
 }
 impl GameRuntime {
@@ -133,11 +133,12 @@ impl GameRuntime {
                 let s = w.settlement.as_ref().ok_or("missing exchange completion")?;
                 let gift = matches!(w.action, A::Give { .. });
                 let moved = s.transfers.first().ok_or("empty exchange")?.0;
-                if gift && i == 1 {
+                if gift && i == 1 && s.contents.is_none() {
                     created = self.exchange_description(w, me.0, moved)?;
                     steps.push(P::Create(&created));
                 }
                 let mut incoming = Vec::new();
+                let mut gift_root = None;
                 for &(id, from) in &s.transfers {
                     let after = &s
                         .ticket
@@ -153,6 +154,16 @@ impl GameRuntime {
                     else {
                         return Err("exchange placement not contained".into());
                     };
+                    // Only the root changes container. Child identities move
+                    // between private replication sets with their parent.
+                    if !w.pair.ids().contains(&container.0) {
+                        if from == me {
+                            deletions.push(id);
+                        } else {
+                            additions.push(id);
+                        }
+                        continue;
+                    }
                     let put = Event::PutInContainer {
                         object_id: id.0,
                         container_id: container.0,
@@ -186,17 +197,20 @@ impl GameRuntime {
                         });
                     } else {
                         if gift {
-                            steps.push(P::Event(put))
+                            steps.push(P::Remove(id));
+                            gift_root = Some((id, put));
                         } else {
-                            steps.push(P::Remove(id))
+                            steps.push(P::Container { item: id, value: 0 });
+                            steps.push(P::Delete(id));
                         }
-                        steps.push(P::Delete(id));
                         deletions.push(id);
                     }
                 }
                 incoming.sort_by_key(|v| v.0);
                 for (_, id, put) in incoming {
-                    if !gift {
+                    if let Some(contents) = &s.contents {
+                        contents.describe(id, &mut steps)?;
+                    } else if !gift {
                         steps.push(P::Container {
                             item: id,
                             value: me.0,
@@ -208,6 +222,15 @@ impl GameRuntime {
                     property: 5,
                     value: PropertyValue::Int(s.burden[i].min(i32::MAX as u64) as i32),
                 });
+                if let Some(value) = s.coins[i] {
+                    steps.push(P::PrivateProperty {
+                        property: 20,
+                        value: PropertyValue::Int(value),
+                    });
+                }
+                if let Some((_, ref put)) = gift_root {
+                    steps.push(P::Event(put.clone()));
+                }
                 if let A::Give { amount, .. } = w.action {
                     let name = self
                         .online_saves
@@ -241,6 +264,9 @@ impl GameRuntime {
                         text: &chat,
                         chat_type: 0,
                     });
+                    if let Some((id, _)) = gift_root {
+                        steps.push(P::Delete(id));
+                    }
                     steps.push(P::Effect(bace_wire::CombatEffect::Sound {
                         object_id: w.pair.ids()[1],
                         sound_id: 0x8e,
