@@ -170,7 +170,7 @@ fn map_coord_string(cell: u32, local: [f32; 2]) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use bace_content::{Position, WeenieV1};
     use bace_storage_codec::{
@@ -178,7 +178,7 @@ mod tests {
     };
     use bace_types::{CellId, EntityId};
 
-    fn fixture(
+    pub(in super::super) fn fixture(
         outdoor: bool,
         drops: bool,
         kind: PlayerDeathKind,

@@ -1,5 +1,6 @@
-//! One source-complete ordinary corpse dequip. Broader equipment effects and
-//! mixed loss transcripts remain retained until their full source order exists.
+//! Shared death equipment model and source-ordered dequip messages.
+//! Commit the final roster once, even when several removals share a death.
+use super::equipped_no_corpse::retained_equipment_matches;
 use super::*;
 use crate::inventory_equipment_output::EquipmentVisibilityUpdate;
 use bace_inventory::{ItemChange, ItemPlace};
@@ -7,11 +8,10 @@ use bace_replication::{InventoryProjection as P, SequenceKind};
 use bace_simulation::{DeathDropOrigin, DeathDropReceipt};
 use bace_storage_codec::{ItemPlacementV2, ItemSaveV5};
 use bace_wire::PropertyValue;
-use std::collections::BTreeMap;
 
 const SELECTABLE: u32 = 0x0370_0000; // pinned ACE EquipMask.Selectable
 
-fn exact_selected_equipped(
+pub(super) fn exact_selected_equipped(
     actor: EntityId,
     corpse: EntityId,
     drop: DeathDropReceipt,
@@ -19,7 +19,7 @@ fn exact_selected_equipped(
     committed: &[bace_persistence::SaveSnapshot],
 ) -> Result<Option<ItemSaveV5>, String> {
     if drop.source != drop.dropped
-        || drop.amount != 1
+        || drop.amount == 0
         || drop.wielded_location == 0
         || !matches!(
             drop.origin,
@@ -38,8 +38,8 @@ fn exact_selected_equipped(
         || !matches!(change.after.place, ItemPlace::Contained { container, equipped: 0, .. } if container == corpse)
         || before.id != drop.source
         || before.template != change.after.template
-        || before.stack != 1
-        || change.after.stack != 1
+        || before.stack != drop.amount
+        || change.after.stack != drop.amount
         || before.is_container
         || before.revision.checked_add(1) != Some(change.after.revision)
     {
@@ -68,22 +68,23 @@ fn exact_selected_equipped(
     {
         return Err("equipped death durable item identity/placement mismatch".into());
     }
-    if !saved.entity.state.properties.spell_book.is_empty()
-        || !saved.enchantments.is_empty()
-        || saved
-            .entity
-            .state
-            .properties
-            .ints
-            .iter()
-            .any(|p| matches!(p.id, 265 | 379) && p.value != 0 || p.id == 33 && p.value == -2)
+    let ints = &saved.entity.state.properties.ints;
+    let stack = ints.iter().find(|v| v.id == 12).map_or(1, |v| v.value);
+    let bonded = ints.iter().find(|v| v.id == 33).map_or(0, |v| v.value);
+    if u32::try_from(stack).ok() != Some(drop.amount)
+        || bonded
+            != if drop.origin == DeathDropOrigin::SlipperyWield {
+                -1
+            } else {
+                0
+            }
     {
-        return Ok(None);
+        return Err("equipped death quantity or bonded flag mismatch".into());
     }
     Ok(Some(saved))
 }
 
-fn source_steps<'a>(
+pub(super) fn source_steps<'a>(
     actor: EntityId,
     item: EntityId,
     wielded_location: u32,
@@ -130,10 +131,11 @@ fn source_steps<'a>(
 }
 
 impl GameRuntime {
-    pub(super) fn project_equipped_corpse_completion(
+    pub(super) fn prepare_death_equipment(
         &mut self,
         operation: u64,
-    ) -> Result<bool, String> {
+        lost: &[EntityId],
+    ) -> Result<Option<EquipmentVisibilityUpdate>, String> {
         let Some(DeathDelivery {
             work:
                 DeathDeliveryWork::Completed {
@@ -145,178 +147,140 @@ impl GameRuntime {
             ..
         }) = self.deaths.deliveries.front()
         else {
-            return Err("equipped death completion owner absent".into());
+            return Err("death equipment owner absent".into());
         };
         let ticket = &completion.work.ticket;
-        let Some(transcript) = ticket.inventory_transcript.as_ref() else {
-            return Err("equipped death transcript absent".into());
-        };
-        let [drop] = transcript.drops.as_slice() else {
-            return Ok(false);
-        };
-        if ticket.operation != operation
-            || ticket.actor != completion.work.binding.actor
-            || ticket.no_corpse.is_some()
-            || ticket.olthoi.is_some()
-            || ticket.corpse.0 == 0
-            || ticket.corpse_items != [drop.source]
-            || !transcript.destroyed.is_empty()
-            || !transcript.coin_sources.is_empty()
-            || !transcript.coin_drops.is_empty()
-            || transcript.coin_amount != 0
-            || drop.burden_after != ticket.inventory.proposal.actor_burden
-            || ticket
-                .inventory
-                .proposal
-                .changes
-                .iter()
-                .any(|change| change.after.id != drop.source && change.after.id != ticket.corpse)
-        {
-            return Ok(false);
-        }
-        let prior_change = ticket
-            .inventory
-            .proposal
-            .changes
-            .iter()
-            .find(|change| change.after.id == drop.source)
-            .and_then(|change| change.before.as_ref());
-        if prior_change != before.items().iter().find(|item| item.id == drop.source) {
-            return Ok(false);
-        }
-        let Some(saved) = exact_selected_equipped(
-            ticket.actor,
-            ticket.corpse,
-            *drop,
-            &ticket.inventory.proposal.changes,
-            &completion.committed,
-        )?
-        else {
-            return Ok(false);
-        };
-        if before
-            .items()
-            .iter()
-            .filter(
-                |item| matches!(item.place, ItemPlace::Contained { equipped, .. } if equipped != 0),
-            )
-            .map(|item| item.id)
-            .collect::<Vec<_>>()
-            != [drop.source]
-            || ticket
-                .before_enchantments
-                .iter()
-                .any(|entry| entry.caster == drop.source.0)
-        {
-            return Ok(false);
-        }
-        let name = saved
-            .entity
-            .state
-            .properties
-            .strings
-            .iter()
-            .find(|p| p.id == 1)
-            .ok_or("equipped death item name absent")?;
-        if name.value.len() > 4096 {
-            return Err("equipped death item name capacity".into());
-        }
-        let plural = saved
-            .entity
-            .state
-            .properties
-            .strings
-            .iter()
-            .find(|p| p.id == 20)
-            .map(|p| p.value.clone());
-        let names = BTreeMap::from([(drop.source, (name.value.clone(), plural))]);
-        let Some(chat) = completed::source_drop_message(transcript, &BTreeMap::new(), &names)?
-        else {
-            return Ok(false);
-        };
-        let post_corpse =
-            corpse_location::CorpseLocationOutput::prepare(ticket, &completion.committed)?;
         let actor = ticket.actor;
-        let binding = completion.work.binding;
-        let key = self
-            .players
-            .replication(actor)
-            .ok_or("equipped death replica absent")?
-            .key;
-        if self.network_output.len() >= self.limits.messages
-            || self.sessions.get(&key).is_none_or(|s| s.disconnected)
+        let before_revision = ticket.before_revision;
+        let after_revision = ticket.after_revision;
+        if operation != ticket.operation
+            || actor != completion.work.binding.actor
+            || lost.iter().any(|id| {
+                let prior = ticket
+                    .inventory
+                    .proposal
+                    .changes
+                    .iter()
+                    .find(|c| c.after.id == *id)
+                    .and_then(|c| c.before.as_ref());
+                prior.is_none() || prior != before.items().iter().find(|item| item.id == *id)
+            })
         {
-            return Ok(false);
+            return Err("death equipment prior item mismatch".into());
         }
-        let replica = self
-            .players
-            .replication(actor)
-            .ok_or("equipped death replica absent")?;
-        if replica.binding != binding
-            || key.generation != binding.session.0
-            || !replica.item_properties.contains_key(&drop.source)
+        let Some(replica) = self.players.replication(actor) else {
+            return Ok(None);
+        };
+        let key = replica.key;
+        if replica.binding != completion.work.binding
+            || key.generation != completion.work.binding.session.0
+            || lost
+                .iter()
+                .any(|id| !replica.item_properties.contains_key(id))
         {
-            return Ok(false);
+            return Ok(None);
         }
         let instance_sequence = replica.properties.current(SequenceKind::ObjectInstance, 0);
         let player = self
             .online_saves
             .baseline(actor.0)
-            .ok_or("equipped death committed player absent")?
+            .ok_or("death equipped committed player absent")?
             .0;
-        if player.player.entity.mutation_revision != ticket.after_revision {
-            return Err("equipped death committed player revision mismatch".into());
+        if player.player.entity.mutation_revision != after_revision {
+            return Err("death equipped committed player revision mismatch".into());
         }
-        if !self
-            .online_saves
-            .equipped_inventory_baselines(actor.0)
-            .is_empty()
-        {
-            return Ok(false);
+        let items = self.online_saves.equipped_inventory_baselines(actor.0);
+        if items.len() > 64 || !retained_equipment_matches(actor, before.items(), lost, &items) {
+            return Ok(None);
         }
+        let equipment = items
+            .iter()
+            .map(|item| {
+                (
+                    item.entity.object_id,
+                    &item.entity.state,
+                    match item.placement {
+                        ItemPlacementV2::Contained { equipped, .. } => equipped,
+                        _ => 0,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
         let chargen = self
             .character_assets
             .as_ref()
-            .ok_or("equipped death chargen absent")?;
+            .ok_or("death equipped chargen absent")?;
+        let assets = appearance.borrowed(chargen.char_gen());
+        let (children, attachments) =
+            crate::player_entry::prepare_entry_attachments(actor.0, &equipment, false)?;
         let model = crate::player_entry::prepare_player_model(
             &player.player.entity.state,
-            &[],
+            &equipment
+                .iter()
+                .map(|(_, state, _)| *state)
+                .collect::<Vec<_>>(),
             crate::player_entry::PlayerAppearanceOptions {
                 show_helm: player.player.metadata.options2 & 0x100000 != 0,
                 show_cloak: player.player.metadata.options2 & 0x800000 != 0,
                 default_hair_texture: player.player.metadata.default_hair_texture,
                 hair_texture: player.player.metadata.hair_texture,
             },
-            &appearance.borrowed(chargen.char_gen()),
+            &assets,
         )?
         .model;
+        let mut descriptions = Vec::new();
+        for attachment in attachments
+            .iter()
+            .filter(|attachment| attachment.parent.is_some())
+        {
+            let source = &items
+                .iter()
+                .find(|item| item.entity.object_id == attachment.item)
+                .ok_or("death retained attachment source missing")?
+                .entity
+                .state;
+            let sequences = replica
+                .item_properties
+                .get(&EntityId(attachment.item))
+                .ok_or("death retained attachment sequence missing")?;
+            let mut state =
+                crate::game_runtime::inventory::output::contained_state(source, sequences);
+            state.parent = attachment.parent;
+            state.movement = Some(bace_wire::PhysicsMovement::AnimationFrame(
+                attachment.placement,
+            ));
+            descriptions.push(Arc::new(crate::player_entry::prepare_entry_object(
+                attachment.item,
+                source,
+                crate::player_entry::prepare_item_model(source, &assets)?,
+                state,
+            )?));
+        }
         let update = EquipmentVisibilityUpdate {
             actor,
             operation,
-            before_revision: ticket.before_revision,
-            after_revision: ticket.after_revision,
+            before_revision,
+            after_revision,
             incarnation: key.generation,
             instance_sequence,
             model,
-            children: vec![],
-            descriptions: vec![],
+            children,
+            descriptions,
         };
-        let burden =
-            i32::try_from(drop.burden_after).map_err(|_| "equipped death burden overflow")?;
-        let (mut steps, public) = source_steps(
-            actor,
-            drop.source,
-            drop.wielded_location,
-            &update.model,
-            burden,
-        );
-        if !chat.is_empty() {
-            steps.push(P::System {
-                text: &chat,
-                chat_type: 0,
-            });
-        }
-        post_corpse.append(&mut steps);
+        Ok(Some(update))
+    }
+}
+
+impl GameRuntime {
+    pub(super) fn publish_death_inventory(
+        &mut self,
+        binding: bace_gameplay_api::CharacterBinding,
+        steps: &[P<'_>],
+        public: Vec<usize>,
+        removed: &[EntityId],
+        update: Option<&EquipmentVisibilityUpdate>,
+    ) -> Result<bool, String> {
+        let actor = binding.actor;
         let max = self.limits.message_bytes;
         let objects = bace_wire::ObjectCodecLimits {
             max_message_bytes: max,
@@ -332,10 +296,14 @@ impl GameRuntime {
             max_message_bytes: max,
             max_string_bytes: 4096,
         };
+        // Check every packet and canonical counter on proposal copies before
+        // replacing the accepted appearance. A retained retry sees the same
+        // visibility receipt even if later reliable capacity is unavailable.
         let replica = self
             .players
             .replication(actor)
-            .ok_or("equipped death replica disappeared")?;
+            .ok_or("death inventory replica disappeared")?;
+        let key = replica.key;
         let mut proposed_items = replica
             .item_properties
             .iter()
@@ -346,46 +314,58 @@ impl GameRuntime {
             bace_replication::EventSequencer::new(binding, replica.events.next_sequence())
                 .project_inventory_with_actor(
                     binding,
-                    &steps,
+                    steps,
                     &mut proposed_items,
                     Some(&mut proposed_actor),
                     objects,
                     limits,
                 )
-                .map_err(|e| format!("equipped death preflight retained: {e:?}"))?;
+                .map_err(|e| format!("death inventory preflight retained: {e:?}"))?;
         let observer_bytes = public.iter().try_fold(0usize, |sum, index| {
             sum.checked_add(projected.messages[*index].bytes.len())
         });
         if observer_bytes.is_none_or(|bytes| !self.observer_room(1, bytes)) {
             return Ok(false);
         }
-        match self.visibility.service.replace_equipment_blueprint(&update) {
-            Ok(()) => {}
-            Err(crate::visibility_service::VisibilityServiceError::Capacity) => return Ok(false),
-            Err(error) => return Err(format!("equipped death appearance retained: {error:?}")),
+        if let Some(update) = update {
+            match self.visibility.service.replace_equipment_blueprint(update) {
+                Ok(()) => {}
+                Err(crate::visibility_service::VisibilityServiceError::Capacity) => {
+                    return Ok(false);
+                }
+                Err(error) => {
+                    return Err(format!("death inventory appearance retained: {error:?}"));
+                }
+            }
         }
         let replica = self
             .players
             .replication(actor)
-            .ok_or("equipped death replica disappeared")?;
+            .ok_or("death inventory replica disappeared")?;
         let batch = replica
             .events
             .project_inventory_with_actor(
                 binding,
-                &steps,
+                steps,
                 &mut replica.item_properties,
                 Some(&mut replica.properties),
                 objects,
                 limits,
             )
-            .map_err(|e| format!("equipped death projection retained: {e:?}"))?;
+            .map_err(|e| format!("death inventory projection retained: {e:?}"))?;
         let observers = public
             .into_iter()
             .map(|index| batch.messages[index].clone())
             .collect::<Vec<_>>();
-        replica.item_properties.remove(&drop.source);
-        self.retain_observer_messages(vec![(actor, observers)])?;
-        self.mark_last_observer_visibility_reset();
+        for id in removed {
+            replica.item_properties.remove(id);
+        }
+        if !observers.is_empty() {
+            self.retain_observer_messages(vec![(actor, observers)])?;
+            if update.is_some() {
+                self.mark_last_observer_visibility_reset();
+            }
+        }
         self.network_output.push_back(
             crate::game_messages::session_batch_command(key, batch)
                 .map_err(|error| error.to_string())?,
@@ -395,13 +375,14 @@ impl GameRuntime {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use bace_content::WeenieV1;
     use bace_inventory::InventoryItem;
     use bace_storage_codec::{EntitySaveV1, ItemSaveV2, ItemSaveV3, ItemSaveV4};
+    use std::collections::BTreeMap;
 
-    fn fixture() -> (
+    pub(in super::super) fn fixture() -> (
         EntityId,
         EntityId,
         DeathDropReceipt,

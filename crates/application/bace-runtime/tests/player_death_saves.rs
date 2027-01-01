@@ -873,3 +873,6 @@ fn original_corpse_spill_positions_use_float_precision() {
     }
     assert_eq!(count, 24);
 }
+
+#[path = "player_death_saves/bonded.rs"]
+mod bonded;

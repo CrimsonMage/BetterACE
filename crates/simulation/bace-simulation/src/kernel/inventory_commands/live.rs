@@ -94,9 +94,23 @@ impl Kernel {
         if matches!(
             request,
             InventoryRequest::Drop { .. } | InventoryRequest::SplitToWorld { .. }
-        ) && source_root.is_some()
-        {
-            return Err(E::OwnershipMismatch);
+        ) {
+            if source_root.is_some() {
+                return Err(E::OwnershipMismatch);
+            }
+            // ACE Player_Inventory.cs:1389,2522 rejects a forbidden drop
+            // before preparing its motion or looking for a landing point.
+            // The proposal still rechecks the live tree at settlement.
+            if source_item.attuned
+                || source_item.is_container
+                    && self
+                        .inventory
+                        .container_descendants(source)?
+                        .into_iter()
+                        .any(|id| self.inventory.item(id).is_some_and(|child| child.attuned))
+            {
+                return Err(E::Attuned);
+            }
         }
         if matches!(request, InventoryRequest::SplitToWield { .. })
             || matches!(request, InventoryRequest::Equip { .. })

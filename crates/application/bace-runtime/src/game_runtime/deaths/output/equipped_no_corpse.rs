@@ -3,9 +3,8 @@
 //! admits one selected equipped root without item spells, sets or gear-health
 //! effects, and preserves the other committed equipment in the visibility handoff.
 use super::*;
-use crate::inventory_equipment_output::EquipmentVisibilityUpdate;
 use bace_inventory::{ItemChange, ItemPlace};
-use bace_replication::{InventoryProjection as P, SequenceKind};
+use bace_replication::InventoryProjection as P;
 use bace_storage_codec::{ItemPlacementV2, ItemSaveV5};
 use bace_wire::PropertyValue;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,12 +17,12 @@ struct SelectedEquipped {
 }
 
 /// The committed roster must be exactly the pre-death equipped roster minus
-/// the selected world root. Other worn items retain their authored order for
+/// all selected roots. Other worn items retain their authored order for
 /// CalculateObjDesc and child attachment publication.
-fn retained_equipment_matches(
+pub(super) fn retained_equipment_matches(
     actor: EntityId,
     before: &[bace_inventory::InventoryItem],
-    selected: EntityId,
+    selected: &[EntityId],
     after: &[&bace_storage_codec::ItemSaveV4],
 ) -> bool {
     let prior = before
@@ -33,7 +32,7 @@ fn retained_equipment_matches(
                 equipped,
                 container,
                 ..
-            } if container == actor && equipped != 0 && item.id != selected => {
+            } if container == actor && equipped != 0 && !selected.contains(&item.id) => {
                 Some((item.id.0, equipped))
             }
             _ => None,
@@ -191,7 +190,6 @@ impl GameRuntime {
                 DeathDeliveryWork::Completed {
                     completion,
                     before,
-                    appearance,
                     world_visibility,
                     ..
                 },
@@ -241,8 +239,6 @@ impl GameRuntime {
         }
         let actor = ticket.actor;
         let binding = completion.work.binding;
-        let before_revision = ticket.before_revision;
-        let after_revision = ticket.after_revision;
         let burden = i32::try_from(ticket.inventory.proposal.actor_burden)
             .map_err(|_| "NoCorpse equipped burden overflow")?;
         if self.network_output.len() >= self.limits.messages {
@@ -258,94 +254,8 @@ impl GameRuntime {
         {
             return Ok(false);
         }
-        let instance_sequence = replica.properties.current(SequenceKind::ObjectInstance, 0);
-        let player = self
-            .online_saves
-            .baseline(actor.0)
-            .ok_or("NoCorpse equipped committed player absent")?
-            .0;
-        if player.player.entity.mutation_revision != after_revision {
-            return Err("NoCorpse equipped committed player revision mismatch".into());
-        }
-        let items = self.online_saves.equipped_inventory_baselines(actor.0);
-        if items.len() > 64
-            || !retained_equipment_matches(actor, before.items(), selected.item, &items)
-        {
+        let Some(update) = self.prepare_death_equipment(operation, &[selected.item])? else {
             return Ok(false);
-        }
-        let equipment = items
-            .iter()
-            .map(|item| {
-                (
-                    item.entity.object_id,
-                    &item.entity.state,
-                    match item.placement {
-                        ItemPlacementV2::Contained { equipped, .. } => equipped,
-                        _ => 0,
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
-        let chargen = self
-            .character_assets
-            .as_ref()
-            .ok_or("NoCorpse equipped chargen absent")?;
-        let assets = appearance.borrowed(chargen.char_gen());
-        let (children, attachments) =
-            crate::player_entry::prepare_entry_attachments(actor.0, &equipment, false)?;
-        let model = crate::player_entry::prepare_player_model(
-            &player.player.entity.state,
-            &equipment
-                .iter()
-                .map(|(_, state, _)| *state)
-                .collect::<Vec<_>>(),
-            crate::player_entry::PlayerAppearanceOptions {
-                show_helm: player.player.metadata.options2 & 0x100000 != 0,
-                show_cloak: player.player.metadata.options2 & 0x800000 != 0,
-                default_hair_texture: player.player.metadata.default_hair_texture,
-                hair_texture: player.player.metadata.hair_texture,
-            },
-            &assets,
-        )?
-        .model;
-        let mut descriptions = Vec::new();
-        for attachment in attachments
-            .iter()
-            .filter(|attachment| attachment.parent.is_some())
-        {
-            let source = &items
-                .iter()
-                .find(|item| item.entity.object_id == attachment.item)
-                .ok_or("NoCorpse retained attachment source missing")?
-                .entity
-                .state;
-            let sequences = replica
-                .item_properties
-                .get(&EntityId(attachment.item))
-                .ok_or("NoCorpse retained attachment sequence missing")?;
-            let mut state =
-                crate::game_runtime::inventory::output::contained_state(source, sequences);
-            state.parent = attachment.parent;
-            state.movement = Some(bace_wire::PhysicsMovement::AnimationFrame(
-                attachment.placement,
-            ));
-            descriptions.push(Arc::new(crate::player_entry::prepare_entry_object(
-                attachment.item,
-                source,
-                crate::player_entry::prepare_item_model(source, &assets)?,
-                state,
-            )?));
-        }
-        let update = EquipmentVisibilityUpdate {
-            actor,
-            operation,
-            before_revision,
-            after_revision,
-            incarnation: key.generation,
-            instance_sequence,
-            model,
-            children,
-            descriptions,
         };
         let (steps, public) = source_steps(
             actor,
@@ -354,82 +264,7 @@ impl GameRuntime {
             &update.model,
             burden,
         );
-        let max = self.limits.message_bytes;
-        let objects = bace_wire::ObjectCodecLimits {
-            max_message_bytes: max,
-            max_model_entries: 255,
-            max_children: 128,
-            max_restrictions: 1024,
-            max_motion_commands: 32,
-            max_string_bytes: 4096,
-        };
-        let limits = BatchLimits {
-            max_messages: steps.len(),
-            max_bytes: 1024 * 1024,
-            max_message_bytes: max,
-            max_string_bytes: 4096,
-        };
-        // Check every packet and canonical counter on proposal copies before
-        // replacing the accepted appearance. A retained retry sees the same
-        // visibility receipt even if later reliable capacity is unavailable.
-        let replica = self
-            .players
-            .replication(actor)
-            .ok_or("NoCorpse equipped replica disappeared")?;
-        let mut proposed_items = replica
-            .item_properties
-            .iter()
-            .map(|(id, sequences)| (*id, sequences.proposal_copy()))
-            .collect();
-        let mut proposed_actor = replica.properties.proposal_copy();
-        let projected =
-            bace_replication::EventSequencer::new(binding, replica.events.next_sequence())
-                .project_inventory_with_actor(
-                    binding,
-                    &steps,
-                    &mut proposed_items,
-                    Some(&mut proposed_actor),
-                    objects,
-                    limits,
-                )
-                .map_err(|e| format!("NoCorpse equipped preflight retained: {e:?}"))?;
-        let observer_bytes = public.iter().try_fold(0usize, |sum, index| {
-            sum.checked_add(projected.messages[*index].bytes.len())
-        });
-        if observer_bytes.is_none_or(|bytes| !self.observer_room(1, bytes)) {
-            return Ok(false);
-        }
-        match self.visibility.service.replace_equipment_blueprint(&update) {
-            Ok(()) => {}
-            Err(crate::visibility_service::VisibilityServiceError::Capacity) => return Ok(false),
-            Err(error) => return Err(format!("NoCorpse equipped appearance retained: {error:?}")),
-        }
-        let replica = self
-            .players
-            .replication(actor)
-            .ok_or("NoCorpse equipped replica disappeared")?;
-        let batch = replica
-            .events
-            .project_inventory_with_actor(
-                binding,
-                &steps,
-                &mut replica.item_properties,
-                Some(&mut replica.properties),
-                objects,
-                limits,
-            )
-            .map_err(|e| format!("NoCorpse equipped projection retained: {e:?}"))?;
-        let observers = public
-            .into_iter()
-            .map(|index| batch.messages[index].clone())
-            .collect::<Vec<_>>();
-        self.retain_observer_messages(vec![(actor, observers)])?;
-        self.mark_last_observer_visibility_reset();
-        self.network_output.push_back(
-            crate::game_messages::session_batch_command(key, batch)
-                .map_err(|error| error.to_string())?,
-        );
-        Ok(true)
+        self.publish_death_inventory(binding, &steps, public, &[], Some(&update))
     }
 }
 
@@ -595,7 +430,7 @@ mod tests {
         assert!(retained_equipment_matches(
             actor,
             &prior,
-            selected,
+            &[selected],
             &[&saved]
         ));
         let equipment = [(retained_id.0, &saved.entity.state, 0x0020_0000)];
@@ -614,17 +449,17 @@ mod tests {
         assert!(!retained_equipment_matches(
             actor,
             &prior,
-            selected,
+            &[selected],
             &[&saved]
         ));
         saved.entity.object_id = selected.0;
         assert!(!retained_equipment_matches(
             actor,
             &prior,
-            selected,
+            &[selected],
             &[&saved]
         ));
-        assert!(!retained_equipment_matches(actor, &prior, selected, &[]));
+        assert!(!retained_equipment_matches(actor, &prior, &[selected], &[]));
     }
 
     #[test]

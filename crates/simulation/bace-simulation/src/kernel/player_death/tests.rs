@@ -1347,3 +1347,5 @@ fn death_cancels_unreleased_cast_without_fizzle_or_effect_replay() {
         .unwrap();
     assert!(k.magic.take_outcome().is_none());
 }
+
+mod bonded;

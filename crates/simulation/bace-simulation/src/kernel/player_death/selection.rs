@@ -7,6 +7,7 @@ use bace_interactions::{
     PlayerDeathKind, classify_player_death, death_item_count, select_death_items,
 };
 use bace_inventory::{InventoryItem, InventoryView, ItemChange, ItemPlace};
+use std::collections::BTreeSet;
 impl Kernel {
     pub(super) fn death_inventory_plan(
         &self,
@@ -29,11 +30,10 @@ impl Kernel {
         {
             return Err(E::Capacity);
         }
-        let owned: Vec<_> = self
+        let (owned, mut containers) = self
             .inventory
-            .items()
-            .filter(|i| self.inventory.owned(actor, i.id))
-            .collect();
+            .carried_graph(actor)
+            .map_err(|_| E::Invalid)?;
         if owned.len()!=prepared.possessions.len()||prepared.possessions.iter().any(|p|owned.iter().filter(|i|i.id==p.id&&i.template==p.template&&i.stack==p.stack&&matches!(i.place,ItemPlace::Contained{equipped,..} if (equipped!=0)==p.wielded)).count()!=1) {return Err(E::Stale);}
         let equipped: Vec<_> = owned
             .iter()
@@ -104,12 +104,30 @@ impl Kernel {
         let aug = self.death_int(actor, 231).unwrap_or(0).clamp(0, 3) as u32;
         let count = death_item_count(level, draw, aug, kind == PlayerDeathKind::Pk)
             .map_err(|_| E::Invalid)?;
-        let coins = owned
+        // A Destroy bag recursively consumes its contents. They cannot also
+        // be selected, split, forced onto the corpse, or spent as currency.
+        let descendants = if suppress {
+            BTreeSet::new()
+        } else {
+            destroyed_descendants(&owned, &prepared.possessions)?
+        };
+        let possessions: Vec<_> = prepared
+            .possessions
             .iter()
-            .filter(|i| i.template == 273)
+            .copied()
+            .filter(|p| !descendants.contains(&p.id))
+            .collect();
+        let currency: BTreeSet<_> = possessions
+            .iter()
+            .filter(|p| p.template == 273 && p.bonded == 0)
+            .map(|p| p.id)
+            .collect();
+        let coin_sources = owned.iter().filter(|i| currency.contains(&i.id));
+        let coins = coin_sources
+            .clone()
             .try_fold(0u32, |n, i| n.checked_add(i.stack))
             .ok_or(E::Invalid)?;
-        let plan = select_death_items(&prepared.possessions, level, count, coins, suppress, || {
+        let plan = select_death_items(&possessions, level, count, coins, suppress, || {
             random
                 .next_u64()
                 .map(|v| (-0.1 + ((v >> 11) as f64 / 9007199254740992.) * 0.2) as f32)
@@ -138,7 +156,7 @@ impl Kernel {
         let mut slots = [0u32; 2];
         if !self.death_policy.destroy_pyreals {
             let mut coin_preview = plan.coins;
-            for source in owned.iter().copied().filter(|i| i.template == 273) {
+            for source in coin_sources.clone() {
                 if coin_preview == 0 {
                     break;
                 }
@@ -198,6 +216,7 @@ impl Kernel {
                         .1
                         .clone();
                     if fresh.template != before.template
+                        || fresh.attuned != before.attuned
                         || fresh.id == before.id
                         || fresh.stack != drop.amount
                         || fresh.revision != 0
@@ -239,7 +258,7 @@ impl Kernel {
                 );
             }
         }
-        for id in plan.destroyed {
+        for id in plan.destroyed.into_iter().chain(descendants) {
             let before = self.inventory.item(id).ok_or(E::Stale)?.clone();
             let mut after = before.clone();
             after.place = ItemPlace::Removed;
@@ -255,7 +274,7 @@ impl Kernel {
         let mut remaining = plan.coins;
         let mut partial_coins = 0u32;
         let mut coin_slots = [0u32; 2];
-        for before in owned.iter().copied().filter(|i| i.template == 273) {
+        for before in coin_sources {
             if remaining == 0 {
                 break;
             }
@@ -352,8 +371,7 @@ impl Kernel {
         {
             return Err(E::Invalid);
         }
-        let items: Vec<_> = self.inventory.items().cloned().collect();
-        let mut containers: Vec<_> = self.inventory.containers().copied().collect();
+        let items = owned;
         containers.push(prepared.corpse_container);
         let proposal = bace_inventory::propose_item_changes(
             actor,
@@ -400,6 +418,37 @@ impl Kernel {
             killer.map(|id| id.0),
         ))
     }
+}
+
+// ACE WorldObject.Destroy recurses into container.Inventory. Traverse only
+// the frozen carried graph with the same depth bound as InventoryView.
+fn destroyed_descendants(
+    owned: &[InventoryItem],
+    possessions: &[bace_interactions::DeathPossession],
+) -> Result<BTreeSet<EntityId>, E> {
+    let roots: BTreeSet<_> = possessions
+        .iter()
+        .filter(|p| p.bonded == -2)
+        .map(|p| p.id)
+        .collect();
+    let mut descendants = BTreeSet::new();
+    if roots.is_empty() {
+        return Ok(descendants);
+    }
+    for _ in 0..64 {
+        let n = descendants.len();
+        for item in owned {
+            if let ItemPlace::Contained { container, .. } = item.place
+                && (roots.contains(&container) || descendants.contains(&container))
+            {
+                descendants.insert(item.id);
+            }
+        }
+        if n == descendants.len() {
+            return Ok(descendants);
+        }
+    }
+    Err(E::Invalid)
 }
 
 fn freeze_transcript_totals(

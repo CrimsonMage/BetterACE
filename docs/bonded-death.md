@@ -1,0 +1,44 @@
+# Bonded items on player death
+
+The ordinary corpse path follows [ACE 47edade3, Player_Death.cs](https://github.com/ACEmulator/ACE/blob/47edade3/Source/ACE.Server/WorldObjects/Player_Death.cs#L481-L590) and [BondedStatus.cs](https://github.com/ACEmulator/ACE/blob/47edade3/Source/ACE.Entity/Enum/BondedStatus.cs). The decision uses the current item's integer property 33. Attuned (114) alone leaves an item eligible for death loss. PKLite deaths and no-drop landblocks suppress every row and the pyreal charge.
+
+| Property 33 | Eligible result |
+| --- | --- |
+| Destroy (−2) | Consume the stack and recursively destroy any contents before spending coins. |
+| Slippery (−1) | Move the whole stack to the corpse after ranked losses, including wielded items below level 35. |
+| Normal (0 or absent) | Apply ACE's category, value and allowance rules. Wielded items enter the ranking at level 35. A selected multi-unit stack loses one fresh unit and the remainder stays in place. |
+| Bonded (1) | Keep the item. |
+| Sticky (2) | Keep the item. |
+
+A destroyed container consumes its whole subtree per [WorldObject.Destroy](https://github.com/ACEmulator/ACE/blob/47edade3/Source/ACE.Server/WorldObjects/WorldObject.cs#L837-L858). BetterACE excludes those children from competing selections and coin spending to avoid double loss or orphaned records. The frozen operation checks each selected source against its durable property 33 and checks the removal set against the container hierarchy. One revision-checked operation saves the living player, corpse, changed stacks and tombstones. A stale receipt leaves the pre-death inventory intact.
+
+[Player_Inventory.cs](https://github.com/ACEmulator/ACE/blob/47edade3/Source/ACE.Server/WorldObjects/Player_Inventory.cs#L117-L145) consumes a full stack via inventory removal. An equipped Destroy item also needs to leave the equipped roster. BetterACE uses the [dequip sequence](https://github.com/ACEmulator/ACE/blob/47edade3/Source/ACE.Server/WorldObjects/Player_Inventory.cs#L398-L434) and commits its tombstone. Mixed losses share one output batch. Observers receive public container changes, selectable unwield sounds and appearance updates. Stack counts, burden, currency, gear effect removals and loss text stay with the owner. Repeated dequips use the final committed model and retained attachments. Transient intermediate appearance models are not reconstructed.
+
+## Evidence and limits
+
+The local approved manifest `9e13cd054bc6c25935d5c912d38fd91c02e762ed0cc36e088f9bf3c0fd20b784` contained 43,913 template records. A property scan found 697 Destroy, 260 Slippery, 35,872 Normal, 7,084 Bonded and zero Sticky for property 33. The 17 Sticky values for property 114 belong to the separate Attuned rule. Examples include Iron Blade Aegis (43130, Attuned and Destroy), 8874 (Attuned and Slippery), and Raider Lightning Arrow (38849, Attuned only). The two Destroy templates with ItemType Container are chests 37176 and 72963. These counts include non-player templates. Bonded status 2 and a portable Destroy bag are synthetic test cases.
+
+Only Normal non-currency stacks reserve a possible split identity. This avoids trying to split Destroy projectiles such as 47068 and 48262. The freezing step checks both property values on a newly split unit against its source.
+
+Run the focused checks with
+
+```sh
+cargo test -p bace-interactions --test death_items
+cargo test -p bace-simulation --lib kernel::player_death
+cargo test -p bace-runtime --lib deaths::output
+cargo test -p bace-runtime --test player_death_saves
+cargo test -p bace-runtime --lib only_ranked_stacks
+```
+
+The tests cover compiled ACE ordering vectors, status combinations, durable row validation, live receipt rejection and adoption, mixed private and observer message order, and corpse contents. The ordinary corpse work does not extend the separate NoCorpse or Olthoi selection rules. Active equipment-set tier recalculation for a lost Normal set piece and live retail-client rendering remain unverified.
+
+
+With the approved DATs and accepted pack, run
+`cargo test -p bace-runtime --lib attuned_only_corpse_loot -- --ignored`.
+The UDP fixture changes only a private golem's drop and health. It loots
+ten unmodified arrows (38849), checks their stored properties, and tries
+a full drop and a nine-unit ground split. Both produce 0x426 before landing
+or animation preparation. The fixture checks unchanged item bytes and revision,
+then confirms ownership in SQLite after logout. This replay covers the
+creature corpse pickup path. The player corpse transfer has separate
+simulation and persistence tests.

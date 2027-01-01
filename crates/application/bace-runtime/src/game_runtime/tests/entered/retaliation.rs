@@ -12,6 +12,7 @@ enum Case {
     InvalidCorpse,
     ContendedPlacement,
     LootAndLogout,
+    AttunedLoot,
     LootStack,
     SplitStack,
     LootAndResumeCombat,
@@ -71,6 +72,14 @@ async fn corpse_stack_split_requires_an_open_view_and_leaves_a_durable_remainder
     spar_with_academy_golem(Case::SplitStack).await;
 }
 
+// ACE 47edade3 Player_Inventory.cs:868–870,1389–1391,2522–2525. Corpse to player
+// is inbound. The same item cannot subsequently leave the player's custody.
+#[tokio::test]
+#[ignore = "requires SQLite, approved DATs, and accepted full native pack"]
+async fn attuned_only_corpse_loot_stays_with_the_looter_after_a_refused_drop() {
+    spar_with_academy_golem(Case::AttunedLoot).await;
+}
+
 fn override_template(
     id: u64,
     edit: impl FnOnce(&mut bace_content::WeenieV1),
@@ -126,15 +135,21 @@ async fn spar_with_academy_golem(case: Case) {
                     ..Default::default()
                 }];
             }
-            if matches!(case, Case::LootStack | Case::SplitStack) {
+            if matches!(case, Case::AttunedLoot | Case::LootStack | Case::SplitStack) {
                 let loot = golem
                     .properties
                     .create_list
                     .iter_mut()
                     .find(|entry| entry.weenie_class_id == 12709)
                     .unwrap();
-                loot.weenie_class_id = inventory::stack_overlap::ARROW;
-                loot.stack_size = 10;
+                if case == Case::AttunedLoot {
+                    // The private golem drops an Attuned-only Raider Lightning Arrow stack.
+                    loot.weenie_class_id = 38849;
+                    loot.stack_size = 10;
+                } else {
+                    loot.weenie_class_id = inventory::stack_overlap::ARROW;
+                    loot.stack_size = 10;
+                }
             }
         }));
     }
@@ -590,7 +605,11 @@ async fn spar_with_academy_golem(case: Case) {
         }));
         if matches!(
             case,
-            Case::LootAndLogout | Case::LootAndResumeCombat | Case::LootStack | Case::SplitStack
+            Case::LootAndLogout
+                | Case::AttunedLoot
+                | Case::LootAndResumeCombat
+                | Case::LootStack
+                | Case::SplitStack
         ) {
             let start = fixture.client.messages.len();
             send(&mut fixture, 4, GameActionType::CancelAttack, &[]);
@@ -686,7 +705,72 @@ async fn spar_with_academy_golem(case: Case) {
             )
             .await
             .expect("client receives the exact corpse close");
-            if case == Case::LootAndResumeCombat {
+            if case == Case::AttunedLoot {
+                let before = fixture
+                    .runtime
+                    .bootstrap
+                    .store
+                    .load(item)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let saved = bace_storage_codec::ItemSaveV5::decode(&before.bytes).unwrap();
+                assert_eq!(saved.entity.state.weenie_id, 38849);
+                let int = |id| {
+                    saved
+                        .entity
+                        .state
+                        .properties
+                        .ints
+                        .iter()
+                        .find(|row| row.id == id)
+                        .map_or(0, |row| row.value)
+                };
+                assert_eq!((int(114), int(33), int(12)), (1, 0, 10));
+                // Closing the corpse can precede the end of the pickup
+                // animation. Wait for recovery so Busy cannot mask Attuned.
+                let recovered = std::time::Instant::now() + Duration::from_secs(2);
+                poll_until(&mut fixture.runtime, &mut fixture.client, |_, _| {
+                    std::time::Instant::now() >= recovered
+                })
+                .await;
+                let expected = [item.to_le_bytes(), 0x426u32.to_le_bytes()].concat();
+                for (sequence, action, payload) in [
+                    (9, GameActionType::DropItem, item.to_le_bytes().to_vec()),
+                    (
+                        10,
+                        GameActionType::StackableSplitTo3D,
+                        [item.to_le_bytes(), 9u32.to_le_bytes()].concat(),
+                    ),
+                ] {
+                    let start = fixture.client.messages.len();
+                    send(&mut fixture, sequence, action, &payload);
+                    poll_until(&mut fixture.runtime, &mut fixture.client, |_, client| {
+                        client.messages[start..].iter().any(|message| {
+                            let Ok(event) = GameEventEnvelope::decode(&message.bytes, 4096) else {
+                                return false;
+                            };
+                            assert_ne!(event.event, GameEventType::InventoryPutObjectIn3D);
+                            if event.event != GameEventType::InventoryServerSaveFailed {
+                                return false;
+                            }
+                            assert_eq!(event.payload, expected, "{action:?}");
+                            true
+                        })
+                    })
+                    .await;
+                }
+                let after = fixture
+                    .runtime
+                    .bootstrap
+                    .store
+                    .load(item)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(after.persisted_version, before.persisted_version);
+                assert_eq!(after.bytes, before.bytes);
+            } else if case == Case::LootAndResumeCombat {
                 let other = fixture
                     .client
                     .messages

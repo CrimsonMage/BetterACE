@@ -106,3 +106,38 @@ fn no_drop_exempts_everything_while_slippery_and_destroy_ignore_level_and_item_a
         Err(DeathItemError::Random)
     );
 }
+
+#[test]
+fn ace_bonded_matrix_on_eligible_equipment_and_suppressed_death() {
+    // ACE 47edade3 Player_Death.cs:481-505,521-566,1022-1039.
+    let equipment = [-2, -1, 0, 1, 2].map(|bonded| DeathPossession {
+        id: EntityId((bonded + 3) as u32),
+        template: 100,
+        item_type: 1,
+        value: 80,
+        stack: 4,
+        wielded: true,
+        bonded,
+    });
+    let mut draws = 0;
+    let plan = select_death_items(&equipment, 35, 14, 0, false, || {
+        draws += 1;
+        Ok(0.)
+    })
+    .unwrap();
+    assert_eq!(draws, 1);
+    assert_eq!(plan.destroyed, [EntityId(1)]);
+    assert_eq!(
+        plan.drops
+            .iter()
+            .map(|d| (d.item.0, d.amount, d.fresh_template))
+            .collect::<Vec<_>>(),
+        [(3, 1, true), (2, 4, false)]
+    );
+    let protected = select_death_items(&equipment, 35, 14, 100, true, || {
+        panic!("no draw on no-drop")
+    })
+    .unwrap();
+    assert!(protected.destroyed.is_empty() && protected.drops.is_empty());
+    assert_eq!(protected.coins, 0);
+}

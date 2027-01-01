@@ -1,6 +1,8 @@
 //! Source-ordered private inventory loss after the exact death checkpoint.
 //! Unsupported source branches retain the Completed obligation for a later
 //! projector, rather than publishing a plausible but incomplete transcript.
+mod losses;
+mod receipt;
 use super::*;
 use bace_replication::InventoryProjection as P;
 use bace_simulation::DeathDropOrigin;
@@ -64,19 +66,30 @@ impl GameRuntime {
             }
             return Ok(true);
         };
-        if transcript.drops.iter().any(|drop| {
-            drop.wielded_location != 0
-                || matches!(
-                    drop.origin,
-                    DeathDropOrigin::Wield | DeathDropOrigin::SlipperyWield
-                )
-        }) {
-            return self.project_equipped_corpse_completion(operation);
-        }
+        let lost = receipt::lost_equipment(ticket, transcript, &completion.committed)?;
+        let update = if lost.is_empty() {
+            None
+        } else {
+            let Some(update) = self.prepare_death_equipment(operation, &lost)? else {
+                return Ok(false);
+            };
+            Some(update)
+        };
+        let Some(DeathDelivery {
+            work: DeathDeliveryWork::Completed { completion, .. },
+            ..
+        }) = self.deaths.deliveries.front()
+        else {
+            return Err("death inventory owner disappeared".into());
+        };
+        let ticket = &completion.work.ticket;
+        let transcript = ticket
+            .inventory_transcript
+            .as_ref()
+            .ok_or("death inventory transcript absent")?;
         let actor = ticket.actor;
         let binding = completion.work.binding;
-        if self.network_output.len() >= self.limits.messages || !self.observer_room(1, 1024 * 1024)
-        {
+        if self.network_output.len() >= self.limits.messages {
             return Ok(false);
         }
         let Some(replica) = self.players.replication(actor) else {
@@ -189,188 +202,12 @@ impl GameRuntime {
         } else {
             None
         };
-        let mut steps = Vec::new();
-        let mut public = Vec::new();
-        let mut removed = Vec::new();
-        let mut required_sequences = Vec::new();
-        // HandleDestroyBonded calls TryConsumeFromInventoryWithNetworking
-        // before SpendCurrency or selected item removal in pinned ACE. An
-        // equipped or container destruction needs its own source branch.
-        for destroyed in &transcript.destroyed {
-            let change = ticket
-                .inventory
-                .proposal
-                .changes
-                .iter()
-                .find(|change| change.after.id == destroyed.item)
-                .ok_or("death destroyed item change absent")?;
-            let before = change
-                .before
-                .as_ref()
-                .ok_or("death destroyed item source absent")?;
-            if before.is_container
-                || before.template == 273
-                || !matches!(
-                    before.place,
-                    bace_inventory::ItemPlace::Contained { equipped: 0, .. }
-                )
-                || change.after.place != bace_inventory::ItemPlace::Removed
-                || change.after.stack != 0
-            {
-                return Ok(false);
-            }
-            steps.push(P::Remove(destroyed.item));
-            steps.push(P::PrivateProperty {
-                property: 5,
-                value: PropertyValue::Int(burden(destroyed.burden_after)?),
-            });
-            removed.push(destroyed.item);
-        }
-        for source in transcript
-            .coin_sources
-            .iter()
-            .filter(|source| !source.whole)
-        {
-            let change = ticket
-                .inventory
-                .proposal
-                .changes
-                .iter()
-                .find(|change| change.after.id == source.source)
-                .ok_or("death partial coin change absent")?;
-            if change.before.as_ref().is_none_or(|before| {
-                before.stack != source.before
-                    || before.template != 273
-                    || before.place != change.after.place
-            }) || change.after.template != 273
-                || change.after.stack != source.after
-            {
-                return Err("death partial coin receipt mismatch".into());
-            }
-            steps.push(P::Stack {
-                item: source.source,
-                quantity: source.after,
-                value: source
-                    .after
-                    .checked_mul(change.after.unit_value)
-                    .ok_or("death coin stack value overflow")?,
-            });
-            steps.push(P::PrivateProperty {
-                property: 5,
-                value: PropertyValue::Int(burden(source.burden_after)?),
-            });
-        }
-        for source in transcript.coin_sources.iter().filter(|source| source.whole) {
-            let change = ticket
-                .inventory
-                .proposal
-                .changes
-                .iter()
-                .find(|change| change.after.id == source.source)
-                .ok_or("death whole coin change absent")?;
-            if change
-                .before
-                .as_ref()
-                .is_none_or(|before| before.stack != source.before || before.template != 273)
-                || change.after.template != 273
-                || if transcript.pyreals_destroyed {
-                    change.after.place != bace_inventory::ItemPlace::Removed
-                        || change.after.stack != 0
-                } else {
-                    !matches!(change.after.place, bace_inventory::ItemPlace::Contained { container, .. } if container == ticket.corpse)
-                }
-            {
-                return Err("death whole coin receipt mismatch".into());
-            }
-            public.push(steps.len());
-            steps.push(P::Container {
-                item: source.source,
-                value: 0,
-            });
-            steps.push(P::Remove(source.source));
-            steps.push(P::PrivateProperty {
-                property: 5,
-                value: PropertyValue::Int(burden(source.burden_after)?),
-            });
-            steps.push(P::PrivateProperty {
-                property: 20,
-                value: PropertyValue::Int(
-                    i32::try_from(source.coin_value_after)
-                        .map_err(|_| "death coin value overflow")?,
-                ),
-            });
-            removed.push(source.source);
-            required_sequences.push(source.source);
-        }
-        if transcript.coin_sources.iter().any(|source| !source.whole) {
-            // The fresh partial stack was never in the player's inventory, so
-            // SpendCurrency's failed removal recalculates CoinValue once,
-            // including when whole stacks were removed earlier in its loop.
-            let value = transcript
-                .coin_sources
-                .iter()
-                .map(|source| source.coin_value_after)
-                .min()
-                .ok_or("death partial coin source absent")?;
-            steps.push(P::PrivateProperty {
-                property: 20,
-                value: PropertyValue::Int(
-                    i32::try_from(value).map_err(|_| "death coin value overflow")?,
-                ),
-            });
-        }
-        for drop in &transcript.drops {
-            let change = ticket
-                .inventory
-                .proposal
-                .changes
-                .iter()
-                .find(|change| change.after.id == drop.source)
-                .ok_or("death selected item change absent")?;
-            if change.before.is_none() || drop.wielded_location != 0 {
-                return Err("death selected item origin mismatch".into());
-            }
-            match drop.origin {
-                DeathDropOrigin::Split => {
-                    if change.after.stack.checked_add(drop.amount)
-                        != change.before.as_ref().map(|before| before.stack)
-                    {
-                        return Err("death selected split receipt mismatch".into());
-                    }
-                    steps.push(P::Stack {
-                        item: drop.source,
-                        quantity: change.after.stack,
-                        value: change
-                            .after
-                            .stack
-                            .checked_mul(change.after.unit_value)
-                            .ok_or("death split value overflow")?,
-                    });
-                }
-                DeathDropOrigin::Pack | DeathDropOrigin::SlipperyPack => {
-                    if drop.source != drop.dropped
-                        || !matches!(change.after.place, bace_inventory::ItemPlace::Contained { container, .. } if container == ticket.corpse)
-                    {
-                        return Err("death selected pack receipt mismatch".into());
-                    }
-                    public.push(steps.len());
-                    steps.push(P::Container {
-                        item: drop.source,
-                        value: 0,
-                    });
-                    steps.push(P::Remove(drop.source));
-                    steps.push(P::PrivateProperty {
-                        property: 5,
-                        value: PropertyValue::Int(burden(drop.burden_after)?),
-                    });
-                    removed.push(drop.source);
-                    required_sequences.push(drop.source);
-                }
-                DeathDropOrigin::Wield | DeathDropOrigin::SlipperyWield => {
-                    unreachable!("preflighted held branch")
-                }
-            }
-        }
+        let losses::LossMessages {
+            mut steps,
+            public,
+            removed,
+            required_sequences,
+        } = losses::prepare(ticket, transcript, update.as_ref())?;
         if !chat.is_empty() {
             steps.push(P::System {
                 text: &chat,
@@ -392,46 +229,7 @@ impl GameRuntime {
         {
             return Err("death removed item sequence owner absent".into());
         }
-        let key = replica.key;
-        let max = self.limits.message_bytes;
-        let batch = replica
-            .events
-            .project_inventory_with_actor(
-                binding,
-                &steps,
-                &mut replica.item_properties,
-                Some(&mut replica.properties),
-                bace_wire::ObjectCodecLimits {
-                    max_message_bytes: max,
-                    max_model_entries: 255,
-                    max_children: 128,
-                    max_restrictions: 1024,
-                    max_motion_commands: 32,
-                    max_string_bytes: 4096,
-                },
-                bace_replication::BatchLimits {
-                    max_messages: steps.len(),
-                    max_bytes: 1024 * 1024,
-                    max_message_bytes: max,
-                    max_string_bytes: 4096,
-                },
-            )
-            .map_err(|error| format!("death inventory projection: {error:?}"))?;
-        let observer_messages: Vec<bace_replication::ReplicationMessage> = public
-            .into_iter()
-            .map(|index| batch.messages[index].clone())
-            .collect();
-        for id in removed {
-            replica.item_properties.remove(&id);
-        }
-        if !observer_messages.is_empty() {
-            self.retain_observer_messages(vec![(actor, observer_messages)])?;
-        }
-        self.network_output.push_back(
-            crate::game_messages::session_batch_command(key, batch)
-                .map_err(|error| error.to_string())?,
-        );
-        Ok(true)
+        self.publish_death_inventory(binding, &steps, public, &removed, update.as_ref())
     }
 }
 
@@ -689,7 +487,7 @@ fn validate_destroyed_coin_receipt(
             container,
             slot,
             equipped: 0,
-        } if !source.whole && before.place == change.after.place => {
+        } if !source.whole && receipt::retained_stack(change) => {
             bace_storage_codec::ItemPlacementV2::Contained {
                 container: container.0,
                 slot,

@@ -8,6 +8,7 @@ use bace_storage_codec::{
     CorpseSaveV1, CorpseSaveV2, CorpseSaveV3, CorpseSaveV4, CorpseSaveV5, ItemSaveV5, PlayerSaveV6,
 };
 use std::collections::BTreeMap;
+mod bonded;
 
 pub struct PlayerDeathFreezeInput<'a> {
     pub epoch: u64,
@@ -82,6 +83,7 @@ pub fn freeze_player_death(input: PlayerDeathFreezeInput<'_>) -> Result<FrozenPl
     if corpse_items != expected_items || (ticket.no_corpse.is_some() && !corpse_items.is_empty()) {
         return Err("death corpse membership mismatch".into());
     }
+    bonded::validate(ticket, input.items)?;
     let operation_id = format!("player-death:{}:{}", input.epoch, ticket.operation);
     let mut player = input.player.clone();
     crate::player_death_state::freeze_player_death_state(&mut player, &ticket.after)

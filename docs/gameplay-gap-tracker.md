@@ -25,7 +25,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Attack, Death and KillTaunt | Simulation fixtures | [Actor and target lifetime checks](emote-category-matrix.md#death-and-attack-cue-safety). Delayed branches still require available services. |
 | Generated creature retirement | Verified in UDP | [Delayed Death message and source release](emote-behavior-audit.md#generated-creature-retirement), ordinary corpse placement, a contended placement retry and looting followed by combat and logout. Static respawn and recovery of interrupted scripts remain open. |
 | Vendor emotes | Focused tests passed | [Open, Buy, Sell, Close and vendor HeartBeat](emote-category-matrix.md#vendor-interactions). Busy vendors preserve current work. |
-| Attuned and Bonded | Partial | [Transfer restrictions and death selection](#attuned-and-bonded-items) have focused tests. Two-player refusal tests passed. See the [NPC and stack checks](attunement.md). Mixed death updates still need work. |
+| Attuned and Bonded | Focused tests and UDP | [Transfer restrictions](#attuned-and-bonded-items), [NPC and stack checks](attunement.md) and [mixed death losses](bonded-death.md). General loaded pack exchange remains unsupported. |
 | Ground item visibility | Verified in UDP | [Two-player transfer](ground-items.md) covers late arrivals, observer removal, a bag with 100 coins, transfer sounds and competing pickups with one winner. |
 | Item Drop and PickUp | Focused tests passed | [Ground, chest and hook transfers](interaction-emotes.md), delayed Academy popups and Color Puzzle draw, message and saved flag. [Direct ground wield](interaction-emotes.md#picking-up-directly-into-an-equipment-slot) checks custody, placement and observer updates. Direct equip from external containers remains unsupported. |
 | Equipment triggers | UDP and pack checks | [Quest changes](interaction-emotes.md), [Flying Carpet and Turkey Leg](equipment-force-motion.md) and [test sword continuations](item-speech.md). Turkey Leg checked against the pack. Retail animations unverified. |
@@ -94,7 +94,11 @@ inventory. The original coin 27435 has both properties set to 1.
   for Slippery (-1) and destruction for Destroy (-2). Suppression
   prevented all five losses. See `bace-interactions/tests/death_items.rs`
   for the compiled ACE ordering vectors and suppression checks.
-  `game_runtime/deaths/output/completed.rs` still holds destruction
-  of equipped items or containers. `equipped_corpse.rs` requires a
-  single equipped loss without other item, coin or destruction changes.
-  An end-to-end corpse transfer of an attuned-only item remains unverified.
+  [Bonded items on death](bonded-death.md) covers simultaneous losses,
+  equipped items, destroyed subtrees, persistence and observer output.
+  The simulation tests include the transfer of Attuned-only property
+  to a player corpse and rejection of an altered split.
+  In an authenticated UDP replay the player looted ten Attuned-only
+  Raider Lightning Arrows from a golem corpse. Dropping them and splitting
+  nine to the ground each returned 0x426. All ten remained with the player
+  on logout.

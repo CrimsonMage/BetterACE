@@ -3,6 +3,8 @@
 mod corpse;
 mod no_corpse;
 mod olthoi;
+#[cfg(test)]
+mod tests;
 use crate::{game_inventory::FrozenInventoryItem, region_activation::VerifiedRegionAssets};
 use bace_content::WeenieV1;
 use bace_inventory::ItemPlace;
@@ -58,6 +60,12 @@ fn int(source: &WeenieV1, id: u32) -> Option<i32> {
         .find(|p| p.id == id)
         .map(|p| p.value)
 }
+// ACE Player_Death.cs:481–505,560–566. Only Normal stacks enter
+// the ranked one-unit loss pool. Slippery transfers the whole object.
+fn needs_split(state: &WeenieV1) -> bool {
+    state.weenie_id != 273 && int(state, 33).unwrap_or(0) == 0 && int(state, 12).unwrap_or(1) > 1
+}
+
 /// Allocate only one corpse plus possible split instances and source coin
 /// stacks. Selection itself remains on the simulation's single RNG owner.
 pub fn death_identity_count(
@@ -69,11 +77,11 @@ pub fn death_identity_count(
     }
     let splits = items
         .iter()
-        .filter(|i| i.entity.state.weenie_id != 273 && int(&i.entity.state, 12).unwrap_or(1) > 1)
+        .filter(|i| needs_split(&i.entity.state))
         .count();
     let coins = items
         .iter()
-        .filter(|i| i.entity.state.weenie_id == 273)
+        .filter(|i| i.entity.state.weenie_id == 273 && int(&i.entity.state, 33).unwrap_or(0) == 0)
         .try_fold(0u32, |sum, i| {
             sum.checked_add(u32::try_from(int(&i.entity.state, 12).unwrap_or(1)).ok()?)
         })
@@ -262,13 +270,19 @@ impl VerifiedRegionAssets {
                         .map_err(|_| "negative gear health")?,
                 ));
             }
-            if input.olthoi.is_none() && live.template != 273 && live.stack > 1 {
+            if input.olthoi.is_none() && needs_split(state) {
+                if u32::try_from(int(state, 12).unwrap_or(1)) != Ok(live.stack) {
+                    return Err("death stack snapshot stale".into());
+                }
                 let source = template(input.generation, live.template)?;
                 let split = crate::stack_factory::prepare_instance_split(
                     &source,
                     state,
                     input.generation.revision(),
-                    input.identities[next],
+                    *input
+                        .identities
+                        .get(next)
+                        .ok_or("death split identity missing")?,
                     1,
                     ItemPlace::World,
                     false,
