@@ -152,6 +152,16 @@ impl Magic {
             target.unwrap_or(actor),
         )?;
         let item_target = self.item_target_for(actor, target, &prepared.spell, world)?;
+        // ACE 47edade3 Player_Magic.cs:432–433,1004–1025 and
+        // WorldObject_Weapon.cs:532 reject items with ResistMagic >= 9999
+        // before spending mana. Other origins retain their resistance path.
+        if matches!(origin, CastOrigin::Player(_))
+            && item_target.is_some()
+            && let Some((resistance, _)) = target.and_then(|id| self.item_spell_qualities.get(&id))
+            && *resistance >= 9999
+        {
+            return Err(CastRejection::InvalidTarget);
+        }
         let observed_target = item_target.map(|i| i.owner).or(target);
         self.validate_spell_location(world, actor, observed_target, spell)?;
         self.validate_damage_preparation(actor, target, &prepared.spell, world)?;

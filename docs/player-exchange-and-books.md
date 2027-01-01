@@ -136,3 +136,12 @@ on Coin objects. A default-stock purchase checks that sum against the
 actual debit even when the previous player save predates a transfer.
 See the SQLite reload in bace-runtime/tests/game_login.rs and the stale
 balance test in game_runtime/vendors/buy_freezing.rs.
+
+## Enchanting transferred gear
+
+ACE Player_Magic.cs lines 237–250, 427–466 and 1004–1025 checks target
+type, ownership and enchantability. It does not require the caster to
+qualify to equip a carried weapon. WorldObject_Weapon.cs line 532 excludes
+ResistMagic of 9999 or higher before spending mana. The item target
+simulation tests cover both sides of this threshold, a carried item
+with a failed wield check, foreign items and mismatched target types.

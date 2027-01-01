@@ -7,7 +7,6 @@ pub(super) struct ItemSpellTarget {
     pub revision: u64,
     pub equipped: u32,
     pub stack_limit: u32,
-    pub wield_allowed: bool,
 }
 impl Magic {
     pub(crate) fn validate_item_spell_targets(
@@ -115,7 +114,6 @@ impl Magic {
                         revision: item.revision,
                         equipped,
                         stack_limit: item.maximum_stack,
-                        wield_allowed: item.wield_requirements_met,
                     });
                     break;
                 }
@@ -164,11 +162,9 @@ impl Magic {
         if !self.item_spell_qualities.contains_key(&target) {
             return Err(CastRejection::MissingAssets);
         }
-        if mask & kind == 0
-            || item.stack_limit > 1
-            || !item.wield_allowed
-            || item.owner != actor && item.equipped == 0
-        {
+        // ACE Player_Magic.cs:237–250,427–466. Wield requirements belong to
+        // equipping. A carried item's previous owner's skills are irrelevant.
+        if mask & kind == 0 || item.stack_limit > 1 || item.owner != actor && item.equipped == 0 {
             return Err(CastRejection::InvalidTarget);
         }
         if !self.registries.contains_key(&target) || world.actor_state(item.owner).is_err() {

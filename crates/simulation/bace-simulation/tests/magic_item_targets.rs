@@ -41,7 +41,9 @@ fn setup(owner: EntityId, equipped: u32, resistance: u32) -> Kernel {
         quest_allowed: true,
         valid_wield: 0x100000,
         incompatible_wield: 0,
-        wield_requirements_met: true,
+        // ACE Player_Magic:243,432,462. Carried gear can be enchanted
+        // even when its saved wield check was false for another owner.
+        wield_requirements_met: equipped != 0,
     })
     .unwrap();
     k.register_magic_registry(
@@ -136,39 +138,41 @@ fn foreign_unwielded_item_refuses_before_mana_and_unknown_type_mask_never_widens
     );
 }
 #[test]
-fn equipped_foreign_item_can_be_beneficially_enchanted_but_item_immunity_resists() {
+fn equipped_foreign_item_can_be_beneficially_enchanted() {
     let mut k = setup(EntityId(2), 0x100000, 0);
     cast(&mut k);
     for _ in 0..10 {
         step(&mut k);
     }
     assert_eq!(k.magic_registry(EntityId(1000)).unwrap().entries().len(), 1);
-    let mut k = setup(EntityId(1), 0, 9999);
-    cast(&mut k);
-    let mut resisted = false;
-    for _ in 0..10 {
-        resisted |= step(&mut k).iter().any(|e| {
-            matches!(
-                e,
-                MagicEvent::TargetRejected {
-                    reason: CastRejection::Resisted,
-                    ..
-                }
-            )
-        });
+}
+
+#[test]
+fn ace_unenchantable_items_fail_target_validation_before_mana() {
+    for resistance in [9999, 10000] {
+        let mut k = setup(EntityId(1), 0, resistance);
+        cast(&mut k);
+        step(&mut k);
+        assert_eq!(
+            k.take_cast_outcome().unwrap().result,
+            Err(CastRejection::InvalidTarget)
+        );
+        assert!(
+            k.magic_registry(EntityId(1000))
+                .unwrap()
+                .entries()
+                .is_empty()
+        );
+        assert_eq!(
+            k.world()
+                .vital(EntityId(1), EntityVital::Mana)
+                .unwrap()
+                .current,
+            100
+        );
     }
-    assert!(resisted);
-    assert!(
-        k.magic_registry(EntityId(1000))
-            .unwrap()
-            .entries()
-            .is_empty()
-    );
-    assert_eq!(
-        k.world()
-            .vital(EntityId(1), EntityVital::Mana)
-            .unwrap()
-            .current,
-        90
-    );
+    let mut k = setup(EntityId(1), 0, 9998);
+    cast(&mut k);
+    step(&mut k);
+    assert!(k.take_cast_outcome().unwrap().result.is_ok());
 }
