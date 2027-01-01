@@ -175,3 +175,76 @@ async fn developer_saves_recalls_and_reads_quick_slots_across_regions() {
     );
     world.shutdown().await;
 }
+
+// ACE 47edade3 SentinelCommands.HandleBuff and Player_Spells.CreateSentinelBuffPlayers.
+// The C# oracle in tests/fixtures/staff_buffs.csv has StrengthSelf7 = 2087 and
+// Impenetrability7 = 2108. Only the player spell belongs in the player's UI.
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells() {
+    use bace_storage_codec::{ItemPlacementV2, ItemSaveV5, PlayerSaveV6};
+    use bace_wire::opcode::GameEventType;
+    let mut world = Box::pin(entered_traveler(false)).await;
+    let key = world.key;
+    let actor = world.binding.actor.0;
+    let clothing = world.runtime.sessions[&key].loading.as_ref().unwrap().loaded.inventory.iter()
+        .filter(|i| i.entity.state.weenie_type == 2 && matches!(i.placement, ItemPlacementV2::Contained { equipped, .. } if equipped != 0))
+        .map(|i| (i.entity.object_id,i.placement.clone())).collect::<Vec<_>>();
+    assert!(!clothing.is_empty());
+    invoke(
+        &mut world,
+        2,
+        "@buff Missing Player 7",
+        "Unable to find player Missing Player",
+        None,
+    )
+    .await;
+    let start = world.client.messages.len();
+    invoke(&mut world, 3, "@buff 7", "Buff command completed.", None).await;
+    let spell = |msg: &[u8]| {
+        let event = bace_wire::GameEventEnvelope::decode(msg, 4096).ok()?;
+        if event.event != GameEventType::MagicUpdateEnchantment {
+            return None;
+        }
+        bace_wire::Reader::new(event.payload).u16().ok()
+    };
+    poll_until(&mut world.runtime, &mut world.client, |_, client| {
+        client.messages[start..]
+            .iter()
+            .any(|m| spell(&m.bytes) == Some(2087))
+    })
+    .await;
+    world.client.send_message_on_queue(
+        &world.runtime,
+        key,
+        9,
+        &GameMessageOpcode::CharacterLogOff.0.to_le_bytes(),
+    );
+    poll_until(&mut world.runtime, &mut world.client, |runtime, _| {
+        runtime
+            .sessions
+            .get(&key)
+            .is_none_or(|s| s.loading.is_none())
+    })
+    .await;
+    assert!(
+        !world.client.messages[start..]
+            .iter()
+            .any(|m| spell(&m.bytes) == Some(2108))
+    );
+    let store = &world.runtime.bootstrap.store;
+    let row = store.load(actor).await.unwrap().unwrap();
+    let player = PlayerSaveV6::decode_or_migrate(&row.bytes).unwrap();
+    assert!(player.enchantments.iter().any(|e| e.spell_id == 2087));
+    assert!(!player.enchantments.iter().any(|e| e.spell_id == 2108));
+    for (id, placement) in clothing {
+        let row = store.load(id).await.unwrap().unwrap();
+        let saved = ItemSaveV5::decode_or_migrate(&row.bytes, Some(placement)).unwrap();
+        assert!(
+            saved.enchantments.iter().any(|e| e.spell_id == 2108),
+            "clothing {id:08x}"
+        );
+        assert!(!saved.enchantments.iter().any(|e| e.spell_id == 2087));
+    }
+    world.shutdown().await;
+}

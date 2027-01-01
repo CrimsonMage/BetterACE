@@ -196,7 +196,6 @@ pub enum StaffAction {
         target: EntityId,
         fellowship: bool,
         maximum_level: u8,
-        equipment: Vec<StaffBaneItem>,
         sudo: bool,
     },
     Spellbook {
@@ -341,14 +340,6 @@ pub struct StaffBuffPlan {
     pub effects: Vec<(u32, u32)>,
     pub missing: Vec<String>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StaffBaneItem {
-    pub item: EntityId,
-    pub revision: u64,
-    pub template: u32,
-    pub eligible: bool,
-}
-
 /// Sorted ownership lists. Saved acquisition order and display choice are separate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaffTitleTicket {

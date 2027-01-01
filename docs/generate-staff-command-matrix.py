@@ -153,10 +153,10 @@ def routes():
         "staff_castspell_releases_only_at_the_accepted_target", SIM / "tests/staff_magic.rs")
     sim("run", "staff_magic", "Run on and off",
         "run_and_buff_fail_atomically_on_missing_assets_then_use_timed_registry", SIM / "tests/staff_magic.rs")
-    sim("buff", "staff_buffs", "Self only in this test",
-        "staff_self_buff_installs_an_inspectable_timed_enchantment", SIM / "tests/staff_magic.rs")
-    sim("fellowbuff", "staff_buffs", "Two unequipped members receive the Other plan",
-        "sentinel_fellowbuff_applies_the_other_plan_once_per_accepted_member", SIM / "tests/staff/fellowbuff.rs")
+    add("buff", KERNEL / "staff_buffs.rs", "Level 7 player spells and equipped clothing saved separately",
+        (STAFF / "tests/positions.rs", "sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells"), udp=True)
+    sim("fellowbuff", "staff_buffs", "Remote and fellowship gear, including repeat buffs",
+        "remote_and_fellow_banes_follow_each_wearers_gear_and_revisions", SIM / "tests/staff/fellowbuff.rs")
     sim("grantxp", "staff_rewards", "Direct XP receipt and Audit",
         "admin_xp_waits_for_durable_receipt_before_granted_text_and_audit", SIM / "tests/staff_magic.rs")
     sim("grantluminance", "staff_rewards", "Direct luminance receipt",
@@ -248,9 +248,11 @@ def render(repo):
         "`accountget` despite its presence in the ingress list. The raw column records ACE raw-parameter delivery. "
         "A dash in Min means the declaration omits an explicit argument minimum.",
         "",
-        "The current buff adapter captures equipped items from the issuer. A remote or fellowship "
-        "target with other equipped gear can fail simulation validation. The positive self and group "
-        "cases exercise spell distribution without equipped gear. Remote bane effects remain unverified.",
+        "[ACE Player_Spells.CreateSentinelBuffPlayers](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects/Player_Spells.cs#L203-L294) "
+        "checks each recipient’s equipped clothing and shields. BetterACE resolves "
+        "the online name or decimal IID, checks each wearer’s inventory against the current equipment revisions "
+        "and applies banes only below ResistMagic 9999. A stale second member prevents "
+        "the entire group update. Live retail playback remains unverified.",
         "",
         "## Aliases and collisions",
         "",
@@ -301,8 +303,14 @@ def render(repo):
         "cargo test -p bace-runtime --test staff_commands --test staff_compatibility --test staff_magic_assets",
         "cargo test -p bace-runtime --lib -- staff shard",
         "# With approved DATs and full native world and creation manifests",
+        "# Use a fresh process per test because the treasure tables install once.",
+        "cargo test -p bace-runtime --lib sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells -- --ignored",
         "cargo test -p bace-runtime --lib developer_saves_recalls_and_reads_quick_slots_across_regions -- --ignored",
-        "cargo test -p bace-runtime --lib -- --ignored --test-threads=1 game_runtime::staff::tests::developer_ game_runtime::staff::destinations::travel::developer_",
+        "cargo test -p bace-runtime --lib developer_title_grants_cross_the_owner_sqlite_and_udp -- --ignored",
+        "cargo test -p bace-runtime --lib developer_teleloc_uses_admitted_holtburg_and_durable_placement -- --ignored",
+        "cargo test -p bace-runtime --lib developer_telepoi_uses_accepted_poi_and_account_sudo -- --ignored",
+        "cargo test -p bace-runtime --lib developer_telexyz_places_decimal_cell_and_xyzw_orientation -- --ignored",
+        "cargo test -p bace-runtime --lib developer_teledungeon_places_the_authored_portal_destination -- --ignored",
         "```",
         "",
         "For an authorized Developer account, `@sudo telepoi Holtburg` exercises the verified destination. "

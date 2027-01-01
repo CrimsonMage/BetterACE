@@ -1,6 +1,6 @@
 //! Sentinel buffs use prepared source spell order and accepted fellowship/equipment.
 use super::*;
-use bace_gameplay_api::staff::{StaffBaneItem, StaffBuffPlan, StaffError as E, StaffEvent};
+use bace_gameplay_api::staff::{StaffBuffPlan, StaffError as E, StaffEvent};
 impl Kernel {
     pub fn register_staff_buff_plans(&mut self, plans: Vec<StaffBuffPlan>) -> Result<(), E> {
         if plans.len() > 8 || !self.staff.buffs.is_empty() {
@@ -31,10 +31,9 @@ impl Kernel {
         target: EntityId,
         fellowship: bool,
         maximum_level: u8,
-        equipment: Vec<StaffBaneItem>,
         sudo: bool,
     ) -> Result<(), E> {
-        if equipment.len() > 4096 || !self.staff.room(1) {
+        if !self.staff.room(1) {
             return Err(E::Capacity);
         }
         let (targets, is_self) = if fellowship {
@@ -60,12 +59,6 @@ impl Kernel {
             .ok_or(E::Invalid)?
             .clone();
         self.authorize_staff(context, 2, sudo)?;
-        let mut metadata = std::collections::BTreeMap::new();
-        for item in equipment {
-            if metadata.insert(item.item, item).is_some() {
-                return Err(E::Invalid);
-            }
-        }
         let mut requests = Vec::new();
         let mut scripts = Vec::new();
         for actor in targets {
@@ -100,18 +93,39 @@ impl Kernel {
                     scripts.push((actor, effect));
                 }
             }
-            for item in self.inventory.items().filter(|item|matches!(item.place,bace_inventory::ItemPlace::Contained{container,equipped,..} if container==actor&&equipped!=0)){
-    let prepared=metadata.remove(&item.id).ok_or(E::Invalid)?;
-    if item.revision!=prepared.revision||item.template!=prepared.template{return Err(E::Stale);}
-    if prepared.eligible{
-     if item.revision==u64::MAX{return Err(E::Overflow);}
-     if self.inventory.reserved(item.id){return Err(E::Busy);}
-     for &spell in &plan.banes{requests.push((item.id,spell));}
-    }
-   }
-        }
-        if !metadata.is_empty() {
-            return Err(E::Stale);
+            // ACE 47edade3 Player_Spells.cs:282–294 enumerates each
+            // target's equipment. Match the accepted inventory index to
+            // that same wearer's immutable source before any registry changes.
+            let gear = self
+                .combat
+                .physical_refresh_source(actor)
+                .map_or(&[][..], |source| source.equipment.as_slice());
+            if self.inventory.equipped_items(actor).count() != gear.len() {
+                return Err(E::Stale);
+            }
+            for source in gear {
+                let item = self
+                    .inventory
+                    .item(EntityId(source.entity))
+                    .ok_or(E::Stale)?;
+                if item.revision != source.revision
+                    || item.template != source.weenie.weenie_id
+                    || !matches!(item.place, bace_inventory::ItemPlace::Contained { container, equipped, .. }
+                        if container == actor && equipped != 0 && equipped == source.location)
+                {
+                    return Err(E::Stale);
+                }
+                if !accepts_banes(&source.weenie) {
+                    continue;
+                }
+                if item.revision == u64::MAX {
+                    return Err(E::Overflow);
+                }
+                if self.inventory.reserved(item.id) {
+                    return Err(E::Busy);
+                }
+                requests.extend(plan.banes.iter().map(|&spell| (item.id, spell)));
+            }
         }
         self.magic
             .staff_buffs(
@@ -132,4 +146,17 @@ impl Kernel {
         });
         Ok(())
     }
+}
+
+// ACE WorldObject.IsShield and WorldObject_Weapon.IsEnchantable.
+fn accepts_banes(source: &bace_content::WeenieV1) -> bool {
+    let value = |id| {
+        source
+            .properties
+            .ints
+            .iter()
+            .find(|p| p.id == id)
+            .map_or(0, |p| p.value)
+    };
+    (source.weenie_type == 2 || value(51) == 4) && value(36) < 9999
 }

@@ -178,6 +178,37 @@ fn access(text: &str) -> Result<AccessLevel, CommandError> {
     };
     AccessLevel::try_from(value).map_err(|_| CommandError::InvalidParameterCount)
 }
+// ACE 47edade3 CommandParameterHelpers.ResolveACEParameters:165–222,
+// 279–328. Resolve the optional ULong suffix first. The remaining name
+// may contain spaces. FellowBuff has no level argument.
+fn buff_operation(args: &[String], fellowship: bool) -> Result<StaffOperation, CommandError> {
+    let joined = args.join(" ");
+    let mut name = joined.trim_matches([' ', ',']);
+    let mut maximum_level = 8;
+    if !fellowship {
+        let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        if prefix.len() < name.len() {
+            if prefix.ends_with('-') {
+                return Err(CommandError::InvalidParameterCount);
+            }
+            maximum_level = name[prefix.len()..]
+                .parse::<u64>()
+                .map_err(|_| CommandError::InvalidParameterCount)?
+                .clamp(1, 8) as u8;
+            name = prefix.trim_end_matches([' ', ',']);
+        }
+    }
+    Ok(StaffOperation::Buff {
+        target: if name.is_empty() {
+            StaffTarget::SelfActor
+        } else {
+            StaffTarget::Named(name.to_owned())
+        },
+        maximum_level,
+        fellowship,
+    })
+}
+
 /// None means this command needs its separately registered owner handler. It is
 /// never a successful no-op or a claim that the pinned handler is unsupported.
 pub fn prepare_staff_operation(
@@ -430,20 +461,7 @@ pub fn prepare_staff_operation(
             "check" => bace_gameplay_api::staff::StaffRunMode::Check,
             _ => return Err(CommandError::InvalidParameterCount),
         }),
-        "buff" | "fellowbuff" => StaffOperation::Buff {
-            target: args.first().map_or(StaffTarget::SelfActor, |name| {
-                StaffTarget::Named(name.clone())
-            }),
-            maximum_level: if command.spec.name == "fellowbuff" {
-                8
-            } else {
-                args.get(1)
-                    .map_or(Ok(8u64), |level| level.parse::<u64>())
-                    .map_err(|_| CommandError::InvalidParameterCount)?
-                    .clamp(1, 8) as u8
-            },
-            fellowship: command.spec.name == "fellowbuff",
-        },
+        "buff" | "fellowbuff" => buff_operation(args, command.spec.name == "fellowbuff")?,
         "removespell" => StaffOperation::RemoveSpell {
             spell: argument(args, 0)?.to_owned(),
         },

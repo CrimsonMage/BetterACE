@@ -4,11 +4,11 @@ The [ACE pin](https://github.com/ACEmulator/ACE/tree/47edade3bd3f6044b676d4eb877
 
 | Minimum access | Attributes | Names | UDP | Owner | Untested | Unsupported |
 |---|---:|---:|---:|---:|---:|---:|
-| Sentinel | 28 | 27 | 2 | 12 | 0 | 13 |
+| Sentinel | 28 | 27 | 3 | 11 | 0 | 13 |
 | Envoy | 16 | 16 | 0 | 5 | 0 | 11 |
 | Developer | 189 | 187 | 7 | 17 | 0 | 163 |
 | Admin | 66 | 66 | 0 | 9 | 0 | 57 |
-| Total | 299 | 296 | 9 | 43 | 0 | 244 |
+| Total | 299 | 296 | 10 | 42 | 0 | 244 |
 
 - **UDP** means an authenticated runtime test completed a successful command through SQLite and UDP using approved assets.
 - **Owner** means a positive test exercises the indicated implementation or output. These tests stop short of a complete client session.
@@ -19,7 +19,7 @@ A separate private-shard retail smoke test of `@sudo banlist` returned the empty
 
 A positive case covers the named behavior only. The ACE channel column distinguishes world-only, console-only and either-context declarations. BetterACE rejects console-only commands even under `@sudo`, including `accountget` despite its presence in the ingress list. The raw column records ACE raw-parameter delivery. A dash in Min means the declaration omits an explicit argument minimum.
 
-The current buff adapter captures equipped items from the issuer. A remote or fellowship target with other equipped gear can fail simulation validation. The positive self and group cases exercise spell distribution without equipped gear. Remote bane effects remain unverified.
+[ACE Player_Spells.CreateSentinelBuffPlayers](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects/Player_Spells.cs#L203-L294) checks each recipient’s equipped clothing and shields. BetterACE resolves the online name or decimal IID, checks each wearer’s inventory against the current equipment revisions and applies banes only below ResistMagic 9999. A stale second member prevents the entire group update. Live retail playback remains unverified.
 
 ## Aliases and collisions
 
@@ -46,8 +46,14 @@ cargo test -p bace-simulation --lib -- staff developer_luminance_waits
 cargo test -p bace-runtime --test staff_commands --test staff_compatibility --test staff_magic_assets
 cargo test -p bace-runtime --lib -- staff shard
 # With approved DATs and full native world and creation manifests
+# Use a fresh process per test because the treasure tables install once.
+cargo test -p bace-runtime --lib sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells -- --ignored
 cargo test -p bace-runtime --lib developer_saves_recalls_and_reads_quick_slots_across_regions -- --ignored
-cargo test -p bace-runtime --lib -- --ignored --test-threads=1 game_runtime::staff::tests::developer_ game_runtime::staff::destinations::travel::developer_
+cargo test -p bace-runtime --lib developer_title_grants_cross_the_owner_sqlite_and_udp -- --ignored
+cargo test -p bace-runtime --lib developer_teleloc_uses_admitted_holtburg_and_durable_placement -- --ignored
+cargo test -p bace-runtime --lib developer_telepoi_uses_accepted_poi_and_account_sudo -- --ignored
+cargo test -p bace-runtime --lib developer_telexyz_places_decimal_cell_and_xyzw_orientation -- --ignored
+cargo test -p bace-runtime --lib developer_teledungeon_places_the_authored_portal_destination -- --ignored
 ```
 
 For an authorized Developer account, `@sudo telepoi Holtburg` exercises the verified destination. The lookup uses the accepted pack and the placement still requires admitted geometry.
@@ -60,10 +66,10 @@ For an authorized Developer account, `@sudo telepoi Holtburg` exercises the veri
 | `ban` | Either | 4 | No | [SentinelCommands.HandleBanAccount](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Owner | [Durable ban precedes Audit and reply](../crates/application/bace-runtime/src/game_runtime/staff/ban.rs) [`ban_waits_for_durable_receipt_before_audit_and_private_output`](../crates/application/bace-runtime/src/game_runtime/staff/ban/tests.rs) |
 | `banlist` | Either | 0 | No | [SentinelCommands.HandleBanlist](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Owner | [Retail sudo, empty list](../crates/application/bace-runtime/src/game_runtime/staff/ban.rs) [`pinned_banlist_row_uses_server_local_date_and_original_reason`](../crates/application/bace-runtime/src/game_runtime/staff/ban/tests.rs) |
 | `boot` | Either | 2 | No | [SentinelCommands.HandleBoot](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Owner | [Ordered response, disconnect and retained Audit](../crates/application/bace-runtime/src/game_runtime/staff/boot.rs) [`staff_boot_orders_the_issuer_result_before_the_target_disconnect_and_audit`](../crates/application/bace-runtime/src/game_runtime/staff/tests.rs) |
-| `buff` | World | 0 | No | [SentinelCommands.HandleBuff](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Owner | [Self only in this test](../crates/simulation/bace-simulation/src/kernel/staff_buffs.rs) [`staff_self_buff_installs_an_inspectable_timed_enchantment`](../crates/simulation/bace-simulation/tests/staff_magic.rs) |
+| `buff` | World | 0 | No | [SentinelCommands.HandleBuff](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | UDP | [Level 7 player spells and equipped clothing saved separately](../crates/simulation/bace-simulation/src/kernel/staff_buffs.rs) [`sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells`](../crates/application/bace-runtime/src/game_runtime/staff/tests/positions.rs) |
 | `cloak` | World | 1 | No | [SentinelCommands.HandleCloak](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Unsupported | No in-world dispatch |
 | `deaf` | World | 2 | No | [SentinelCommands.HandleDeafHearOrMute](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Unsupported | ACE stub |
-| `fellowbuff` | World | 0 | No | [SentinelCommands.HandleFellowBuff](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Owner | [Two unequipped members receive the Other plan](../crates/simulation/bace-simulation/src/kernel/staff_buffs.rs) [`sentinel_fellowbuff_applies_the_other_plan_once_per_accepted_member`](../crates/simulation/bace-simulation/tests/staff/fellowbuff.rs) |
+| `fellowbuff` | World | 0 | No | [SentinelCommands.HandleFellowBuff](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Owner | [Remote and fellowship gear, including repeat buffs](../crates/simulation/bace-simulation/src/kernel/staff_buffs.rs) [`remote_and_fellow_banes_follow_each_wearers_gear_and_revisions`](../crates/simulation/bace-simulation/tests/staff/fellowbuff.rs) |
 | `finger` | Either | 1 | No | [AdminCommands.HandleFinger](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | No in-world dispatch |
 | `freeze` | World | 0 | No | [AdminCommands.HandleFreeze](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | ACE stub |
 | `gag` | World | 1 | No | [AdminCommands.HandleGag](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Owner | [Online receipt and baseline](../crates/application/bace-runtime/src/game_runtime/staff/gag.rs) [`online_gag_baseline_changes_only_after_correlated_owner_receipt`](../crates/application/bace-runtime/src/game_runtime/staff/gag/tests.rs) |

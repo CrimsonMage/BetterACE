@@ -7,7 +7,7 @@ use bace_admin::{
 use bace_auth::StaffPrincipal;
 use bace_gameplay_api::{
     ActionContext,
-    staff::{StaffAction, StaffBaneItem, StaffCommand, StaffInspection, StaffSpellDefinition},
+    staff::{StaffAction, StaffCommand, StaffInspection, StaffSpellDefinition},
 };
 use bace_types::EntityId;
 pub struct StaffGameInput<'a> {
@@ -16,7 +16,6 @@ pub struct StaffGameInput<'a> {
     pub context: ActionContext,
     pub token: u64,
     pub definitions: &'a [StaffSpellDefinition],
-    pub equipment: Vec<StaffBaneItem>,
 }
 pub enum PreparedStaffGame {
     Simulation(Box<StaffCommand>),
@@ -39,6 +38,9 @@ impl PreparedStaffLine {
             _ => None,
         }
     }
+    pub(crate) fn is_buff(&self) -> bool {
+        matches!(self.1, Some(StaffOperation::Buff { .. }))
+    }
     pub(crate) fn is_direct_reward(&self) -> bool {
         matches!(
             self.1,
@@ -60,7 +62,7 @@ pub(crate) fn dispatch_staff_game_command(
     PreparedStaffLine(authorized, operation): PreparedStaffLine,
     mut resolve: impl FnMut(StaffTarget) -> Result<EntityId, String>,
 ) -> Result<PreparedStaffGame, String> {
-    if input.token == 0 || input.equipment.len() > 4096 {
+    if input.token == 0 {
         return Err("staff command identity/capacity".into());
     }
     let Some(operation) = operation else {
@@ -135,7 +137,6 @@ pub(crate) fn dispatch_staff_game_command(
             target: resolve(target)?,
             fellowship,
             maximum_level,
-            equipment: input.equipment,
             sudo,
         },
         StaffOperation::AddSpell { spell } | StaffOperation::RemoveSpell { spell } => {
@@ -181,32 +182,6 @@ pub(crate) fn dispatch_staff_game_command(
         action,
     })))
 }
-/// Source (WeenieType.Clothing || IsShield) && ResistMagic < 9999.
-/// Caller ties this immutable metadata to the accepted revision; Kernel verifies it.
-pub fn prepare_staff_bane_item(
-    item: EntityId,
-    revision: u64,
-    source: &bace_content::WeenieV1,
-) -> Result<StaffBaneItem, String> {
-    if item.0 == 0 {
-        return Err("invalid buff equipment identity".into());
-    }
-    let value = |id| {
-        source
-            .properties
-            .ints
-            .iter()
-            .find(|p| p.id == id)
-            .map_or(0, |p| p.value)
-    };
-    Ok(StaffBaneItem {
-        item,
-        revision,
-        template: source.weenie_id,
-        eligible: (source.weenie_type == 2 || value(51) == 4) && value(36) < 9999,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,7 +206,6 @@ mod tests {
                     context,
                     token: 1,
                     definitions: &[],
-                    equipment: vec![],
                 },
                 |_| panic!("Self commands never resolve a selected or named target"),
             )
@@ -350,7 +324,6 @@ mod tests {
                 context,
                 token: 42,
                 definitions: &[],
-                equipment: vec![],
             },
             |target| {
                 assert_eq!(target, StaffTarget::SelfActor);
@@ -391,7 +364,6 @@ mod tests {
                 context,
                 token: 42,
                 definitions: &[],
-                equipment: vec![],
             },
             |target| {
                 assert_eq!(target, StaffTarget::SelfActor);
@@ -432,7 +404,6 @@ mod tests {
                 context,
                 token: 43,
                 definitions: &[],
-                equipment: vec![],
             },
             |_| panic!("barbershop must not resolve a target"),
         )
@@ -468,7 +439,6 @@ mod tests {
                 context,
                 token: 43,
                 definitions: &[],
-                equipment: vec![],
             },
             |target| {
                 assert_eq!(target, StaffTarget::SelfActor);
@@ -509,7 +479,6 @@ mod tests {
                 context,
                 token: 42,
                 definitions: &[],
-                equipment: vec![],
             },
             |target| {
                 assert_eq!(target, StaffTarget::SelectedGenerator);
@@ -550,7 +519,6 @@ mod tests {
                 context,
                 token: 42,
                 definitions: &[],
-                equipment: vec![],
             },
             |_| panic!("boot resolves online sessions in the staff runtime"),
         )

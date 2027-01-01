@@ -123,7 +123,7 @@ fn run_and_buff_fail_atomically_on_missing_assets_then_use_timed_registry() {
     }])
     .unwrap();
     assert!(
-        k.staff_buff(context(3), EntityId(1), false, 8, vec![], false)
+        k.staff_buff(context(3), EntityId(1), false, 8, false)
             .is_err()
     );
     assert!(k.magic_registry(EntityId(1)).unwrap().entries().is_empty());
@@ -319,8 +319,7 @@ fn staff_self_buff_installs_an_inspectable_timed_enchantment() {
         missing: vec![],
     }])
     .unwrap();
-    k.staff_buff(context(1), actor, false, 8, vec![], false)
-        .unwrap();
+    k.staff_buff(context(1), actor, false, 8, false).unwrap();
     assert!(
         matches!(k.take_staff_event(), Some(StaffEvent::Scripts {targets,..}) if targets == vec![(actor,7)])
     );

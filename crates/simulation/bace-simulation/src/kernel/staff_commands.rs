@@ -162,9 +162,8 @@ impl Kernel {
                     target,
                     fellowship,
                     maximum_level,
-                    equipment,
                     sudo,
-                } => self.staff_buff(context, target, fellowship, maximum_level, equipment, sudo),
+                } => self.staff_buff(context, target, fellowship, maximum_level, sudo),
                 A::CastSpell {
                     context,
                     target,

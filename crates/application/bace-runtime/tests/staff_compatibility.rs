@@ -33,7 +33,6 @@ fn excluded_and_source_stub_commands_cannot_reach_target_or_mutation_dispatch() 
                 },
                 token: 5,
                 definitions: &[],
-                equipment: vec![],
             },
             |_| panic!("rejected command reached target owner"),
         );
@@ -58,7 +57,6 @@ fn excluded_and_source_stub_commands_cannot_reach_target_or_mutation_dispatch() 
             },
             token: 5,
             definitions: &[],
-            equipment: vec![],
         },
         |_| panic!("not wired command reached mutation owner"),
     )

@@ -210,16 +210,8 @@ impl GameRuntime {
                         );
                     }
                 }
-                let equipment = if staff_equipment_needed(line) {
-                    let baselines = self.online_saves.inventory_baselines(context.actor.0);
-                    snapshot.items().iter().filter(|item|matches!(item.place,bace_inventory::ItemPlace::Contained{equipped,..} if equipped!=0)).map(|item|{
-                        let source=baselines.iter().find(|source|source.entity.object_id==item.id.0 && source.entity.state.weenie_id==item.template).ok_or("staff equipment source missing")?;
-                        crate::staff_game_dispatch::prepare_staff_bane_item(item.id,item.revision,&source.entity.state)
-                    }).collect::<Result<Vec<_>,String>>()?
-                } else {
-                    Vec::new()
-                };
-                let direct_reward = operation.is_direct_reward();
+                let buff = operation.is_buff();
+                let online_target = operation.is_direct_reward() || buff;
                 let prepared = dispatch_staff_game_command(
                     StaffGameInput {
                         line,
@@ -227,13 +219,13 @@ impl GameRuntime {
                         context,
                         token,
                         definitions: &self.staff.definitions,
-                        equipment,
                     },
                     operation,
                     |target| match target {
                         StaffTarget::SelfActor => Ok(context.actor),
-                        StaffTarget::Named(name) if direct_reward => reward_target(&names, &name)
-                            .ok_or_else(|| "reward player is not online".into()),
+                        StaffTarget::Named(name) if online_target => {
+                            online_player_target(&names, &name).ok_or_else(|| missing_player(&name))
+                        }
                         StaffTarget::Named(name) => names
                             .get(&name.trim_start_matches('+').to_lowercase())
                             .copied()
@@ -264,9 +256,12 @@ impl GameRuntime {
                         }
                     },
                 );
-                // A missing grant recipient is terminal input, not retryable work.
+                // A missing online recipient is terminal input, not retryable work.
                 let prepared = match prepared {
-                    Err(_) if direct_reward => return Ok(None),
+                    Err(text) if buff && text.len() <= 4096 => {
+                        return Ok(Some(Phase::Notice(text)));
+                    }
+                    Err(_) if online_target => return Ok(None),
                     other => other?,
                 };
                 match prepared {
@@ -300,7 +295,7 @@ impl GameRuntime {
 
 // Pinned CommandParameterHelpers.OnlinePlayerNameOrIid resolves a single
 // decimal uint as an IID. Only accepted, entered bindings may qualify.
-fn reward_target(
+fn online_player_target(
     names: &BTreeMap<String, bace_types::EntityId>,
     name: &str,
 ) -> Option<bace_types::EntityId> {
@@ -312,6 +307,12 @@ fn reward_target(
             .copied()
     }
 }
+fn missing_player(name: &str) -> String {
+    match name.parse::<u32>() {
+        Ok(iid) => format!("Unable to find player with iid {iid}"),
+        Err(_) => format!("Unable to find player {name}"),
+    }
+}
 fn selected_generator_target(
     selection: &bace_gameplay_api::selection::TargetSelection,
 ) -> Option<bace_types::EntityId> {
@@ -319,20 +320,6 @@ fn selected_generator_target(
         .health
         .or(selection.mana)
         .or(selection.current_appraisal)
-}
-
-fn staff_equipment_needed(line: &str) -> bool {
-    let Ok(parsed) = bace_admin::parse_command(line) else {
-        return false;
-    };
-    let name = if parsed.name.eq_ignore_ascii_case("sudo") {
-        parsed.arguments.first().map(String::as_str)
-    } else {
-        Some(parsed.name.as_str())
-    };
-    name.is_some_and(|name| {
-        name.eq_ignore_ascii_case("buff") || name.eq_ignore_ascii_case("fellowbuff")
-    })
 }
 
 #[cfg(test)]
@@ -359,17 +346,6 @@ mod generator_selection_tests {
         selected.current_appraisal = None;
         assert_eq!(selected_generator_target(&selected), None);
     }
-
-    #[test]
-    fn only_buff_family_needs_equipment_source_preparation() {
-        assert!(staff_equipment_needed("@buff"));
-        assert!(staff_equipment_needed("@fellowbuff"));
-        assert!(staff_equipment_needed("sudo buff"));
-        assert!(staff_equipment_needed("sudo FELLOWBUFF"));
-        for line in ["@regen", "@myiid", "@time", "@heal", "@acehelp buff"] {
-            assert!(!staff_equipment_needed(line));
-        }
-    }
 }
 
 #[cfg(test)]
@@ -380,7 +356,15 @@ mod reward_tests {
     use bace_types::{AccountId, EntityId};
 
     #[test]
-    fn developer_grants_resolve_self_multi_word_name_and_online_decimal_iid() {
+    fn grants_and_sentinel_buffs_resolve_self_multi_word_name_and_online_decimal_iid() {
+        assert_eq!(
+            missing_player("1342177282"),
+            "Unable to find player with iid 1342177282"
+        );
+        assert_eq!(
+            missing_player("Mighty Hero"),
+            "Unable to find player Mighty Hero"
+        );
         let names = BTreeMap::from([("mighty hero".to_owned(), EntityId(0x50000001))]);
         let principal = StaffPrincipal {
             account_access: AccessLevel::Admin,
@@ -397,6 +381,16 @@ mod reward_tests {
             sequence: 4,
         };
         for (line, target) in [
+            ("@buff", Some(EntityId(1))),
+            ("@buff 7", Some(EntityId(1))),
+            ("@buff -1", None),
+            ("@buff Mighty Hero", Some(EntityId(0x50000001))),
+            ("@buff Mighty Hero, 7", Some(EntityId(0x50000001))),
+            ("@buff Mighty Hero 18446744073709551616", None),
+            ("@fellowbuff Mighty Hero", Some(EntityId(0x50000001))),
+            ("@buff 1342177281 7", Some(EntityId(0x50000001))),
+            ("@fellowbuff 1342177281", Some(EntityId(0x50000001))),
+            ("@fellowbuff 1342177282", None),
             ("@grantluminance 100", Some(EntityId(1))),
             (
                 "@grantluminance Mighty Hero 100",
@@ -416,12 +410,11 @@ mod reward_tests {
                     context,
                     token: 5,
                     definitions: &[],
-                    equipment: vec![],
                 },
                 |target| match target {
                     StaffTarget::SelfActor => Ok(context.actor),
                     StaffTarget::Named(name) => {
-                        reward_target(&names, &name).ok_or("offline".into())
+                        online_player_target(&names, &name).ok_or("offline".into())
                     }
                     _ => panic!("unexpected target"),
                 },
@@ -431,6 +424,16 @@ mod reward_tests {
                     panic!("not routed")
                 };
                 match command.action {
+                    StaffAction::Buff {
+                        target,
+                        fellowship,
+                        maximum_level,
+                        ..
+                    } => {
+                        assert_eq!(target, id);
+                        assert_eq!(fellowship, line.starts_with("@fellowbuff"));
+                        assert_eq!(maximum_level, if line.ends_with(" 7") { 7 } else { 8 });
+                    }
                     StaffAction::GrantExperience {
                         target,
                         amount: 100,
