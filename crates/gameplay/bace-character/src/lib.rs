@@ -50,6 +50,7 @@ pub use names::*;
 
 mod augmentation;
 pub use augmentation::{AugmentationChange, AugmentationRule, DeviceChange};
+pub mod barber;
 mod skill_proposal;
 pub mod ui;
 pub use skill_proposal::{SkillProposal, StaleSkillProposal};

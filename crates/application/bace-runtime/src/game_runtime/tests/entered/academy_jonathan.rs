@@ -1,4 +1,6 @@
 use super::*;
+#[path = "academy_jonathan/barber.rs"]
+mod barber;
 use bace_wire::opcode::{GameActionType, GameMessageOpcode};
 
 #[tokio::test]
@@ -326,6 +328,12 @@ async fn alcott_gear_fixture() -> (EnteredFixture, u32) {
 async fn alcott_fixture_with_records(
     records: Vec<bace_storage_codec::PackRecord>,
 ) -> (EnteredFixture, u32) {
+    alcott_with_funds(records, None).await
+}
+async fn alcott_with_funds(
+    records: Vec<bace_storage_codec::PackRecord>,
+    currency: Option<u32>,
+) -> (EnteredFixture, u32) {
     let position = bace_content::Position {
         obj_cell_id: 0xa9b4_0019,
         position_x: 84.438,
@@ -342,7 +350,7 @@ async fn alcott_fixture_with_records(
         false,
         false,
         false,
-        None,
+        currency,
         Some(position),
     ))
     .await;

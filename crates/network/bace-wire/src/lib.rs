@@ -25,6 +25,8 @@ mod opcode_event;
 mod opcode_group;
 mod opcode_message;
 
+mod barber;
+pub use barber::BarberFields;
 mod envelope;
 pub use envelope::{GameActionEnvelope, GameEventEnvelope};
 mod character;

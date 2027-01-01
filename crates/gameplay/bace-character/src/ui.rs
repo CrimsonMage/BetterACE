@@ -53,6 +53,10 @@ pub fn apply_with_titles(
     validate(state)?;
     let mut next = state.clone();
     match request {
+        UiRequest::FinishBarber(cut) => {
+            crate::barber::validate_ids(cut)?;
+            next.barber = Some(cut);
+        }
         // Only the owning contract registry can apply an abandonment.
         UiRequest::AbandonContract(_) => return Err(UiError::Invalid),
         UiRequest::TitleSet(title) => {

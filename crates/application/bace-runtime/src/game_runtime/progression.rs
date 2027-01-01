@@ -1,5 +1,6 @@
 //! Authenticated UI and progression ingress. Each session retains one action
 //! through owner acknowledgment; valuable training also waits for durable commit.
+mod barber;
 use super::*;
 use crate::{
     skill_saves::{SkillOperationId, SkillSaveOwner},
@@ -47,6 +48,7 @@ enum Phase {
     Proposed(SkillTicket),
     Saving,
     DisplayTitle(u32),
+    BarberOutput,
     Abandoned(u32),
     Raised(ProgressionChange),
     Trained(SkillTicket),
@@ -64,6 +66,7 @@ enum Unexpected {
 pub(super) struct ProgressionRuntime {
     pub(super) service: SkillService,
     pending: BTreeMap<SessionKey, Pending>,
+    barber: barber::BarberRuntime,
     cursors: BTreeMap<SessionKey, ProgressionCursor>,
     // Only the two accepted appraisal fields that can change before the next
     // routine save. The committed title book stays with the character owner.
@@ -102,6 +105,7 @@ impl ProgressionRuntime {
         Self {
             service: SkillService::new(),
             pending: BTreeMap::new(),
+            barber: Default::default(),
             cursors: BTreeMap::new(),
             title_views: BTreeMap::new(),
             failures: BTreeMap::new(),
@@ -114,6 +118,7 @@ impl ProgressionRuntime {
     pub(super) fn has_pending(&self) -> bool {
         self.service.requires_drain()
             || !self.pending.is_empty()
+            || self.barber.busy()
             || self.unexpected.is_some()
             || self.completion.is_some()
     }
@@ -134,6 +139,7 @@ impl ProgressionRuntime {
         })
     }
     fn reject(&mut self, key: SessionKey, error: impl std::fmt::Debug) {
+        self.barber.reject(key);
         self.failures.insert(key, format!("{error:?}"));
         self.pending.remove(&key);
     }
@@ -173,6 +179,10 @@ impl ProgressionRuntime {
             Ok(_) => {
                 let pending = self.pending.get_mut(&key).expect("matched UI action");
                 match pending.action {
+                    Action::Ui(UiRequest::FinishBarber(_)) => {
+                        pending.phase = Phase::BarberOutput;
+                        return Ok(());
+                    }
                     Action::Ui(UiRequest::AbandonContract(id)) => {
                         pending.phase = Phase::Abandoned(id);
                         return Ok(());
@@ -235,7 +245,7 @@ impl GameRuntime {
         self.progression.failures.get(&key).map(String::as_str)
     }
     pub(super) fn progression_ingress_blocked(&self, key: SessionKey) -> bool {
-        self.progression.pending.contains_key(&key)
+        self.progression.pending.contains_key(&key) || self.progression.barber.holds(key)
     }
     pub(super) fn retry_progression(&mut self, key: SessionKey) -> bool {
         if self
@@ -257,6 +267,7 @@ impl GameRuntime {
         }
         self.progression.cursors.remove(&key);
         self.progression.title_views.remove(&key);
+        self.progression.barber.forget(key);
         self.progression.failures.remove(&key);
         Ok(())
     }
@@ -304,6 +315,12 @@ impl GameRuntime {
             session: binding.session,
             sequence: message.sequence,
         };
+        if let Ok(envelope) =
+            bace_wire::GameActionEnvelope::decode(&message.bytes, self.limits.message_bytes)
+            && envelope.action == bace_wire::opcode::GameActionType::FinishBarber
+        {
+            return self.finish_barber(key, binding, context, envelope);
+        }
         let Some(action) = decode_action(
             context,
             &message.bytes,
@@ -359,11 +376,15 @@ impl GameRuntime {
                 break;
             };
             let matched = self.progression.matched(outcome.context, 1);
-            let changed_display_or_contract = outcome.result.is_ok()
+            let changed_character_ui = outcome.result.is_ok()
                 && matched.is_some_and(|key| {
                     matches!(
                         self.progression.pending[&key].action,
-                        Action::Ui(UiRequest::TitleSet(_) | UiRequest::AbandonContract(_))
+                        Action::Ui(
+                            UiRequest::TitleSet(_)
+                                | UiRequest::AbandonContract(_)
+                                | UiRequest::FinishBarber(_)
+                        )
                     )
                 });
             let shortcut =
@@ -380,7 +401,7 @@ impl GameRuntime {
                 self.progression.unexpected = Some(Unexpected::Ui(outcome));
                 return Err("uncorrelated UI outcome retained".into());
             }
-            if changed_display_or_contract {
+            if changed_character_ui {
                 self.online_saves.mark_dirty(actor.0, self.last_elapsed)?;
             }
             if let Some((key, kind, index, object)) = shortcut {
@@ -417,6 +438,7 @@ impl GameRuntime {
                 return Err("uncorrelated skill outcome retained".into());
             }
         }
+        self.poll_barber()?;
         let input = self.simulation.input();
         let keys = select_pending(
             &self.progression.pending,

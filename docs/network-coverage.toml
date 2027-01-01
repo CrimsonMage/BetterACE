@@ -2601,8 +2601,8 @@ git_blob = "ee6292f2926c4de05ea5ba88cca028b94c7d3486"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.FinishBarber"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/src/barber.rs", "crates/network/bace-replication/src/barber.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/academy_jonathan/barber.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionGetAndWieldItem.cs"
@@ -4371,8 +4371,8 @@ git_blob = "c55a8d9383e070733c3e873ba6e6b8dac12b0653"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/src/barber.rs", "crates/network/bace-replication/src/barber.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/academy_jonathan/barber.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventStartGame.cs"

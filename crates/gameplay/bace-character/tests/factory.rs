@@ -512,3 +512,74 @@ fn exact_plan_matches_legacy_preparation_and_rejects_bad_assignments() {
         );
     }
 }
+
+#[test]
+fn barber_uses_the_authenticated_gender_and_checks_complete_texture_pairs() {
+    let (_, mut data) = fixture();
+    let gender = &mut data.genders[0];
+    let current = bace_gameplay_api::BarberAppearance {
+        fields: [
+            0x04000001, 0x01000001, 0x05000002, 0x05000001, 0x05000002, 0x05000001, 0x05000002,
+            0x05000001, 0x05000002, 0x05000001, 0x04000004, 0x04000003, 0x04000006, 0x02000001,
+        ],
+        motion: gender.motion,
+    };
+    assert_eq!(
+        barber::approve(1, gender, current, current.fields, 0, 0),
+        Ok(current)
+    );
+    for slot in 0..14 {
+        let mut fields = current.fields;
+        fields[slot] ^= 128;
+        assert!(
+            barber::approve(1, gender, current, fields, 0, 0).is_err(),
+            "slot {slot}"
+        );
+    }
+    assert!(barber::approve(1, gender, current, current.fields, 2, 0).is_err());
+    assert!(barber::approve(1, gender, current, current.fields, 0, 1).is_err());
+    gender.noses.push(FaceTextures {
+        old: 0x05000003,
+        new: 0x05000004,
+    });
+    let mut splice = current.fields;
+    splice[6] = 0x05000004;
+    assert!(barber::approve(1, gender, current, splice, 0, 0).is_err());
+    gender.hair[0].bald = true;
+    gender.eyes[0].bald.new = 0x05000005;
+    assert!(barber::approve(1, gender, current, current.fields, 0, 0).is_err());
+    let mut bald = current.fields;
+    bald[4] = 0x05000005;
+    bald[13] = 0x0200196f;
+    assert!(barber::approve(1, gender, current, bald, 0, 0).is_err());
+    assert!(barber::approve(5, gender, current, bald, 0, 0).is_ok());
+    bald[13] = current.fields[13];
+    for (sex, bound, expected) in [
+        (1, 0, 0x0900020b),
+        (1, 1, 0x0900020e),
+        (2, 0, 0x0900020a),
+        (2, 1, 0x0900020d),
+    ] {
+        gender.gender = sex;
+        assert_eq!(
+            barber::approve(9, gender, current, bald, bound, 0)
+                .unwrap()
+                .motion,
+            expected
+        );
+    }
+    let mut body = current;
+    body.fields[1] = 0;
+    gender.hair[0].multiple_parts = true;
+    let mut zero_hair = body.fields;
+    zero_hair[2..4].fill(0);
+    assert_eq!(barber::approve(6, gender, body, zero_hair, 0, 0), Ok(body));
+    assert_eq!(
+        barber::approve(12, gender, body, body.fields, 0, 0),
+        Ok(body)
+    );
+    let mut changed = body.fields;
+    changed[2] += 1;
+    assert!(barber::approve(12, gender, body, changed, 0, 0).is_err());
+    assert!(barber::approve(1, gender, body, zero_hair, 0, 0).is_err());
+}

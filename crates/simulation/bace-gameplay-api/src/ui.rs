@@ -8,6 +8,8 @@ pub struct UiShortcut {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CharacterUi {
+    /// Accepted appearance. Session permission to use the barber is never saved.
+    pub barber: Option<BarberAppearance>,
     /// Display choice (Int261). The title book belongs to character services.
     pub display_title: u32,
     pub options1: u32,
@@ -22,6 +24,7 @@ impl Default for CharacterUi {
     fn default() -> Self {
         Self {
             display_title: 0,
+            barber: None,
             options1: 0,
             options2: 0,
             filters: 0x3fff,
@@ -34,6 +37,8 @@ impl Default for CharacterUi {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiRequest {
+    /// Server-prepared after the NPC window and verified DAT checks.
+    FinishBarber(BarberAppearance),
     TitleSet(u32),
     AbandonContract(u32),
     Options {
@@ -79,4 +84,12 @@ pub enum UiError {
     RevisionExhausted,
     Ownership,
     DurabilityPending,
+}
+
+/// The persistent selection has resource IDs only. The motion table is
+/// server-derived from heritage and gender, never supplied as an action ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BarberAppearance {
+    pub fields: [u32; 14],
+    pub motion: u32,
 }

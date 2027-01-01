@@ -331,6 +331,11 @@ fn compose_character(
         if previous_ui.display_title != ui.state.display_title {
             crate::ui_saves::set_display_title(&mut next, ui.state.display_title)?;
         }
+        if let Some(cut) = ui.state.barber
+            && previous_ui.barber != Some(cut)
+        {
+            crate::ui_saves::set_barber_appearance(&mut next, cut);
+        }
         next.player.metadata.options1 = frozen.player.metadata.options1;
         next.player.metadata.options2 = frozen.player.metadata.options2;
         next.player.metadata.spell_favorites = frozen.player.metadata.spell_favorites.clone();

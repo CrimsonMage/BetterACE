@@ -360,7 +360,7 @@ fn face(
         new: value.new_texture,
     })
 }
-fn prepare_gender(
+pub(crate) fn prepare_gender(
     id: u32,
     g: &CreationGender,
     sets: &BTreeMap<u32, DatPaletteSet>,

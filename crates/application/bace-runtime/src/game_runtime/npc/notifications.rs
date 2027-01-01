@@ -123,6 +123,9 @@ impl GameRuntime {
         if self.network_output.len() >= self.limits.messages {
             return Ok(false);
         }
+        if matches!(notice.operation, NpcOperation::Barber) {
+            return self.start_barber(key, binding);
+        }
         let NpcOperation::Text { kind, text, .. } = &notice.operation else {
             return Err("NPC text audience on non-text operation".into());
         };

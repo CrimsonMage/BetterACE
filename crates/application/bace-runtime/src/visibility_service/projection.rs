@@ -474,3 +474,40 @@ fn project_self_view(
     }
     Ok(sent)
 }
+
+impl VisibilityService {
+    /// Replace the current description while retaining its generation,
+    /// accepted pose, equipment, attachments and all previously pinned batches.
+    pub(crate) fn replace_barber_model(
+        &mut self,
+        key: SessionKey,
+        actor: EntityId,
+        model: &bace_wire::ObjectModel,
+        setup: u32,
+        motion: u32,
+    ) -> Result<bool, String> {
+        let old = &self
+            .objects
+            .get(&actor)
+            .filter(|o| o.blueprint.incarnation == key.generation)
+            .ok_or("stale barber visibility")?
+            .blueprint;
+        let mut description = (*old.description).clone();
+        description.model = model.clone();
+        description.physics.options.setup = Some(setup);
+        description.physics.options.motion_table = Some(motion);
+        match self.register_object(
+            key.generation,
+            old.revision
+                .checked_add(1)
+                .ok_or("barber object revision exhausted")?,
+            old.admitted_tick,
+            Arc::new(description),
+            old.children.clone(),
+        ) {
+            Ok(()) => Ok(true),
+            Err(VisibilityServiceError::Busy | VisibilityServiceError::Capacity) => Ok(false),
+            Err(e) => Err(format!("barber visibility {e:?}")),
+        }
+    }
+}

@@ -11,6 +11,8 @@ pub use progression::{
     ProgressionCursor, ProgressionPackets, ProgressionProjectionError, ProgressionProjector,
     RankEffectPackets, project_rank_effect,
 };
+mod barber;
+pub use barber::project_barber_change;
 mod session_output;
 pub use session_output::NpcPrivateEvent;
 pub use session_output::{

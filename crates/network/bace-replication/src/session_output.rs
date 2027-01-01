@@ -59,6 +59,7 @@ pub enum SessionProjectionError {
     Wire(WireError),
 }
 pub enum NpcPrivateEvent<'a> {
+    Barber(bace_wire::BarberFields),
     Tell {
         source: bace_types::EntityId,
         name: &'a str,
@@ -98,6 +99,7 @@ impl EventSequencer {
             max_string_bytes: limits.max_string_bytes,
         };
         let bytes = match event {
+            NpcPrivateEvent::Barber(fields) => fields.encode_start(actor, self.next)?,
             NpcPrivateEvent::Channel {
                 channel,
                 sender_name,

@@ -7,6 +7,7 @@ pub fn restore_ui(saved: &PlayerSaveV6) -> Result<CharacterUi, SaveCodecError> {
     saved.validate()?;
     let metadata = &saved.player.metadata;
     let mut value = CharacterUi {
+        barber: barber_appearance(saved),
         display_title: display_title(saved)?,
         options1: metadata.options1,
         options2: metadata.options2,
@@ -64,6 +65,11 @@ pub fn freeze_ui(
     let mut next = saved.clone();
     if value.display_title != display_title(saved)? {
         set_display_title(&mut next, value.display_title)?;
+    }
+    if let Some(appearance) = value.barber
+        && Some(appearance) != barber_appearance(saved)
+    {
+        set_barber_appearance(&mut next, appearance);
     }
     next.player.entity.mutation_revision = revision;
     next.player.metadata.options1 = value.options1;
@@ -144,4 +150,61 @@ pub fn project_ui(
     bace_character::ui::validate(value).map_err(|_| SaveCodecError::Invalid("UI projection"))?;
     bace_replication::project_ui(value, description);
     Ok(())
+}
+
+// ACE PropertyDataId keys in GameEventStartBarber order, skipping the
+// Character.HairTexture and DefaultHairTexture metadata pair.
+pub(crate) fn barber_appearance(
+    saved: &PlayerSaveV6,
+) -> Option<bace_gameplay_api::BarberAppearance> {
+    let ids = &saved.player.entity.state.properties.data_ids;
+    let get = |id| ids.iter().find(|p| p.id == id).map(|p| p.value);
+    Some(bace_gameplay_api::BarberAppearance {
+        fields: [
+            get(6)?,
+            get(18).unwrap_or(0),
+            saved.player.metadata.hair_texture,
+            saved.player.metadata.default_hair_texture,
+            get(9)?,
+            get(12)?,
+            get(10)?,
+            get(13)?,
+            get(11)?,
+            get(14)?,
+            get(17)?,
+            get(15)?,
+            get(16)?,
+            get(1)?,
+        ],
+        motion: get(2)?,
+    })
+}
+
+pub(crate) fn set_barber_appearance(
+    saved: &mut PlayerSaveV6,
+    appearance: bace_gameplay_api::BarberAppearance,
+) {
+    let ids = &mut saved.player.entity.state.properties.data_ids;
+    let fields = appearance.fields;
+    for (id, index) in [
+        (6, 0),
+        (18, 1),
+        (9, 4),
+        (12, 5),
+        (10, 6),
+        (13, 7),
+        (11, 8),
+        (14, 9),
+        (17, 10),
+        (15, 11),
+        (16, 12),
+        (1, 13),
+    ] {
+        if fields[index] != 0 {
+            crate::game_inventory::set(ids, id, fields[index]);
+        }
+    }
+    crate::game_inventory::set(ids, 2, appearance.motion);
+    saved.player.metadata.hair_texture = fields[2];
+    saved.player.metadata.default_hair_texture = fields[3];
 }

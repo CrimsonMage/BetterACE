@@ -445,6 +445,23 @@ impl NativeEmoteHost for Host<'_> {
                     completed,
                 )
             }
+            NpcOperation::Barber => {
+                let Some(binding) = c
+                    .target
+                    .and_then(|actor| self.characters.entered_binding(actor))
+                else {
+                    return Ok(completed);
+                };
+                if self.state.notifications.len() >= self.state.capacity {
+                    return Err(NpcFailure::Capacity);
+                }
+                self.state.notifications.push_back(NpcNotification {
+                    audience: Some(vec![binding].into()),
+                    context: c,
+                    operation,
+                });
+                Ok(completed)
+            }
             NpcOperation::Text { .. } | NpcOperation::Particle { .. } | NpcOperation::Sound(_) => {
                 if self.state.notifications.len() >= self.state.capacity {
                     return Err(NpcFailure::Capacity);

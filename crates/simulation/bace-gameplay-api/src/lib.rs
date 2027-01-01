@@ -39,7 +39,7 @@ mod loot;
 pub use loot::GeneratedItemMutation;
 
 mod ui;
-pub use ui::{CharacterUi, UiError, UiRequest, UiShortcut};
+pub use ui::{BarberAppearance, CharacterUi, UiError, UiRequest, UiShortcut};
 
 mod enchantments;
 pub use enchantments::EnchantmentProjection;

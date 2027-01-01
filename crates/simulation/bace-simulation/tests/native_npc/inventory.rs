@@ -425,3 +425,55 @@ fn npc_take_items_ignores_unrelated_loaded_containers() {
     assert_eq!(k.inventory_item(EntityId(10)).unwrap().stack, 7);
     assert_eq!(k.inventory_item(EntityId(11)).unwrap().stack, 10);
 }
+
+#[test]
+fn barber_notification_is_private_and_waits_for_one_paid_note() {
+    let mut k = xp_kernel();
+    k.register_character_ui(
+        binding(),
+        bace_simulation::OwnedUiState {
+            state: Default::default(),
+            known_spells: vec![],
+            component_templates: vec![],
+            entered: true,
+        },
+    )
+    .unwrap();
+    let mut note = item();
+    note.template = 20630;
+    k.register_inventory_item(note).unwrap();
+    // The accepted MMDyesno branch pays before action 101. Omit the
+    // cosmetic turn and tell here so the receipt boundary is explicit.
+    install(
+        &mut k,
+        vec![set(
+            7,
+            None,
+            vec![
+                EmoteAction {
+                    r#type: 74,
+                    weenie_class_id: Some(20630),
+                    stack_size: Some(1),
+                    ..Default::default()
+                },
+                EmoteAction {
+                    r#type: 101,
+                    ..Default::default()
+                },
+            ],
+        )],
+    );
+    k.step().unwrap();
+    let npc = k.take_npc_proposal().unwrap();
+    let ticket = k.prepare_npc_inventory(&npc, None).unwrap();
+    k.step().unwrap();
+    assert!(k.take_npc_notification().is_none());
+    k.confirm_npc_inventory_committed(&ticket, &receipt(&ticket))
+        .unwrap();
+    k.step().unwrap();
+    assert_eq!(k.inventory_item(EntityId(10)).unwrap().stack, 9);
+    let notice = k.take_npc_notification().unwrap();
+    assert_eq!(notice.operation, bace_gameplay_api::NpcOperation::Barber);
+    assert_eq!(notice.audience.as_deref(), Some([binding()].as_slice()));
+    assert!(k.take_npc_notification().is_none());
+}
