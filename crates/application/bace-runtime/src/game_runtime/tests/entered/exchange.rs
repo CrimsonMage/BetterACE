@@ -21,6 +21,17 @@ fn event(client: &client::Client, start: usize, kind: E) -> Option<Vec<u8>> {
         (e.event == kind).then(|| e.payload.to_vec())
     })
 }
+// Pinned Player_Trade.cs:196–231,307–323. Observe actual queue-9
+// messages on both sessions, independent of transport batching.
+fn transient_text(client: &client::Client, start: usize) -> Vec<String> {
+    client.messages[start..]
+        .iter()
+        .filter(|m| m.queue == 9)
+        .filter_map(|m| bace_wire::GameEventEnvelope::decode(&m.bytes, 4096).ok())
+        .filter(|e| e.event == E::CommunicationTransientString)
+        .map(|e| bace_wire::Reader::new(e.payload).string16(1024).unwrap())
+        .collect()
+}
 async fn assert_stack(runtime: &GameRuntime, item: u32, owner: u32, units: i32) {
     let row = runtime.bootstrap.store.load(item).await.unwrap().unwrap();
     let saved = ItemSaveV5::decode_or_migrate(&row.bytes, None).unwrap();
@@ -162,6 +173,38 @@ async fn two_players_gift_and_trade() {
     })
     .await;
     assert!(f.client.has_create(split, start));
+    let names = [me, other].map(|actor| {
+        f.runtime
+            .online_saves
+            .baseline(actor.0)
+            .unwrap()
+            .0
+            .player
+            .name
+            .clone()
+    });
+    let mine = f.client.messages.len();
+    let theirs = second.messages.len();
+    second.send_message_on_queue(&f.runtime, key, 3, &action(5, A::DeclineTrade, &[]));
+    poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |_, a, b| {
+        event(a, mine, E::DeclineTrade).is_some()
+            && event(b, theirs, E::DeclineTrade).is_some()
+            && transient_text(a, mine).len() == 1
+            && transient_text(b, theirs).len() == 1
+    })
+    .await;
+    for (client, start) in [(&f.client, mine), (&second, theirs)] {
+        assert_eq!(
+            event(client, start, E::DeclineTrade).unwrap(),
+            other.0.to_le_bytes()
+        );
+        assert_eq!(
+            transient_text(client, start),
+            ["Trade confirmation failed..."]
+        );
+    }
+    let mine = f.client.messages.len();
+    let theirs = second.messages.len();
     let accept = action(6, A::AcceptTrade, &[other.0, 0, 0, 0, me.0, 1, 1]);
     f.client
         .send_message_on_queue(&f.runtime, f.key, 3, &accept);
@@ -178,6 +221,22 @@ async fn two_players_gift_and_trade() {
         event(a, start, E::ResetTrade).is_some() && event(b, to, E::ResetTrade).is_some()
     })
     .await;
+    assert_eq!(
+        transient_text(&f.client, mine),
+        [
+            "You have accepted the offer".to_string(),
+            format!("{} has accepted the offer", names[1]),
+            "The items are being traded".to_string(),
+        ]
+    );
+    assert_eq!(
+        transient_text(&second, theirs),
+        [
+            format!("{} has accepted the offer", names[0]),
+            "You have accepted the offer".to_string(),
+            "The items are being traded".to_string(),
+        ]
+    );
     assert_stack(&f.runtime, purse, other.0, 91).await;
     assert_stack(&f.runtime, split, me.0, 9).await;
     second.disconnect(&f.runtime, key);

@@ -334,3 +334,37 @@ fn carried_bag_receipt_must_not_leave_previous_owner_item_metadata() {
     expected.removals[0].0 = PEER;
     assert_eq!(k.equipment_mana_snapshot(PEER).unwrap().items, [expected]);
 }
+
+#[test]
+fn loaded_trade_feedback_counts_pack_lane_and_descendant_burden_for_either_party() {
+    let (k, _, offer) = fixture();
+    let items = k.inventory.items().cloned().collect::<Vec<_>>();
+    let mut containers = k.inventory.containers().copied().collect::<Vec<_>>();
+    let recipient = containers.iter().position(|c| c.id == PEER).unwrap();
+    let limits = |containers: &[InventoryContainer], reverse| {
+        let mut actors = [OWNER, PEER];
+        let mut offers = [vec![offer.clone()], vec![]];
+        if reverse {
+            actors.reverse();
+            offers.reverse();
+        }
+        feedback::inventory_limit(
+            InventoryView {
+                items: &items,
+                containers,
+            },
+            actors,
+            &offers,
+        )
+    };
+    containers[recipient].slots = 0;
+    assert_eq!(limits(&containers, false), None);
+    containers[recipient].pack_slots = 0;
+    for reverse in [false, true] {
+        assert_eq!(limits(&containers, reverse), Some(N::NoSlots(PEER)));
+    }
+    containers[recipient].burden_limit = 10;
+    for reverse in [false, true] {
+        assert_eq!(limits(&containers, reverse), Some(N::Overburdened(PEER)));
+    }
+}

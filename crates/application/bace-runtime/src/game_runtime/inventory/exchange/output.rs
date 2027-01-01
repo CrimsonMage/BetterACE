@@ -15,7 +15,9 @@ impl GameRuntime {
         }
         while w.sent < 2 {
             let i = w.sent;
-            if self.endpoint_online(w.pair, i) && !(i == 1 && matches!(n, N::Refused(_))) {
+            if self.endpoint_online(w.pair, i)
+                && !(i == 1 && matches!(n, N::Refused(_) | N::Olthoi(_)))
+            {
                 if self.network_output.len() >= self.limits.messages {
                     return Ok(false);
                 }
@@ -30,7 +32,9 @@ impl GameRuntime {
                 check: Instant::now() + Duration::from_millis(500),
                 previews: BTreeMap::new(),
             }),
-            N::Closed => windows.retain(|window| !window.pair.keys.contains(&w.pair.keys[0])),
+            N::Closed | N::EnteredCombat => {
+                windows.retain(|window| !window.pair.keys.contains(&w.pair.keys[0]))
+            }
             N::Added(item) => {
                 if let Some(window) = windows
                     .iter_mut()
@@ -39,7 +43,14 @@ impl GameRuntime {
                     window.previews.insert(item, w.pair.keys[1]);
                 }
             }
-            N::Reset | N::Committed | N::RolledBack if !matches!(w.action, A::Give { .. }) => {
+            N::Reset
+            | N::Committed
+            | N::RolledBack
+            | N::Busy(_)
+            | N::Overburdened(_)
+            | N::NoSlots(_)
+                if !matches!(w.action, A::Give { .. }) =>
+            {
                 if let Some(window) = windows
                     .iter_mut()
                     .find(|window| window.pair.keys.contains(&w.pair.keys[0]))
@@ -64,6 +75,38 @@ impl GameRuntime {
         if let Some(text) = w.refusal_text {
             steps.push(P::Social(bace_wire::SocialEvent::Transient(text)));
         }
+        // ACE Player_Trade.cs:196–231 sends both participants the
+        // accepting character and perspective-specific text. The second
+        // acceptance shares the terminal batch so blocked output cannot
+        // publish completion before the durable receipt.
+        let accepted;
+        if matches!(w.action, A::Accept)
+            && matches!(
+                n,
+                N::Accepted | N::Committed | N::Busy(_) | N::Overburdened(_) | N::NoSlots(_)
+            )
+        {
+            steps.push(P::Event(Event::AcceptTrade { who }));
+            let text = if i == 0 {
+                "You have accepted the offer"
+            } else {
+                let name = &self
+                    .online_saves
+                    .baseline(who)
+                    .ok_or("missing accepting player")?
+                    .0
+                    .player
+                    .name;
+                accepted = format!("{name} has accepted the offer");
+                &accepted
+            };
+            steps.push(P::Social(bace_wire::SocialEvent::Transient(text)));
+            if n == N::Committed {
+                steps.push(P::Social(bace_wire::SocialEvent::Transient(
+                    "The items are being traded",
+                )));
+            }
+        }
         match n {
             N::Opened => steps.push(P::Event(Event::RegisterTrade {
                 initiator_id: who,
@@ -80,9 +123,28 @@ impl GameRuntime {
                     side: i as u32 + 1,
                 }));
             }
-            N::Accepted => steps.push(P::Event(Event::AcceptTrade { who })),
-            N::Declined => steps.push(P::Event(Event::DeclineTrade { who })),
-            N::Closed | N::Reset | N::RolledBack => {
+            N::Accepted => {}
+            N::Olthoi(id) => {
+                // Player_Trade.cs:32–45, initiator only.
+                steps.push(if id == me {
+                    P::System { text: "As a mindless engine of destruction an Olthoi cannot participate in trade negotiations!", chat_type: bace_wire::ChatMessageType::Magic as u32 }
+                } else {
+                    P::System { text: "The Olthoi's hunger for destruction is too great to understand a request for trade negotiations!", chat_type: bace_wire::ChatMessageType::Broadcast as u32 }
+                });
+            }
+            N::Declined => {
+                steps.push(P::Event(Event::DeclineTrade { who }));
+                steps.push(P::Social(bace_wire::SocialEvent::Transient(
+                    "Trade confirmation failed...",
+                )));
+            }
+            N::Closed
+            | N::EnteredCombat
+            | N::Reset
+            | N::RolledBack
+            | N::Busy(_)
+            | N::Overburdened(_)
+            | N::NoSlots(_) => {
                 if let A::Give { item, .. } = w.action {
                     if i == 1 {
                         return Ok(());
@@ -92,8 +154,17 @@ impl GameRuntime {
                         error: 0,
                     }));
                 } else {
-                    if n == N::Closed {
-                        steps.push(P::Event(Event::CloseTrade { reason: 1 }));
+                    if let Some(text) = trade_failure_text(n, me) {
+                        steps.push(P::Social(bace_wire::SocialEvent::Transient(text)));
+                        steps.push(P::Event(Event::ClearTradeAcceptance));
+                    } else if matches!(n, N::Closed | N::EnteredCombat) {
+                        let reason = if n == N::EnteredCombat {
+                            steps.push(P::Simple(WeenieError(0x455)));
+                            2
+                        } else {
+                            1
+                        };
+                        steps.push(P::Event(Event::CloseTrade { reason }));
                         steps.push(P::Simple(WeenieError(0x451)));
                     } else {
                         if n == N::RolledBack {
@@ -344,5 +415,53 @@ impl GameRuntime {
             model,
             committed_state(saved, &sequences()?)?,
         )
+    }
+}
+
+// Player_Trade.cs:342–359,385–425. First-person and partner messages use
+// different verb forms and go to distinct authenticated recipients.
+fn trade_failure_text(n: N, me: EntityId) -> Option<&'static str> {
+    Some(match n {
+        N::Busy(id) if id == me => "You are too busy to complete the trade!",
+        N::Busy(_) => "Your trading partner is too busy to complete the trade!",
+        N::Overburdened(id) if id == me => "You are too encumbered to complete the trade!",
+        N::Overburdened(_) => "Your trading partner is too encumbered to complete the trade!",
+        N::NoSlots(id) if id == me => "You do not have enough free slots to complete the trade!",
+        N::NoSlots(_) => {
+            "Your trading partner does not have enough free slots to complete the trade!"
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_trade_failure_messages_address_the_blocked_party() {
+        let actor = EntityId(1);
+        let partner = EntityId(2);
+        for (notice, blocked, other) in [
+            (
+                N::Busy(actor),
+                "You are too busy to complete the trade!",
+                "Your trading partner is too busy to complete the trade!",
+            ),
+            (
+                N::Overburdened(actor),
+                "You are too encumbered to complete the trade!",
+                "Your trading partner is too encumbered to complete the trade!",
+            ),
+            (
+                N::NoSlots(actor),
+                "You do not have enough free slots to complete the trade!",
+                "Your trading partner does not have enough free slots to complete the trade!",
+            ),
+        ] {
+            assert_eq!(trade_failure_text(notice, actor), Some(blocked));
+            assert_eq!(trade_failure_text(notice, partner), Some(other));
+        }
+        assert_eq!(trade_failure_text(N::RolledBack, partner), None);
     }
 }

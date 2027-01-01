@@ -1,5 +1,6 @@
 //! Session-fenced player gifts and negotiated trades. The shared placement
 //! journal owns the atomic write, the simulation owns offers and both bags.
+mod feedback;
 mod ownership;
 use super::*;
 use crate::{ExchangeAction as A, ExchangeCommand, ExchangeDecision as D, ExchangeNotice as N};
@@ -153,6 +154,9 @@ impl Kernel {
         if !request && !self.inventory_commands.trades.paired(parties) {
             return Err(E::NotBound);
         }
+        let olthoi = [actor, peer]
+            .into_iter()
+            .find(|&id| self.social_presence(id).is_some_and(|p| p.olthoi));
         let valid = parties.iter().all(|b| {
             self.characters.entered_binding(b.actor) == Some(*b)
                 && !self.world.is_in_portal_transit(b.actor)
@@ -162,23 +166,32 @@ impl Kernel {
                     .world
                     .combatant(b.actor)
                     .is_some_and(|c| c.health() > 0)
-                && !self.social_presence(b.actor).is_some_and(|p| p.olthoi)
         });
         let peace = is_gift
             || parties
                 .iter()
                 .all(|b| self.world.combatant(b.actor).is_some_and(|c| c.mode() == 1));
         let reach = self.exchange_reach(parties);
-        if !valid || !peace || reach.is_err() {
+        if !valid || olthoi.is_some() || !peace || reach.is_err() {
             if !request {
                 self.release_offers(parties)?;
                 self.inventory_commands
                     .trades
                     .close(parties)
                     .map_err(|_| E::NotBound)?;
-                return notice(N::Closed);
+                return notice(if valid && !peace {
+                    N::EnteredCombat
+                } else {
+                    N::Closed
+                });
             }
-            if !valid {
+            if matches!(action, A::Open)
+                && valid
+                && let Some(id) = olthoi
+            {
+                return notice(N::Olthoi(id));
+            }
+            if !valid || olthoi.is_some() {
                 return Err(E::AccessDenied);
             }
             if !peace {
@@ -251,8 +264,18 @@ impl Kernel {
                 .map_err(|_| E::NotBound)?;
             return notice(N::Declined);
         }
-        if parties.iter().any(|p| {
-            let id = p.actor;
+        // Player_Trade.cs:196–221 checks busy state only on mutual consent.
+        let accepted = if matches!(action, A::Accept) {
+            match self.inventory_commands.trades.accept(parties) {
+                Ok(None) => return notice(N::Accepted),
+                Ok(Some(offers)) => Some(offers),
+                Err(TradeError::Empty) => return notice(N::Refused(0x459)),
+                _ => return Err(E::InvalidState),
+            }
+        } else {
+            None
+        };
+        if let Some(busy) = [actor, peer].into_iter().find(|&id| {
             self.inventory.reserved(id)
                 || self.characters.reserved(id)
                 || self.npcs.reserved(id)
@@ -264,6 +287,14 @@ impl Kernel {
                 || self.world.motion_busy(id)
                 || self.portals.reserved(id)
         }) {
+            if accepted.is_some() {
+                self.release_offers(parties)?;
+                self.inventory_commands
+                    .trades
+                    .reset(parties)
+                    .map_err(|_| E::NotBound)?;
+                return notice(N::Busy(busy));
+            }
             return Err(E::Busy);
         }
         if is_gift
@@ -319,12 +350,7 @@ impl Kernel {
                 self.reserve_offer(parties, offer)?;
                 return notice(N::Added(item));
             }
-            A::Accept => match self.inventory_commands.trades.accept(parties) {
-                Ok(None) => return notice(N::Accepted),
-                Ok(Some(offers)) => (offers, None),
-                Err(TradeError::Empty) => return notice(N::Refused(0x459)),
-                _ => return Err(E::InvalidState),
-            },
+            A::Accept => (accepted.ok_or(E::InvalidState)?, None),
             _ => return Err(E::InvalidState),
         };
         // In one simulation turn swap the live offer locks for both parties'
@@ -367,11 +393,18 @@ impl Kernel {
                     burden: plan.burden,
                 })
             });
-        if result.is_err() && !is_gift {
+        if let Err(error) = &result
+            && !is_gift
+        {
             self.inventory_commands
                 .trades
                 .reset(parties)
                 .map_err(|_| E::NotBound)?;
+            if matches!(error, E::Burden | E::Capacity)
+                && let Some(reason) = feedback::inventory_limit(view, [actor, peer], &offers)
+            {
+                return notice(reason);
+            }
             return notice(N::RolledBack);
         }
         result

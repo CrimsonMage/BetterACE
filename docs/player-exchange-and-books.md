@@ -156,3 +156,20 @@ changes with the original owner. The opt-in UDP replay
 `gift_recipient_wields_packed_wand_then_reenters_with_donor_online`
 checks the received wand through re-entry. The loaded bag trade replay
 also verifies that a refused stale addition cancels prior consent.
+
+## Negotiation feedback
+
+ACE `Player_Trade.cs` lines 32–45, 188–231 and 307–427 distinguish
+the accepting character, the trade partner and the player whose capacity
+or busy state prevents the trade. Both clients receive the decline text.
+Combat ends the negotiation. Final busy, burden and slot failures clear
+the offers and both acceptances. BetterACE checks the resulting inventory
+after the exchange, including the space freed by outgoing objects.
+The final acceptance and transfer messages wait for the durable receipt.
+
+The authenticated `two_players_gift_and_trade` test checks both views
+and the saved transfer. The simulation test
+`loaded_trade_feedback_counts_pack_lane_and_descendant_burden_for_either_party`
+checks a bag's slot and its children's weight on both sides. The runtime
+test `final_trade_failure_messages_address_the_blocked_party` checks the
+two forms of each message.

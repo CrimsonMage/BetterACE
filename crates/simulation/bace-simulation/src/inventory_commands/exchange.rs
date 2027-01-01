@@ -52,6 +52,12 @@ pub enum ExchangeNotice {
     Opened,
     Added(EntityId),
     Accepted,
+    /// Mutual trade failed. Identify whose inventory or activity blocked it.
+    Busy(EntityId),
+    Overburdened(EntityId),
+    NoSlots(EntityId),
+    Olthoi(EntityId),
+    EnteredCombat,
     Declined,
     Reset,
     Closed,
