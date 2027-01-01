@@ -73,3 +73,9 @@ different sets, save validation and private message ordering. The death
 path supports player-targeted set spells. It rejects a newly activated
 item-targeted set effect, which was absent from the reviewed retail set
 definitions.
+
+The same ownership check applies when a player puts away a set piece.
+ACE Player_Spells.cs lines 142–185 compares tiers, and lines 535–589 audit
+permanent effects at login. BetterACE preserves a shared spell's layer and
+timing and updates the caster when that item is unequipped. The simulation
+registry tests check the 28 ACE cases separately from these extra updates.

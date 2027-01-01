@@ -161,6 +161,34 @@ pub(super) fn update_set(
         entry.entry.caster = caster.item.0;
         add_spell(magic, patches, &entry, now)?;
     }
+
+    // ACE 47edade3 Player_Spells.cs:142–185 only casts the tier delta.
+    // BetterACE also transfers a shared spell from the outgoing caster.
+    // Otherwise losing that item from the pack would cause AuditItemSpells
+    // (lines 549–558) to purge a still-earned bonus on the next login.
+    if !equipping && let Some(surrogate) = new.last() {
+        for shared in active.iter().filter(|entry| {
+            entry.target == actor && old.iter().any(|e| e.entry.spell == entry.entry.spell)
+        }) {
+            let patch = candidate(magic, patches, actor)?;
+            let Some(row) = patch.after.iter_mut().find(|row| {
+                row.spell == shared.entry.spell
+                    && row.spec.set_id == Some(set.id)
+                    && row.caster == changed.item.0
+                    && row.spec.duration == -1.
+            }) else {
+                continue;
+            };
+            // Preserve the original layer and timing. The existing equipment
+            // operation validates and publishes this candidate after commit.
+            patch.after_revision = patch.after_revision.checked_add(1).ok_or(E::Overflow)?;
+            row.caster = surrogate.item.0;
+            patch.events.push(crate::MagicEvent::Enchantment {
+                actor,
+                entry: row.clone(),
+            });
+        }
+    }
     Ok(())
 }
 
