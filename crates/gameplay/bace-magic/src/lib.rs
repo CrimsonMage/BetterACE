@@ -21,7 +21,7 @@ pub use enchantments::{
 };
 pub use formulas::{
     COMPONENT_BURN_THRESHOLD, MagicFormulaError, cast_chance, component_burn_rate, item_resisted,
-    mana_cost, resisted, weapon_mana_conversion_skill,
+    mana_cost, resisted, resisted_effective, weapon_mana_conversion_skill,
 };
 pub use projectiles::{
     ProjectileLayoutError, life_projectile_drain, projectile_origins, projectile_pre_offset,

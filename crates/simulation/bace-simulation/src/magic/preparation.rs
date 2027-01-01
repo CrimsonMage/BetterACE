@@ -67,6 +67,7 @@ impl Magic {
         }
         if self.casters.contains_key(&actor)
             || caster.known_spells.len() > 8192
+            || caster.magic_defense > i32::MAX as u32
             || caster.school_skills.iter().any(|v| *v > i32::MAX as u32)
         {
             return Err(CastRejection::InvalidState);

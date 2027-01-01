@@ -166,3 +166,61 @@ fn native_spell_shield_uses_impact_bearing_and_live_mode() {
         );
     }
 }
+
+#[test]
+fn magic_defense_rejects_invalid_raw_skill_but_rolls_against_boosted_maximum() {
+    let mut magic = Magic::new(16);
+    let mut world = super::specialization_tests::world();
+    let target = EntityId(1);
+    let actor = world.combatant_mut(target).unwrap();
+    let mana = bace_entity::VitalPool {
+        current: 100,
+        maximum: 100,
+    };
+    *actor = bace_entity::Combatant::new(actor.profile().clone())
+        .unwrap()
+        .with_resources(None, Some(mana))
+        .unwrap();
+    actor.set_mode(8);
+    let mut caster = MagicCaster {
+        player: true,
+        known_spells: Default::default(),
+        school_skills: [0; 5],
+        magic_defense: i32::MAX as u32 + 1,
+        mana_conversion: 0,
+        components_required: false,
+        safe_components: true,
+    };
+    assert_eq!(
+        magic.register_caster(target, caster.clone(), &world),
+        Err(CastRejection::InvalidState)
+    );
+    assert!(!magic.casters.contains_key(&target));
+    assert!(!magic.registries.contains_key(&target));
+
+    caster.magic_defense = i32::MAX as u32;
+    magic.register_caster(target, caster, &world).unwrap();
+    let mut profile = bace_magic::MagicDamageProfile::neutral(true);
+    magic
+        .register_damage_profile(target, profile.clone())
+        .unwrap();
+    let neutral = magic.effective_magic_defense(&world, target);
+    assert!(neutral >= i32::MAX as u32);
+    profile.weapon_magic_defense = 1.5;
+    magic.refresh_damage_profile(target, profile).unwrap();
+    let boosted = magic.effective_magic_defense(&world, target);
+    assert!(boosted > neutral);
+
+    let mut random = RandomRoot::new([1; 32], 1)
+        .unwrap()
+        .event_stream([2; 16], Domain::Magic)
+        .unwrap();
+    for defense in [neutral, boosted] {
+        assert!(super::validation::spell_resisted(0, defense, &mut random).unwrap());
+        // The smallest positive draw on the live 53-bit stream must still hit.
+        let draw = 1.0 / (1_u64 << 53) as f64;
+        let (resisted, chance) = bace_magic::resisted_effective(0, defense, draw).unwrap();
+        assert!(!resisted);
+        assert!(chance < 1.0);
+    }
+}

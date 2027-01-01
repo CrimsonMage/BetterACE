@@ -37,6 +37,23 @@ use the creature check. Item resistance, explicit immunities, lifestone
 protection, spell success, mana conversion and unrelated skill rolls keep
 their own rules.
 
+### Defense at the skill storage boundary
+
+A raw skill must fit in a signed 32-bit game property. The equipment
+calculation can produce a larger effective value. Physical checks keep
+the rounded result in a 64-bit unsigned integer. Even at the maximum
+supported multiplier of 100 and skill 2,147,483,647, the hit probability
+against attack zero is about 1.55 × 10⁻¹³. This spans roughly 1,400 possible
+53-bit rolls.
+
+Creature Magic Defense uses the existing single-precision calculation
+in `MagicDamageProfile::effective_magic_defense`. Even with no bonus,
+the largest signed skill rounds to 2,147,483,648. Caster admission and
+refresh validate the raw skill before `resisted_effective` accepts the
+unsigned result. At 4,294,967,295 the remaining spell hit probability is
+about 7.77 × 10⁻¹². Rejecting a valid computed defense as a malformed raw
+skill previously caused projectile impacts to count as resisted.
+
 ## Spell component burn
 
 ACE `Source/ACE.Server/Entity/Spell.cs` at the same pin supplies the

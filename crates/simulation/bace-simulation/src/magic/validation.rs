@@ -77,7 +77,7 @@ pub(super) fn spell_resisted(
         random,
         bace_gameplay_api::DefenseCheck::uses_extended_curve(skill, defense),
     )?;
-    bace_magic::resisted(skill, defense, draw)
+    bace_magic::resisted_effective(skill, defense, draw)
         .map(|v| v.0)
         .map_err(|_| CastRejection::InvalidState)
 }

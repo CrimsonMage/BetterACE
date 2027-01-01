@@ -18,8 +18,14 @@ impl DefenseCheck {
     /// Probability of getting through defense. Compare the draw against this
     /// small probability directly to avoid rounding extreme evasion to 100%.
     pub fn hit_chance(self, attack: u32, defense: u32) -> f64 {
-        let lead = f64::from(defense) - f64::from(attack);
-        if Self::uses_extended_curve(attack, defense) {
+        self.hit_chance_after_modifiers(attack, u64::from(defense))
+    }
+
+    /// The raw skill fits in a signed game property. A valid physical
+    /// multiplier can raise the rounded result above even u32::MAX.
+    pub fn hit_chance_after_modifiers(self, attack: u32, defense: u64) -> f64 {
+        let lead = defense as f64 - f64::from(attack);
+        if lead > Self::JOIN {
             // Match both the value and slope at the join. The reciprocal
             // keeps shrinking for every additional point of defense.
             return 0.001 / (1.0 + 0.999 * 0.03 * (lead - Self::JOIN));

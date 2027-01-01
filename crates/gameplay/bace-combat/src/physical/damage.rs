@@ -126,8 +126,13 @@ pub fn prepare_physical_contact(
     let defense_level =
         (f64::from(defense.current) * modifier * i.defender_burden_modifier * f64::from(stance))
             .round();
-    if defense_level > f64::from(i32::MAX) {
+    // Check the raw skill and equipment independently. Their product
+    // is a transient combat value and never goes into a signed property.
+    if defense.current > i32::MAX as u32 {
         return Err(PhysicalError::Overflow);
+    }
+    if !(0.0..=100.0).contains(&modifier) {
+        return Err(PhysicalError::InvalidInput);
     }
     if i.defender_stamina > 0 && defense.current > 0 {
         let attack_level = if i.kind == PhysicalKind::Missile {
@@ -137,7 +142,7 @@ pub fn prepare_physical_contact(
             i.selected.skill_level
         };
         let chance = bace_gameplay_api::DefenseCheck::Physical
-            .hit_chance(attack_level, defense_level as u32);
+            .hit_chance_after_modifiers(attack_level, defense_level as u64);
         if r.evade > chance {
             out.evaded = true;
             return Ok(PhysicalContact {

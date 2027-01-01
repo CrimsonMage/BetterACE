@@ -63,11 +63,24 @@ pub fn resisted(
     defense: u32,
     draw: impl Into<f64>,
 ) -> Result<(bool, f64), MagicFormulaError> {
+    if defense > i32::MAX as u32 {
+        return Err(MagicFormulaError::InvalidSkill);
+    }
+    resisted_effective(skill, defense, draw)
+}
+
+/// A validated creature skill can round up to 2^31 in the ACE float
+/// calculation even before equipment bonuses. The computed result is u32.
+pub fn resisted_effective(
+    skill: u32,
+    defense: u32,
+    draw: impl Into<f64>,
+) -> Result<(bool, f64), MagicFormulaError> {
     let draw = draw.into();
     if !draw.is_finite() || !(0.0..1.0).contains(&draw) {
         return Err(MagicFormulaError::InvalidDraw);
     }
-    if skill > i32::MAX as u32 || defense > i32::MAX as u32 {
+    if skill > i32::MAX as u32 {
         return Err(MagicFormulaError::InvalidSkill);
     }
     let hit = bace_gameplay_api::DefenseCheck::Magic.hit_chance(skill, defense);
