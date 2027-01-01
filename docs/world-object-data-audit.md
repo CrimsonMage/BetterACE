@@ -126,12 +126,26 @@ moving body limits. `tests/c6a9_geometry.rs` checks placement, clearance
 and swept collisions against both original 48 m cylinders across cells
 C6A90027 and C6A9002F. No static placements changed.
 
-The broader scan found a missing NonCombat motion on placed creature
-49516 in C6A9. The earlier scan of the other blocks reported missing transition motions for four templates per block in
-00A3, 00D5, 00DB and 00E9, 24 in 1A73, and five each in 8765 and 8966.
-Creatures 35748, 87348 and 87352 in 1A73 also fail collision preparation.
-These counts cover the dependency graph. They do not establish which
-encounters or later spawns will occur.
+The remaining physical errors in the dependency scan were three
+imprisoned Monougas, 35748, 87348 and 87352, in 1A73.
+
+### Creature animation links
+
+`tests/creature_motion_links.rs` verifies 34 templates from the eleven
+regions against the approved DATs. For the reviewed maneuver tables,
+ACE `47edade3` `Monster_Melee.cs` lines 267–308 and `MotionCommand.cs`
+lines 438–532 prefer the original attack motion, then look for a simpler
+motion at the same height with a Ready link in that stance. BetterACE
+requires real motion and attack hooks. The tests preserve the original
+attack type and order and check the absent optional weapon rows.
+
+Primalist 49516 has only HandCombat Ready. The passive NPC path in
+`Creature.cs` line 146 does not require a NonCombat death motion.
+Desert Cactus 52290 is an attackable stationary target. Its AiImmobile
+and NeverAttack flags prevent movement and attacks under
+`Monster_Navigation.cs` line 89 and `Monster_Combat.cs` lines 154–157.
+The tests cover both through loadout preparation and retain the cactus
+death animation. Live combat and client animation playback remain open.
 
 ### Crowded spawns
 

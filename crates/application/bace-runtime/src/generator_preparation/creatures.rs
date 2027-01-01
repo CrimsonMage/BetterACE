@@ -1,6 +1,7 @@
 //! Native unarmed creature projection from content and verified DAT tables.
 //! ACE CreatureVital/CreatureSkill/AttributeFormula and authored CMT/BodyPart
 //! provide values; operational corpse/think policy is explicit host input.
+mod maneuvers;
 use bace_content::WeenieTemplate;
 use bace_dat::{Animation, CombatManeuverTable, MotionTable, SkillFormula, SkillTable, VitalTable};
 use bace_gameplay_api::weapon_combat::*;
@@ -39,8 +40,6 @@ pub fn prepare_creature(
         && props.body_parts.is_empty()
         && props.bools.iter().any(|p| p.id == 19 && !p.value);
     let passive_npc = zero_vital_controller || is_passive_npc(template);
-    let stationary_npc = zero_vital_controller
-        || passive_npc && (assets.physical.stationary || props.body_parts.is_empty());
     if !crate::generator_preparation::is_creature_template(template.weenie_type)
         || policy.corpse_template == 0
         || policy.think_interval == 0
@@ -56,6 +55,10 @@ pub fn prepare_creature(
             .data_ids
             .iter()
             .any(|p| matches!(p.id, 32 | 33) && p.value != 0);
+    let stationary_target = !passive_npc && !requires_equipment && is_stationary_target(template);
+    let stationary_npc = stationary_target
+        || zero_vital_controller
+        || passive_npc && (assets.physical.stationary || props.body_parts.is_empty());
     let attr = |id| -> Result<u32, String> {
         props
             .attributes
@@ -181,12 +184,12 @@ pub fn prepare_creature(
     }
     armor.sort_by_key(|b| b.part);
     attacks.sort_by_key(|b| b.part);
-    let maneuvers = if passive_npc {
+    let maneuvers = if passive_npc || stationary_target {
         Vec::new()
     } else {
         match assets.maneuvers {
             Some(table) => crate::world_admission::prepare_combat_maneuvers(
-                table,
+                &maneuvers::resolve(table, assets.motions),
                 assets.motions,
                 assets.animations,
             )?,
@@ -247,17 +250,17 @@ pub fn prepare_creature(
         .filter(|m| requires_equipment || m.style == 0x8000003c)
         .collect();
     let first = unarmed.first().copied();
-    if !passive_npc && assets.maneuvers.is_some() && first.is_none() {
+    if !passive_npc && !stationary_target && assets.maneuvers.is_some() && first.is_none() {
         return Err("creature lacks unarmed CMT maneuvers".into());
     }
-    let current = *assets
-        .motions
-        .style_defaults
-        .get(&0x8000003d)
-        .ok_or("missing creature noncombat motion")?;
     let death = if passive_npc {
         0.0
     } else {
+        let current = *assets
+            .motions
+            .style_defaults
+            .get(&0x8000003d)
+            .ok_or("missing creature noncombat motion")?;
         let motion = crate::world_admission::transition_data(
             assets.motions,
             0x8000003d,
@@ -287,12 +290,21 @@ pub fn prepare_creature(
             .find(|p| p.id == id)
             .map_or(default, |p| p.value)
     };
-    let locomotion = assets
-        .physical
-        .locomotion
-        .as_ref()
-        .map_err(Clone::clone)?
-        .clone();
+    let scale = float(39, 1.0) as f32;
+    let locomotion = if stationary_target {
+        crate::world_admission::prepare_stationary_locomotion(
+            assets.motions,
+            assets.animations,
+            scale,
+        )?
+    } else {
+        assets
+            .physical
+            .locomotion
+            .as_ref()
+            .map_err(Clone::clone)?
+            .clone()
+    };
     let run = skills
         .iter()
         .find(|(id, _)| *id == 24)
@@ -450,23 +462,27 @@ pub fn prepare_creature(
             assets.skills,
             assets.quality_filter,
         )?);
-        let (physical_motions, locomotion_styles) =
-            crate::physical_assets::prepare_npc_motion_assets(
-                &profile,
-                crate::physical_assets::PhysicalMotionAssets {
-                    table: assets.motions,
-                    animations: assets.animations,
-                    current_motion: 0x41000003,
-                    current_speed: 1.0,
-                    scale: float(39, 1.0) as f32,
-                    modifiers: &[],
-                },
-            )?;
+        let motion_assets = crate::physical_assets::PhysicalMotionAssets {
+            table: assets.motions,
+            animations: assets.animations,
+            current_motion: 0x41000003,
+            current_speed: 1.0,
+            scale,
+            modifiers: &[],
+        };
+        let (physical_motions, locomotion_styles) = if stationary_target {
+            (
+                crate::physical_assets::prepare_physical_motion_assets(&profile, motion_assets)?,
+                vec![geometry.locomotion.clone()],
+            )
+        } else {
+            crate::physical_assets::prepare_npc_motion_assets(&profile, motion_assets)?
+        };
         let death_motions = crate::physical_assets::prepare_death_motion_assets(
             assets.motions,
             assets.animations,
             &locomotion_styles,
-            float(39, 1.0) as f32,
+            scale,
         )?;
         (
             Some(combat_assets),
@@ -493,6 +509,15 @@ pub fn prepare_creature(
         loot: None,
         ace_loot: None,
     })
+}
+
+// ACE Monster_Combat.cs:154 disables attacks for NeverAttack and
+// Monster_Navigation.cs:89 prevents AiImmobile pursuit. Attackable scenery
+// still needs its own defense, collision and death animations.
+pub(crate) fn is_stationary_target(template: &WeenieTemplate) -> bool {
+    let props = &template.properties;
+    let flag = |id| props.bools.iter().any(|p| p.id == id && p.value);
+    flag(52) && flag(118) && props.spell_book.is_empty()
 }
 
 pub(crate) fn is_passive_npc(template: &WeenieTemplate) -> bool {

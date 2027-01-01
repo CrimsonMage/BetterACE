@@ -36,6 +36,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | NPC treasure | Verified in UDP | All 53 authored terms exercised in the loot generator. Three inventory grants verified against SQLite using an isolated fixture. |
 | Passive pet casts on owners | Focused tests passed | [Twelve trade golems and Mouf](passive-pet-spells.md). Mouf's owner walks into range. Third-party gifts remain open. |
 | NPC local speech, direct tells and yes/no prompts | Focused tests passed | Case matching, branch identity, expiry, replay and wire bytes |
+| Creature animation links | Approved DATs | [34 affected templates](world-object-data-audit.md#creature-animation-links), including Primalist and Desert Cactus through loadout preparation. |
 | Monster targeting | Simulation fixtures | Threat, tactics, combat pets, faction and Homesick. Cross-cell attacks and monster-only combat remain open. |
 | Assess Person and Assess Creature | Focused tests passed | [Contest, cooldown, body lifetime and wake](creature-assessment.md). Partial profile and self-assessment in UDP. |
 | Books and inscriptions | Verified in UDP | Owned blank book, edit permissions and SQLite saves. See [scope](player-exchange-and-books.md). |

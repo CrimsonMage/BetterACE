@@ -51,17 +51,36 @@ impl VerifiedRegionAssets {
             };
             (Vec::new(), vec![locomotion])
         } else {
-            crate::physical_assets::prepare_npc_motion_assets(
-                &loadout.profile,
-                crate::physical_assets::PhysicalMotionAssets {
-                    table: &table,
-                    animations: &animations,
-                    current_motion: 0x41000003,
-                    current_speed: 1.0,
+            let motion_assets = crate::physical_assets::PhysicalMotionAssets {
+                table: &table,
+                animations: &animations,
+                current_motion: 0x41000003,
+                current_speed: 1.0,
+                scale,
+                modifiers: &[],
+            };
+            if equipment.is_empty()
+                && loadout.profile.maneuvers.is_empty()
+                && crate::generator_preparation::is_stationary_target(source)
+            {
+                let locomotion = crate::world_admission::prepare_stationary_locomotion(
+                    &table,
+                    &animations,
                     scale,
-                    modifiers: &[],
-                },
-            )?
+                )?;
+                // Empty equipment normally chooses HandCombat. Keep the
+                // original stationary Ready style through this final refresh.
+                Arc::make_mut(&mut loadout.profile).style = locomotion.profile.style;
+                (
+                    crate::physical_assets::prepare_physical_motion_assets(
+                        &loadout.profile,
+                        motion_assets,
+                    )?,
+                    vec![locomotion],
+                )
+            } else {
+                crate::physical_assets::prepare_npc_motion_assets(&loadout.profile, motion_assets)?
+            }
         };
         loadout.death_motions = if inert {
             Vec::new()
