@@ -232,6 +232,9 @@ impl Kernel {
         ticket: &PlayerDeathTicket,
         has_profile: bool,
     ) -> Result<(), E> {
+        self.magic
+            .validate_equipment_registries(&ticket.item_registries)
+            .map_err(|_| E::Stale)?;
         if ticket.changes_equipment()
             && self.combat.physical_profile(ticket.actor).is_some()
             && !has_profile

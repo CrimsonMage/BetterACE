@@ -115,3 +115,102 @@ fn committed_set_tier_has_only_surviving_casters_and_matches_the_private_transcr
         .push((ITEM, DeathSetEffect::Update(lower)));
     assert!(freeze(&player, &ticket, &items, &positions).is_err());
 }
+
+#[test]
+fn death_deactivates_only_the_lost_items_worn_spells_in_the_same_snapshot() {
+    let (player, mut ticket, mut items, positions) = fixture();
+    ticket.inventory.proposal.changes[0]
+        .before
+        .as_mut()
+        .unwrap()
+        .place = ItemPlace::Contained {
+        container: PLAYER,
+        slot: 0,
+        equipped: 1,
+    };
+    items[0].placement = Some(ItemPlacementV2::Contained {
+        container: PLAYER.0,
+        slot: 0,
+        equipped: 1,
+        pack_slot: false,
+    });
+    let props = &mut items[0].entity.state.properties;
+    props.bools.push(Property {
+        id: 56,
+        value: true,
+    });
+    props.data_ids.push(Property { id: 55, value: 103 });
+    props.spell_book = [101, 102, 103]
+        .into_iter()
+        .map(|id| Property { id, value: 1. })
+        .collect();
+    let before = (101..=104)
+        .map(|id| {
+            let mut e = entry(id);
+            e.spec.category = 1;
+            e.school = MagicSchool::Item;
+            e.spec.duration = if id == 101 { -1. } else { 100. };
+            e.caster = if id == 102 { PLAYER.0 } else { ITEM.0 };
+            e
+        })
+        .collect::<Vec<_>>();
+    items[0].enchantments = before
+        .iter()
+        .map(|e| freeze_enchantment(e).unwrap())
+        .collect();
+    assert!(freeze(&player, &ticket, &items, &positions).is_err());
+    ticket
+        .item_registries
+        .push(bace_simulation::ItemExperienceRegistryChange {
+            actor: ITEM,
+            capacity: 64,
+            before_revision: 3,
+            after_revision: 4,
+            after: before[1..].to_vec(),
+            before,
+            events: vec![],
+        });
+    let frozen = freeze(&player, &ticket, &items, &positions).unwrap();
+    let saved = frozen
+        .operation
+        .snapshots
+        .iter()
+        .find(|s| s.object_id == ITEM.0)
+        .unwrap();
+    let saved = ItemSaveV5::decode(&saved.bytes).unwrap();
+    assert!(
+        saved
+            .entity
+            .state
+            .properties
+            .bools
+            .iter()
+            .all(|p| p.id != 56)
+    );
+    assert_eq!(saved.enchantments, items[0].enchantments[1..]);
+    assert!(items[0].entity.state.properties.bools[0].value);
+    ticket.item_registries[0].before_revision += 1;
+    assert!(freeze(&player, &ticket, &items, &positions).is_err());
+    ticket.item_registries[0].before_revision -= 1;
+    ticket.item_registries[0].after.pop();
+    assert!(freeze(&player, &ticket, &items, &positions).is_err());
+    ticket.item_registries.clear();
+    items[0].enchantments.clear();
+    let frozen = freeze(&player, &ticket, &items, &positions).unwrap();
+    let saved = frozen
+        .operation
+        .snapshots
+        .iter()
+        .find(|s| s.object_id == ITEM.0)
+        .unwrap();
+    assert!(
+        ItemSaveV5::decode(&saved.bytes)
+            .unwrap()
+            .entity
+            .state
+            .properties
+            .bools
+            .iter()
+            .all(|p| p.id != 56)
+    );
+}

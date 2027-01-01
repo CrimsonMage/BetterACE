@@ -158,3 +158,18 @@ the full animation duration plus one second before teleport. Waiting
 for the server motion first can increase the time to that client update.
 The avatar test verifies that the position changes, the early capture
 waits, the final capture succeeds, and the player completes respawn.
+
+### Effects on the lost object
+
+ACE `Creature_Equipment.cs` lines 394 and 440–448 deactivate the item
+and remove known non-proc spells. `WorldObject_Magic.cs` lines 2198–2201
+clear IsAffecting. The item-target rule comes from `Creature_Magic.cs`
+lines 154–164. BetterACE checks the item's own spellbook and caster,
+keeps outside buffs and commits both the registry and Bool56 with the
+placement. Losing the object also releases its previous owner's mana
+records.
+
+`item_registry_stages_only_its_own_worn_spells_until_exact_reservation`
+checks the reserved registry. The save regression
+`death_deactivates_only_the_lost_items_worn_spells_in_the_same_snapshot`
+checks the frozen result and rejects stale edits.

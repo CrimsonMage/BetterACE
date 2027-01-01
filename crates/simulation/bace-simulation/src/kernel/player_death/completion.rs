@@ -400,6 +400,18 @@ impl Kernel {
             {
                 self.item_experience.items.remove(&change.after.id);
             }
+            if !self.inventory.owned(actor, change.after.id)
+                && let Some(mana) = self.equipment_mana.players.get_mut(&actor)
+            {
+                mana.items.remove(&change.after.id);
+                mana.removals.remove(&change.after.id);
+            }
+        }
+        self.magic
+            .adopt_equipment_registries(&ticket.item_registries);
+        for patch in &ticket.item_registries {
+            self.registry_revisions
+                .insert(patch.actor, patch.after_revision);
         }
         self.adopt_death_equipment(&ticket);
         self.retire_inventory_registries(&inventory)

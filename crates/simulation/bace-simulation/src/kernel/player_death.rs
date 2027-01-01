@@ -5,6 +5,7 @@ mod corpse_access;
 #[cfg(test)]
 mod die_tests;
 mod equipment;
+mod item_spells;
 mod no_corpse;
 mod olthoi;
 mod preparation;

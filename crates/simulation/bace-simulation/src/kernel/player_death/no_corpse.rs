@@ -39,6 +39,15 @@ impl Kernel {
             self.inventory = old;
             return Err((E::Busy, Box::new(prepared)));
         }
+        if self
+            .magic
+            .validate_equipment_registries(&ticket.item_registries)
+            .is_err()
+        {
+            let _ = self.release_inventory_registries(operation);
+            self.inventory = old;
+            return Err((E::Stale, Box::new(prepared)));
+        }
         let token = bace_world::VitalReservationToken {
             domain: bace_world::VitalReservationDomain::PlayerDeath,
             operation: prepared.operation,
@@ -411,6 +420,7 @@ impl Kernel {
             registry_before_revision: registry.revision(),
             registry_after_revision: updated.revision(),
             gear_health: self.death_gear_health(p.actor, &p.equipped_health, &lost, gear_health)?,
+            item_registries: self.death_item_registries(p.actor, &lost)?,
             set_effects,
             before_enchantments: registry.entries().to_vec(),
             enchantments: updated.into_entries(),

@@ -68,7 +68,7 @@ impl Kernel {
                 .physical_refresh_source(actor)
                 .and_then(|profile| profile.equipment.iter().find(|item| item.entity == id.0))
                 .map(|item| item.weenie.as_ref());
-            remove_worn_spells(registry, id, source)?;
+            remove_worn_spells(registry, id, source, false)?;
             let Some(index) = roster.iter().position(|m| m.item == id) else {
                 if registry
                     .entries()
@@ -175,6 +175,7 @@ pub(super) fn remove_worn_spells(
     registry: &mut EnchantmentRegistry,
     item: EntityId,
     source: Option<&bace_content::WeenieV1>,
+    item_target: bool,
 ) -> Result<(), E> {
     let proc_spell = source
         .and_then(|s| s.properties.data_ids.iter().find(|p| p.id == 55))
@@ -191,9 +192,9 @@ pub(super) fn remove_worn_spells(
                 return false;
             }
             // Spell.cs:337–353 routes old item-category auras to the player.
-            if row.school == bace_magic::MagicSchool::Item
-                && ![152, 154, 156, 158, 195, 695].contains(&row.spec.category)
-            {
+            let local = row.school == bace_magic::MagicSchool::Item
+                && ![152, 154, 156, 158, 195, 695].contains(&row.spec.category);
+            if local != item_target {
                 return false;
             }
             match source {

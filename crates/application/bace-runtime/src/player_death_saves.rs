@@ -9,6 +9,7 @@ use bace_storage_codec::{
 };
 use std::collections::BTreeMap;
 mod bonded;
+mod item_spells;
 mod sets;
 
 pub struct PlayerDeathFreezeInput<'a> {
@@ -154,10 +155,11 @@ pub fn freeze_player_death(input: PlayerDeathFreezeInput<'_>) -> Result<FrozenPl
         expected_version: input.persisted_version,
         bytes: player.encode().map_err(|e| e.to_string())?,
     };
+    let dequipped = item_spells::overlay(ticket, input.items)?;
     let mut operation = freeze_inventory(InventoryFreezeInput {
         operation_id: &operation_id,
         proposal: &ticket.inventory.proposal,
-        items: input.items,
+        items: &dequipped,
         other_snapshots: &[snapshot],
         leases: &[input.lease],
         storage_views: &[],

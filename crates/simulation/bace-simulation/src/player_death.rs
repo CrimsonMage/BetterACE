@@ -539,6 +539,8 @@ pub struct PlayerDeathTicket {
     pub registry_after_revision: u64,
     /// ACE GearMaxHealth (379) after a change in the worn total. Zero clears it.
     pub gear_health: Option<u32>,
+    /// Reserved item registries changed by the same dequip operation.
+    pub item_registries: Vec<crate::ItemExperienceRegistryChange>,
     pub set_effects: Vec<(EntityId, DeathSetEffect)>,
     pub before_enchantments: Vec<bace_magic::EnchantmentEntry>,
     pub enchantments: Vec<bace_magic::EnchantmentEntry>,
