@@ -242,6 +242,11 @@ impl Combat {
             .get(&actor)
             .ok_or(CombatRejection::MissingCombatProfile)?
             .clone();
+        // A missile launcher cannot use an unarmed fallback maneuver,
+        // even if the player requested melee mode before the attack.
+        if profile.player && profile.launcher.is_some() {
+            return Err(CombatRejection::UnsupportedMode);
+        }
         let target_guid = world
             .combatant(target)
             .ok_or(CombatRejection::MissingActor)?

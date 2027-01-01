@@ -1,6 +1,7 @@
 //! Pinned ACE WorldObject_Use.cs:289–337, Gem.cs:52–184,
 //! WorldObject_Magic.cs:1315–1348 and accepted spell 5175.
 use super::*;
+mod missile;
 use bace_storage_codec::PlayerSaveV6;
 use bace_wire::opcode::{GameActionType as A, GameEventType as E, GameMessageOpcode as M};
 
@@ -33,13 +34,13 @@ fn send(f: &mut EnteredFixture, sequence: u32, action: A, payload: &[u8]) {
     f.client.send_message_on_queue(&f.runtime, f.key, 3, &bytes);
 }
 
-async fn enter<const LEVEL: i32>() -> (EnteredFixture, u32) {
-    let mut f = Box::pin(fixture_with_region_preload(
+async fn enter<const LEVEL: i32>(weapon_skill: Option<u32>) -> (EnteredFixture, u32) {
+    let mut f = Box::pin(fixture_with_starting_weapon(
         vec![],
         0,
         false,
         false,
-        false,
+        weapon_skill,
         Some(GEM),
         None,
         2,
@@ -149,7 +150,7 @@ async fn saved(f: &EnteredFixture) -> PlayerSaveV6 {
 #[tokio::test]
 #[ignore = "requires approved DATs and accepted full native pack"]
 async fn authenticated_facility_hub_level_nine_keeps_gem_and_position() {
-    let (mut f, id) = Box::pin(enter::<9>()).await;
+    let (mut f, id) = Box::pin(enter::<9>(None)).await;
     let before = saved(&f).await;
     activate(
         &mut f,
@@ -177,7 +178,7 @@ async fn authenticated_facility_hub_level_nine_keeps_gem_and_position() {
 #[tokio::test]
 #[ignore = "requires approved DATs and accepted full native pack"]
 async fn authenticated_facility_hub_lands_stamps_and_shares_cooldown() {
-    let (mut f, id) = Box::pin(enter::<10>()).await;
+    let (mut f, id) = Box::pin(enter::<10>(None)).await;
     let actor = f.binding.actor;
     let start = activate(&mut f, id, 2, None).await;
     let travel = bace_wire::ChatMessage::System {
@@ -283,7 +284,15 @@ async fn authenticated_facility_hub_returns_to_magic_after_materializing() {
 }
 
 async fn return_to_stance(original: u32) {
-    let (mut f, id) = Box::pin(enter::<10>()).await;
+    let (mut f, id) = Box::pin(enter::<10>((original == 4).then_some(47))).await;
+    let mut sequence = 2;
+    let bow = if original == 4 {
+        let equipped = Box::pin(missile::equip(&mut f, sequence)).await;
+        sequence += 2;
+        Some(equipped)
+    } else {
+        None
+    };
     let actor = f.binding.actor;
     let start = f.client.messages.len();
     let mode = |c: &client::Client, from: usize, value: u32| {
@@ -301,7 +310,12 @@ async fn return_to_stance(original: u32) {
         (view.grounded && !view.held && motion.actions.is_empty() && motion.style & 0xffff != 0x3d)
             .then_some(motion.style)
     };
-    send(&mut f, 2, A::ChangeCombatMode, &original.to_le_bytes());
+    send(
+        &mut f,
+        sequence,
+        A::ChangeCombatMode,
+        &original.to_le_bytes(),
+    );
     tokio::time::timeout(
         std::time::Duration::from_secs(20),
         poll_until(&mut f.runtime, &mut f.client, |r, c| {
@@ -314,7 +328,10 @@ async fn return_to_stance(original: u32) {
     if original == 8 {
         assert_eq!(style & 0xffff, 0x49);
     }
-    let from = activate(&mut f, id, 3, None).await;
+    if bow.is_some() {
+        assert_eq!(style & 0xffff, 0x3f, "BowCombat with ammunition");
+    }
+    let from = activate(&mut f, id, sequence + 1, None).await;
     assert!(mode(&f.client, from, 1), "Sanctuary must enter peace");
     assert!(
         !mode(&f.client, from, original),
@@ -326,7 +343,7 @@ async fn return_to_stance(original: u32) {
     )
     .await
     .expect("successful gem use must start transit");
-    send(&mut f, 4, A::LoginComplete, &[]);
+    send(&mut f, sequence + 2, A::LoginComplete, &[]);
     tokio::time::timeout(
         std::time::Duration::from_secs(25),
         poll_until(&mut f.runtime, &mut f.client, |r, c| {
@@ -347,5 +364,9 @@ async fn return_to_stance(original: u32) {
         )
     });
     assert_eq!(teleports(&f.client, from), 1);
+    if let Some(bow) = bow {
+        missile::assert_equipped(&f, bow).await;
+        Box::pin(missile::reenter(&mut f, bow)).await;
+    }
     f.shutdown().await;
 }

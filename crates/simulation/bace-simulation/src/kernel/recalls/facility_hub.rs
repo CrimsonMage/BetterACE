@@ -3,7 +3,37 @@
 use super::*;
 use crate::recalls::{GemStance, PendingGem};
 use crate::{FacilityHubError as E, PreparedFacilityHubGem as Gem, SkillDeviceError};
+use bace_gameplay_api::weapon_combat::PhysicalEquipmentStamp;
 use bace_inventory::ActivationFailure;
+
+impl GemStance {
+    fn matches_profile(
+        &self,
+        revision: u64,
+        style: u32,
+        equipment: &[PhysicalEquipmentStamp],
+    ) -> bool {
+        if self.profile_revision != revision {
+            return false;
+        }
+        match self.mode {
+            2 => self.style == style,
+            8 => self.style == 0x8000_0049,
+            // ACE 47edade3 Player_Combat.cs:824–868. A missile mode alone
+            // is insufficient. Thrown weapons do not use a separate stack.
+            4 if self.style == style => {
+                let equipped = |mask| equipment.iter().any(|e| e.location & mask != 0);
+                equipped(0x0040_0000)
+                    && match style {
+                        0x8000_003f | 0x8000_0041 | 0x8000_013b => equipped(0x0080_0000),
+                        0x8000_0043 | 0x8000_0047 | 0x8000_013c => true,
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+}
 
 impl Kernel {
     fn check_facility_hub(
@@ -148,19 +178,14 @@ impl Kernel {
             return None;
         }
         let profile = self.combat.physical_profile(actor)?;
-        let expected = match stance.mode {
-            2 | 4 => profile.style,
-            8 => 0x8000_0049,
-            _ => return None,
-        };
-        if profile.revision != stance.profile_revision || expected != stance.style {
+        if !stance.matches_profile(profile.revision, profile.style, &profile.equipment) {
             return None;
         }
         self.combat
             .validate_physical_equipment(actor, &self.inventory)
             .ok()?;
         self.combat
-            .physical_style_chain(&self.world, actor, expected)?;
+            .physical_style_chain(&self.world, actor, stance.style)?;
         self.combat
             .apply_with_equipment(
                 &mut self.world,
@@ -461,6 +486,40 @@ mod tests {
         assert!(!k.recall_busy(ACTOR));
         assert!(k.magic.registry(ACTOR).unwrap().entries().is_empty());
         assert_eq!(k.inventory.item(ITEM).unwrap().revision, 3);
+    }
+
+    #[test]
+    fn facility_hub_missile_return_requires_current_launcher_and_ammunition() {
+        let (k, _, _) = pending_action();
+        let launcher = PhysicalEquipmentStamp {
+            entity: 100,
+            revision: 4,
+            location: 0x0040_0000,
+        };
+        let ammo = PhysicalEquipmentStamp {
+            entity: 101,
+            revision: 7,
+            location: 0x0080_0000,
+        };
+        let mut stance = GemStance {
+            binding: k.characters.entered_binding(ACTOR).unwrap(),
+            incarnation: k.world.combatant(ACTOR).unwrap().body_guid(),
+            profile_revision: 3,
+            mode: 4,
+            style: 0x8000_003f,
+        };
+        for style in [0x8000_003f, 0x8000_0041, 0x8000_013b] {
+            stance.style = style;
+            assert!(stance.matches_profile(3, style, &[launcher, ammo]));
+            assert!(!stance.matches_profile(4, style, &[launcher, ammo]));
+            assert!(!stance.matches_profile(3, style, &[launcher]));
+            assert!(!stance.matches_profile(3, style, &[ammo]));
+            assert!(!stance.matches_profile(3, 0x8000_0047, &[launcher]));
+        }
+        stance.style = 0x8000_003c;
+        assert!(!stance.matches_profile(3, stance.style, &[]));
+        stance.style = 0x8000_0047;
+        assert!(stance.matches_profile(3, stance.style, &[launcher]));
     }
 
     #[test]

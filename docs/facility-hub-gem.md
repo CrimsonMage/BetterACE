@@ -62,6 +62,29 @@ A combat user enters peace for Sanctuary. Restoration waits for the
 destination and client acknowledgments for that exact teleport. The
 normal combat driver rechecks the character binding, body incarnation,
 physical profile revision, equipment and DAT style before changing mode.
+
+`Player_Inventory.cs` lines 1927–1943 allow the bow and arrows to be
+equipped in either order and compare their AmmoType values when present.
+An unloaded bow has no launch specification. The combat owner also
+rejects a stale launch request if the bow has no ammunition. On character
+entry the cold worker reads the equipped projectile's saved setup and
+scale to prepare its collision shape. The base combatant takes its
+required melee timing from the avatar's HandCombat data when a launcher
+is equipped. The physical profile retains the launcher style and its
+own shoot and reload motions. A player with a launcher equipped cannot
+start a melee attack.
+
+The retail BowCombat shoot recovery uses animation `0x0300045a` from
+frame 1 to frame 0 at −30 fps. Pinned ACE
+`Physics/Animation/AnimSequenceNode.cs` lines 96–112 clamps the high
+frame to the low frame, giving one inclusive frame. The missile recovery
+timer counts that frame as 1/30 second. Missing animations, invalid
+frame indices and missing projectile shapes still stop preparation.
+
+Missile restoration requires a launcher in the equipped weapon slot.
+Bow, crossbow and atlatl also require equipped ammunition, following
+`Player_Combat.cs` lines 824–868. A thrown weapon needs no separate
+ammunition. The player stays in peace if the required equipment is absent.
 Death, recent PK combat, stale travel or cancellation discard the
 pending return. Mode updates are private and the normal motion stream
 carries the style change to observers.
@@ -106,6 +129,12 @@ observers. Travel feedback and UseDone stay private.
 - The authenticated UDP fixtures in
   `game_runtime/tests/entered/facility_hub.rs` exercise the level boundary,
   destination, retained gem, shared cooldown, quest stamp and user
-  feedback. The melee and magic cases verify peace mode for Sanctuary
-  and a return to the original stance after materialization. These fixtures use a protocol client.
+  feedback. The melee, magic and missile cases verify peace mode for
+  Sanctuary and a return to the original stance after materialization.
+  The missile fixture creates an Aluvian trained in Missile Weapons,
+  then wields the Training Shortbow and 250 Arrows from pinned ACE
+  `starterGear.json` lines 987–1004. It verifies BowCombat, both
+  persisted equipment slots and the unchanged ammunition count, then
+  logs off and re-enters the Hub with both items still equipped.
+  These fixtures use a protocol client.
   A stock-client visual check remains outstanding.

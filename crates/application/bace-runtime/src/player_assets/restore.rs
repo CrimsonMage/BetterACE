@@ -196,10 +196,19 @@ pub fn prepare_loaded_avatar(
                 .map_or(0., |e| floating(e.weenie, 159, 0.) as f32),
         });
     }
+    // CombatantProfile holds baseline melee timing. A launcher has
+    // separate shoot/reload links and no melee maneuver in its own style.
+    // Keep the authoritative profile and registered motions in BowCombat
+    // (or the corresponding launcher stance).
+    let melee_style = if profile.launcher.is_some() {
+        0x8000_003c // HandCombat
+    } else {
+        profile.style
+    };
     let maneuver = profile
         .maneuvers
         .iter()
-        .find(|m| m.style == profile.style)
+        .find(|m| m.style == melee_style)
         .ok_or("avatar has no accepted combat maneuver")?;
     let mut combatant = bace_entity::Combatant::new(bace_entity::CombatantProfile {
         maximum_health: stats.vitals[0].maximum,

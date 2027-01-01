@@ -284,6 +284,30 @@ fn prepare(
         .validate()
         .map_err(|e| e.to_string())?;
     let avatar = avatar_cache.get_or_prepare(assets, &request.loaded.player.player.entity.state)?;
+    // Startup caches spell projectiles. Restore equipped physical
+    // projectiles from their actual saved setup and scale on this cold lane.
+    let mut shapes = request.projectile_shapes;
+    for slot in [0x0040_0000, 0x0080_0000] {
+        let Some(item) = request.loaded.inventory.iter().find(|item| {
+            matches!(item.placement, bace_storage_codec::ItemPlacementV2::Contained {
+                container, equipped, ..
+            } if container == request.loaded.binding.actor.0 && equipped == slot)
+        }) else {
+            continue;
+        };
+        let state = &item.entity.state;
+        if slot == 0x0040_0000
+            && !state
+                .properties
+                .ints
+                .iter()
+                .any(|p| p.id == 46 && matches!(p.value, 0x80 | 0x800))
+        {
+            continue;
+        }
+        let shape = assets.prepare_world_item_shape(state)?;
+        Arc::make_mut(&mut shapes).insert(state.weenie_id, shape);
+    }
     let mut admission = prepare_loaded_avatar(
         &request.loaded,
         PlayerColdAssets {
@@ -291,7 +315,7 @@ fn prepare(
             geometry: &request.geometry,
             spell_rows: &request.spell_rows,
             component_templates: &request.component_templates,
-            projectile_shapes: &request.projectile_shapes,
+            projectile_shapes: &shapes,
         },
         request.policy,
         request.now_unix_millis,

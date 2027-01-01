@@ -185,11 +185,17 @@ impl Combat {
             .launcher
             .as_ref()
             .ok_or(CombatRejection::MissingCombatProfile)?;
-        let ammo = profile
-            .ammunition
-            .as_ref()
-            .or(Some(launcher))
-            .ok_or(CombatRejection::MissingCombatProfile)?;
+        // Only a thrown player weapon can supply its own projectile. A
+        // stale launch spec must never spend the unloaded bow as ammunition.
+        let ammo = if profile.player && matches!(launcher.style, 0x80 | 0x800) {
+            launcher
+        } else {
+            profile
+                .ammunition
+                .as_ref()
+                .or((!profile.player).then_some(launcher))
+                .ok_or(CombatRejection::MissingCombatProfile)?
+        };
         if spec.ammunition_count == 0 {
             return Err(CombatRejection::InvalidRequest);
         }

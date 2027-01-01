@@ -208,6 +208,54 @@ fn missile_attack_profile() -> PhysicalCombatProfile {
 }
 
 #[test]
+fn unloaded_player_bow_cannot_melee_or_fire_with_a_stale_spec() {
+    let (mut combat, mut world) = fixture();
+    let actor = EntityId(1);
+    let mut profile = missile_attack_profile();
+    profile.launcher.as_mut().unwrap().style = 0x10;
+    profile.ammunition = None;
+    combat
+        .register_physical(actor, Arc::new(profile), &world)
+        .unwrap();
+    combat
+        .register_physical(EntityId(2), Arc::new(prepared(false)), &world)
+        .unwrap();
+    combat
+        .apply(&mut world, actor, CombatRequest::ChangeMode(2), 0.)
+        .unwrap();
+    let melee = CombatRequest::TargetedMelee {
+        target: EntityId(2),
+        height: 2,
+        power: 0.5,
+    };
+    assert_eq!(
+        combat.apply(&mut world, actor, melee, 0.),
+        Err(CombatRejection::UnsupportedMode)
+    );
+    assert!(combat.physical_attacks.is_empty());
+    combat.supply_missile_id(EntityId(1000), &world).unwrap();
+    combat
+        .apply(&mut world, actor, CombatRequest::ChangeMode(4), 0.)
+        .unwrap();
+    assert_eq!(
+        combat.apply(
+            &mut world,
+            actor,
+            CombatRequest::TargetedMissile {
+                target: EntityId(2),
+                height: 2,
+                accuracy: 0.9,
+            },
+            0.,
+        ),
+        Err(CombatRejection::MissingCombatProfile)
+    );
+    combat.step_internal(&mut world, 0.1, None);
+    assert!(combat.take_launch().is_none());
+    assert!(combat.missiles.is_empty());
+}
+
+#[test]
 fn missile_fatigue_is_sampled_and_frozen_at_exact_launch_receipt() {
     for (before, expected_accuracy, skill_divisor) in [(0, 0.0, 2), (1, 0.9, 2), (100, 0.9, 1)] {
         let (mut combat, mut world) = fixture();

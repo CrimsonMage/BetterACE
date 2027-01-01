@@ -153,11 +153,39 @@ async fn fixture_with_capacity(
 
 #[allow(clippy::too_many_arguments)] // Approved fixture supports an explicit startup preload.
 pub(in crate::game_runtime) async fn fixture_with_region_preload(
-    mut records: Vec<bace_storage_codec::PackRecord>,
+    records: Vec<bace_storage_codec::PackRecord>,
     start_area: u32,
     early_login_complete: bool,
     starter_healer: bool,
     twohanded: bool,
+    currency: Option<u32>,
+    entry_seed: Option<EntrySeed>,
+    sessions: usize,
+    permanent_preload: Option<u16>,
+    customize: Option<fn(&mut bace_storage_codec::PlayerSaveV6)>,
+) -> EnteredFixture {
+    Box::pin(fixture_with_starting_weapon(
+        records,
+        start_area,
+        early_login_complete,
+        starter_healer,
+        twohanded.then_some(41),
+        currency,
+        entry_seed,
+        sessions,
+        permanent_preload,
+        customize,
+    ))
+    .await
+}
+
+#[allow(clippy::too_many_arguments)] // Approved fixture supports an explicit startup preload.
+async fn fixture_with_starting_weapon(
+    mut records: Vec<bace_storage_codec::PackRecord>,
+    start_area: u32,
+    early_login_complete: bool,
+    starter_healer: bool,
+    weapon_skill: Option<u32>,
     currency: Option<u32>,
     entry_seed: Option<EntrySeed>,
     sessions: usize,
@@ -546,12 +574,12 @@ pub(in crate::game_runtime) async fn fixture_with_region_preload(
         )
     }));
     eprintln!("entry fixture: creating character");
-    let create = creation_message_with_start_area(
+    let create = creation_message_with_weapon(
         runtime.sessions[&key].account.name.as_str(),
         color,
         "Entryprobe",
         start_area,
-        twohanded,
+        weapon_skill,
         starter_healer,
     );
     client.send_message(&runtime, key, &create);
@@ -673,7 +701,10 @@ pub(in crate::game_runtime) async fn fixture_with_region_preload(
     }
     if let Some((currency, id)) = currency {
         let store = runtime.bootstrap.store.clone();
-        let seed = seed_trade_funds(&store, &generation, actor, currency, id);
+        // Aluvian Missile Weapons adds a bow and arrow stack to the
+        // twelve ordinary starter slots. Seed behind both when present.
+        let slot = if weapon_skill == Some(47) { 14 } else { 12 };
+        let seed = seed_trade_funds(&store, &generation, actor, currency, id, slot);
         tokio::pin!(seed);
         loop {
             tokio::select! {
@@ -861,6 +892,7 @@ async fn seed_trade_funds(
     actor: EntityId,
     currency: u32,
     id: u32,
+    slot: u32,
 ) {
     use bace_persistence::{DurableItemPlace, PlacementChange, PlacementOperation, SaveSnapshot};
     use bace_storage_codec::{
@@ -898,7 +930,7 @@ async fn seed_trade_funds(
     };
     let placement = ItemPlacementV2::Contained {
         container: actor.0,
-        slot: 12,
+        slot,
         pack_slot: false,
         equipped: 0,
     };
@@ -923,7 +955,7 @@ async fn seed_trade_funds(
                 expected: None,
                 destination: DurableItemPlace::Contained {
                     container: actor.0,
-                    slot: 12,
+                    slot,
                     pack_slot: false,
                     equipped: 0,
                 },
@@ -1042,6 +1074,24 @@ fn creation_message_with_start_area(
     twohanded: bool,
     starter_healer: bool,
 ) -> Vec<u8> {
+    creation_message_with_weapon(
+        account,
+        color,
+        name,
+        start_area,
+        twohanded.then_some(41),
+        starter_healer,
+    )
+}
+
+fn creation_message_with_weapon(
+    account: &str,
+    color: u32,
+    name: &str,
+    start_area: u32,
+    weapon_skill: Option<u32>,
+    starter_healer: bool,
+) -> Vec<u8> {
     let mut w = bace_wire::Writer::new();
     w.u32(0xf656);
     w.string16(account).unwrap();
@@ -1080,7 +1130,7 @@ fn creation_message_with_start_area(
         w.u32(
             if bace_character::is_locked_skill(id)
                 || [16, 33].contains(&id)
-                || twohanded && id == 41
+                || weapon_skill == Some(id)
                 || starter_healer && id == 21
             {
                 2

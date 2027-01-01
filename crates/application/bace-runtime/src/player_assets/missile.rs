@@ -39,10 +39,23 @@ pub(super) fn prepare_player_missile(
     let ammo = if matches!(integer(launcher.weenie, 46, 0), 0x80 | 0x800) {
         launcher
     } else {
-        equipment
-            .iter()
-            .find(|e| e.location == 0x800000)
-            .ok_or("equipped launcher missing ammunition")?
+        // ACE 47edade3 Player_Inventory.cs:1927–1942 allows either slot
+        // to be filled first. An unloaded bow has no launch specification.
+        let Some(ammo) = equipment.iter().find(|e| e.location == 0x800000) else {
+            return Ok(None);
+        };
+        let ammo_type = |item: &PhysicalEquipment<'_>| {
+            item.weenie
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == 50)
+                .map(|p| p.value)
+        };
+        if matches!((ammo_type(launcher), ammo_type(ammo)), (Some(a), Some(b)) if a != b) {
+            return Err("ammunition type does not match equipped launcher".into());
+        }
+        ammo
     };
     let shape = shapes
         .get(&ammo.weenie.weenie_id)
@@ -57,19 +70,38 @@ pub(super) fn prepare_player_missile(
         .style_defaults
         .get(&style)
         .ok_or("missile ready motion missing")?;
-    let timing = |from, to| {
-        crate::world_admission::transition_data(&dat.motions, style, from, to)
-            .and_then(|data| crate::world_admission::prepare_motion(data, &dat.animations))
-            .map(|m| m.duration_seconds())
-    };
-    let launch_seconds = timing(ready, 0x4000001e)?;
+    let launch = crate::world_admission::transition_data(&dat.motions, style, ready, 0x4000001e)?;
+    let launch_seconds =
+        crate::world_admission::prepare_motion(launch, &dat.animations)?.duration_seconds();
     let reload =
         crate::world_admission::transition_data(&dat.motions, style, 0x4000001e, 0x40000016)
             .ok()
             .map(|d| crate::world_admission::prepare_motion(d, &dat.animations))
             .transpose()?
             .map_or(0., |m| m.duration_seconds());
-    let back = timing(if reload > 0. { 0x40000016 } else { 0x4000001e }, ready)?;
+    let mut recovery = crate::world_admission::transition_data(
+        &dat.motions,
+        style,
+        if reload > 0. { 0x40000016 } else { 0x4000001e },
+        ready,
+    )?
+    .clone();
+    // Retail BowCombat 0x0300045a returns from Shoot with low 1, high 0,
+    // rate -30. ACE AnimSequenceNode.set_animation_id:111 and the motion
+    // driver clamp this to one inclusive frame. The timer uses exclusive ends.
+    for segment in &mut recovery.animations {
+        if segment.framerate < 0.
+            && segment.high_frame >= 0
+            && segment.high_frame <= segment.low_frame
+        {
+            segment.high_frame = segment
+                .low_frame
+                .checked_add(1)
+                .ok_or("missile recovery frame overflow")?;
+        }
+    }
+    let back =
+        crate::world_admission::prepare_motion(&recovery, &dat.animations)?.duration_seconds();
     let speed = floating(launcher.weenie, 26, 20.);
     let speed = if speed == 0. { 20. } else { speed };
     let weapon_time = qualities
