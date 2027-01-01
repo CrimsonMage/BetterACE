@@ -47,6 +47,7 @@ fn context() -> CraftContext {
 }
 fn recipe() -> PreparedRecipe {
     PreparedRecipe {
+        trade: None,
         keyring: None,
         id: 1,
         revision: 1,

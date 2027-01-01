@@ -1,5 +1,6 @@
 //! Accepted recipe namespaces only, prepared on bounded cold capacity.
 use bace_content::*;
+mod results;
 use bace_crafting::{NativeRecipe, NativeRecipeRows, prepare_native_recipe};
 use bace_storage_codec::{PackGeneration, PackKey, PackLookup};
 use std::collections::BTreeMap;
@@ -257,8 +258,14 @@ impl Catalog {
             return Err("ammunition result template missing".into());
         };
         let result = bace_content_tools::decode(record.bytes()).map_err(|e| e.to_string())?;
+        if row.skill == 37
+            && result.weenie_type != 5
+            && !(result.weenie_type == 4 && result.weenie_id == 44371)
+        {
+            return Ok(None);
+        }
         if result.weenie_id != row.success_w_c_i_d
-            || !matches!((row.skill, result.weenie_type), (37, 5) | (0, 22))
+            || !matches!((row.skill, result.weenie_type), (37, 5 | 4) | (0, 22))
         {
             return Err("unsupported Fletching result".into());
         }
@@ -324,24 +331,12 @@ impl Catalog {
             let item = stack.item;
             if !matches!(
                 (template.weenie_type, item.structure, item.valid_wield),
-                (5, None, 0x800000) | (22, Some(1), 0)
+                (5, None, 0x800000) | (4, None, 0x400000) | (22, Some(1), 0)
             ) || item.unique
             {
                 return Err("unsupported ammunition properties".into());
             }
-            let output = bace_crafting::CraftOutput {
-                structure: item.structure,
-                id: fresh,
-                template: item.template,
-                amount: item.stack,
-                maximum: item.maximum_stack,
-                stack_key: item.stack_key,
-                unit_burden: item.unit_burden,
-                unit_value: item.unit_value,
-                valid_wield: item.valid_wield,
-                attuned: item.attuned,
-            };
-            outputs.push(output);
+            outputs.push(results::describe(&item));
             entities.push(stack.frozen.entity);
         }
         let recipe = if template.weenie_type == 22 {

@@ -233,10 +233,10 @@ pub fn freeze_craft(input: CraftFreezeInput<'_>) -> Result<PlacementOperation, S
             });
         }
     }
-    if p.ammunition.len() != input.ammunition.len() || (!p.success && !p.ammunition.is_empty()) {
+    if p.outputs.len() != input.ammunition.len() || !p.valid_outputs() {
         return Err(invalid());
     }
-    for (slot, (stack, entity)) in p.ammunition.iter().zip(input.ammunition).enumerate() {
+    for (slot, (stack, entity)) in p.outputs.iter().zip(input.ammunition).enumerate() {
         let item = input
             .inventory
             .changes
@@ -247,10 +247,14 @@ pub fn freeze_craft(input: CraftFreezeInput<'_>) -> Result<PlacementOperation, S
         if entity.object_id != stack.id
             || entity.template_revision == 0
             || entity.mutation_revision != 0
-            || !matches!(
-                (entity.state.weenie_type, stack.structure),
-                (5, None) | (22, Some(1))
-            )
+            || if p.trade.is_some() {
+                !crate::stack_factory::plain_craft_result(&entity.state)
+            } else {
+                !matches!(
+                    (entity.state.weenie_type, stack.structure),
+                    (5 | 4, None) | (22, Some(1))
+                )
+            }
             || item.structure != stack.structure
             || entity.state.weenie_id != stack.template
             || item.revision != 1

@@ -44,7 +44,7 @@ pub(super) fn build(
         .iter()
         .find(|s| s.skill == native.source.skill);
     let keyring = native.recipe.keyring.is_some();
-    if !keyring && skill.is_none() {
+    if native.recipe.has_difficulty() && skill.is_none() {
         return Err("authoritative crafting skill projection missing".into());
     }
     let properties =
@@ -87,7 +87,7 @@ pub(super) fn build(
         }
         Ok(result)
     };
-    let non_tinker = keyring || !native.recipe.ammunition.is_empty();
+    let non_tinker = !native.recipe.is_tinkering();
     let chance = ChanceInput {
         skill: skill.map_or(0, |s| s.current),
         trained: skill.is_some_and(|skill| {

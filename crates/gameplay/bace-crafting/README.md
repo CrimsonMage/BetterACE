@@ -81,9 +81,44 @@ source arithmetic.
 The reviewed Fletching path follows pinned ACE `RecipeManager.GetRecipeChance`,
 `CreateDestroyItems` and `CreateItem`. A trained skill uses current Fletching
 plus Int343 against the authored difficulty. The quote binds each fresh ID,
-quantity, template and unit properties. Failure cannot create a result.
-Vital deltas, copy-to-result and generic result creation remain unsupported.
-See the simulation tests in `tests/crafting/ammunition.rs`.
+quantity, template and unit properties. Ammunition cannot be created on
+failure. Recipe 7056 splits its 2,500 thrown spikes across 1,000, 1,000 and
+500 units within the authored maximum. See simulation
+`tests/crafting/ammunition.rs`.
+
+### Cooking, Alchemy and ordinary recipe products
+
+Pinned ACE `RecipeManager.cs` lines 152–197, 354–385, 1028–1066, 1108–1121,
+1180–1249 and 1367–1397 supply the difficulty, outcome, ingredient,
+proficiency, vital and CraftsmanName rules. Pinned GDLE `Source/Player.cpp`
+lines 1787–1804 and 1858–1885 likewise preserve stock quantities when a
+branch amount is zero or one. Both sources are attributed above.
+
+The accepted v0.9.295 catalog regression
+`approved_trade_skill_pairs_bind_both_authored_results` binds 610 Fletching,
+501 Alchemy and 7,007 Cooking pairs. It checks both product templates and
+the presence or absence of difficulty. This is a catalog test. It does not
+exercise every recipe in a retail client. Runtime prepares distinct candidate
+IDs and stack identities before a quote. Only the rolled branch reaches
+ownership, persistence and the client. The reservation pool recovers unused
+IDs after a definite receipt or abandonment before submission.
+
+Alchemy recipe zero is valid. Positive difficulty requires training and
+admits Int343. Guaranteed dye uses and unskilled combinations skip
+proficiency. Rows 291–293 copy the baker's name to the successful product.
+Failed uses of Infinite Dried Rations preserve both ingredients and advance
+only the target revision for the operation receipt. Alchemy 16–21 reserves
+the successful health or mana cost even during the proficiency timer.
+Insufficient mana or a lethal cost rejects the attempt before consumption.
+This deliberately avoids committing a player death outside its owner.
+
+Simulation `tests/crafting/trade_skill.rs` covers skills, both pumpkin
+outcomes, vital reservation, rejection and exact adoption. Runtime
+`tests/crafting_saves.rs` also rejects a substituted branch or forged product.
+Ordinary results exclude containers, unique items, generators and charged
+items. Unskilled combinations with a result require a guaranteed ingredient
+debit. Unsupported result properties, other vital effects and scripted
+fallbacks outside the reviewed selection remain unsupported.
 Actor property mutations also require explicit simulation-owner adoption before
 live admission. Unsupported content must be diagnosed before a confirmation is
 issued; it must not consume items or report success.

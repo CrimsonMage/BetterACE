@@ -129,7 +129,7 @@ fn ammunition_ids_return_only_before_submission_or_on_a_committed_miss() {
         .clone();
     entity.object_id = 0x8000_00ff;
     let assets = Arc::new(ColdAssets {
-        ammunition: vec![entity.clone()],
+        products: vec![entity.clone()],
         appearance: Default::default(),
         materials: Default::default(),
         clap,

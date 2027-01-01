@@ -148,6 +148,8 @@ impl GameRuntime {
             };
             let code = if p.rejection == Some(bace_crafting::CraftError::Busy) {
                 0x001d
+            } else if p.rejection == Some(bace_crafting::CraftError::Untrained) {
+                0x043b
             } else {
                 0x0437
             };
@@ -359,20 +361,20 @@ impl GameRuntime {
         }
         let mut created = Vec::new();
         let mut sequences = Vec::new();
-        for (slot, stack) in decision.ammunition.iter().enumerate() {
+        for (slot, stack) in decision.outputs.iter().enumerate() {
             let id = bace_types::EntityId(stack.id);
             let saved = self
                 .online_saves
                 .inventory_baseline(binding.actor.0, stack.id)
-                .ok_or("committed ammunition baseline missing")?;
+                .ok_or("committed product baseline missing")?;
             if replica.item_properties.contains_key(&id)
                 || !matches!(saved.placement,
                 bace_storage_codec::ItemPlacementV2::Contained {container,slot:at,equipped:0,..} if container==binding.actor.0 && at==slot as u32)
             {
-                return Err("ammunition placement or sequence collision".into());
+                return Err("product placement or sequence collision".into());
             }
             let seq = bace_replication::Sequences::new(256)
-                .map_err(|e| format!("ammunition counters: {e:?}"))?;
+                .map_err(|e| format!("product counters: {e:?}"))?;
             created.push(crate::player_entry::prepare_entry_object(
                 stack.id,
                 &saved.entity.state,
@@ -388,19 +390,19 @@ impl GameRuntime {
             steps.push(InventoryProjection::Create(object));
             steps.push(InventoryProjection::Event(
                 bace_wire::InventoryEvent::PutInContainer {
-                    object_id: decision.ammunition[slot].id,
+                    object_id: decision.outputs[slot].id,
                     container_id: binding.actor.0,
                     placement: slot as i32,
                     container_type: 0,
                 },
             ));
         }
-        if native.recipe.keyring.is_some() || !native.recipe.ammunition.is_empty() {
+        if !native.recipe.is_tinkering() {
             steps.push(InventoryProjection::PrivateProperty {
                 property: 5,
                 value: bace_wire::PropertyValue::Int(
                     i32::try_from(completion.work.ticket.inventory.actor_burden)
-                        .map_err(|_| "ammunition burden overflow")?,
+                        .map_err(|_| "product burden overflow")?,
                 ),
             });
         }
@@ -430,7 +432,7 @@ impl GameRuntime {
                 value,
             });
         }
-        let authored = native.recipe.keyring.is_some() || !native.recipe.ammunition.is_empty();
+        let authored = !native.recipe.is_tinkering();
         let text = if authored {
             if decision.success {
                 native.source.success_message.clone()
@@ -515,7 +517,23 @@ impl GameRuntime {
                 .into_iter()
                 .map(|m| (binding.actor, m.queue, m.bytes)),
         );
-        let batch = batch.owner;
+        let mut batch = batch.owner;
+        if let Some(cost) = completion.work.ticket.vital_cost {
+            let id = match cost.vital {
+                bace_entity::EntityVital::Health => 2,
+                bace_entity::EntityVital::Stamina => 4,
+                bace_entity::EntityVital::Mana => 6,
+            };
+            let cost = bace_replication::cast_output::project_magic_vital(
+                binding,
+                id,
+                cost.after,
+                &mut replica.properties,
+                limits(self.limits.message_bytes),
+            )
+            .map_err(|e| format!("Alchemy vital projection: {e:?}"))?;
+            batch.messages.extend(cost.messages);
+        }
         for (id, seq) in sequences {
             replica.item_properties.insert(id, seq);
         }

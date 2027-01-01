@@ -19,6 +19,9 @@ pub struct CraftOutput {
 
 impl PreparedRecipe {
     pub fn chance(&self, input: ChanceInput) -> Result<TinkerChance, CraftError> {
+        if let Some(trade) = &self.trade {
+            return trade.chance(self, input);
+        }
         if self.keyring.is_some() {
             self.validate_keyring()?;
             return Ok(TinkerChance {
@@ -50,7 +53,8 @@ impl PreparedRecipe {
             })
             || stack.template == 0
             || stack.structure.is_some()
-            || stack.valid_wield != 0x800000
+            || !(stack.valid_wield == 0x800000
+                || stack.template == 44371 && stack.valid_wield == 0x400000)
             || difficulty == 0
             || input.imbue
             || input.foolproof
@@ -60,22 +64,25 @@ impl PreparedRecipe {
         {
             return Err(CraftError::InvalidState);
         }
-        if !input.trained {
-            return Err(CraftError::Untrained);
-        }
-        let difficulty = i32::try_from(difficulty).map_err(|_| CraftError::Overflow)?;
-        let effective_skill = i32::try_from(
-            input
-                .skill
-                .checked_add(input.lum_craft)
-                .ok_or(CraftError::Overflow)?,
-        )
-        .map_err(|_| CraftError::Overflow)?;
-        let probability = crate::chance::skill_chance(effective_skill, difficulty)?;
-        Ok(TinkerChance {
-            difficulty,
-            effective_skill,
-            probability,
-        })
+        skill_check(input, difficulty)
     }
+}
+pub(crate) fn skill_check(input: ChanceInput, difficulty: u32) -> Result<TinkerChance, CraftError> {
+    if !input.trained {
+        return Err(CraftError::Untrained);
+    }
+    let difficulty = i32::try_from(difficulty).map_err(|_| CraftError::Overflow)?;
+    let effective_skill = i32::try_from(
+        input
+            .skill
+            .checked_add(input.lum_craft)
+            .ok_or(CraftError::Overflow)?,
+    )
+    .map_err(|_| CraftError::Overflow)?;
+    let probability = crate::chance::skill_chance(effective_skill, difficulty)?;
+    Ok(TinkerChance {
+        difficulty,
+        effective_skill,
+        probability,
+    })
 }

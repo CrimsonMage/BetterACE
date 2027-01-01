@@ -184,6 +184,7 @@ fn craft_for(
         branch.mutations.clear();
     }
     let recipe = PreparedRecipe {
+        trade: None,
         keyring: None,
         id: 1,
         revision: 1,
@@ -649,4 +650,170 @@ fn fletching_freezes_both_ingredients_and_a_new_stack_from_the_quoted_template()
                 .any(|p| p.id == id && p.value == value)
         );
     }
+}
+
+#[test]
+fn failed_cooking_returns_only_its_authored_product_and_debits_both_inputs() {
+    let source = item(2, 0);
+    let target = item(3, 1);
+    let player = player();
+    let row = bace_content::RecipeRowV1 {
+        id: 11,
+        unknown_1: 0,
+        skill: 39,
+        difficulty: 3000,
+        salvage_type: 0,
+        success_w_c_i_d: 8251,
+        success_amount: 1,
+        success_message: None,
+        fail_w_c_i_d: 8254,
+        fail_amount: 1,
+        fail_message: None,
+        success_destroy_source_chance: 1.,
+        success_destroy_source_amount: 1,
+        success_destroy_source_message: None,
+        success_destroy_target_chance: 1.,
+        success_destroy_target_amount: 1,
+        success_destroy_target_message: None,
+        fail_destroy_source_chance: 1.,
+        fail_destroy_source_amount: 1,
+        fail_destroy_source_message: None,
+        fail_destroy_target_chance: 1.,
+        fail_destroy_target_amount: 1,
+        fail_destroy_target_message: None,
+        data_id: 0,
+        last_modified: String::new(),
+    };
+    let result = |id, weenie_id| {
+        let mut template = entity(id).state;
+        template.weenie_id = weenie_id;
+        template.weenie_type = 4;
+        template.properties.ints =
+            vec![Property { id: 11, value: 1 }, Property { id: 12, value: 1 }];
+        let mut fresh = bace_runtime::stack_factory::prepare_split_stack(
+            &template,
+            7,
+            EntityId(id),
+            1,
+            graph(2, 0).place,
+            false,
+        )
+        .unwrap();
+        fresh.item.revision = 1;
+        let output = CraftOutput {
+            structure: None,
+            id,
+            template: weenie_id,
+            amount: 1,
+            maximum: 1,
+            unit_value: 0,
+            unit_burden: 0,
+            stack_key: fresh.item.stack_key,
+            valid_wield: 0,
+            attuned: false,
+        };
+        (fresh, output)
+    };
+    let (success, yes) = result(0x8000_0001, 8251);
+    let (failure, no) = result(0x8000_0002, 8254);
+    let recipe = prepare_trade_recipe(&row, 1, Default::default(), Some(yes), Some(no), None)
+        .unwrap()
+        .recipe;
+    let ctx = CraftContext {
+        actor: ACTOR,
+        actor_revision: 1,
+        character_random_id: [1; 16],
+        operation_id: [3; 16],
+        busy: false,
+        peace_mode: true,
+        chance: ChanceInput {
+            skill: 1,
+            trained: true,
+            lum_craft: 0,
+            tool_workmanship: 0.,
+            target_workmanship: 0.,
+            material: 0,
+            times_tinkered: 0,
+            imbue: false,
+            imbue_augmentation: false,
+            foolproof: false,
+        },
+        properties: crafting_properties(&player.saved.player.entity.state.properties),
+    };
+    let from = craft_item_snapshot(&source.saved, ACTOR).unwrap();
+    let to = craft_item_snapshot(&target.saved, ACTOR).unwrap();
+    let quote = quote_craft(&ctx, &from, &to, &recipe, 0, 30).unwrap();
+    let proposal = propose_craft(
+        &ctx,
+        &from,
+        &to,
+        &recipe,
+        &quote,
+        0,
+        &bace_random::RandomRoot::new([2; 32], 1).unwrap(),
+    )
+    .unwrap();
+    assert!(!proposal.success);
+    let remove = |id, slot| {
+        let before = graph(id, slot);
+        let mut after = before.clone();
+        after.stack = 0;
+        after.place = ItemPlace::Removed;
+        after.revision = 2;
+        ItemChange {
+            before: Some(before),
+            after,
+        }
+    };
+    let inventory = InventoryProposal {
+        changes: vec![
+            remove(2, 0),
+            remove(3, 1),
+            ItemChange {
+                before: None,
+                after: failure.item,
+            },
+        ],
+        participants: vec![
+            (EntityId(ACTOR), 1),
+            (EntityId(2), 1),
+            (EntityId(3), 1),
+            (EntityId(no.id), 0),
+        ],
+        actor_burden: 0,
+        requires_pickup_motion: false,
+    };
+    let freeze = |entity: &EntitySaveV1, proposal: &CraftProposal| {
+        freeze_craft(CraftFreezeInput {
+            proposal,
+            ammunition: std::slice::from_ref(entity),
+            player: &player,
+            source: &source,
+            target: &target,
+            participants: &[ACTOR, 2, 3, no.id],
+            lease: lease(),
+            inventory: &inventory,
+            other_items: &[],
+        })
+    };
+    assert!(freeze(&success.frozen.entity, &proposal).is_err());
+    let mut forged = proposal.clone();
+    forged.success = true;
+    assert!(freeze(&failure.frozen.entity, &forged).is_err());
+    let operation = freeze(&failure.frozen.entity, &proposal).unwrap();
+    assert_eq!(operation.changes.len(), 3);
+    assert!(operation.snapshots.iter().all(|s| s.object_id != yes.id));
+    let product = operation
+        .snapshots
+        .iter()
+        .find(|s| s.object_id == no.id)
+        .unwrap();
+    assert_eq!(
+        ItemSaveV5::decode(&product.bytes)
+            .unwrap()
+            .entity
+            .state
+            .weenie_id,
+        8254
+    );
 }

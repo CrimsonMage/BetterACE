@@ -1,6 +1,10 @@
 //! Recipes, salvage and crafting mutations.
 //!
 //! See ARCHITECTURE.md for dependency and implementation contracts.
+mod trade_skill;
+pub use trade_skill::{
+    AlchemyCost, TradeRecipe, craft_result_template, crafted_quantity, prepare_trade_recipe,
+};
 mod ammunition;
 pub use ammunition::{CraftOutput, CraftOutput as AmmunitionStack};
 mod keyrings;

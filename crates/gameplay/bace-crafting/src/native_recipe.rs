@@ -39,7 +39,7 @@ pub fn prepare_native_recipe(
     revision: u64,
     rows: NativeRecipeRows<'_>,
 ) -> Result<NativeRecipe, CraftError> {
-    prepare(source, revision, rows, vec![])
+    prepare(source, revision, rows, vec![], None)
 }
 
 /// Only reviewed ammunition results use this path. Failures can
@@ -70,7 +70,7 @@ pub fn prepare_ammunition_recipe(
     {
         return Err(CraftError::Unsupported);
     }
-    prepare(source, revision, rows, stacks)
+    prepare(source, revision, rows, stacks, None)
 }
 
 pub(crate) fn prepare(
@@ -78,16 +78,18 @@ pub(crate) fn prepare(
     revision: u64,
     rows: NativeRecipeRows<'_>,
     ammunition: Vec<crate::AmmunitionStack>,
+    trade: Option<crate::TradeRecipe>,
 ) -> Result<NativeRecipe, CraftError> {
-    if source.id == 0 || revision == 0 {
+    if (source.id == 0 && trade.is_none()) || revision == 0 {
         return Err(CraftError::InvalidState);
     }
-    if (source.success_w_c_i_d != 0 && ammunition.is_empty())
-        || source.fail_w_c_i_d != 0
-        || rows
-            .mods
-            .iter()
-            .any(|m| m.health != 0 || m.stamina != 0 || m.mana != 0)
+    if trade.is_none()
+        && ((source.success_w_c_i_d != 0 && ammunition.is_empty()) || source.fail_w_c_i_d != 0)
+        || trade.is_none()
+            && rows
+                .mods
+                .iter()
+                .any(|m| m.health != 0 || m.stamina != 0 || m.mana != 0)
     {
         return Err(CraftError::Unsupported);
     }
@@ -145,6 +147,7 @@ pub(crate) fn prepare(
         return Err(CraftError::Unsupported);
     }
     let mut recipe = PreparedRecipe {
+        trade,
         keyring: None,
         ammunition,
         id: source.id,
@@ -199,6 +202,9 @@ pub(crate) fn prepare(
         macro_rules! mods {
             ($field:ident,$variant:ident,$convert:expr) => {
                 for row in rows.$field.iter().filter(|r| r.recipe_mod_id == m.id) {
+                    if recipe.trade.is_some() && matches!(row.index, 3 | 7) {
+                        return Err(CraftError::Unsupported);
+                    }
                     let value = PropertyValue::$variant(($convert)(&row.value));
                     branch.mutations.push(prepare_mod(
                         row.index, row.stat, row.r#enum, row.source, value,
@@ -210,6 +216,13 @@ pub(crate) fn prepare(
         mods!(int_mods, Int, |v: &i32| *v);
         mods!(float_mods, Float, |v: &f64| *v);
         for row in rows.string_mods.iter().filter(|r| r.recipe_mod_id == m.id) {
+            if recipe.trade.is_some() && row.r#enum == 4 {
+                // Result-only CraftsmanName is already part of the fresh stack identity.
+                continue;
+            }
+            if recipe.trade.is_some() && matches!(row.index, 3 | 7) {
+                return Err(CraftError::Unsupported);
+            }
             let mut mutation = prepare_mod(
                 row.index,
                 row.stat,

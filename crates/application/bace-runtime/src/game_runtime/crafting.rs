@@ -1,4 +1,4 @@
-//! Bounded live tinkering and ammunition route. SQL and source preparation remain outside the
+//! Bounded live crafting route. SQL and source preparation remain outside the
 //! simulation; only accepted snapshots can become an owner proposal.
 mod catalog;
 mod inputs;
@@ -53,7 +53,7 @@ struct Pending {
     completion: Option<CraftingCompletion>,
 }
 struct ColdAssets {
-    ammunition: Vec<bace_storage_codec::EntitySaveV1>,
+    products: Vec<bace_storage_codec::EntitySaveV1>,
     appearance: crate::player_entry::PreparedEntryAppearanceAssets,
     materials: BTreeMap<u32, String>,
     clap: Arc<bace_motion::PreparedMotionChain>,
@@ -64,6 +64,7 @@ struct Prepared {
     input: TinkerCommandInput,
     assets: Arc<ColdAssets>,
 }
+type ColdResult = Result<Prepared, (String, Vec<u32>)>;
 pub(super) struct CraftingRuntime {
     pub(super) service: CraftingService,
     pending: Option<Pending>,
@@ -72,7 +73,7 @@ pub(super) struct CraftingRuntime {
     // One cold job at a time. No synchronization with the simulation owner.
     unused_ids: std::collections::BTreeSet<u32>,
     catalog: Option<Arc<catalog::Catalog>>,
-    cold: Option<Job<Result<Prepared, String>>>,
+    cold: Option<Job<ColdResult>>,
     unexpected: Option<CraftingOutcome>,
     unexpected_ticket: Option<CraftingTicket>,
     failures: BTreeMap<SessionKey, String>,
@@ -94,21 +95,27 @@ impl CraftingRuntime {
     fn release_quote(&mut self, key: SessionKey) {
         if let Some(quote) = self.quotes.remove(&key) {
             self.unused_ids
-                .extend(quote.assets.ammunition.iter().map(|s| s.object_id));
+                .extend(quote.assets.products.iter().map(|s| s.object_id));
         }
     }
 
     fn finish_pending(&mut self) {
         let Some(p) = self.pending.take() else { return };
-        // A submitted operation keeps its IDs unless its exact committed
-        // decision shows that the roll failed and produced no ammunition.
-        let unused = match p.completion {
-            Some(result) => result.committed && result.work.generated.is_empty(),
-            None => p.pending_operation.is_none() && p.ticket.is_none(),
+        // Recycle only IDs that never left the cold candidate set. Keep
+        // every ID if a submitted outcome is uncertain.
+        let used = match &p.completion {
+            Some(result) if result.committed => result.work.generated.as_slice(),
+            None if p.pending_operation.is_none() && p.ticket.is_none() => &[],
+            _ => return,
         };
-        if unused && let Some(assets) = p.assets {
-            self.unused_ids
-                .extend(assets.ammunition.iter().map(|s| s.object_id));
+        if let Some(assets) = p.assets {
+            self.unused_ids.extend(
+                assets
+                    .products
+                    .iter()
+                    .map(|s| s.object_id)
+                    .filter(|id| !used.iter().any(|v| v.object_id == *id)),
+            );
         }
     }
 
@@ -353,7 +360,7 @@ impl GameRuntime {
             if q.expires_at > self.last_elapsed {
                 return true;
             }
-            unused.extend(q.assets.ammunition.iter().map(|s| s.object_id));
+            unused.extend(q.assets.products.iter().map(|s| s.object_id));
             false
         });
         if self.crafting.unexpected.is_some() || self.crafting.unexpected_ticket.is_some() {
@@ -395,7 +402,7 @@ impl GameRuntime {
                 .ok_or("crafting cold owner missing")?;
             match result {
                 Ok(prepared) => {
-                    for result in &prepared.assets.ammunition {
+                    for result in &prepared.assets.products {
                         self.crafting.unused_ids.remove(&result.object_id);
                     }
                     self.crafting.catalog = Some(prepared.catalog);
@@ -404,7 +411,10 @@ impl GameRuntime {
                     p.assets = Some(prepared.assets);
                     p.phase = Phase::Capture;
                 }
-                Err(e) => p.phase = Phase::Failed(e),
+                Err((e, ids)) => {
+                    self.crafting.unused_ids.extend(ids);
+                    p.phase = Phase::Failed(e);
+                }
             }
         }
         let token = self.token()?;
@@ -468,7 +478,7 @@ impl GameRuntime {
                                         .ok_or("crafting motion assets missing")?
                                         .clap
                                         .clone(),
-                                    quote: dialog && input.recipe.keyring.is_none(),
+                                    quote: dialog && input.recipe.has_difficulty(),
                                     lifetime: 1800,
                                 }
                             };
@@ -493,20 +503,20 @@ impl GameRuntime {
                             .copied()
                             .collect::<Vec<_>>();
                         self.crafting.cold = Some(Box::pin(async move {
-                            let pair =
-                                (source.entity.state.weenie_id, target.entity.state.weenie_id);
-                            let (catalog, result) = tokio::task::spawn_blocking(move || {
-                                let catalog = match cached {
-                                    Some(v) if v.matches_generation(&generation) => v,
-                                    _ => Arc::new(catalog::Catalog::load(&generation)?),
-                                };
-                                let result = catalog.ammunition(&generation, pair.0, pair.1)?;
-                                Ok::<_, String>((catalog, result))
-                            })
-                            .await
-                            .map_err(|e| e.to_string())??;
-                            let reserved = if let Some((id, template)) = result {
-                                let count = catalog.ammunition_parts(id, &template)?.len();
+                            let prepared = async {
+                                let pair =
+                                    (source.entity.state.weenie_id, target.entity.state.weenie_id);
+                                let (catalog, result) = tokio::task::spawn_blocking(move || {
+                                    let catalog = match cached {
+                                        Some(v) if v.matches_generation(&generation) => v,
+                                        _ => Arc::new(catalog::Catalog::load(&generation)?),
+                                    };
+                                    let result = catalog.plan(&generation, pair.0, pair.1)?;
+                                    Ok::<_, String>((catalog, result))
+                                })
+                                .await
+                                .map_err(|e| e.to_string())??;
+                                let count = result.count();
                                 ids.truncate(count);
                                 if ids.len() < count {
                                     ids.extend(
@@ -516,59 +526,52 @@ impl GameRuntime {
                                             .map_err(|e| e.to_string())?,
                                     );
                                 }
-                                Some((id, template, ids))
-                            } else {
-                                None
-                            };
-                            tokio::task::spawn_blocking(move || {
-                                let (native, ammunition) = if let Some((id, template, fresh)) =
-                                    reserved
-                                {
-                                    catalog.bind_ammunition(
-                                        id,
-                                        &template,
+                                let reserved = ids.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let (native, products) = catalog.bind(
+                                        result,
+                                        &source.entity.state,
+                                        &target.entity.state,
                                         snapshot.binding().actor,
-                                        &fresh,
-                                    )?
-                                } else {
-                                    (
-                                        catalog
-                                            .prepare(&source.entity.state, &target.entity.state)?,
-                                        vec![],
-                                    )
-                                };
-                                let native = Arc::new(native);
-                                let input = inputs::build(
-                                    &snapshot, &saved, &source, &target, &native, operation,
-                                )?;
-                                let mut verified =
-                                    crate::region_activation::VerifiedRegionAssets::open(
-                                        &manifest,
-                                    )?;
-                                let mut objects = vec![&source.entity.state, &target.entity.state];
-                                if let Some(result) = ammunition.first() {
-                                    objects.push(&result.state);
-                                }
-                                let assets = Arc::new(ColdAssets {
-                                    appearance: verified.prepare_entry_appearance(&objects)?,
-                                    ammunition,
-                                    materials: verified.prepare_material_names()?,
-                                    clap: verified.prepare_crafting_motion(
                                         &saved.player.entity.state,
-                                        snapshot
-                                            .entry_motion()
-                                            .ok_or("accepted crafting motion state missing")?,
-                                    )?,
-                                });
-                                Ok(Prepared {
-                                    catalog,
-                                    native,
-                                    input,
-                                    assets,
+                                        &reserved,
+                                    )?;
+                                    let native = Arc::new(native);
+                                    let input = inputs::build(
+                                        &snapshot, &saved, &source, &target, &native, operation,
+                                    )?;
+                                    let mut verified =
+                                        crate::region_activation::VerifiedRegionAssets::open(
+                                            &manifest,
+                                        )?;
+                                    let mut objects =
+                                        vec![&source.entity.state, &target.entity.state];
+                                    for result in &products {
+                                        objects.push(&result.state);
+                                    }
+                                    let assets = Arc::new(ColdAssets {
+                                        appearance: verified.prepare_entry_appearance(&objects)?,
+                                        products,
+                                        materials: verified.prepare_material_names()?,
+                                        clap: verified.prepare_crafting_motion(
+                                            &saved.player.entity.state,
+                                            snapshot
+                                                .entry_motion()
+                                                .ok_or("accepted crafting motion state missing")?,
+                                        )?,
+                                    });
+                                    Ok(Prepared {
+                                        catalog,
+                                        native,
+                                        input,
+                                        assets,
+                                    })
                                 })
-                            })
-                            .await
-                            .map_err(|e| e.to_string())?
+                                .await
+                                .map_err(|e| e.to_string())?
+                            }
+                            .await;
+                            prepared.map_err(|e| (e, ids))
                         }));
                         p.phase = Phase::Preparing;
                     }
@@ -581,11 +584,22 @@ impl GameRuntime {
                                 binding: p.binding,
                                 generated: match &ticket.decision {
                                     bace_simulation::CraftingDecision::Tinker(proposal)
-                                        if !proposal.ammunition.is_empty() =>
+                                        if !proposal.outputs.is_empty() =>
                                     {
                                         p.assets
                                             .as_ref()
-                                            .map(|a| a.ammunition.clone())
+                                            .map(|a| {
+                                                a.products
+                                                    .iter()
+                                                    .filter(|p| {
+                                                        proposal
+                                                            .outputs
+                                                            .iter()
+                                                            .any(|o| o.id == p.object_id)
+                                                    })
+                                                    .cloned()
+                                                    .collect()
+                                            })
                                             .unwrap_or_default()
                                     }
                                     _ => vec![],

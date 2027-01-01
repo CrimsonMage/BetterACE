@@ -292,6 +292,7 @@ pub(super) fn fixture_with_dirty_ui(
         }],
     };
     let recipe = PreparedRecipe {
+        trade: None,
         keyring: None,
         id: 1,
         revision: 1,

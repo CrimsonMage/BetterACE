@@ -8,11 +8,72 @@ pub fn join_proficiency(
     player: &CraftingSavedPlayer,
     ticket: &CraftingTicket,
 ) -> Result<PlacementOperation, SaveCodecError> {
-    let Some(patch) = &ticket.proficiency else {
-        return Ok(operation);
-    };
     let CraftingDecision::Tinker(recipe) = &ticket.decision else {
+        return if ticket.vital_cost.is_none() && ticket.proficiency.is_none() {
+            Ok(operation)
+        } else {
+            Err(invalid())
+        };
+    };
+    let cost = recipe
+        .trade
+        .as_ref()
+        .and_then(|t| t.cost())
+        .filter(|_| recipe.success);
+    if let Some(change) = ticket.vital_cost {
+        let amount = match (cost, change.vital) {
+            (Some(bace_crafting::AlchemyCost::Health(n)), bace_entity::EntityVital::Health)
+                if change.after > 0 =>
+            {
+                n
+            }
+            (Some(bace_crafting::AlchemyCost::Mana(n)), bace_entity::EntityVital::Mana) => n,
+            _ => return Err(invalid()),
+        };
+        if change.actor != ticket.actor
+            || change.after.checked_add(amount) != Some(change.before)
+            || ticket
+                .proficiency
+                .as_ref()
+                .is_some_and(|p| !p.vitals.is_empty())
+        {
+            return Err(invalid());
+        }
+    } else if cost.is_some()
+        && ticket
+            .proficiency
+            .as_ref()
+            .is_none_or(|p| p.vitals.len() != 3)
+    {
         return Err(invalid());
+    }
+    let Some(patch) = &ticket.proficiency else {
+        // An Alchemy use during the proficiency timer still spends its cost.
+        if let Some(cost) = ticket.vital_cost {
+            let mut saved = player.saved.clone();
+            let id = saved.player.entity.object_id;
+            if recipe.actor != id
+                || recipe.expected_actor_revision != saved.player.entity.mutation_revision
+                || !operation.participants.contains(&id)
+                || operation.snapshots.iter().any(|s| s.object_id == id)
+            {
+                return Err(invalid());
+            }
+            crate::portal_saves::apply_vital(&mut saved, cost)?;
+            let revision = recipe
+                .expected_actor_revision
+                .checked_add(1)
+                .ok_or_else(invalid)?;
+            saved.player.entity.mutation_revision = revision;
+            operation.snapshots.push(SaveSnapshot {
+                object_id: id,
+                expected_version: player.persisted_version,
+                mutation_revision: revision,
+                bytes: saved.encode()?,
+            });
+            operation.snapshots.sort_by_key(|s| s.object_id);
+        }
+        return Ok(operation);
     };
     let change = &patch.change;
     let earned = &change.earned;
@@ -25,7 +86,7 @@ pub fn join_proficiency(
         || before_revision != recipe.expected_actor_revision
         || crafting_properties(&player.saved.player.entity.state.properties)
             != recipe.actor_before_properties
-        || change.additional_change != actor_changed
+        || change.additional_change != (actor_changed || cost.is_some())
         || !operation.participants.contains(&actor)
         || patch.vitals.len() > 3
     {
@@ -83,7 +144,7 @@ pub fn join_proficiency(
         None,
     )?;
     let mut seen = BTreeSet::new();
-    for vital in &patch.vitals {
+    for vital in patch.vitals.iter().chain(ticket.vital_cost.iter()) {
         if vital.actor != ticket.actor || !seen.insert(vital.vital as u8) {
             return Err(invalid());
         }

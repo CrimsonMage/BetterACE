@@ -92,6 +92,7 @@ fn pending_retry_and_rollback_have_no_success_output_but_committed_bags_do() {
         decision: CraftingDecision::Salvage(Box::new(proposal)),
         registry_reservations: vec![],
         proficiency: None,
+        vital_cost: None,
         inventory: bace_inventory::InventoryProposal {
             changes: vec![],
             participants: vec![],

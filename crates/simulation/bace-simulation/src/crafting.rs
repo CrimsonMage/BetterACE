@@ -25,6 +25,7 @@ pub struct CraftingTicket {
     /// Registries frozen on the simulation owner until definite completion.
     pub registry_reservations: Vec<EntityId>,
     pub proficiency: Option<CraftingProficiency>,
+    pub vital_cost: Option<bace_entity::VitalMutation>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct CraftingProficiency {
@@ -244,7 +245,7 @@ impl Crafting {
                 });
             }
         }
-        for (slot, output) in decision.ammunition.iter().enumerate() {
+        for (slot, output) in decision.outputs.iter().enumerate() {
             changes.push(ItemChange {
                 before: None,
                 after: InventoryItem {
@@ -395,10 +396,22 @@ impl Crafting {
                 inventory: proposal,
                 registry_reservations: Vec::new(),
                 proficiency: None,
+                vital_cost: None,
             },
         );
         self.outbox.push_back(operation);
         Ok(operation)
+    }
+    pub(crate) fn attach_cost(
+        &mut self,
+        operation: u64,
+        cost: bace_entity::VitalMutation,
+    ) -> Result<(), CraftError> {
+        self.pending
+            .get_mut(&operation)
+            .ok_or(CraftError::InvalidState)?
+            .vital_cost = Some(cost);
+        Ok(())
     }
     pub(crate) fn attach_proficiency(
         &mut self,

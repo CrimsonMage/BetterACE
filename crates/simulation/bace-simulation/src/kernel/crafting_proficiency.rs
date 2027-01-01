@@ -20,14 +20,48 @@ impl Kernel {
         let Some((skill, difficulty)) = recipe.proficiency.filter(|_| decision.success) else {
             return Ok(());
         };
-        let Some(patch) = self.prepare_skill_use(
+        let cost = if let Some(cost) = recipe.trade.as_ref().and_then(|t| t.cost()) {
+            let (vital, amount) = match cost {
+                bace_crafting::AlchemyCost::Health(n) => (EntityVital::Health, n),
+                bace_crafting::AlchemyCost::Mana(n) => (EntityVital::Mana, n),
+            };
+            let before = self
+                .world
+                .vital(actor, vital)
+                .map_err(|_| E::InvalidState)?
+                .current;
+            let after = before.checked_sub(amount).ok_or(E::InvalidState)?;
+            // Crafting cannot safely execute an independent player death.
+            if vital == EntityVital::Health && after == 0 {
+                return Err(E::InvalidState);
+            }
+            Some(VitalMutation {
+                actor,
+                vital,
+                before,
+                after,
+            })
+        } else {
+            None
+        };
+        let patch = self.prepare_skill_use(
             actor,
             skill,
             difficulty,
-            decision.actor_revision != decision.expected_actor_revision,
-        )?
-        else {
-            return Ok(());
+            decision.actor_revision != decision.expected_actor_revision || cost.is_some(),
+        )?;
+        // ACE applies the cost before skill XP. A level-up refills all
+        // pools and supersedes the intermediate debit in the final receipt.
+        if let Some(cost) = cost
+            && patch.as_ref().is_none_or(|p| p.vitals.is_empty())
+        {
+            self.world
+                .reserve_vitals(&[(actor, cost.vital)], token(operation))
+                .map_err(|_| E::Busy)?;
+            self.crafting.attach_cost(operation, cost)?;
+        }
+        let Some(patch) = patch else {
+            return self.validate_crafting_proficiency(operation);
         };
         if !patch.vitals.is_empty() {
             self.world
@@ -283,6 +317,11 @@ impl Kernel {
         {
             return Err(E::InvalidState);
         }
+        if let Some(cost) = ticket.vital_cost {
+            self.world
+                .validate_vital_batch_reserved(&[cost], None, token(operation))
+                .map_err(|_| E::InvalidState)?;
+        }
         let Some(p) = &ticket.proficiency else {
             return Ok(());
         };
@@ -308,6 +347,24 @@ impl Kernel {
         if let Some(vitae) = &p.vitae {
             self.validate_player_vitae_recovery(vitae)
                 .map_err(|_| E::Capacity)?;
+        }
+        Ok(())
+    }
+    pub(super) fn adopt_crafting_cost(&mut self, ticket: &crate::CraftingTicket) -> Result<(), E> {
+        if let Some(cost) = ticket.vital_cost {
+            self.world
+                .apply_vital_batch_reserved(&[cost], None, token(ticket.operation))
+                .map_err(|_| E::InvalidState)?;
+            if let Some(seen) = self.player_world_seen.get_mut(&ticket.actor) {
+                let i = match cost.vital {
+                    EntityVital::Health => 0,
+                    EntityVital::Stamina => 1,
+                    EntityVital::Mana => 2,
+                };
+                if let Some(pool) = &mut seen.vitals[i] {
+                    pool.current = cost.after;
+                }
+            }
         }
         Ok(())
     }

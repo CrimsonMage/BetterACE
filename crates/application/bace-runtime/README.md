@@ -1068,13 +1068,13 @@ command and blocking subsequent inventory actions. It now restores the original
 phase unless the pending operation is a ban; the target query receipt and wield
 response complete in that sequence. Retail examination remains unqualified.
 
-The composed `GameRuntime` now routes authenticated tinkering and ammunition `UseWithTarget` and
+The composed `GameRuntime` now routes authenticated crafting `UseWithTarget` and
 craft confirmations through bounded cold recipe preparation, a fresh accepted
 player/item capture, the single simulation owner and `CraftingService`. The cold
 catalog reads only cookbook/recipe namespaces with explicit row/byte limits and
 pins the accepted pack generation. It joins actual native requirement/mod rows,
 uses the source fallback selector, and admits reviewed tinkering, imbue and
-Fletching ammunition recipes. Verified DAT material names and item appearance are loaded off the event
+Fletching ammunition recipes, Cooking and Alchemy. Verified DAT material names and item appearance are loaded off the event
 pump. A second capture after cold preparation avoids using stale actor revisions.
 
 At the ACE pin in `docs/baselines.toml`, `WorldDatabaseWithEntityCache.GetAllCookbooks`
@@ -1090,7 +1090,10 @@ recipes and the wield requirements of nine Prismatic outputs. For recipes
 with a maximum stack of 250. BetterACE requires four free slots after
 consumption and creates four legal stacks in one placement operation.
 `tests/crafting_saves.rs` checks template identity, count, burden and value.
-Generic result creation remains unsupported.
+The same catalog tests join 610 Fletching, 501 Alchemy and 7,007 Cooking
+pairs. Approved recipes prepare distinct success and failure outputs. Alchemy
+health and mana costs share the accepted receipt with the inventory change.
+See `bace-crafting/src/trade_skill.rs` for the supported modification families.
 
 Confirmed and no-dialog operations retain one durable identity across pressure;
 only exact committed owner results produce consumed-stack/remove/update packets.
@@ -1106,8 +1109,8 @@ part of the same item/player transaction, including usage metadata, XP/skill
 spend, level-up vitals and Vitae. Its canonical output preserves immediate skill
 spend, optional no-dialog UseDone, then the queued XP grant. Original ACE numeric
 fixtures, owner rollback/backpressure tests and a real DAT ClapHands preparation
-regression cover these boundaries. Generic crafting and live salvage preparation
-remain explicit integration gaps. Equipped and external-world targets are not
+regression cover these boundaries. Unreviewed recipe families and live salvage
+preparation remain integration gaps. Equipped and external-world targets are not
 admitted by this owned-inventory route. Legacy invalid workmanship values require
 a durable correction instead of a silent getter mutation. No stock-client testing
 or complete crafting playability is claimed.

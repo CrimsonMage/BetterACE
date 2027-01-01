@@ -40,6 +40,7 @@ pub struct RecipeBranch {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedRecipe {
+    pub trade: Option<crate::TradeRecipe>,
     pub keyring: Option<crate::KeyringAction>,
     pub ammunition: Vec<crate::CraftOutput>,
     pub id: u32,
@@ -126,7 +127,8 @@ pub struct CraftPropertyUpdate {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct CraftProposal {
-    pub ammunition: Vec<crate::CraftOutput>,
+    pub outputs: Vec<crate::CraftOutput>,
+    pub trade: Option<crate::TradeRecipe>,
     /// Source-ordered explicit Modify* messages; script effects send UpdateObject.
     pub property_updates: Vec<CraftPropertyUpdate>,
     pub operation_id: [u8; 16],
@@ -353,7 +355,19 @@ pub fn propose_craft(
     {
         source_after.revision = source.revision.checked_add(1).ok_or(CraftError::Overflow)?;
     }
-    if &target_after != target
+    // Durable receipt for a failed use of reusable Infinite Dried Rations.
+    // Only the target revision advances. No ingredient is consumed.
+    let reusable_attempt = !success
+        && recipe.trade.is_some()
+        && branch.mutations.is_empty()
+        && source_after == *source
+        && target_after == *target
+        && recipe
+            .trade
+            .as_ref()
+            .is_some_and(|t| t.selected(false).is_empty());
+    if reusable_attempt
+        || &target_after != target
         || branch
             .mutations
             .iter()
@@ -370,7 +384,10 @@ pub fn propose_craft(
         context.actor_revision
     };
     Ok(CraftProposal {
-        ammunition: if success {
+        trade: recipe.trade.clone(),
+        outputs: if let Some(trade) = &recipe.trade {
+            trade.selected(success).to_vec()
+        } else if success {
             recipe.ammunition.clone()
         } else {
             vec![]
@@ -428,7 +445,7 @@ fn validate(
         || context.actor == u32::MAX
         || context.operation_id == [0; 16]
         || context.character_random_id == [0; 16]
-        || recipe.id == 0
+        || (recipe.id == 0 && recipe.trade.is_none())
         || recipe.revision == 0
         || context.actor_revision == 0
     {
@@ -486,6 +503,17 @@ fn validate(
         }
     }
     recipe.validate_bounds()?;
+    if let Some(trade) = &recipe.trade {
+        trade.check_actor(context)?;
+        if trade
+            .selected(true)
+            .iter()
+            .chain(trade.selected(false))
+            .any(|o| [context.actor, source.id, target.id].contains(&o.id))
+        {
+            return Err(CraftError::Duplicate);
+        }
+    }
     if recipe
         .ammunition
         .iter()

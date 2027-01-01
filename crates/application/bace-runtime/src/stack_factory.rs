@@ -34,8 +34,25 @@ pub fn prepare_split_stack(
     )
 }
 
-/// Keyring extraction creates one fresh non-stackable key. This is not a
-/// player split and does not relax the split eligibility check above.
+/// Ordinary carried recipe products only. Additional owners are required
+/// for side-pack items, nested contents, generators and restricted items.
+pub(crate) fn plain_craft_result(template: &WeenieV1) -> bool {
+    matches!(template.weenie_type, 1 | 4 | 18 | 32 | 38 | 44 | 51)
+        && template.properties.create_list.is_empty()
+        && template.properties.generators.is_empty()
+        && !template
+            .properties
+            .bools
+            .iter()
+            .any(|p| matches!(p.id, 51 | 81) && p.value)
+        && template
+            .properties
+            .ints
+            .iter()
+            .all(|p| p.id != 279 || p.value == 0)
+}
+
+/// Creating a new product is independent of player split eligibility.
 pub(crate) fn prepare_craft_output(
     template: &WeenieV1,
     revision: u64,
@@ -43,7 +60,10 @@ pub(crate) fn prepare_craft_output(
     amount: u32,
     destination: ItemPlace,
 ) -> Result<PreparedStack, String> {
-    if template.weenie_type != 5 && !(template.weenie_type == 22 && amount == 1) {
+    if !(template.weenie_type == 5
+        || template.weenie_type == 22 && amount == 1
+        || plain_craft_result(template))
+    {
         return Err("unsupported crafting result".into());
     }
     prepare_new_item(template, revision, id, amount, destination, false)

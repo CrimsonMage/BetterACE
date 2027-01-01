@@ -552,11 +552,102 @@ fn approved_keyring_recipes_preserve_key_and_charge_counts() {
         let quote = quote_craft(&ctx, &tool, &filled, &extract.recipe, 1, 5).unwrap();
         let removed =
             propose_craft(&ctx, &tool, &filled, &extract.recipe, &quote, 2, &root).unwrap();
-        assert_eq!(removed.ammunition, [stack]);
+        assert_eq!(removed.outputs, [stack]);
         assert_eq!(removed.source_after.as_ref(), Some(&tool));
         let empty = removed.target_after.unwrap();
         assert_eq!(empty.properties[&property(193)], PropertyValue::Int(0));
         assert_eq!(empty.properties[&property(92)], PropertyValue::Int(0));
         assert!(quote_craft(&ctx, &tool, &empty, &extract.recipe, 1, 5).is_err());
     }
+}
+
+#[test]
+#[ignore = "requires the pinned v0.9.295 complete BACE_WORLD_MANIFEST"]
+fn approved_trade_skill_pairs_bind_both_authored_results() {
+    let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = bace_storage_codec::load_manifest(&path, Default::default())
+        .unwrap()
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    let catalog = Catalog::load(&generation).unwrap();
+    let mut player = item(1);
+    player.properties.strings.push(Property {
+        id: 1,
+        value: "Baker".into(),
+    });
+    let mut pairs = [0; 3];
+    let mut failure_items = [0; 3];
+    let mut errors = std::collections::BTreeMap::new();
+    for (&(source, target), id) in &catalog.cookbook {
+        let row = &catalog.recipes[id];
+        if !matches!(row.skill, 37..=39) || row.salvage_type != 0 {
+            continue;
+        }
+        let index = (row.skill - 37) as usize;
+        pairs[index] += 1;
+        failure_items[index] += usize::from(row.fail_w_c_i_d != 0);
+        let bound = catalog.plan(&generation, source, target).and_then(|plan| {
+            let ids = (0x8000_0001..).take(plan.count()).collect::<Vec<_>>();
+            catalog.bind(
+                plan,
+                &item(source),
+                &item(target),
+                bace_types::EntityId(0x5000_0001),
+                &player,
+                &ids,
+            )
+        });
+        let (native, items) = match bound {
+            Ok(v) => v,
+            Err(err) => {
+                errors.entry(err).or_insert((source, target, *id));
+                continue;
+            }
+        };
+        assert_eq!(native.source.id, *id);
+        assert_eq!(native.recipe.has_difficulty(), row.difficulty != 0);
+        if let Some(trade) = &native.recipe.trade {
+            for (success, expected) in [(true, row.success_w_c_i_d), (false, row.fail_w_c_i_d)] {
+                let outputs = trade.selected(success);
+                assert_eq!(outputs.len(), usize::from(expected != 0));
+                for output in outputs {
+                    let item = items.iter().find(|i| i.object_id == output.id).unwrap();
+                    assert_eq!(item.state.weenie_id, expected);
+                    assert_eq!(output.template, expected);
+                    if matches!(*id, 291..=293) {
+                        assert!(
+                            item.state
+                                .properties
+                                .strings
+                                .iter()
+                                .any(|p| p.id == 25 && p.value == "Baker")
+                        );
+                    }
+                }
+            }
+        } else {
+            assert_eq!(row.skill, 37);
+            if *id == 7056 {
+                assert_eq!(
+                    native
+                        .recipe
+                        .ammunition
+                        .iter()
+                        .map(|s| s.amount)
+                        .collect::<Vec<_>>(),
+                    [1000, 1000, 500]
+                );
+            }
+            assert_eq!(row.fail_w_c_i_d, 0);
+            assert!(!items.is_empty());
+            assert!(
+                items
+                    .iter()
+                    .all(|i| i.state.weenie_id == row.success_w_c_i_d)
+            );
+        }
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(pairs, [610, 501, 7007]);
+    assert_eq!(failure_items, [6, 6, 3345]);
 }

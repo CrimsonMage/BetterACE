@@ -253,7 +253,14 @@ impl Kernel {
         let wands = self.prepare_crafting_wands(pending)?;
         let revision = match &pending.decision {
             crate::CraftingDecision::Tinker(p) => {
-                Some((p.expected_actor_revision, p.actor_revision))
+                let after = if pending.vital_cost.is_some() {
+                    p.expected_actor_revision
+                        .checked_add(1)
+                        .ok_or(CraftError::Overflow)?
+                } else {
+                    p.actor_revision
+                };
+                Some((p.expected_actor_revision, after))
             }
             crate::CraftingDecision::Salvage(_) => None,
         };
@@ -272,6 +279,7 @@ impl Kernel {
         }
         let actor = pending.actor;
         let ticket = self.crafting.committed(receipt, &mut self.inventory)?;
+        self.adopt_crafting_cost(&ticket)?;
         if ticket.proficiency.is_some() {
             self.adopt_crafting_proficiency(&ticket)?;
         } else if let Some((before, after)) = revision {

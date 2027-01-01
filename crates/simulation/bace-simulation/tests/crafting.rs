@@ -4,6 +4,8 @@ mod ammunition;
 mod keyrings;
 #[path = "crafting/motion.rs"]
 mod motion;
+#[path = "crafting/trade_skill.rs"]
+mod trade_skill;
 use bace_character::{CharacterProgression, ProgressionTables, RankTable};
 use bace_crafting::*;
 use bace_entity::Actor;
@@ -123,11 +125,11 @@ fn kernel_with_salvage_rank(salvage: i32) -> Kernel {
     }
     let table = RankTable::new(&[0, 10, 100]).unwrap();
     let mut character = CharacterProgression::with_state(
-        &[18, 37].map(|id| bace_character::TraitState {
+        &[18, 37, 38, 39].map(|id| bace_character::TraitState {
             progress: bace_character::TraitProgress {
                 target: bace_gameplay_api::ProgressionTarget::Skill(id),
                 experience_spent: 0,
-                advancement: if id == 37 {
+                advancement: if matches!(id, 37..=39) {
                     bace_gameplay_api::SkillAdvancement::Specialized
                 } else {
                     bace_gameplay_api::SkillAdvancement::Trained
@@ -240,6 +242,7 @@ fn recipe() -> PreparedRecipe {
         }],
     };
     PreparedRecipe {
+        trade: None,
         keyring: None,
         id: 1,
         revision: 1,

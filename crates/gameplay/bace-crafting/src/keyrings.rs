@@ -28,7 +28,7 @@ pub fn prepare_keyring_recipe(
         return Err(CraftError::Unsupported);
     }
     let mut native =
-        crate::native_recipe::prepare(row, revision, rows, output.into_iter().collect())?;
+        crate::native_recipe::prepare(row, revision, rows, output.into_iter().collect(), None)?;
     native.recipe.keyring = Some(if output.is_some() {
         KeyringAction::Extract
     } else {
