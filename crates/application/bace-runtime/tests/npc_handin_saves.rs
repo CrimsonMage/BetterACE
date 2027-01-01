@@ -63,6 +63,7 @@ fn fixture() -> (NpcHandInTicket, FrozenInventoryItem) {
             },
             source: EntityId(SOURCE),
             item: EntityId(ITEM),
+            item_attunement: Some((1, 0)),
             count: 3,
             event: [55; 16],
             operation: 77,
@@ -144,17 +145,20 @@ fn fixture() -> (NpcHandInTicket, FrozenInventoryItem) {
     };
     (ticket, saved)
 }
-#[test]
-fn consumed_input_and_unexecuted_give_checkpoint_are_one_exact_operation() {
-    let (ticket, saved) = fixture();
-    let items = [saved];
+fn freeze(
+    ticket: &NpcHandInTicket,
+    items: &[FrozenInventoryItem],
+) -> Result<
+    bace_runtime::npc_persistence::PendingNpcHandIn,
+    bace_runtime::game_inventory::InventoryFreezeError,
+> {
     let positions = std::collections::BTreeMap::new();
     let leases = [CharacterLease {
         character_id: PLAYER,
         epoch: 3,
         state: OwnershipState::Online,
     }];
-    let pending = freeze_handin_stage(NpcHandInStageInput {
+    freeze_handin_stage(NpcHandInStageInput {
         binding: NpcCheckpointBinding {
             source_version: 0,
             source_template: 100,
@@ -164,18 +168,23 @@ fn consumed_input_and_unexecuted_give_checkpoint_are_one_exact_operation() {
             content_generation: [3; 32],
         },
         world_epoch: 7,
-        ticket: &ticket,
+        ticket,
         inventory: InventoryFreezeInput {
             operation_id: "ignored-in-favor-of-workflow-id",
             proposal: &ticket.inventory.proposal,
-            items: &items,
+            items,
             other_snapshots: &[],
             leases: &leases,
             storage_views: &[],
             admitted_positions: &positions,
         },
     })
-    .unwrap();
+}
+#[test]
+fn consumed_input_and_unexecuted_give_checkpoint_are_one_exact_operation() {
+    let (ticket, saved) = fixture();
+    let items = [saved];
+    let pending = freeze(&ticket, &items).unwrap();
     let op = pending.operation();
     assert_eq!(op.workflow.expected_version, 0);
     assert_eq!(op.inventory.snapshots.len(), 1);
@@ -202,4 +211,40 @@ fn consumed_input_and_unexecuted_give_checkpoint_are_one_exact_operation() {
         items[0].entity.mutation_revision, 1,
         "freezing never adopts accepted inventory"
     );
+}
+
+#[test]
+fn sticky_give_revalidates_saved_instance_and_keeps_bindings_on_remainder() {
+    let (mut ticket, mut saved) = fixture();
+    ticket.accepted_count = 1;
+    let change = &mut ticket.inventory.proposal.changes[0];
+    change.before.as_mut().unwrap().attuned = true;
+    change.after.attuned = true;
+    change.after.stack = 9;
+    ticket.inventory.proposal.actor_burden = 9;
+    saved.entity.state.properties.ints.extend([
+        bace_content::Property { id: 33, value: -2 },
+        bace_content::Property { id: 114, value: 2 },
+    ]);
+    let items = [saved];
+    for stale in [None, Some((1, 1)), Some((2, 2))] {
+        ticket.request.item_attunement = stale;
+        assert!(freeze(&ticket, &items).is_err());
+    }
+    ticket.request.item_attunement = Some((1, 2));
+    let pending = freeze(&ticket, &items).unwrap();
+    let restored =
+        ItemSaveV5::decode_or_migrate(&pending.operation().inventory.snapshots[0].bytes, None)
+            .unwrap();
+    for (id, value) in [(12, 9), (33, -2), (114, 2)] {
+        assert!(
+            restored
+                .entity
+                .state
+                .properties
+                .ints
+                .iter()
+                .any(|p| p.id == id && p.value == value)
+        );
+    }
 }

@@ -64,3 +64,126 @@ fn fresh_stack_matches_compiled_pinned_ace_defaults_and_set_stack_size() {
         assert_eq!(prepared.item.place, ItemPlace::World);
     }
 }
+
+#[test]
+fn partial_stack_retains_instance_bindings_and_only_merges_like_qualities() {
+    use bace_gameplay_api::{ActionContext, InventoryRequest, SessionId};
+    use bace_inventory::{
+        InventoryAuthority, InventoryContainer, InventoryView, propose_inventory,
+    };
+    use bace_runtime::inventory_service::{SplitPreparationInput, prepare_split_request};
+    use bace_types::AccountId;
+    let actor = EntityId(0x50000001);
+    let container = InventoryContainer {
+        id: actor,
+        revision: 1,
+        root_owner: Some(actor),
+        slots: 10,
+        pack_slots: 2,
+        burden_limit: 1000,
+        accessible: true,
+        open: false,
+        generation: 0,
+    };
+    let mut template = WeenieV1 {
+        schema_version: 1,
+        weenie_id: 100,
+        class_name: "arrows".into(),
+        weenie_type: 51,
+        last_modified: None,
+        properties: Default::default(),
+    };
+    template
+        .properties
+        .ints
+        .push(Property { id: 11, value: 100 });
+    let prepare = |slot: u32, attuned: i32, bonded: i32| {
+        let mut source = template.clone();
+        source.properties.ints.extend([
+            Property { id: 12, value: 10 },
+            Property {
+                id: 33,
+                value: bonded,
+            },
+            Property {
+                id: 114,
+                value: attuned,
+            },
+        ]);
+        source.properties.strings.push(Property {
+            id: 16,
+            value: "instance-only inscription".into(),
+        });
+        let id = EntityId(0x80000010 + slot);
+        let authority = InventoryAuthority {
+            actor,
+            busy: false,
+            in_range: true,
+            clear_path: true,
+            geometry_ready: true,
+            drop_validated: false,
+            source_view: None,
+            destination_view: None,
+            new_item: Some(id),
+        };
+        let (_, prepared) = prepare_split_request(SplitPreparationInput {
+            context: ActionContext {
+                actor,
+                account: AccountId(1),
+                session: SessionId(1),
+                sequence: 1,
+            },
+            request: InventoryRequest::SplitToContainer {
+                item: EntityId(0x80000001),
+                container: actor,
+                placement: slot as i32,
+                amount: 3,
+            },
+            authority,
+            template: &template,
+            template_revision: 2,
+            fresh_id: id,
+            source: &source,
+            source_vendor: false,
+            destination_corpse: false,
+            wield_requirements_met: false,
+            drop: None,
+        })
+        .unwrap();
+        let frozen = &prepared.frozen.entity.state.properties;
+        assert!(frozen.strings.is_empty());
+        assert_eq!(prepared.item.attuned, attuned >= 1);
+        for (id, value) in [(33, bonded), (114, attuned), (12, 3)] {
+            assert!(frozen.ints.iter().any(|p| p.id == id && p.value == value));
+        }
+        (authority, prepared.item)
+    };
+    let (mut authority, source) = prepare(0, 2, 1);
+    authority.new_item = None;
+    for (level, bonded, compatible) in [
+        (2, 1, true),
+        (2, 0, false),
+        (2, -2, false),
+        (2, -1, false),
+        (1, 1, false),
+        (0, 1, false),
+    ] {
+        let (_, target) = prepare(1, level, bonded);
+        assert_eq!(source.stack_key == target.stack_key, compatible);
+        let request = InventoryRequest::Merge {
+            source: source.id,
+            target: target.id,
+            amount: 1,
+        };
+        let items = [source.clone(), target];
+        let result = propose_inventory(
+            request,
+            authority,
+            InventoryView {
+                items: &items,
+                containers: &[container],
+            },
+        );
+        assert_eq!(result.is_ok(), compatible, "{level} {bonded} {result:?}");
+    }
+}

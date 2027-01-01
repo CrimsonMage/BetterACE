@@ -21,11 +21,34 @@ pub fn prepare_split_stack(
     destination: ItemPlace,
     wield_requirements_met: bool,
 ) -> Result<PreparedStack, String> {
-    if !bace_loot::is_stackable(template.weenie_type) {
+    prepare_instance_split(
+        template,
+        template,
+        template_revision,
+        id,
+        amount,
+        destination,
+        wield_requirements_met,
+    )
+}
+
+/// Use fresh factory defaults, except for binding qualities belonging to the
+/// source instance. This includes player gifts of part of a stack.
+pub(crate) fn prepare_instance_split(
+    template: &WeenieV1,
+    source: &WeenieV1,
+    template_revision: u64,
+    id: EntityId,
+    amount: u32,
+    destination: ItemPlace,
+    wield_requirements_met: bool,
+) -> Result<PreparedStack, String> {
+    if source.weenie_id != template.weenie_id || !bace_loot::is_stackable(template.weenie_type) {
         return Err("non-stackable split template".into());
     }
     prepare_new_item(
         template,
+        source,
         template_revision,
         id,
         amount,
@@ -66,11 +89,12 @@ pub(crate) fn prepare_craft_output(
     {
         return Err("unsupported crafting result".into());
     }
-    prepare_new_item(template, revision, id, amount, destination, false)
+    prepare_new_item(template, template, revision, id, amount, destination, false)
 }
 
 fn prepare_new_item(
     template: &WeenieV1,
+    source: &WeenieV1,
     template_revision: u64,
     id: EntityId,
     amount: u32,
@@ -108,6 +132,24 @@ fn prepare_new_item(
         _ => return Err("split unique count requires explicit inventory limit".into()),
     };
     let mut state = template.clone();
+    // Int33 (Bonded) and Int114 (Attuned) are part of both the frozen item
+    // and its merge identity. Do not replace sticky or destroy-on-death
+    // instance values with those from a newer accepted template.
+    for id in [33, 114] {
+        let observed = source
+            .properties
+            .ints
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.value);
+        if int(id) != observed {
+            if let Some(value) = observed {
+                crate::game_inventory::set(&mut state.properties.ints, id, value);
+            } else {
+                state.properties.ints.retain(|p| p.id != id);
+            }
+        }
+    }
     state
         .properties
         .instance_ids
@@ -137,7 +179,11 @@ fn prepare_new_item(
         unit_value,
         pack_slot: false,
         is_container: false,
-        attuned: int(114).unwrap_or(0) != 0,
+        attuned: state
+            .properties
+            .ints
+            .iter()
+            .any(|p| p.id == 114 && p.value != 0),
         trade_reserved: false,
         active_pet: false,
         unique,
@@ -176,4 +222,35 @@ fn prepare_new_item(
             persisted_version: 0,
         },
     })
+}
+
+/// Recheck both exact rows before the durable write. The simulation's
+/// coarse attuned flag cannot distinguish Sticky, and neither flag captures
+/// a changed death policy. A same-template check alone is insufficient.
+pub(crate) fn check_stack_bindings(
+    items: &[FrozenInventoryItem],
+    source: EntityId,
+    target: EntityId,
+) -> Result<(), String> {
+    let bindings = |item: EntityId| {
+        let state = &items
+            .iter()
+            .find(|row| row.entity.object_id == item.0)
+            .ok_or("stack binding baseline missing")?
+            .entity
+            .state;
+        let property = |id| {
+            state
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == id)
+                .map_or(0, |p| p.value)
+        };
+        Ok::<_, String>((state.weenie_id, property(33), property(114)))
+    };
+    if bindings(source)? != bindings(target)? {
+        return Err("inventory stack binding mismatch".into());
+    }
+    Ok(())
 }

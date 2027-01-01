@@ -67,6 +67,17 @@ fn kernel_with_pools(
     npc_x: f32,
     currents: [u32; 3],
 ) -> Kernel {
+    kernel_with_handin_flags(capacity, training, turn_rate, npc_x, currents, true, false)
+}
+fn kernel_with_handin_flags(
+    capacity: usize,
+    training: bool,
+    turn_rate: f32,
+    npc_x: f32,
+    currents: [u32; 3],
+    allow_give: bool,
+    accept_all: bool,
+) -> Kernel {
     let mut world = World::default();
     let cell = CellId(1);
     world
@@ -137,10 +148,18 @@ fn kernel_with_pools(
             .unwrap();
         props.adopt(change).unwrap();
         if id == 2 {
-            let change = props
-                .propose(PropertyFamily::Bool, 8, Some(PropertyValue::Bool(true)))
-                .unwrap();
-            props.adopt(change).unwrap();
+            for (property, enabled) in [(8, allow_give), (79, accept_all)] {
+                if enabled {
+                    let change = props
+                        .propose(
+                            PropertyFamily::Bool,
+                            property,
+                            Some(PropertyValue::Bool(true)),
+                        )
+                        .unwrap();
+                    props.adopt(change).unwrap();
+                }
+            }
         }
         world.register_properties(EntityId(id), props).unwrap();
     }

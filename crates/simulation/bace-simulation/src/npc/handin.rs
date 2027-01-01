@@ -5,6 +5,9 @@ pub struct NpcHandInRequest {
     pub context: bace_gameplay_api::ActionContext,
     pub source: EntityId,
     pub item: EntityId,
+    /// Server-owned item mutation revision and PropertyInt.Attuned (114).
+    /// Missing durable evidence must never default to an ordinary item.
+    pub item_attunement: Option<(u64, i32)>,
     pub count: u32,
     pub event: [u8; 16],
     pub operation: u64,
@@ -24,6 +27,7 @@ impl Npcs {
         &self,
         request: &NpcHandInRequest,
         template: u32,
+        accept_all: bool,
         world: &World,
         tick: u64,
     ) -> Result<(NpcSourceCheckpoint, u32), NpcFailure> {
@@ -97,12 +101,7 @@ impl Npcs {
                 .map_err(|_| NpcFailure::Conflict)?;
             if let Some(given) = given {
                 (given, 6)
-            } else if matches!(
-                world
-                    .properties(request.source)
-                    .and_then(|p| p.get(bace_entity::PropertyFamily::Bool, 79)),
-                Some(bace_entity::PropertyValue::Bool(true))
-            ) {
+            } else if accept_all {
                 (source.manager.checkpoint(), 6)
             } else {
                 return Err(NpcFailure::MissingContent);

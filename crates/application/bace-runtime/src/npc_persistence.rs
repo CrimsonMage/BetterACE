@@ -19,6 +19,7 @@ pub use source_stages::{
     freeze_delete_source_stage,
 };
 mod handin;
+pub(crate) use handin::handin_attunement;
 pub use handin::{NpcHandInResolution, NpcHandInStageInput, PendingNpcHandIn, freeze_handin_stage};
 mod effects;
 mod inventory;

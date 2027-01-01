@@ -227,6 +227,7 @@ fn propose_inventory_policy(
             || target.is_container
             || target.template != original.template
             || target.stack_key != original.stack_key
+            || target.attuned != original.attuned
             || target.maximum_stack != original.maximum_stack
             || target.trade_reserved
         {
@@ -279,6 +280,7 @@ fn propose_inventory_policy(
             moved = fresh.ok_or(Error::InvalidState)?;
             if moved.id != new
                 || moved.template != original.template
+                || moved.attuned != original.attuned
                 || moved.revision != 0
                 || moved.maximum_stack < amount
                 || moved.is_container

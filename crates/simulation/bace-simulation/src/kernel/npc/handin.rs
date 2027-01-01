@@ -59,14 +59,28 @@ impl Kernel {
                 Some(bace_entity::PropertyValue::Bool(true))
             )
         };
-        let (checkpoint, category) =
-            self.npcs
-                .preview_handin(&request, item.template, &self.world, self.tick)?;
-        let accept_all = enabled(79);
-        // Coarse inventory attunement cannot distinguish sticky qualities.
-        if accept_all && item.attuned {
-            return Err(E::Unsupported);
+        let (revision, attunement) = request.item_attunement.ok_or(E::MissingContent)?;
+        if revision != item.revision || attunement < 0 || (attunement >= 1) != item.attuned {
+            return Err(E::Conflict);
         }
+        // ACE Player_Inventory.cs:3417-3448 disables only automatic acceptance
+        // for Sticky. Keep scripted Refuse and AllowGive for those items.
+        // Nonempty bags cannot be consumed by this single-item operation.
+        let accept_all = enabled(79)
+            && attunement < 2
+            && (!item.is_container
+                || self
+                    .inventory
+                    .container_descendants(item.id)
+                    .map_err(|_| E::Conflict)?
+                    .is_empty());
+        let (checkpoint, category) = self.npcs.preview_handin(
+            &request,
+            item.template,
+            accept_all,
+            &self.world,
+            self.tick,
+        )?;
         if category == 6 && !enabled(8) && !accept_all {
             return Err(E::InvalidInput);
         }

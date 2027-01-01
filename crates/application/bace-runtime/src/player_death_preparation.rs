@@ -264,8 +264,9 @@ impl VerifiedRegionAssets {
             }
             if input.olthoi.is_none() && live.template != 273 && live.stack > 1 {
                 let source = template(input.generation, live.template)?;
-                let split = crate::stack_factory::prepare_split_stack(
+                let split = crate::stack_factory::prepare_instance_split(
                     &source,
+                    state,
                     input.generation.revision(),
                     input.identities[next],
                     1,

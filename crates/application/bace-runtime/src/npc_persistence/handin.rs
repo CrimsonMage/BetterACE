@@ -136,11 +136,29 @@ impl PendingNpcHandIn {
         })
     }
 }
+pub(crate) fn handin_attunement(entity: &bace_storage_codec::EntitySaveV1) -> (u64, i32) {
+    let level = entity
+        .state
+        .properties
+        .ints
+        .iter()
+        .find(|property| property.id == 114)
+        .map_or(0, |property| property.value);
+    (entity.mutation_revision, level)
+}
+
 pub fn freeze_handin_stage(
     input: NpcHandInStageInput<'_>,
 ) -> Result<PendingNpcHandIn, InventoryFreezeError> {
     let ticket = input.ticket;
-    if input.binding.invocation != ticket.request.event
+    let source = input
+        .inventory
+        .items
+        .iter()
+        .find(|saved| saved.entity.object_id == ticket.request.item.0)
+        .ok_or(InventoryFreezeError::Identity)?;
+    if ticket.request.item_attunement != Some(handin_attunement(&source.entity))
+        || input.binding.invocation != ticket.request.event
         || input.binding.source != ticket.request.source.0
         || input.world_epoch == 0
         || input.world_epoch > i64::MAX as u64
@@ -155,11 +173,7 @@ pub fn freeze_handin_stage(
                 .participants
                 .iter()
                 .any(|(item, revision)| {
-                    *item == ticket.request.item
-                        && input.inventory.items.iter().any(|saved| {
-                            saved.entity.object_id == item.0
-                                && saved.entity.mutation_revision == *revision
-                        })
+                    *item == ticket.request.item && source.entity.mutation_revision == *revision
                 }))
         || ticket.accepted_count > ticket.request.count
         || ticket.inventory.actor != ticket.request.context.actor

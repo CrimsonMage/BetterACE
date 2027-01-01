@@ -39,7 +39,7 @@ pub fn propose_stack_split(
     if prepared.destination_corpse && !world && !wield {
         return Err(Error::AccessDenied);
     }
-    if wield && source.attuned {
+    if (world || wield) && source.attuned {
         return Err(Error::Attuned);
     }
     let source_owned = view.owner(source)? == Some(authority.actor);

@@ -38,6 +38,7 @@ fn pending() -> PendingNpcHandIn {
                 },
                 source: EntityId(2),
                 item: EntityId(10),
+                item_attunement: Some((1, 0)),
                 count: 1,
                 event: [1; 16],
                 operation: 1,

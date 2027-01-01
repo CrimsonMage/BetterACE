@@ -1,5 +1,5 @@
 //! Fresh splits use accepted template factory data, never the source instance.
-use crate::stack_factory::{PreparedStack, prepare_split_stack};
+use crate::stack_factory::{PreparedStack, prepare_instance_split};
 use bace_content::WeenieV1;
 use bace_gameplay_api::{ActionContext, InventoryRequest};
 use bace_inventory::{InventoryAuthority, ItemPlace, StackSplitPreparation};
@@ -57,8 +57,9 @@ pub fn prepare_split_request(
     if matches!(destination, ItemPlace::World) != input.drop.is_some() {
         return Err("split world geometry missing or unexpected".into());
     }
-    let fresh = prepare_split_stack(
+    let fresh = prepare_instance_split(
         input.template,
+        input.source,
         input.template_revision,
         input.fresh_id,
         u32::try_from(amount).map_err(|_| "split amount negative")?,

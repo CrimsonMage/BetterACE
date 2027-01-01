@@ -328,3 +328,38 @@ fn split_cannot_rewrite_held_quantity_even_with_balanced_proposal() {
     );
     online.cancel_critical(&[binding.actor.0]).unwrap();
 }
+
+#[test]
+fn split_never_freezes_different_binding_properties_from_the_held_stack() {
+    let (mut kernel, mut online, mut work) = fixture();
+    let binding = work.binding;
+    let snapshot = kernel
+        .read_player_operation_snapshot(
+            binding,
+            PlayerSnapshotOperation::Inventory(work.operation.ticket.operation),
+            work.operation.actor_revision,
+        )
+        .unwrap();
+    online.begin_critical(&[binding.actor.0]).unwrap();
+    for (id, value) in [(33, 1), (33, -2), (114, 1), (114, 2)] {
+        let fresh = work.fresh.as_mut().unwrap();
+        crate::game_inventory::set(&mut fresh.frozen.entity.state.properties.ints, id, value);
+        assert_eq!(
+            freezing::freeze(&work, &snapshot, 10_000, &online)
+                .err()
+                .as_deref(),
+            Some("inventory stack binding mismatch")
+        );
+        work.fresh
+            .as_mut()
+            .unwrap()
+            .frozen
+            .entity
+            .state
+            .properties
+            .ints
+            .retain(|p| p.id != id);
+    }
+    assert!(freezing::freeze(&work, &snapshot, 10_000, &online).is_ok());
+    online.cancel_critical(&[binding.actor.0]).unwrap();
+}

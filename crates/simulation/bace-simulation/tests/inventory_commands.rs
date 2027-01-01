@@ -91,6 +91,9 @@ fn drop(k: &Kernel, cell: u32) -> PreparedStackDrop {
     }
 }
 fn fixture() -> Kernel {
+    fixture_with_source(item(SOURCE))
+}
+fn fixture_with_source(source: InventoryItem) -> Kernel {
     let mut k = kernel_fixture(64, false, true);
     k.register_inventory_container(InventoryContainer {
         id: EntityId(1),
@@ -104,7 +107,7 @@ fn fixture() -> Kernel {
         generation: 1,
     })
     .unwrap();
-    k.register_inventory_item(item(SOURCE)).unwrap();
+    k.register_inventory_item(source).unwrap();
     k
 }
 #[allow(dead_code)]
@@ -853,4 +856,39 @@ fn ground_wield_approaches_and_requires_completed_motion_and_current_epoch() {
     attempt(&mut k, proof);
     assert!(k.world().contains_identity(SOURCE));
     assert_eq!(k.inventory_item(SOURCE).unwrap().place, ItemPlace::World);
+}
+
+#[test]
+fn attuned_world_split_returns_typed_failure_without_a_pending_body() {
+    // ACE Player_Inventory.cs:2522-2525. The adapter needs the exact
+    // rejection to send AttunedItem for a world split.
+    let mut source = item(SOURCE);
+    source.attuned = true;
+    let mut k = fixture_with_source(source.clone());
+    let mut split = preparation();
+    split.fresh.attuned = true;
+    let physical = drop(&k, 1);
+    k.try_enqueue(Command::Inventory(Box::new(InventoryCommand {
+        correlation: 77,
+        kind: InventoryCommandKind::Propose(Box::new(InventoryPreparedRequest {
+            context: context(1),
+            request: request(),
+            authority: authority(),
+            split: Some(split),
+            drop: Some(Box::new(physical)),
+        })),
+    })))
+    .ok()
+    .unwrap();
+    k.step().unwrap();
+    let result = k.take_inventory_outcome().unwrap();
+    assert_eq!(result.correlation, 77);
+    assert!(matches!(
+        result.result,
+        Err(bace_gameplay_api::InventoryRejection::Attuned)
+    ));
+    assert_eq!(k.inventory_item(SOURCE), Some(&source));
+    assert!(k.inventory_item(FRESH).is_none());
+    assert!(!k.world().contains_identity(FRESH));
+    assert!(!k.has_inventory_command_state());
 }

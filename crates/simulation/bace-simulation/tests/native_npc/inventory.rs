@@ -198,6 +198,7 @@ fn handin_request() -> bace_simulation::NpcHandInRequest {
         },
         source: EntityId(2),
         item: EntityId(10),
+        item_attunement: Some((1, 0)),
         count: 3,
         event: [55; 16],
         operation: 77,
@@ -476,4 +477,109 @@ fn barber_notification_is_private_and_waits_for_one_paid_note() {
     assert_eq!(notice.operation, bace_gameplay_api::NpcOperation::Barber);
     assert_eq!(notice.audience.as_deref(), Some([binding()].as_slice()));
     assert!(k.take_npc_notification().is_none());
+}
+
+// ACE 47edade3 Player_Inventory.cs:3417-3448 and WorldObject.cs:1064-1066.
+// Bool79 overrides Refuse unless Int114 >= 2. The authored Give branch still
+// checks Bool8 and consumes one even when the requested count is three.
+fn auto_handin(
+    level: i32,
+    allow_give: bool,
+    categories: &[i32],
+) -> (Kernel, bace_simulation::NpcHandInRequest) {
+    let mut k = kernel_with_handin_flags(16, true, 0., 2., [10; 3], allow_give, true);
+    k.register_inventory_container(bace_inventory::InventoryContainer {
+        id: EntityId(1),
+        revision: 0,
+        root_owner: Some(EntityId(1)),
+        slots: 8,
+        pack_slots: 2,
+        burden_limit: 1000,
+        accessible: true,
+        open: false,
+        generation: 0,
+    })
+    .unwrap();
+    let mut stack = item();
+    stack.attuned = level > 0;
+    k.register_inventory_item(stack).unwrap();
+    let program = categories
+        .iter()
+        .map(|&category| {
+            let mut row = set(
+                category,
+                None,
+                vec![EmoteAction {
+                    r#type: 8,
+                    message: Some("script".into()),
+                    ..Default::default()
+                }],
+            );
+            row.weenie_class_id = Some(100);
+            row
+        })
+        .collect();
+    k.register_native_npc(
+        EntityId(2),
+        Arc::new(NativeProgram::prepare(program, NativeLimits::default()).unwrap()),
+        3.,
+    )
+    .unwrap();
+    let mut request = handin_request();
+    request.item_attunement = Some((1, level));
+    (k, request)
+}
+
+#[test]
+fn handin_ace_auto_accept_and_scripted_sticky_outcomes() {
+    for (level, allow, categories, category, count) in [
+        (0, false, &[][..], 6, 3),
+        (1, false, &[], 6, 3),
+        (1, false, &[6], 6, 3),
+        (1, false, &[1, 6], 1, 3),
+        (2, true, &[6], 6, 1),
+        (2, true, &[6, 1], 1, 0),
+        (2, false, &[1], 1, 0),
+    ] {
+        let (mut k, request) = auto_handin(level, allow, categories);
+        let ticket = k.prepare_npc_handin(request).unwrap();
+        assert_eq!((ticket.category, ticket.accepted_count), (category, count));
+        assert_eq!(
+            ticket.checkpoint.vm.work.len(),
+            usize::from(!categories.is_empty())
+        );
+        assert_eq!(k.inventory_item(EntityId(10)).unwrap().stack, 10);
+        let receipt = bace_simulation::InventoryReceipt {
+            operation: ticket.inventory.operation,
+            revisions: ticket
+                .inventory
+                .proposal
+                .changes
+                .iter()
+                .map(|c| (c.after.id, c.after.revision))
+                .collect(),
+        };
+        k.confirm_npc_handin_committed(&ticket, &receipt).unwrap();
+        assert_eq!(k.inventory_item(EntityId(10)).unwrap().stack, 10 - count);
+    }
+}
+
+#[test]
+fn handin_never_auto_accepts_sticky_or_unverified_instances() {
+    for (level, allow, categories, evidence, failure) in [
+        (2, true, &[][..], Some((1, 2)), NpcFailure::MissingContent),
+        (3, true, &[], Some((1, 3)), NpcFailure::MissingContent),
+        (2, false, &[6], Some((1, 2)), NpcFailure::InvalidInput),
+        (1, true, &[], None, NpcFailure::MissingContent),
+        (1, true, &[], Some((2, 1)), NpcFailure::Conflict),
+        (2, true, &[], Some((1, 0)), NpcFailure::Conflict),
+    ] {
+        let (mut k, mut request) = auto_handin(level, allow, categories);
+        request.item_attunement = evidence;
+        assert_eq!(k.prepare_npc_handin(request).unwrap_err(), failure);
+        assert_eq!(k.inventory_item(EntityId(10)).unwrap().stack, 10);
+        assert!(k.take_inventory_proposal().is_none());
+        k.step().unwrap();
+        assert!(k.take_npc_proposal().is_none());
+    }
 }

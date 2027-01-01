@@ -94,6 +94,8 @@ impl InventoryProposal {
             let before = change.before.as_ref().ok_or(Error::InvalidState)?;
             if before.id != after.id
                 || before.template != after.template
+                || before.attuned != after.attuned
+                || before.stack_key != after.stack_key
                 || before.place == ItemPlace::Removed
                 || before.stack == 0
                 || before.stack > before.maximum_stack
@@ -121,6 +123,7 @@ impl InventoryProposal {
         if destination.is_some() {
             let credit = credit.ok_or(Error::InvalidState)?;
             if debit.template != credit.template
+                || debit.attuned != credit.attuned
                 || debit.is_container
                 || credit.is_container
                 || fresh.is_none()

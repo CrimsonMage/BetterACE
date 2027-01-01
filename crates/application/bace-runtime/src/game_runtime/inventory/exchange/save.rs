@@ -28,7 +28,11 @@ impl GameRuntime {
             );
         }
         if let Some(fresh) = w.prepared.as_ref().and_then(|p| p.fresh.as_ref()) {
+            let A::Give { item, .. } = w.action else {
+                return Err("unexpected fresh trade item".into());
+            };
             items.push(fresh.frozen.clone());
+            crate::stack_factory::check_stack_bindings(&items, item, fresh.item.id)?;
         }
         let operation_id = format!(
             "exchange:{}:{}:{}",

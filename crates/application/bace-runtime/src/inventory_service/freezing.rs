@@ -44,6 +44,19 @@ pub(super) fn freeze(
         }
         items.push(fresh.frozen.clone());
     }
+    use bace_gameplay_api::InventoryRequest;
+    match p.request {
+        InventoryRequest::Merge { source, target, .. } => {
+            crate::stack_factory::check_stack_bindings(&items, source, target)?
+        }
+        InventoryRequest::SplitToContainer { item, .. }
+        | InventoryRequest::SplitToWorld { item, .. }
+        | InventoryRequest::SplitToWield { item, .. } => {
+            let fresh = work.fresh.as_ref().ok_or("split instance missing")?;
+            crate::stack_factory::check_stack_bindings(&items, item, fresh.item.id)?;
+        }
+        _ => {}
+    }
     let positions: BTreeMap<_, _> = p
         .positions
         .iter()

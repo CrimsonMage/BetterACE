@@ -25,7 +25,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Attack, Death and KillTaunt | Simulation fixtures | [Actor and target lifetime checks](emote-category-matrix.md#death-and-attack-cue-safety). Delayed branches still require available services. |
 | Generated creature retirement | Verified in UDP | [Delayed Death message and source release](emote-behavior-audit.md#generated-creature-retirement), ordinary corpse placement, a contended placement retry and looting followed by combat and logout. Static respawn and recovery of interrupted scripts remain open. |
 | Vendor emotes | Focused tests passed | [Open, Buy, Sell, Close and vendor HeartBeat](emote-category-matrix.md#vendor-interactions). Busy vendors preserve current work. |
-| Attuned and Bonded | Partial | [Transfer restrictions and death selection](#attuned-and-bonded-items) have focused tests. Two-player refusal tests passed. Sticky NPC gifts and some mixed death updates still need work. |
+| Attuned and Bonded | Partial | [Transfer restrictions and death selection](#attuned-and-bonded-items) have focused tests. Two-player refusal tests passed. See the [NPC and stack checks](attunement.md). Mixed death updates still need work. |
 | Ground item visibility | Verified in UDP | [Two-player transfer](ground-items.md) covers late arrivals, observer removal, a bag with 100 coins, transfer sounds and competing pickups with one winner. |
 | Item Drop and PickUp | Focused tests passed | [Ground, chest and hook transfers](interaction-emotes.md), delayed Academy popups and Color Puzzle draw, message and saved flag. [Direct ground wield](interaction-emotes.md#picking-up-directly-into-an-equipment-slot) checks custody, placement and observer updates. Direct equip from external containers remains unsupported. |
 | Equipment triggers | UDP and pack checks | [Quest changes](interaction-emotes.md), [Flying Carpet and Turkey Leg](equipment-force-motion.md) and [test sword continuations](item-speech.md). Turkey Leg checked against the pack. Retail animations unverified. |
@@ -83,10 +83,10 @@ inventory. The original coin 27435 has both properties set to 1.
   See [player exchange](player-exchange-and-books.md).
 - **NPC gifts.** ACE `Player_Inventory.cs` 3417–3425 excludes only
   Sticky items and containers holding them from automatic acceptance.
-  Explicit Give and Refuse scripts still apply. BetterACE reduces 114
-  to a boolean, then rejects both values at accept-all NPCs in
-  `kernel/npc/handin.rs`. The fallback in `npc/handin.rs` must also
-  respect the distinction.
+  [Scripted gifts and stack identity](attunement.md) covers Give, Refuse,
+  unmatched items, the saved property checks and the restriction on
+  consuming loaded packs. The server preserves both properties across
+  splits and rejects merges with different binding properties.
 - **Death.** ACE `Player_Death.cs` 481–505, 560–566 and 1022–1039
   selects by property 33. A direct check of `select_death_items` with a
   four-unit stack, level 100 and one allowed loss yielded one unit for

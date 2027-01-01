@@ -238,6 +238,10 @@ impl GameRuntime {
                     context,
                     source,
                     item,
+                    item_attunement: self
+                        .online_saves
+                        .inventory_baseline(binding.actor.0, item.0)
+                        .map(|saved| crate::npc_persistence::handin_attunement(&saved.entity)),
                     count,
                     event,
                     operation,

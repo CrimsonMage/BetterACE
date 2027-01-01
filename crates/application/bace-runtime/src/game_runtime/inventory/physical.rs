@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     game_inventory::FrozenInventoryItem,
     region_activation::{RegionAssetManifest, VerifiedRegionAssets},
-    stack_factory::prepare_split_stack,
+    stack_factory::prepare_instance_split,
 };
 use bace_content::WeenieV1;
 use bace_inventory::{ItemPlace, StackSplitPreparation};
@@ -229,8 +229,9 @@ pub(super) async fn prepare(
                 ),
                 _ => return Err("wield split requires prepared equipment transition".into()),
             };
-            let prepared = prepare_split_stack(
+            let prepared = prepare_instance_split(
                 &template,
+                source,
                 generation.revision(),
                 id,
                 u32::try_from(amount).map_err(|_| "negative split amount")?,

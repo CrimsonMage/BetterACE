@@ -165,6 +165,7 @@ async fn npc_use_completes_while_an_unrelated_hand_in_fails() {
                 },
                 source: other_npc,
                 item: EntityId(0x8005_7d42),
+                item_attunement: Some((1, 0)),
                 count: 1,
                 event: [1; 16],
                 operation: 2,

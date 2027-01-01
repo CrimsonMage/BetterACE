@@ -880,3 +880,71 @@ fn split_and_merge_reject_bad_counts_and_mismatched_debits() {
     assert_eq!(items[0].stack, 10);
     assert_eq!(items[1].stack, 10);
 }
+
+#[test]
+fn split_and_merge_preserve_attunement_and_report_attuned_world_split() {
+    let mut source = item(0x80000010, place(0));
+    source.attuned = true;
+    let target = item(0x80000011, place(1));
+    let items = [source.clone(), target.clone()];
+    let containers = [container()];
+    let view = || InventoryView {
+        items: &items,
+        containers: &containers,
+    };
+    // Even an inconsistent same-key projection cannot credit a transferable stack.
+    let merge = R::Merge {
+        source: source.id,
+        target: target.id,
+        amount: 1,
+    };
+    assert_eq!(
+        propose_inventory(merge, authority(), view()),
+        Err(E::InvalidState)
+    );
+    let mut split = StackSplitPreparation {
+        fresh: InventoryItem {
+            revision: 0,
+            ..item(0x80000001, place(2))
+        },
+        source_stackable: true,
+        source_stuck: false,
+        source_vendor: false,
+        destination_corpse: false,
+    };
+    let carried = R::SplitToContainer {
+        item: source.id,
+        container: Id(1),
+        placement: 2,
+        amount: 1,
+    };
+    assert_eq!(
+        propose_stack_split(carried, authority(), split.clone(), view()),
+        Err(E::InvalidState)
+    );
+    let drop = R::SplitToWorld {
+        item: source.id,
+        amount: 1,
+    };
+    for attuned in [false, true] {
+        split.fresh.attuned = attuned;
+        assert_eq!(
+            propose_stack_split(drop, authority(), split.clone(), view()),
+            Err(E::Attuned)
+        );
+    }
+    let mut proposal = propose_stack_split(carried, authority(), split.clone(), view()).unwrap();
+    let after = &mut proposal
+        .changes
+        .iter_mut()
+        .find(|c| c.after.id == split.fresh.id)
+        .unwrap()
+        .after;
+    assert!(after.attuned);
+    after.attuned = false;
+    assert_eq!(
+        proposal.validate_transfer_quantities(carried, Some(split.fresh.id)),
+        Err(E::InvalidState)
+    );
+    assert_eq!(items, [source, target]);
+}
