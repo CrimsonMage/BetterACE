@@ -61,6 +61,9 @@ impl GameRuntime {
         let mut steps = Vec::new();
         let created;
         let chat;
+        if let Some(text) = w.refusal_text {
+            steps.push(P::Social(bace_wire::SocialEvent::Transient(text)));
+        }
         match n {
             N::Opened => steps.push(P::Event(Event::RegisterTrade {
                 initiator_id: who,

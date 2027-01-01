@@ -16,6 +16,7 @@ impl GameRuntime {
         key: SessionKey,
         binding: CharacterBinding,
         item: EntityId,
+        error: u32,
         rejection: &str,
     ) -> Result<(), String> {
         self.diagnostic(
@@ -35,7 +36,7 @@ impl GameRuntime {
         }
         let event = bace_wire::InventoryEvent::SaveFailed {
             item_id: item.0,
-            error: 0,
+            error,
         };
         let batch = replica
             .events
@@ -111,7 +112,7 @@ impl GameRuntime {
         let Some(pending) = lane.pending.as_ref() else {
             return Ok(());
         };
-        if pending.rejected {
+        if let Some(cause) = pending.rejection {
             let rejection = self
                 .inventory
                 .failures
@@ -123,6 +124,7 @@ impl GameRuntime {
                 pending.key,
                 pending.binding,
                 item_id(pending.action),
+                rejection_code(pending.action, cause),
                 &rejection,
             )?;
             lane.pending = None;
@@ -132,7 +134,8 @@ impl GameRuntime {
             return Ok(());
         };
         if !completion.committed {
-            lane.pending.as_mut().expect("pending completion").rejected = true;
+            lane.pending.as_mut().expect("pending completion").rejection =
+                Some(InventoryRejection::InvalidState);
             return Ok(());
         }
         let key = pending.key;
@@ -444,3 +447,20 @@ pub(super) fn placement_sound(
         .ok_or("inventory sound budget")?;
     Ok(Some(ReplicationMessage { queue: 10, bytes }))
 }
+
+// ACE 47edade3 Player_Inventory.cs:870,1391,2328,2524,2666,2980.
+// Only these three operations supply WeenieError.AttunedItem.
+fn rejection_code(action: InventoryRequest, cause: InventoryRejection) -> u32 {
+    match (cause, action) {
+        (
+            InventoryRejection::Attuned,
+            InventoryRequest::Move { .. }
+            | InventoryRequest::Drop { .. }
+            | InventoryRequest::SplitToWorld { .. },
+        ) => bace_wire::WeenieError::AttunedItem as u32,
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests;

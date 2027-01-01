@@ -270,6 +270,10 @@ impl Kernel {
                 )
             }
             A::Add(item) => {
+                self.inventory_commands
+                    .trades
+                    .begin_offer(parties)
+                    .map_err(|_| E::NotBound)?;
                 let offer = view.exchange_offer(actor, item, None)?;
                 if self.inventory.reserved(item) {
                     return Err(E::Busy);

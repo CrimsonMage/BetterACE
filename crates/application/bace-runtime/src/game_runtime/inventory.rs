@@ -80,7 +80,7 @@ struct Pending {
     action: InventoryRequest,
     sequence: u32,
     item: EntityId,
-    rejected: bool,
+    rejection: Option<InventoryRejection>,
     binding: CharacterBinding,
     correlation: u64,
     request: Option<Box<InventoryCommand>>,
@@ -472,7 +472,7 @@ impl GameRuntime {
                 item,
                 action: decoded.request,
                 sequence: context.sequence,
-                rejected: false,
+                rejection: None,
                 binding,
                 correlation,
                 request: Some(Box::new(InventoryCommand {
@@ -529,7 +529,7 @@ impl GameRuntime {
             item,
             action: decoded.request,
             sequence: context.sequence,
-            rejected: false,
+            rejection: None,
             binding,
             correlation,
             request: command,
@@ -556,7 +556,7 @@ impl GameRuntime {
             item: item_id(request),
             action: request,
             sequence,
-            rejected: true,
+            rejection: Some(InventoryRejection::InvalidState),
             binding,
             correlation: 0,
             request: None,
@@ -692,7 +692,7 @@ impl GameRuntime {
         let Some(pending) = lane.pending.as_mut().filter(|p| {
             p.correlation == outcome.correlation
                 && !p.saving
-                && !p.rejected
+                && p.rejection.is_none()
                 && p.request.is_none()
                 && p.inspection.is_none()
                 && lane.cold.is_none()
@@ -786,7 +786,7 @@ impl GameRuntime {
                 self.inventory
                     .failures
                     .insert(pending.key, format!("inventory rejected: {error:?}"));
-                pending.rejected = true;
+                pending.rejection = Some(error);
             }
             Ok(result) => {
                 lane.unexpected = Some(Box::new(InventoryOutcome {
@@ -833,7 +833,7 @@ impl GameRuntime {
                 }
                 Err(error) => {
                     self.inventory.failures.insert(pending.key, error);
-                    pending.rejected = true;
+                    pending.rejection = Some(InventoryRejection::InvalidState);
                 }
             }
         }
@@ -907,7 +907,7 @@ impl GameRuntime {
                 let key = p.key;
                 let pending = lane.pending.as_mut().expect("inspected operation");
                 pending.inspection = None;
-                pending.rejected = true;
+                pending.rejection = Some(InventoryRejection::InvalidState);
                 self.inventory
                     .failures
                     .insert(key, "inventory acquisition capacity".into());

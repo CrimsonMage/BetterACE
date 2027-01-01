@@ -461,7 +461,13 @@ impl GameRuntime {
                 if self.network_output.len() >= self.limits.messages {
                     return Ok(false);
                 }
-                self.project_inventory_rejection(key, lane.binding, item_id(lane.request), reason)?;
+                self.project_inventory_rejection(
+                    key,
+                    lane.binding,
+                    item_id(lane.request),
+                    0,
+                    reason,
+                )?;
                 self.inventory.failures.insert(key, std::mem::take(reason));
                 return Ok(true);
             }

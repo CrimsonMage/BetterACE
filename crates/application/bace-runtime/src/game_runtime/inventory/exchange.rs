@@ -86,6 +86,7 @@ struct Work {
     settling: bool,
     settlement: Option<Box<Settlement>>,
     notice: Option<N>,
+    refusal_text: Option<&'static str>,
     sent: usize,
 }
 impl Work {
@@ -105,6 +106,7 @@ impl Work {
             settling: false,
             settlement: None,
             notice: None,
+            refusal_text: None,
             sent: 0,
         }
     }
@@ -178,7 +180,7 @@ impl GameRuntime {
                     return Ok(I::Blocked);
                 }
                 if let A::Give { item, .. } = action {
-                    self.project_inventory_rejection(key, sender, item, "invalid gift target")?
+                    self.project_inventory_rejection(key, sender, item, 0, "invalid gift target")?
                 }
                 return Ok(I::Accepted);
             }
@@ -350,7 +352,21 @@ impl GameRuntime {
                     self.diagnostic("warn", "game.exchange_rejected", &format!("{e:?}"));
                     w.notice = Some(match e {
                         InventoryRejection::Attuned | InventoryRejection::ActivePet => {
-                            N::Refused(0x426)
+                            // ACE Player_Trade.cs:140–151 and Player_Inventory.cs:3262–3272.
+                            // Retain the private string with its failure across output pressure.
+                            w.refusal_text = match (&w.action, e) {
+                                (A::Add(_), InventoryRejection::Attuned) => {
+                                    Some("You cannot trade that!")
+                                }
+                                (A::Add(_), _) => Some(
+                                    "You must unsummon your pet before you can trade this item!",
+                                ),
+                                (A::Give { .. }, InventoryRejection::ActivePet) => Some(
+                                    "You must unsummon your pet before you can transfer this item!",
+                                ),
+                                _ => None,
+                            };
+                            N::Refused(bace_wire::WeenieError::AttunedItem as u32)
                         }
                         InventoryRejection::OutOfRange | InventoryRejection::Obstructed => {
                             N::Refused(0x44e)

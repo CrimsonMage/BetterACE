@@ -22,7 +22,12 @@ identity and preserves a positive remainder. The source object stays on the
 sender until commit.
 
 The economy owner retains two independent acceptances and up to 32 offers
-per party. Adding another offer clears both acceptances. Closing, declining
+per party. An attempted addition clears both acceptances before the item
+check, including a refusal for attunement (`Player_Trade.cs` 121–143).
+The offering player alone gets the transient message followed by
+TradeFailure with error 0x426. Existing offers remain in place. See
+`bace-economy/tests/exchange.rs` and the two-player UDP regression in
+`game_runtime/tests/entered/exchange/attunement.rs`. Closing, declining
 and resetting use the authenticated pair. No acceptance flag or initiator
 identity in the client's payload can authorize the other player. The simulation
 marks offered inventory unavailable for conflicting operations. During final

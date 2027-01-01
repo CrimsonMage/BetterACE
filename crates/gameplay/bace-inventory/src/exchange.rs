@@ -31,16 +31,27 @@ impl InventoryView<'_> {
         amount: Option<u32>,
     ) -> Result<ExchangeOffer, E> {
         let item = self.item(id)?;
-        if self.owner(item)? != Some(actor)
-            || !matches!(item.place, ItemPlace::Contained { equipped: 0, .. })
-        {
+        if self.owner(item)? != Some(actor) {
             return Err(E::OwnershipMismatch);
+        }
+        // ACE Container.cs:983 recursively checks the complete bag before
+        // player gifts and trade. Preserve the more specific refusal even
+        // when nonempty bag settlement is unavailable.
+        if item.is_container {
+            for child in self.items.iter().filter(|child| child.attuned) {
+                if self.ancestry(child.id)?.contains(&id) {
+                    return Err(E::Attuned);
+                }
+            }
         }
         if item.attuned {
             return Err(E::Attuned);
         }
         if item.active_pet {
             return Err(E::ActivePet);
+        }
+        if !matches!(item.place, ItemPlace::Contained { equipped: 0, .. }) {
+            return Err(E::OwnershipMismatch);
         }
         if item.trade_reserved {
             return Err(E::TradeReserved);

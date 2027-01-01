@@ -99,6 +99,15 @@ impl Trades {
         self.find(parties)?.0.sides = Default::default();
         Ok(())
     }
+    /// ACE Player_Trade.cs:121–143 clears consent before validating an item.
+    /// Refusing an attuned offer must leave existing offers intact.
+    pub fn begin_offer(&mut self, parties: [CharacterBinding; 2]) -> Result<(), TradeError> {
+        let (trade, _) = self.find(parties)?;
+        for side in &mut trade.sides {
+            side.accepted = false;
+        }
+        Ok(())
+    }
     pub fn add(&mut self, parties: [CharacterBinding; 2], offer: Offer) -> Result<(), TradeError> {
         let (trade, i) = self.find(parties)?;
         if trade

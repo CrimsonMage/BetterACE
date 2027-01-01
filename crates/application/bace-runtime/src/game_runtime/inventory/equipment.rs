@@ -142,7 +142,7 @@ pub(super) fn new_lane(intent: EquipmentIntent, correlation: u64) -> InventoryLa
         item: item_id(request),
         action: request,
         sequence: context.sequence,
-        rejected: false,
+        rejection: None,
         binding,
         correlation,
         request: ground.then(|| {
@@ -251,7 +251,7 @@ impl GameRuntime {
                 p.snapshot = Some((snapshot, unix))
             }
             result => {
-                owner.rejected = true;
+                owner.rejection = Some(InventoryRejection::InvalidState);
                 self.inventory
                     .failures
                     .insert(owner.key, format!("equipment capture rejected: {result:?}"));
@@ -270,7 +270,7 @@ impl GameRuntime {
         let Some(gear) = lane.equipment.as_ref() else {
             return Ok(());
         };
-        if gear.approaching || lane.pending.as_ref().is_some_and(|p| p.rejected) {
+        if gear.approaching || lane.pending.as_ref().is_some_and(|p| p.rejection.is_some()) {
             return Ok(());
         }
         let awaiting_verification = gear.started
@@ -648,7 +648,7 @@ impl GameRuntime {
                     ),
                 );
             } else {
-                pending.rejected = true;
+                pending.rejection = Some(InventoryRejection::InvalidState);
                 self.inventory
                     .failures
                     .insert(pending.key, "equipment inputs changed".into());

@@ -144,10 +144,52 @@ fn restricted_offers_rejected_before_escrow() {
     assert_eq!(check(&source, PARTIES[1]), Err(E::OwnershipMismatch));
     source.attuned = true;
     assert_eq!(check(&source, PARTIES[0]), Err(E::Attuned));
+    let mut equipped = source.clone();
+    if let ItemPlace::Contained { equipped, .. } = &mut equipped.place {
+        *equipped = 1;
+    }
+    assert_eq!(check(&equipped, PARTIES[0]), Err(E::Attuned));
+    assert_eq!(check(&equipped, PARTIES[1]), Err(E::OwnershipMismatch));
     source.attuned = false;
     source.active_pet = true;
     assert_eq!(check(&source, PARTIES[0]), Err(E::ActivePet));
     source.active_pet = false;
     source.trade_reserved = true;
     assert_eq!(check(&source, PARTIES[0]), Err(E::TradeReserved));
+}
+
+// ACE Container.IsAttunedOrContainsAttuned recurses before refusal.
+#[test]
+fn exchange_checks_nested_attunement_without_rejecting_unrelated_items() {
+    let bag = |id, parent| InventoryItem {
+        pack_slot: true,
+        is_container: true,
+        ..item(id, parent, 0)
+    };
+    let items = [
+        bag(10, 1),
+        bag(11, 10),
+        InventoryItem {
+            attuned: true,
+            ..item(12, 11, 0)
+        },
+        item(13, 1, 1),
+    ];
+    let containers = [
+        container(1, 3),
+        container(2, 3),
+        container(10, 3),
+        container(11, 3),
+    ];
+    let view = InventoryView {
+        items: &items,
+        containers: &containers,
+    };
+    for id in [10, 11, 12] {
+        assert_eq!(
+            view.exchange_offer(PARTIES[0], EntityId(id), None),
+            Err(E::Attuned)
+        );
+    }
+    assert!(view.exchange_offer(PARTIES[0], EntityId(13), None).is_ok());
 }

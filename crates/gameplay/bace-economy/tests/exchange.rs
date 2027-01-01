@@ -54,3 +54,18 @@ fn offers_have_bounded_unique_item_ids() {
     assert_eq!(trades.add(a, offer(100)), Err(TradeError::Duplicate));
     assert_eq!(trades.add(a, offer(500)), Err(TradeError::Full));
 }
+
+#[test]
+fn a_refused_offer_clears_consent_on_both_sides_without_removing_items() {
+    let mut trades = Trades::default();
+    let a = [join(1), join(2)];
+    let b = [a[1], a[0]];
+    trades.open(a, 1).unwrap();
+    trades.add(a, offer(100)).unwrap();
+    assert_eq!(trades.accept(a), Ok(None));
+    trades.begin_offer(b).unwrap();
+    assert_eq!(trades.accept(b), Ok(None));
+    trades.begin_offer(b).unwrap();
+    assert_eq!(trades.accept(a), Ok(None));
+    assert_eq!(trades.accept(b), Ok(Some([vec![], vec![offer(100)]])));
+}
