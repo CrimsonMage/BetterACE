@@ -339,6 +339,7 @@ pub enum NpcServiceResult {
     Home(NpcDestination),
     SkillReset(crate::NpcSkillResetTicket),
     HandIn(crate::NpcHandInTicket),
+    HandInRejected(crate::NpcHandInRejection),
     Signal {
         listeners: usize,
     },
@@ -409,7 +410,10 @@ impl NpcServiceCommand {
                     && trigger.quest.as_ref().is_none_or(|s| s.len() <= 4096)
             }
             NpcServiceAction::PrepareHandIn { request } => {
-                request.count > 0 && request.event != [0; 16] && request.operation > 0
+                request.count > 0
+                    && request.event != [0; 16]
+                    && request.operation > 0
+                    && request.contents.len() <= 1021
             }
             NpcServiceAction::CommitHandIn { ticket, receipt } => {
                 ticket.inventory.proposal.changes.len() <= 1024

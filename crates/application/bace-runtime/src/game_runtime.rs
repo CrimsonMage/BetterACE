@@ -19,6 +19,7 @@ mod healing_kits;
 pub(crate) mod housing;
 mod ingress;
 mod inventory;
+mod item_names;
 mod magic;
 mod mana_stones;
 mod movement;
@@ -105,6 +106,7 @@ pub struct GameRuntimeAssets {
     pub spell_rows: Arc<BTreeMap<u32, bace_content::SpellRowV1>>,
     pub component_templates: Arc<[u32]>,
     pub component_names: Arc<BTreeMap<u32, String>>,
+    pub material_names: Arc<BTreeMap<u32, String>>,
     pub projectile_shapes: Arc<BTreeMap<u32, Arc<bace_physics::CollisionShape>>>,
     pub projectile_visibility:
         Arc<BTreeMap<u32, Arc<crate::visibility_assets::PreparedProjectileVisibilityTemplate>>>,

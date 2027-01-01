@@ -334,6 +334,7 @@ impl VerifiedRegionAssets {
                 spell_rows: Arc::new(rows),
                 component_templates: component_templates.into_iter().collect::<Vec<_>>().into(),
                 component_names: Arc::new(component_names),
+                material_names: Arc::new(self.prepare_material_names()?),
                 projectile_shapes: Arc::new(projectile_shapes),
                 projectile_visibility: Arc::new(projectile_visibility),
                 creatures,

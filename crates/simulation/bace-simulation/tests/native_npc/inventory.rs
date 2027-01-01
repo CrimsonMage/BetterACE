@@ -724,3 +724,31 @@ fn npc_handin_and_inspection_ignore_other_actors_containers() {
         k.reject_npc_handin(&ticket).unwrap();
     }
 }
+
+// ACE Player_Inventory:3224–3229,3451–3455,3475–3476. A gameplay
+// refusal carries its reason to replication without admitting any work.
+#[test]
+fn npc_handin_dispatch_distinguishes_refusals_from_internal_conflicts() {
+    use bace_simulation::{
+        NpcHandInRejection as Rejection, NpcServiceAction, NpcServiceCommand, NpcServiceResult,
+    };
+    for (level, categories, count, expected) in [
+        (2, &[][..], 1, Rejection::NotWanted),
+        (2, &[6], 1, Rejection::GiveDisabled),
+        (0, &[], 2, Rejection::InvalidAmount),
+    ] {
+        let (mut k, mut request) = handin_fixture(level, false, categories, true);
+        request.count = count;
+        let action = NpcServiceAction::PrepareHandIn { request };
+        let outcome = k.dispatch_npc_service(NpcServiceCommand {
+            correlation: 19,
+            action,
+        });
+        assert!(
+            matches!(outcome.result, Ok(NpcServiceResult::HandInRejected(actual)) if actual == expected)
+        );
+        assert_eq!(k.inventory_item(EntityId(12)).unwrap().stack, 10);
+        assert!(k.take_inventory_proposal().is_none());
+        assert!(k.take_npc_proposal().is_none());
+    }
+}

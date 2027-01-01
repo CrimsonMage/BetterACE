@@ -223,7 +223,10 @@ impl GameRuntime {
         Ok(ReplicationMessage { queue: 9, bytes })
     }
 
-    fn npc_effect(&self, effect: CombatEffect<'_>) -> Result<ReplicationMessage, String> {
+    pub(super) fn npc_effect(
+        &self,
+        effect: CombatEffect<'_>,
+    ) -> Result<ReplicationMessage, String> {
         let bytes = effect
             .encode(0, self.limits.message_bytes)
             .map_err(|error| format!("NPC effect projection: {error:?}"))?;
@@ -231,7 +234,7 @@ impl GameRuntime {
     }
 }
 
-fn npc_name<'a>(
+pub(super) fn npc_name<'a>(
     visibility: &'a crate::visibility_service::VisibilityService,
     npc: &'a NpcRuntime,
     source: EntityId,

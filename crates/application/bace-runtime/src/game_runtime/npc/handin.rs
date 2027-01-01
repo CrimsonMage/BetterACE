@@ -1,10 +1,12 @@
-//! Authenticated item hand-in. Item removal and the unexecuted Give continuation
-//! commit together; canonical inventory output follows the real owner receipt.
+//! Authenticated item hand-in. Inventory output and the resident Give
+//! continuation follow the same confirmed inventory operation.
+mod feedback;
 use super::*;
 use crate::npc_persistence::{
     NpcHandInResolution, NpcHandInStageInput, PendingNpcHandIn, freeze_handin_stage,
 };
 use bace_gameplay_api::{ActionContext, CharacterBinding};
+use bace_simulation::NpcHandInRejection as Reject;
 use bace_simulation::{
     NpcHandInRequest, NpcHandInTicket, PlayerReadSnapshot, PlayerSnapshotOperation,
     PlayerSnapshotRequest,
@@ -52,6 +54,8 @@ pub(super) struct HandIn {
     critical: bool,
     committed: bool,
     coin_change: bool,
+    rejection: Option<Reject>,
+    offer: Option<feedback::Offer>,
     rows: Vec<bace_persistence::SaveSnapshot>,
 }
 pub(super) fn accept(
@@ -76,6 +80,10 @@ pub(super) fn accept(
                 }
                 work.ticket = Some(ticket.clone());
                 work.phase = Phase::Ready;
+            }
+            Ok(R::HandInRejected(reason)) if work.phase == Phase::Preparing => {
+                work.rejection = Some(*reason);
+                work.phase = Phase::Output;
             }
             Ok(R::Applied) if work.phase == Phase::Delivering => {
                 if work.critical {
@@ -203,15 +211,35 @@ impl GameRuntime {
         let hand_in = match decoded.action {
             InventoryAction::Give {
                 item_id, amount, ..
-            } if amount <= 0 => return self.reject_npc_hand_in_amount(key, binding, item_id),
+            } if amount <= 0 => {
+                return self.reject_npc_hand_in(
+                    key,
+                    binding,
+                    source,
+                    item_id,
+                    Reject::InvalidAmount,
+                );
+            }
             InventoryAction::Give {
                 item_id, amount, ..
             } => Some((EntityId(item_id), amount as u32)),
             InventoryAction::Use(_) => None,
             _ => return Ok(I::Unsupported),
         };
-        if self.npc_session_pending(key)
-            || self.npc.coordinator.busy(source)
+        if self.npc_session_pending(key) {
+            return Ok(I::Blocked);
+        }
+        // A prepared hand-in still owns this source while player capture or
+        // output waits. The coordinator can be idle during both windows.
+        if self.npc.handins.contains_key(&source) {
+            return match hand_in {
+                Some((item, _)) => {
+                    self.reject_npc_hand_in(key, binding, source, item.0, Reject::Busy)
+                }
+                None => Ok(I::Blocked),
+            };
+        }
+        if self.npc.coordinator.busy(source)
             || self.npc.uses.contains_key(&source)
             || self.npc.work.contains_key(&source)
             || self.npc.handins.len() == 64
@@ -290,6 +318,8 @@ impl GameRuntime {
                         critical: false,
                         committed: false,
                         coin_change: false,
+                        rejection: None,
+                        offer: None,
                         rows: vec![],
                     },
                 );
@@ -329,14 +359,15 @@ impl GameRuntime {
         }
         Ok(I::Accepted)
     }
-    fn reject_npc_hand_in_amount(
+    fn reject_npc_hand_in(
         &mut self,
         key: SessionKey,
         binding: CharacterBinding,
+        source: EntityId,
         item_id: u32,
+        reason: Reject,
     ) -> Result<super::super::inventory::InventoryIngress, String> {
         use super::super::inventory::InventoryIngress as I;
-        use bace_replication::InventoryProjection as P;
         if self.network_output.len() >= self.limits.messages {
             return Ok(I::Blocked);
         }
@@ -347,16 +378,14 @@ impl GameRuntime {
         if replica.key != key || replica.binding != binding {
             return Err("NPC rejection output binding mismatch".into());
         }
-        // Pinned ACE completes the client inventory action after the amount
-        // notice. The source owns no invocation or item reservation yet.
+        let mut steps = Vec::new();
+        let target = super::notifications::npc_name(&self.visibility.service, &self.npc, source);
+        feedback::reject(&mut steps, item_id, target, Some(reason));
         let batch = replica
             .events
             .project_inventory(
                 binding,
-                &[
-                    P::Social(bace_wire::SocialEvent::Transient("Give amount not valid!")),
-                    P::Event(bace_wire::InventoryEvent::SaveFailed { item_id, error: 0 }),
-                ],
+                &steps,
                 &mut replica.item_properties,
                 bace_wire::ObjectCodecLimits {
                     max_message_bytes: self.limits.message_bytes,
@@ -474,6 +503,16 @@ impl GameRuntime {
                 });
                 others.extend(self.online_saves.inventory_operation_player_row(&player)?);
                 let items = self.online_saves.operation_inventory_baselines(snapshot)?;
+                work.offer = items
+                    .iter()
+                    .find(|row| row.entity.object_id == work.request.item.0)
+                    .and_then(|row| {
+                        feedback::Offer::prepare(
+                            &row.entity.state,
+                            ticket.accepted_count,
+                            &self.assets.material_names,
+                        )
+                    });
                 work.coin_change = items.iter().any(|item| {
                     item.entity.state.weenie_type == 9
                         && ticket.inventory.proposal.changes.iter().any(|change| {
@@ -616,12 +655,32 @@ impl GameRuntime {
             let work = &self.npc.handins[&source];
             let mut steps = Vec::new();
             let mut removed = Vec::new();
-            if work.committed
+            let accepted = work.committed
                 && work
                     .ticket
                     .as_ref()
-                    .is_some_and(|ticket| ticket.accepted_count > 0)
-            {
+                    .is_some_and(|ticket| ticket.accepted_count > 0);
+            let target =
+                super::notifications::npc_name(&self.visibility.service, &self.npc, source);
+            let text = work
+                .offer
+                .as_ref()
+                .zip(target)
+                .map(|(offer, name)| offer.message(name, accepted));
+            let sound = if accepted {
+                let message = self.npc_effect(bace_wire::CombatEffect::Sound {
+                    object_id: source.0,
+                    sound_id: 0x8e, // ACE.Entity/Enum/Sound.cs ReceiveItem
+                    volume: 1.0,
+                })?;
+                if !self.observer_room(1, message.bytes.len()) {
+                    break;
+                }
+                Some(message)
+            } else {
+                None
+            };
+            if accepted {
                 // ACE Player_Inventory:217–249, 3421–3430, 3555–3618.
                 // Only the bag is removed on the wire. All descendant
                 // property sequences retire once the batch has succeeded.
@@ -690,20 +749,25 @@ impl GameRuntime {
                         object_id: item.id.0,
                         container_id: source.0,
                         placement: 0,
-                        container_type: if item.is_container {
-                            1
-                        } else if item.pack_slot {
-                            2
-                        } else {
-                            0
-                        },
+                        container_type: work.offer.as_ref().map_or(0, |offer| offer.container_type),
+                    }));
+                }
+            }
+            if work.committed {
+                if let Some(text) = &text {
+                    steps.push(P::System {
+                        text,
+                        chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+                    });
+                }
+                if !accepted {
+                    steps.push(P::Event(bace_wire::InventoryEvent::SaveFailed {
+                        item_id: work.request.item.0,
+                        error: bace_wire::WeenieError::TradeAiRefuseEmote as u32,
                     }));
                 }
             } else {
-                steps.push(P::Event(bace_wire::InventoryEvent::SaveFailed {
-                    item_id: work.request.item.0,
-                    error: if work.committed { 0x04cd } else { 0 },
-                }));
+                feedback::reject(&mut steps, work.request.item.0, target, work.rejection);
             }
             let replica = self
                 .players
@@ -748,6 +812,10 @@ impl GameRuntime {
                         .map(|m| (m.queue, m.bytes))
                         .collect(),
                 });
+            // Same accepted visibility route as authored NPC Sound actions.
+            if let Some(sound) = sound {
+                self.retain_observer_messages(vec![(source, vec![sound])])?;
+            }
             self.npc.handins.remove(&source);
         }
         Ok(())

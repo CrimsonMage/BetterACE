@@ -72,3 +72,23 @@ restriction or changing the death policy.
   `bace-simulation/tests/inventory_commands.rs` check typed world-split
   rejection and unchanged inventory. The runtime inventory service tests
   reject a changed Int33 or Int114 before a durable write.
+
+### NPC hand-in ownership and feedback
+
+At ACE `47edade3`, `Player_Inventory.cs` lines 3190–3257 and 3380–3477
+check the target's availability, give the player a reason for refusals,
+announce the accepted quantity or an examination, and play ReceiveItem
+on acceptance. BetterACE holds the NPC through capture, save and output.
+A competing Give receives the busy response and Use waits. The giver
+gets private text and observers hear the successful hand-in.
+
+`another_session_cannot_rebind_an_npc_awaiting_handin_capture` exercises
+both requests during the capture gap. The hand-in feedback tests pin the
+error sequence, material names, quantities and singular examination text.
+`npc_handin_dispatch_distinguishes_refusals_from_internal_conflicts`
+checks the simulation reasons. The authenticated pack hand-in test also
+checks the giver's messages and the receive sound.
+
+The inventory write is durable. The subsequent emote runs in the live
+simulation, as in `Managers/EmoteManager.cs` lines 1577–1588, 1623–1634
+and 1672–1684. Restarting a partially run NPC script is unsupported.

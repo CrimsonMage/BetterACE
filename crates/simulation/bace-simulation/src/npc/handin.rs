@@ -1,5 +1,36 @@
 //! Receipt-gated item acceptance precedes the authored Give invocation.
 use super::*;
+
+/// Distinguish the outcomes in ACE Player_Inventory.cs:3190–3257,3380–3477.
+/// Internal conflicts retain their existing failure and never select a script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NpcHandInRejection {
+    MissingItem,
+    InvalidAmount,
+    Trading,
+    ActivePet,
+    Busy,
+    Cancelled,
+    NotWanted,
+    GiveDisabled,
+    Failure(NpcFailure),
+}
+impl From<NpcFailure> for NpcHandInRejection {
+    fn from(error: NpcFailure) -> Self {
+        Self::Failure(error)
+    }
+}
+impl NpcHandInRejection {
+    pub(crate) fn failure(self) -> NpcFailure {
+        match self {
+            Self::NotWanted => NpcFailure::MissingContent,
+            Self::Busy => NpcFailure::DurabilityPending,
+            Self::Failure(error) => error,
+            _ => NpcFailure::InvalidInput,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NpcHandInRequest {
     pub context: bace_gameplay_api::ActionContext,
@@ -32,21 +63,23 @@ impl Npcs {
         actor: EntityId,
         recipient: EntityId,
         world: &World,
-    ) -> Result<&Source, NpcFailure> {
+    ) -> Result<&Source, NpcHandInRejection> {
         let source = self
             .sources
             .get(&recipient)
             .ok_or(NpcFailure::MissingActor)?;
+        if source.manager.busy() {
+            return Err(NpcHandInRejection::Busy);
+        }
         if !source.recovery_ready
             || source.journal_hold.is_some()
-            || source.manager.busy()
             || source.manager.has_detached()
             || self.reserved(recipient)
         {
-            return Err(NpcFailure::DurabilityPending);
+            return Err(NpcFailure::DurabilityPending.into());
         }
         if !super::signals::within_use_radius(world, actor, recipient, source.use_radius)? {
-            return Err(NpcFailure::InvalidInput);
+            return Err(NpcHandInRejection::Cancelled);
         }
         Ok(source)
     }
@@ -94,9 +127,9 @@ impl Npcs {
         accept_all: bool,
         world: &World,
         tick: u64,
-    ) -> Result<(NpcSourceCheckpoint, u32), NpcFailure> {
+    ) -> Result<(NpcSourceCheckpoint, u32), NpcHandInRejection> {
         if request.count == 0 || request.event == [0; 16] || request.operation == 0 {
-            return Err(NpcFailure::InvalidInput);
+            return Err(NpcFailure::InvalidInput.into());
         }
         let source = self.handin_source(request.context.actor, request.source, world)?;
         let root = self.root.as_ref().ok_or(NpcFailure::MissingContent)?;
@@ -149,7 +182,7 @@ impl Npcs {
             } else if accept_all {
                 (source.manager.checkpoint(), 6)
             } else {
-                return Err(NpcFailure::MissingContent);
+                return Err(NpcHandInRejection::NotWanted);
             }
         };
         let invocation = NpcInvocationCheckpoint {

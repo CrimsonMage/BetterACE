@@ -300,7 +300,11 @@ impl Kernel {
                 A::RejectSkillReset { ticket } => {
                     self.reject_npc_skill_reset(&ticket).map(|()| R::Applied)
                 }
-                A::PrepareHandIn { request } => self.prepare_npc_handin(request).map(R::HandIn),
+                A::PrepareHandIn { request } => match self.try_npc_handin(request) {
+                    Ok(ticket) => Ok(R::HandIn(ticket)),
+                    Err(crate::NpcHandInRejection::Failure(error)) => Err(error),
+                    Err(rejection) => Ok(R::HandInRejected(rejection)),
+                },
                 A::CommitHandIn { ticket, receipt } => self
                     .confirm_npc_handin_committed(&ticket, &receipt)
                     .map(|()| R::Applied),

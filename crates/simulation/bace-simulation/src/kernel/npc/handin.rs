@@ -1,5 +1,6 @@
 //! Input consumption and the first scheduled Give row share one durable stage.
 use super::Kernel;
+use crate::NpcHandInRejection as Reject;
 use crate::{InventoryReceipt, NpcHandInRequest, NpcHandInTicket};
 use bace_gameplay_api::NpcFailure as E;
 impl Kernel {
@@ -19,6 +20,12 @@ impl Kernel {
                 .is_some_and(|c| c.revision() == revision)
     }
     pub fn prepare_npc_handin(&mut self, request: NpcHandInRequest) -> Result<NpcHandInTicket, E> {
+        self.try_npc_handin(request).map_err(Reject::failure)
+    }
+    pub(super) fn try_npc_handin(
+        &mut self,
+        request: NpcHandInRequest,
+    ) -> Result<NpcHandInTicket, Reject> {
         if self
             .world
             .combatant(request.context.actor)
@@ -29,25 +36,27 @@ impl Kernel {
                 .is_some_and(|c| c.health() == 0)
             || self.world.is_in_portal_transit(request.context.actor)
         {
-            return Err(E::InvalidInput);
+            return Err(E::InvalidInput.into());
         }
         if self.characters.reserved(request.context.actor)
             || self.inventory.reserved(request.source)
             || self.housing.reserved(request.context.actor)
             || self.npcs.reserved(request.context.actor)
         {
-            return Err(E::DurabilityPending);
+            return Err(E::DurabilityPending.into());
         }
         if !self.inventory.owned(request.context.actor, request.item) {
-            return Err(E::InvalidInput);
+            return Err(Reject::MissingItem);
         }
         let item = self.inventory.item(request.item).ok_or(E::MissingContent)?;
-        if request.count == 0
-            || request.count > item.stack
-            || item.trade_reserved
-            || item.active_pet
-        {
-            return Err(E::InvalidInput);
+        if request.count == 0 || request.count > item.stack {
+            return Err(Reject::InvalidAmount);
+        }
+        if item.trade_reserved {
+            return Err(Reject::Trading);
+        }
+        if item.active_pet {
+            return Err(Reject::ActivePet);
         }
         let properties = self
             .world
@@ -61,7 +70,7 @@ impl Kernel {
         };
         let (revision, attunement) = request.item_attunement.ok_or(E::MissingContent)?;
         if revision != item.revision || attunement < 0 || (attunement >= 1) != item.attuned {
-            return Err(E::Conflict);
+            return Err(E::Conflict.into());
         }
         // ACE Player_Inventory.cs:3417-3448 disables only automatic acceptance
         // for Sticky. Keep scripted Refuse and AllowGive for those items.
@@ -72,7 +81,7 @@ impl Kernel {
                 .container_descendants(item.id)
                 .map_err(|_| E::Conflict)?;
             if descendants.len() != request.contents.len() || item.stack != 1 {
-                return Err(E::Conflict);
+                return Err(E::Conflict.into());
             }
             for (id, &(expected, revision, level)) in
                 descendants.into_iter().zip(request.contents.iter())
@@ -82,20 +91,24 @@ impl Kernel {
                     || child.revision != revision
                     || level < 0
                     || child.attuned != (level >= 1)
-                    || child.active_pet
-                    || child.trade_reserved
                     || !self.inventory.owned(request.context.actor, id)
                     || !matches!(
                         child.place,
                         bace_inventory::ItemPlace::Contained { equipped: 0, .. }
                     )
                 {
-                    return Err(E::Conflict);
+                    return Err(E::Conflict.into());
+                }
+                if child.trade_reserved {
+                    return Err(Reject::Trading);
+                }
+                if child.active_pet {
+                    return Err(Reject::ActivePet);
                 }
                 sticky |= level >= 2;
             }
         } else if !request.contents.is_empty() {
-            return Err(E::Conflict);
+            return Err(E::Conflict.into());
         }
         let accept_all = enabled(79) && !sticky;
         let (checkpoint, category) = self.npcs.preview_handin(
@@ -106,7 +119,7 @@ impl Kernel {
             self.tick,
         )?;
         if category == 6 && !enabled(8) && !accept_all {
-            return Err(E::InvalidInput);
+            return Err(Reject::GiveDisabled);
         }
         let accepted_count = if accept_all {
             request.count

@@ -18,7 +18,7 @@ mod pulse;
 pub use archive::{NpcSourceArchive, NpcSourceLocation};
 pub use inventory_snapshot::NpcSourceInventorySnapshot;
 mod signals;
-pub use handin::{NpcHandInRequest, NpcHandInTicket};
+pub use handin::{NpcHandInRejection, NpcHandInRequest, NpcHandInTicket};
 mod queued_experience;
 mod services;
 pub(crate) use services::NpcServiceView;

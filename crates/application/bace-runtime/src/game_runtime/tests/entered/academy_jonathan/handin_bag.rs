@@ -64,6 +64,31 @@ async fn npc_pack_handin_removes_one_visible_bag_and_retires_contents() {
         .unwrap()
         .entity
         .object_id;
+    let bag_name = items
+        .iter()
+        .find(|row| row.entity.object_id == bag)
+        .unwrap()
+        .entity
+        .state
+        .properties
+        .strings
+        .iter()
+        .find(|p| p.id == 1)
+        .unwrap()
+        .value
+        .clone();
+    let target = f
+        .runtime
+        .visibility
+        .service
+        .registered_object_name(EntityId(npc))
+        .unwrap();
+    let chat = format!("You give {target} {bag_name}.");
+    // ACE GameMessageSound.cs and Sound.ReceiveItem, sent by the NPC.
+    let sound = [GameMessageOpcode::Sound.0, npc, 0x8e, 1f32.to_bits()]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
     drop(items);
     let payload = |fields: [u32; 3]| {
         fields
@@ -99,11 +124,26 @@ async fn npc_pack_handin_removes_one_visible_bag_and_retires_contents() {
         poll_until(&mut f.runtime, &mut f.client, |runtime, client| {
             assert_eq!(runtime.npc_failure(), None);
             transferred(client, start, bag, npc, 1)
+                && client.messages[start..]
+                    .iter()
+                    .any(|m| m.queue == 10 && m.bytes == sound)
+                && client.messages[start..].iter().any(|m| {
+                    if m.queue != 9
+                        || !m
+                            .bytes
+                            .starts_with(&GameMessageOpcode::ServerMessage.0.to_le_bytes())
+                    {
+                        return false;
+                    }
+                    let mut reader = bace_wire::Reader::new(&m.bytes[4..]);
+                    reader.string16(4096).is_ok_and(|text| text == chat) && reader.u32() == Ok(0)
+                })
         }),
     )
     .await
     .expect("give loaded bag to NPC");
     let messages = &f.client.messages[start..];
+    assert_eq!(messages.iter().filter(|m| m.bytes == sound).count(), 1);
     let removed = messages
         .iter()
         .filter(|m| {

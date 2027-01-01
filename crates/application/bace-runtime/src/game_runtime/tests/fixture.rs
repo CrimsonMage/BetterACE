@@ -124,6 +124,7 @@ pub(in crate::game_runtime) async fn fixture_with_limits(
             spell_rows: Arc::new(BTreeMap::new()),
             component_templates: Arc::from([]),
             component_names: Arc::new(BTreeMap::new()),
+            material_names: Arc::new(BTreeMap::new()),
             projectile_shapes: Arc::new(BTreeMap::new()),
             projectile_visibility: Arc::new(BTreeMap::new()),
             creatures: crate::generator_preparation::CreatureAdmissionPolicy {

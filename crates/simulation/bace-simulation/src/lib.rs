@@ -51,7 +51,7 @@ pub use npc::{
     NpcEffect, NpcExperienceSharing, NpcInventoryTicket, NpcNotification, NpcProposal,
     NpcQueuedExperiencePhase, NpcSpellbookTicket,
 };
-pub use npc::{NpcHandInRequest, NpcHandInTicket};
+pub use npc::{NpcHandInRejection, NpcHandInRequest, NpcHandInTicket};
 pub use npc::{NpcScriptIdentity, PreparedNpcScriptSource};
 pub use npc::{NpcSourceArchive, NpcSourceInventorySnapshot, NpcSourceLocation};
 pub use player_admission::PreparedItemSpellTarget;
