@@ -45,6 +45,7 @@ enum Phase {
     Saving,
     Finished,
     Signaled(Option<String>),
+    CraftToolSound(u32),
     Rejected(bace_simulation::HealingKitError),
 }
 struct Pending {
@@ -251,7 +252,11 @@ impl GameRuntime {
             return Ok(I::Unsupported);
         };
         let signal = kind == 18 && signal_gem::is_signal_gem(&saved.entity.state);
-        if !signal
+        let tool_sound = (kind == 18)
+            .then(|| signal_gem::tool_sound(&saved.entity.state))
+            .flatten();
+        if tool_sound.is_none()
+            && !signal
             && !matches!(
                 (kind, saved.entity.state.weenie_type),
                 (18, 18 | 34) | (28, 28 | 22 | 23)
@@ -350,7 +355,16 @@ impl GameRuntime {
             correlation,
             motion: None,
             return_style: None,
-            phase: if let Some(profile) = signal_profile {
+            phase: if let Some((template, sound)) = tool_sound {
+                Phase::Ready(Box::new(Some(HealingKitCommand::CraftToolSound {
+                    correlation,
+                    context,
+                    item,
+                    item_revision: revision,
+                    template,
+                    sound,
+                })))
+            } else if let Some(profile) = signal_profile {
                 match profile {
                     Ok(profile) => {
                         let mut event = [0; 16];
@@ -436,6 +450,11 @@ impl GameRuntime {
                 );
             }
             match outcome.result {
+                Ok(HealingKitDecision::CraftToolSound { item, sound })
+                    if pending.weenie_type == 44 && pending.item == item =>
+                {
+                    pending.phase = Phase::CraftToolSound(sound);
+                }
                 Ok(HealingKitDecision::Signaled { announcement, .. })
                     if pending.weenie_type == 38 =>
                 {

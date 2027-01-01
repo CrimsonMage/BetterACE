@@ -6,14 +6,13 @@ use bace_gameplay_api::CharacterBinding;
 use bace_inventory::ActivationFailure;
 
 impl Kernel {
-    pub(super) fn use_signal_gem(
-        &mut self,
+    fn validate_contained_use(
+        &self,
         context: ActionContext,
         item: EntityId,
         revision: u64,
-        identity: ([u8; 16], u64),
-        profile: PreparedSignalGem,
-    ) -> Result<D, E> {
+        template: u32,
+    ) -> Result<(), E> {
         let actor = context.actor;
         if self.characters.entered_binding(actor)
             != Some(CharacterBinding {
@@ -25,14 +24,14 @@ impl Kernel {
         {
             return Err(E::Ownership);
         }
-        let gem = self.inventory.item(item).ok_or(E::Ownership)?;
-        if gem.revision != revision
-            || gem.template != profile.template
-            || gem.stack == 0
-            || !matches!(gem.place, ItemPlace::Contained { equipped: 0, .. })
-            || gem.active_pet
-            || gem.trade_reserved
-            || gem.is_container
+        let source = self.inventory.item(item).ok_or(E::Ownership)?;
+        if source.revision != revision
+            || source.template != template
+            || source.stack == 0
+            || !matches!(source.place, ItemPlace::Contained { equipped: 0, .. })
+            || source.active_pet
+            || source.trade_reserved
+            || source.is_container
         {
             return Err(E::Stale);
         }
@@ -40,11 +39,42 @@ impl Kernel {
             || self.inventory.reserved(item)
             || self.inventory.reserved(actor)
             || self.healing_kits.animations.contains_key(&actor)
-            || self.magic.busy(actor)
-            || self.combat.active(actor)
             || self.player_death_pending(actor)
             || self.world.combatant(actor).is_none_or(|c| c.health() == 0)
             || self.world.is_in_portal_transit(actor)
+        {
+            return Err(E::Busy);
+        }
+        Ok(())
+    }
+
+    pub(super) fn use_tool_sound(
+        &mut self,
+        context: ActionContext,
+        item: EntityId,
+        revision: u64,
+        template: u32,
+        sound: u32,
+    ) -> Result<D, E> {
+        self.validate_contained_use(context, item, revision, template)?;
+        self.characters
+            .authorize(context, true)
+            .map_err(|_| E::Ownership)?;
+        Ok(D::CraftToolSound { item, sound })
+    }
+
+    pub(super) fn use_signal_gem(
+        &mut self,
+        context: ActionContext,
+        item: EntityId,
+        revision: u64,
+        identity: ([u8; 16], u64),
+        profile: PreparedSignalGem,
+    ) -> Result<D, E> {
+        let actor = context.actor;
+        self.validate_contained_use(context, item, revision, profile.template)?;
+        if self.magic.busy(actor)
+            || self.combat.active(actor)
             || self.world.motion_busy(actor)
             || self.magic.registry_reserved(actor)
             || self.magic.registry_failure(actor).is_some()

@@ -3,6 +3,37 @@
 use bace_content::WeenieV1;
 use bace_simulation::PreparedSignalGem;
 
+/// CraftTool.ActOnUse is empty. Only the single OnUse sound is eligible
+/// here, never a UseWithTarget or a script that also changes game state.
+pub(super) fn tool_sound(source: &WeenieV1) -> Option<(u32, u32)> {
+    if source.weenie_type != 44 || source.weenie_id == 0 {
+        return None;
+    }
+    let p = &source.properties;
+    let int = |id| p.ints.iter().find(|v| v.id == id).map(|v| v.value);
+    let [set] = p.emotes.as_slice() else {
+        return None;
+    };
+    let [action] = set.actions.as_slice() else {
+        return None;
+    };
+    if int(16)? & 8 == 0
+        || int(119) == Some(0)
+        || int(83).unwrap_or(2) != 2
+        || set.category != 7
+        || set.probability != 1.
+        || set.quest.is_some()
+        || action.r#type != 9
+        || action.delay != 0.
+        || crate::player_assets::prepare_item_activation_requirements(source).ok()?
+            != Default::default()
+    {
+        return None;
+    }
+    let sound = action.sound.filter(|id| (1..=0xcc).contains(id))?;
+    Some((source.weenie_id, sound))
+}
+
 pub(super) fn is_signal_gem(source: &WeenieV1) -> bool {
     source.weenie_type == 38
         && source
@@ -118,5 +149,30 @@ fn approved_signal_gems_match_groups_use_signals_and_activation() {
             source.properties.emotes[0].actions[0].delay = 1.;
             assert!(prepare(&source).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires accepted full BACE_WORLD_MANIFEST"]
+fn approved_crucible_halves_are_sound_only_and_other_tools_do_not_match() {
+    use bace_storage_codec::{PackKey, PackLookup};
+    let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = bace_storage_codec::load_manifest(&path, Default::default())
+        .unwrap()
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    for id in [71273, 71297, 36897, 41718] {
+        let PackLookup::Record(record) = generation.lookup(PackKey { namespace: 1, id }).unwrap()
+        else {
+            panic!("missing tool {id}");
+        };
+        let mut source = bace_content_tools::decode(record.bytes()).unwrap();
+        assert_eq!(
+            tool_sound(&source),
+            matches!(id, 71273 | 71297).then_some((id as u32, 1))
+        );
+        source.properties.emotes[0].actions[0].delay = 1.;
+        assert!(tool_sound(&source).is_none());
     }
 }

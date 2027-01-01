@@ -22,7 +22,10 @@ impl GameRuntime {
         {
             if matches!(
                 p.phase,
-                Phase::Rejected(_) | Phase::Finished | Phase::Signaled(_)
+                Phase::Rejected(_)
+                    | Phase::Finished
+                    | Phase::Signaled(_)
+                    | Phase::CraftToolSound(_)
             ) {
                 self.healing_kits.pending = None;
             }
@@ -38,7 +41,7 @@ impl GameRuntime {
         };
         let terminal = matches!(
             p.phase,
-            Phase::Rejected(_) | Phase::Finished | Phase::Signaled(_)
+            Phase::Rejected(_) | Phase::Finished | Phase::Signaled(_) | Phase::CraftToolSound(_)
         );
         let ready = p.return_style.filter(|_| terminal).map(|style| (style, 3));
         if let Some((style, command)) = p.motion.or(ready) {
@@ -150,6 +153,17 @@ impl GameRuntime {
                         error: 0,
                     }));
                 }
+            }
+            Phase::CraftToolSound(sound_id) => {
+                // EmoteManager.Sound broadcasts through the carrier. The
+                // packet still identifies the item itself as the emitter.
+                effect_index = Some(steps.len());
+                steps.push(P::Effect(bace_wire::CombatEffect::Sound {
+                    object_id: p.item.0,
+                    sound_id,
+                    volume: 1.,
+                }));
+                steps.push(P::Simple(SimpleGameEvent::UseDone(0)));
             }
             Phase::Signaled(ref announcement) => {
                 if let Some(message) = announcement {

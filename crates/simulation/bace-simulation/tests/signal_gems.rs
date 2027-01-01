@@ -49,7 +49,7 @@ fn gem_kernel(radius: i32) -> Kernel {
         generation: 1,
     })
     .unwrap();
-    for (slot, template) in [(0, 40344), (1, 41945), (2, 40340)] {
+    for (slot, template) in [(0, 40344), (1, 41945), (2, 40340), (3, 71273)] {
         k.register_inventory_item(InventoryItem {
             id: EntityId(10 + slot),
             revision: 1,
@@ -205,4 +205,36 @@ fn invalid_signal_uses_cannot_emit_or_spend_a_cooldown_and_a_distant_listener_is
     ));
     k.step().unwrap();
     assert!(k.take_npc_notification().is_none());
+}
+
+#[test]
+fn tool_sound_requires_fresh_inventory_authority_and_does_not_consume_or_start_a_timer() {
+    let mut k = gem_kernel(100);
+    let item = EntityId(13);
+    let before = k.inventory_item(item).unwrap().clone();
+    let sound = |sequence, item_revision| C::CraftToolSound {
+        correlation: u64::from(sequence),
+        context: context(sequence),
+        item,
+        item_revision,
+        template: 71273,
+        sound: 1,
+    };
+    assert!(matches!(apply(&mut k, sound(1, 2)), Err(E::Stale)));
+    assert!(matches!(
+        apply(&mut k, sound(2, 1)),
+        Ok(D::CraftToolSound {
+            item: EntityId(13),
+            sound: 1
+        })
+    ));
+    assert!(matches!(apply(&mut k, sound(2, 1)), Err(E::Ownership)));
+    assert!(matches!(
+        apply(&mut k, sound(3, 1)),
+        Ok(D::CraftToolSound { .. })
+    ));
+    assert_eq!(k.inventory_item(item), Some(&before));
+    assert!(k.take_inventory_proposal().is_none());
+    assert!(k.take_npc_notification().is_none());
+    assert!(k.magic_registry(EntityId(1)).unwrap().entries().is_empty());
 }

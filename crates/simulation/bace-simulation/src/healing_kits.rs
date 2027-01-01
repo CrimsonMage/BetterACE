@@ -83,6 +83,14 @@ pub struct PreparedSignalGem {
 
 #[derive(Clone, Debug)]
 pub enum HealingKitCommand {
+    CraftToolSound {
+        correlation: u64,
+        context: ActionContext,
+        item: EntityId,
+        item_revision: u64,
+        template: u32,
+        sound: u32,
+    },
     SignalGem {
         correlation: u64,
         context: ActionContext,
@@ -131,6 +139,21 @@ pub enum HealingKitCommand {
 impl HealingKitCommand {
     pub fn valid_bounds(&self) -> bool {
         match self {
+            Self::CraftToolSound {
+                correlation,
+                context,
+                item,
+                item_revision,
+                template,
+                sound,
+            } => {
+                *correlation != 0
+                    && context.actor.0 != 0
+                    && item.0 != 0
+                    && *item_revision != 0
+                    && *template != 0
+                    && (1..=0xcc).contains(sound)
+            }
             Self::SignalGem {
                 correlation,
                 context,
@@ -237,6 +260,7 @@ impl HealingKitCommand {
         match self {
             Self::Use { correlation, .. }
             | Self::UseKey { correlation, .. }
+            | Self::CraftToolSound { correlation, .. }
             | Self::SignalGem { correlation, .. }
             | Self::FeedPet { correlation, .. }
             | Self::Commit { correlation, .. }
@@ -266,6 +290,10 @@ pub struct HealingKitTicket {
 
 #[derive(Clone, Debug)]
 pub enum HealingKitDecision {
+    CraftToolSound {
+        item: EntityId,
+        sound: u32,
+    },
     Signaled {
         recipients: usize,
         announcement: Option<String>,

@@ -49,13 +49,22 @@ impl Kernel {
     pub(super) fn apply_healing_kit_command(&mut self, command: C) -> HealingKitOutcome {
         let correlation = command.correlation();
         let context = match &command {
-            C::SignalGem { context, .. }
+            C::CraftToolSound { context, .. }
+            | C::SignalGem { context, .. }
             | C::FeedPet { context, .. }
             | C::Use { context, .. }
             | C::UseKey { context, .. } => Some(*context),
             _ => None,
         };
         let result = match command {
+            C::CraftToolSound {
+                context,
+                item,
+                item_revision,
+                template,
+                sound,
+                ..
+            } => self.use_tool_sound(context, item, item_revision, template, sound),
             C::SignalGem {
                 correlation,
                 context,
