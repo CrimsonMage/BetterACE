@@ -56,6 +56,8 @@ struct Blueprint {
 struct Object {
     // Dropper already holds the client object until the first PVS admission.
     dropper: Option<SessionKey>,
+    // Only a dropped world root can carry the previous owner's private counters.
+    inventory_counters: Option<Box<(SessionKey, Sequences)>>,
     door: Option<Box<doors::DoorUpdates>>,
     hook_visible: Option<bool>,
     ammunition_receipt: Option<Box<ammunition::AmmunitionReceipt>>,
@@ -95,6 +97,7 @@ struct Retirement {
     tick: u64,
     barrier: u64,
     keep_in_bag: bool,
+    dropped_instance: Option<u16>,
 }
 
 struct Observer {
@@ -281,6 +284,7 @@ impl VisibilityService {
             id,
             Object {
                 dropper: None,
+                inventory_counters: None,
                 door: None,
                 hook_visible: None,
                 ammunition_receipt: None,
@@ -309,6 +313,16 @@ impl VisibilityService {
         actor: EntityId,
         key: SessionKey,
     ) -> Result<(), VisibilityServiceError> {
+        // Do not merge a new pickup into the previous transfer's pending
+        // retirement. Every retirement retains the identity of its own picker.
+        let id = EntityId(model.description.object_id);
+        if self
+            .observers
+            .values()
+            .any(|o| o.retirements.iter().any(|r| r.entity == id))
+        {
+            return Err(VisibilityServiceError::Busy);
+        }
         // No saved position is authoritative. Use the last accepted actor
         // tick as a lower bound and wait for a fresh item view.
         let tick = self.objects.get(&actor).map_or(0, |object| object.tick);
@@ -319,15 +333,40 @@ impl VisibilityService {
             .dropper = Some(key);
         Ok(())
     }
+    pub(crate) fn retain_drop_counters(
+        &mut self,
+        entity: EntityId,
+        key: SessionKey,
+        counters: Sequences,
+    ) {
+        if let Some(object) = self.objects.get_mut(&entity) {
+            object.inventory_counters = Some(Box::new((key, counters)));
+        }
+    }
     pub(crate) fn retire_for_pickup(
         &mut self,
         entity: EntityId,
         picker: SessionKey,
-    ) -> Result<(), VisibilityServiceError> {
+    ) -> Result<Option<Sequences>, VisibilityServiceError> {
         let Some(object) = self.objects.get(&entity) else {
-            return Ok(());
+            return Ok(None);
         };
-        self.retire_for_observers(entity, object.tick, Some(picker))
+        let counters = if self.knows(picker, entity) || object.dropper == Some(picker) {
+            // The former owner can pick it back up without losing sequence
+            // continuity. Other observers never received its private counters.
+            Some(match object.inventory_counters.as_deref() {
+                Some((key, counters)) if *key == picker => counters.proposal_copy(),
+                _ => Sequences::with_instance(
+                    256,
+                    object.blueprint.description.physics.sequences.instance,
+                )
+                .map_err(|_| VisibilityServiceError::Capacity)?,
+            })
+        } else {
+            None
+        };
+        self.retire_for_observers(entity, object.tick, Some(picker))?;
+        Ok(counters)
     }
     fn retire_for_observers(
         &mut self,
@@ -346,7 +385,7 @@ impl VisibilityService {
             }
         }
         let barrier = self.next()?;
-        self.objects.remove(&entity);
+        let retired = self.objects.remove(&entity);
         for (key, observer) in &mut self.observers {
             if !observer.retirements.iter().any(|r| r.entity == entity) {
                 observer.retirements.push_back(Retirement {
@@ -354,6 +393,10 @@ impl VisibilityService {
                     tick,
                     barrier,
                     keep_in_bag: picker == Some(*key),
+                    dropped_instance: retired
+                        .as_ref()
+                        .filter(|o| o.dropper == Some(*key))
+                        .map(|o| o.blueprint.description.physics.sequences.instance),
                 });
             }
         }

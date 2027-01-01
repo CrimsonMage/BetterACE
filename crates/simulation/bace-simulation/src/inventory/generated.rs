@@ -146,11 +146,17 @@ impl Inventory {
             if proposal.changes.len() >= 1024 {
                 return Err(Error::Capacity);
             }
+            // A durable descendant changes effective custody even when its
+            // immediate parent stays the same. Its committed snapshot must
+            // advance the reserved revision. First publication of transient
+            // generated contents has no previous durable owner to retire.
+            let mut after = item.clone();
+            if !self.transient.contains(id) {
+                after.revision = item.revision.checked_add(1).ok_or(Error::Overflow)?;
+            }
             proposal.changes.push(bace_inventory::ItemChange {
                 before: Some(item.clone()),
-                // Only root ancestry changed. Preserve the accepted child
-                // mutation revision while fencing its exact durable snapshot.
-                after: item.clone(),
+                after,
             });
             changed.insert(*id);
             participants.insert(*id, item.revision);

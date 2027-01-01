@@ -1,6 +1,7 @@
 use super::*;
 mod doors;
 mod dwelling;
+mod ground;
 use bace_gameplay_api::SessionId;
 use bace_types::AccountId;
 use bace_wire::*;

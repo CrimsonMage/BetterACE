@@ -257,6 +257,24 @@ impl GameRuntime {
         for id in removals {
             replica.item_properties.remove(&id);
         }
+        if let Some(placement) = completion.work.operation.world_placement {
+            // The committed graph includes unchanged descendants of a dropped
+            // pack and slot shifts of items still in the player's possession.
+            for change in &completion.work.operation.ticket.proposal.changes {
+                let id = change.after.id;
+                if self
+                    .online_saves
+                    .inventory_baseline(binding.actor.0, id.0)
+                    .is_none()
+                    && let Some(counters) = replica.item_properties.remove(&id)
+                    && id == placement.item
+                {
+                    self.visibility
+                        .service
+                        .retain_drop_counters(id, key, counters);
+                }
+            }
+        }
         if !public.is_empty() {
             self.retain_observer_messages(vec![(binding.actor, public)])?;
         }

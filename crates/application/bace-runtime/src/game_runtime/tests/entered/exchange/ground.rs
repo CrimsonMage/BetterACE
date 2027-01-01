@@ -1,5 +1,7 @@
 //! ACE Player_Inventory.cs 1067–1095 and 1437–1448. Exercise both owners
 //! across a real UDP visibility boundary, including late entry.
+#[path = "ground/bag.rs"]
+mod bag;
 use super::*;
 use bace_wire::opcode::GameMessageOpcode as M;
 use std::time::Duration;
@@ -101,6 +103,14 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
     .await
     .expect("dropper receives move-to-world");
     let pos = pose(&f.runtime, item).await;
+    assert!(
+        !f.runtime
+            .players
+            .replication(me)
+            .unwrap()
+            .item_properties
+            .contains_key(&EntityId(item))
+    );
     let (mut second, key, other, _, _) =
         Box::pin(inventory::enter_second_player(&mut f, false)).await;
     second.send_message_on_queue(&f.runtime, key, 3, &ready);
@@ -144,6 +154,10 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
     )
     .await
     .expect("other player picks up and first observer sees removal");
+    assert!(
+        !second.has_create(item, b),
+        "picker already knows visible root"
+    );
     assert_stack(&f.runtime, item, other.0, 100).await;
     let ready_at = std::time::Instant::now() + Duration::from_secs(2);
     poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |_, _, _| {
@@ -206,7 +220,87 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
         !f.client.has_delete(item, a),
         "picker retains object in bag"
     );
+    assert!(
+        !f.client.has_create(item, a),
+        "returning picker knows visible root"
+    );
+    assert!(
+        !f.runtime
+            .players
+            .replication(other)
+            .unwrap()
+            .item_properties
+            .contains_key(&EntityId(item))
+    );
     assert_stack(&f.runtime, item, me.0, 100).await;
+    // Both sessions request the same stack before either sees a reply.
+    let ready_at = std::time::Instant::now() + Duration::from_secs(2);
+    poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, _, _| {
+        std::time::Instant::now() >= ready_at
+            && [me, other].into_iter().all(|actor| {
+                r.visibility
+                    .service
+                    .test_accepted_view(actor)
+                    .is_some_and(|v| v.grounded && !v.held)
+            })
+    })
+    .await;
+    let a = f.client.messages.len();
+    let b = second.messages.len();
+    f.client
+        .send_message_on_queue(&f.runtime, f.key, 3, &action(4, A::DropItem, &[item]));
+    tokio::time::timeout(
+        Duration::from_secs(35),
+        poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |_, c, d| {
+            placed(c, a, E::InventoryPutObjectIn3D, item) && d.has_create(item, b)
+        }),
+    )
+    .await
+    .expect("third drop visible to both players");
+    let ready_at = std::time::Instant::now() + Duration::from_secs(2);
+    poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |_, _, _| {
+        std::time::Instant::now() >= ready_at
+    })
+    .await;
+    let a = f.client.messages.len();
+    let b = second.messages.len();
+    f.client.send_message_on_queue(
+        &f.runtime,
+        f.key,
+        3,
+        &action(5, A::PutItemInContainer, &[item, me.0, 0]),
+    );
+    second.send_message_on_queue(
+        &f.runtime,
+        key,
+        3,
+        &action(4, A::PutItemInContainer, &[item, other.0, 0]),
+    );
+    let acquired =
+        |c: &client::Client, start| placed(c, start, E::InventoryPutObjInContainer, item);
+    let rejected = |c: &client::Client, start| {
+        placed(c, start, E::InventoryServerSaveFailed, item) && c.has_delete(item, start)
+    };
+    tokio::time::timeout(
+        Duration::from_secs(35),
+        poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |_, c, d| {
+            (acquired(c, a) && rejected(d, b)) || (rejected(c, a) && acquired(d, b))
+        }),
+    )
+    .await
+    .expect("one placement and one rejection for the disputed stack");
+    assert_ne!(acquired(&f.client, a), acquired(&second, b));
+    let winner = if acquired(&f.client, a) { me } else { other };
+    assert_stack(&f.runtime, item, winner.0, 100).await;
+    for actor in [me, other] {
+        assert_eq!(
+            f.runtime
+                .online_saves
+                .inventory_baseline(actor.0, item)
+                .is_some(),
+            actor == winner
+        );
+    }
     second.disconnect(&f.runtime, key);
     poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, _, _| {
         !r.sessions.contains_key(&key)

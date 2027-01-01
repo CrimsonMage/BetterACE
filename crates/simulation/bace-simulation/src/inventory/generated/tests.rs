@@ -206,7 +206,7 @@ fn rejected_generated_batch_has_no_partial_items_or_containers() {
 }
 
 #[test]
-fn durable_bag_crossing_world_fences_every_child_without_inventing_mutations() {
+fn durable_bag_fences_each_custody_change_without_altering_child_placement() {
     let mut inventory = Inventory::new(20);
     inventory.register_container(container(1, Some(1))).unwrap();
     inventory
@@ -250,7 +250,10 @@ fn durable_bag_crossing_world_fences_every_child_without_inventing_mutations() {
             .iter()
             .find(|c| c.after.id == child)
             .unwrap();
-        assert_eq!(change.before.as_ref(), Some(&change.after));
+        let mut expected = change.before.clone().unwrap();
+        assert_eq!(expected.revision, 1);
+        expected.revision = 2;
+        assert_eq!(change.after, expected);
         assert!(inventory.reserved(child));
     }
     let receipt = InventoryReceipt {
@@ -262,6 +265,14 @@ fn durable_bag_crossing_world_fences_every_child_without_inventing_mutations() {
             .map(|c| (c.after.id, c.after.revision))
             .collect(),
     };
+    let mut stale = receipt.clone();
+    stale
+        .revisions
+        .iter_mut()
+        .find(|(id, _)| *id == EntityId(12))
+        .unwrap()
+        .1 = 1;
+    assert!(inventory.confirm(&stale).is_err());
     let mut missing = receipt.clone();
     missing.revisions.pop();
     assert!(inventory.confirm(&missing).is_err());
@@ -271,6 +282,8 @@ fn durable_bag_crossing_world_fences_every_child_without_inventing_mutations() {
     assert_eq!(inventory.containers[&EntityId(10)].root_owner, None);
     assert_eq!(inventory.containers[&EntityId(11)].root_owner, None);
     assert_eq!(inventory.containers[&EntityId(10)].revision, 2);
+    assert_eq!(inventory.containers[&EntityId(11)].revision, 2);
+    assert_eq!(inventory.item(EntityId(12)).unwrap().revision, 2);
     let operation = inventory
         .apply(
             InventoryRequest::Move {
@@ -295,7 +308,8 @@ fn durable_bag_crossing_world_fences_every_child_without_inventing_mutations() {
         })
         .unwrap();
     assert!(inventory.owned(EntityId(1), EntityId(12)));
-    assert_eq!(inventory.item(EntityId(12)).unwrap().revision, 1);
+    assert_eq!(inventory.containers[&EntityId(11)].revision, 3);
+    assert_eq!(inventory.item(EntityId(12)).unwrap().revision, 3);
     assert_eq!(
         inventory.containers[&EntityId(11)].root_owner,
         Some(EntityId(1))

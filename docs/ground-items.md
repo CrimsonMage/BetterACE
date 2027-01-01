@@ -24,5 +24,41 @@ and a private SQLite store. A 100-Pyreal stack crosses between accounts
 and returns with the same identity and quantity. It checks cell and XYZ
 against the committed placement, one create per observer, no duplicate
 create for either dropper, removal for observers and no picker delete.
-This is a server and wire test. Retail rendering, sloped surfaces and
-simultaneous competing pickups are outside this fixture.
+A third drop lets both accounts request the same stack before either
+receives a reply. Exactly one placement, one refusal and one saved owner
+are required. The companion test `two_players_swap_bag_and_nested_stack_on_ground_twice`
+passes a bag with 100 Pyreals in both directions, checking the child
+description and inventory counters on both accounts. These are server
+and wire tests. Retail rendering and sloped surfaces remain unverified.
+
+## Transfer checks
+
+ACE `Player_Inventory.cs` lines 1089 and 1445 broadcasts from the
+player. In `ACE.Entity/Enum/Sound.cs` lines 148–149 pickup is 0x8F and
+drop is 0x90. The wire test checks the F750 actor, sound and volume for
+the owner and a nearby observer.
+
+For a nonempty bag, the contained items keep their immediate parent but
+change effective custody. Each previously saved child participates in
+the placement receipt with a checked revision increment. A stale or
+incomplete receipt cannot change the inventory. First publication of
+transient generated contents keeps its existing revision policy.
+
+The private sequence map releases the dropped root and contained items.
+The visible root retains the dropper's counters for the lifetime of
+that ground object. A player who sees the root can pick it up without
+a second create. A different player receives fresh private counters.
+Previously hidden children arrive with the private ViewContents result.
+An immediate pickup before the first public view still removes the
+item for the previous owner. A new drop waits for outstanding retirement
+work on that ID to enter the reliable queue.
+
+Run each opt-in test as its own process with the approved assets and
+world manifest. The runtime installs its treasure tables once per process.
+
+```sh
+cargo test -p bace-runtime --lib two_players_observe_drop -- --ignored
+cargo test -p bace-runtime --lib two_players_swap_bag -- --ignored
+cargo test -p bace-runtime --lib pickup_before_first_visibility_read
+cargo test -p bace-simulation --lib inventory::generated
+```

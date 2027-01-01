@@ -310,6 +310,7 @@ impl VisibilityService {
             entity: id,
             tick,
             keep_in_bag,
+            dropped_instance,
             ..
         } = o
             .retirements
@@ -323,8 +324,21 @@ impl VisibilityService {
             .clone();
         let mut messages = Vec::new();
         // The picker keeps the same client object under the new parent.
-        if !keep_in_bag && let Some(sent) = o.sent.get(&id) {
-            append_deletes(&mut messages, &sent.blueprint);
+        if !keep_in_bag {
+            if let Some(sent) = o.sent.get(&id) {
+                append_deletes(&mut messages, &sent.blueprint);
+            } else if let Some(instance_sequence) = dropped_instance {
+                // The dropper knows the object even when the first PVS
+                // read has not completed before another player picks it up.
+                messages.push(ReplicationMessage {
+                    queue: 10,
+                    bytes: ObjectControl::Delete {
+                        object_id: id.0,
+                        instance_sequence,
+                    }
+                    .encode(),
+                });
+            }
         }
         match self.publish(key, delta.ticket, messages, BTreeMap::new(), delta.removes) {
             Ok(()) => {

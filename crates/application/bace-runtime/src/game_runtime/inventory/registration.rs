@@ -131,7 +131,7 @@ impl GameRuntime {
                 return Ok(false);
             }
             if let Some(model) = ground {
-                if completion
+                let registration = if completion
                     .work
                     .operation
                     .world_placement
@@ -144,8 +144,15 @@ impl GameRuntime {
                     )
                 } else {
                     model.register(&mut self.visibility.service, 0)
+                };
+                match registration {
+                    Ok(()) => {}
+                    Err(
+                        crate::visibility_service::VisibilityServiceError::Busy
+                        | crate::visibility_service::VisibilityServiceError::Capacity,
+                    ) => return Ok(false),
+                    Err(e) => return Err(format!("ground visibility: {e:?}")),
                 }
-                .map_err(|e| format!("ground visibility: {e:?}"))?;
             }
         }
         for change in &completion.work.operation.ticket.proposal.changes {
@@ -154,11 +161,21 @@ impl GameRuntime {
                 .as_ref()
                 .is_some_and(|b| b.place == ItemPlace::World)
                 && change.after.place != ItemPlace::World
-            {
-                self.visibility
+                && let Some(counters) = self
+                    .visibility
                     .service
                     .retire_for_pickup(change.after.id, pending.key)
-                    .map_err(|e| format!("ground pickup retirement: {e:?}"))?;
+                    .map_err(|e| format!("ground pickup retirement: {e:?}"))?
+                && matches!(change.after.place, ItemPlace::Contained { .. })
+                && let Some(replica) = self
+                    .players
+                    .replication(pending.binding.actor)
+                    .filter(|r| r.key == pending.key && r.binding == pending.binding)
+            {
+                replica
+                    .item_properties
+                    .entry(change.after.id)
+                    .or_insert(counters);
             }
         }
         world.regions.forget_inventory_sources(&acquired)?;
