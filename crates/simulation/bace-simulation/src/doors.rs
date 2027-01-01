@@ -330,7 +330,24 @@ impl Doors {
         let (range, clear) = world
             .door_use_geometry(actor, door, entry.prepared.use_radius)
             .map_err(|_| DoorRejection::MissingGeometry)?;
-        Self::activate(entry, &mut self.events, door, tick, range, clear)
+        let mut change = Self::activate(entry, &mut self.events, door, tick, range, clear)?;
+        // ACE Door.OnTalk and WorldObject.GetRelativeDir. Freeze this at
+        // accepted Use time so later movement or queued projection cannot
+        // change who hears the prompt. Linked switches never take this path.
+        if let DoorChange::Motion {
+            open: true,
+            direct_front_open,
+            ..
+        } = &mut change
+            && let Ok((cell, state)) = world.actor_state(door)
+            && let Ok((from, _)) = world.actor_in_frame(actor, cell)
+        {
+            *direct_front_open =
+                crate::combat::relative_bearing(from - state.position(), state.heading_radians())
+                    .abs()
+                    <= 90.;
+        }
+        Ok(change)
     }
     fn activate(
         entry: &mut Entry,
@@ -539,6 +556,7 @@ fn change(door: EntityId, action: DoorAction) -> DoorChange {
         DoorAction::Motion(m) => DoorChange::Motion {
             door,
             open: m.open,
+            direct_front_open: false,
             generation: m.generation,
             server_control: m.server_control,
             animation_sequence: m.animation_sequence,

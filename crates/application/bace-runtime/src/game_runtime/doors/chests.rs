@@ -47,6 +47,11 @@ impl GameRuntime {
             .map(|(&id, v)| (id, v.proposal_copy()))
             .collect();
         let batch = ContainerOutput {
+            activation_talk: self
+                .world
+                .as_ref()
+                .and_then(|world| world.regions.appraisal_source(id))
+                .and_then(emotes::activation_talk),
             id,
             close_only,
             binding,

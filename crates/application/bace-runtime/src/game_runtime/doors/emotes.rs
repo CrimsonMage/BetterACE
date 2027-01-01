@@ -4,6 +4,23 @@ use bace_content::WeenieV1;
 use bace_replication::ReplicationMessage;
 use bace_wire::{ChatMessage, ChatMessageType};
 
+/// Door.SetEphemeralValues and Chest.SetEphemeralValues both OR in Use.
+/// String17 stays private. It must never enter the observer LocalBroadcast.
+pub(super) fn activation_talk(source: &WeenieV1) -> Option<&str> {
+    let p = &source.properties;
+    if !matches!(source.weenie_type, 19 | 20)
+        || p.ints.iter().any(|v| v.id == 119 && v.value == 0)
+        || !p.ints.iter().any(|v| v.id == 83 && v.value & 0x10 != 0)
+    {
+        return None;
+    }
+    p.strings
+        .iter()
+        .find(|v| v.id == 17)
+        .map(|v| v.value.as_str())
+        .filter(|text| !text.is_empty() && text.len() <= 4096 && !text.contains('\0'))
+}
+
 pub(super) fn door_use(source: &WeenieV1) -> Result<Option<ReplicationMessage>, String> {
     let mut sets = source
         .properties
@@ -64,6 +81,35 @@ mod tests {
     }
 
     #[test]
+    fn activation_talk_requires_an_active_door_or_chest_and_bounded_text() {
+        let mut source = WeenieV1 {
+            schema_version: 1,
+            weenie_id: 8513,
+            class_name: "door".into(),
+            weenie_type: 19,
+            last_modified: None,
+            properties: Default::default(),
+        };
+        source.properties.strings.push(Property {
+            id: 17,
+            value: "Echo".into(),
+        });
+        assert_eq!(activation_talk(&source), None);
+        source.properties.ints.push(Property { id: 83, value: 16 });
+        assert_eq!(activation_talk(&source), Some("Echo"));
+        source.weenie_type = 57;
+        assert_eq!(activation_talk(&source), None);
+        source.weenie_type = 20;
+        source.properties.ints.push(Property { id: 119, value: 0 });
+        assert_eq!(activation_talk(&source), None);
+        source.properties.ints[1].value = 1;
+        source.properties.ints[0].value = 65552;
+        assert_eq!(activation_talk(&source), Some("Echo"));
+        source.properties.strings[0].value = "x".repeat(4097);
+        assert_eq!(activation_talk(&source), None);
+    }
+
+    #[test]
     #[ignore = "requires the accepted BACE_WORLD_MANIFEST"]
     fn authored_doors_and_item_broadcasts_project_from_the_current_pack() {
         use bace_storage_codec::{PackKey, PackLookup};
@@ -82,6 +128,14 @@ mod tests {
             let message = door_use(&lookup(id)).unwrap().expect("LocalBroadcast");
             assert_eq!(message.queue, 9);
             assert_eq!(&message.bytes[..4], &[0xe0, 0xf7, 0, 0]);
+        }
+        for id in [8513, 9028, 9029, 9030, 8374, 9104, 10935, 35405] {
+            let source = lookup(id);
+            assert!(
+                activation_talk(&source).is_some(),
+                "missing private talk {id}"
+            );
+            assert!(door_use(&source).unwrap().is_none(), "public talk {id}");
         }
         for id in [14538, 14539, 14540, 14541] {
             // These chests declare CastSpell and have no Use response.

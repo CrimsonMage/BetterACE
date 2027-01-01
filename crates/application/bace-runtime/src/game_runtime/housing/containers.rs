@@ -156,6 +156,7 @@ pub(super) fn render(
         return Err("unexpected housing panel".into());
     };
     ContainerOutput {
+        activation_talk: None,
         id,
         close_only,
         binding: work.binding,
@@ -166,6 +167,7 @@ pub(super) fn render(
 }
 
 pub(in crate::game_runtime) struct ContainerOutput<'a> {
+    pub(in crate::game_runtime) activation_talk: Option<&'a str>,
     pub(in crate::game_runtime) id: EntityId,
     pub(in crate::game_runtime) close_only: bool,
     pub(in crate::game_runtime) binding: CharacterBinding,
@@ -183,6 +185,7 @@ impl ContainerOutput<'_> {
         max: usize,
     ) -> Result<bace_replication::SessionBatch, String> {
         let Self {
+            activation_talk,
             id,
             close_only,
             binding,
@@ -263,6 +266,14 @@ impl ContainerOutput<'_> {
             }),
         }
         if !close_only {
+            if open == Some(true)
+                && let Some(text) = activation_talk
+            {
+                steps.push(P::System {
+                    text,
+                    chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+                });
+            }
             steps.push(P::Simple(SimpleGameEvent::UseDone(0)));
         }
         events
@@ -292,3 +303,6 @@ impl ContainerOutput<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod talk_tests;

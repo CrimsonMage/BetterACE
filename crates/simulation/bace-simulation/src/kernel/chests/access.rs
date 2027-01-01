@@ -137,10 +137,30 @@ impl Kernel {
         {
             return Ok(DoorChange::ChestInUse);
         }
+        // Chest.SetEphemeralValues supplies Use even on Generate|Talk
+        // chests. Reserve generation only after the viewer and lock checks.
+        let response = self
+            .generators
+            .machines
+            .get(&id)
+            .map(|machine| machine.definition())
+            .filter(|definition| definition.activation_response & 0x10000 != 0)
+            .map(|definition| definition.identity);
+        let pending = response
+            .map(|identity| {
+                self.preview_generator_control(identity, crate::GeneratorControl::Activate)
+            })
+            .transpose()
+            .map_err(|_| Error::Capacity)?;
         let generation = self
             .inventory
             .open_chest(id)
             .map_err(|_| Error::InvalidState)?;
+        if let Some((machine, transition)) = pending {
+            self.generators
+                .adopt(id, machine, transition)
+                .expect("preflighted generator capacity before opening chest");
+        }
         let chest = self.chests.roots.get_mut(&id).expect("checked chest");
         chest.viewer = Some(context);
         chest

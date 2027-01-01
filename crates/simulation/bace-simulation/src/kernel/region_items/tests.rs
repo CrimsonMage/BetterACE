@@ -336,7 +336,7 @@ fn verified_ethereal_switch_is_usable_with_no_dynamic_obstruction() {
     };
     assert!(matches!(
         kernel.doors.begin_use(context, lever, &mut kernel.world, 1),
-        Ok(Some(bace_gameplay_api::DoorChange::Motion { door: target, open: true, .. }))
+        Ok(Some(bace_gameplay_api::DoorChange::Motion { door: target, open: true, direct_front_open: false, .. }))
             if target == door
     ));
 }
@@ -734,4 +734,82 @@ fn chest_exclusive_window_withdrawal_replay_and_relock() {
             .collect::<Vec<_>>(),
         [true]
     );
+}
+
+#[test]
+fn door_talk_uses_accepted_side_at_open_and_never_the_opener_heading() {
+    // ACE WorldObject.GetRelativeDir evaluates the door's heading (+Y here).
+    for (x, y, front) in [(17., 18.5, true), (18.5, 17., true), (17., 15.5, false)] {
+        let (mut k, mut input) = fixture();
+        let shape = input.items.roots[0].shape.clone();
+        input.items = PreparedWorldRegionItems::default();
+        let door = EntityId(202);
+        let actor = EntityId(203);
+        let cell = 0x1234_0001;
+        for (entity, origin) in [(door, [17., 17., 0.]), (actor, [x, y, 0.])] {
+            input.region.roots.push(crate::PreparedGeneratorRoot {
+                entity,
+                script: None,
+                chest: None,
+                location: bace_gameplay_api::GeneratorLocation {
+                    cell,
+                    origin,
+                    rotation: [0., 0., 0., 1.],
+                },
+                shape: shape.clone(),
+                authored_static: false,
+                authored_ethereal: false,
+                portal: None,
+                creature: None,
+                loadout: None,
+            });
+        }
+        let mut prepared = linked_door(cell);
+        prepared.use_radius = 2.;
+        input.doors.push((door, prepared));
+        assert!(k.admit_resident_region_complete(input).is_ok());
+        let result = k.doors.apply(actor, door, &k.world, 10).unwrap();
+        assert!(
+            matches!(result,bace_gameplay_api::DoorChange::Motion{
+            open:true,direct_front_open,..} if direct_front_open==front),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn chest_compound_activation_generates_only_on_successful_open() {
+    use bace_gameplay_api::DoorChange;
+    let (mut k, chest, actor, _) = chest_fixture();
+    let mut user = chest_visitor(&mut k, actor);
+    let mut def = crate::kernel::generator_mixed::tests::definition::definition();
+    def.identity.entity = chest;
+    def.location.cell = 0x12340001;
+    def.initial_count = 0;
+    def.activation_response = 0x10010;
+    def.kind = bace_gameplay_api::GeneratorKind::Chest;
+    def.profiles[0].where_create = 8;
+    k.register_generator(Arc::new(def)).unwrap();
+    k.use_chest(user, chest, false);
+    assert_eq!(
+        k.take_door_outcome().unwrap().result,
+        Ok(DoorChange::Locked { door: chest })
+    );
+    assert_eq!(k.generators.machines[&chest].pending(), 0);
+    assert!(k.chests.reserve_unlock(chest, 5));
+    k.chests.finish_unlock(chest, 5, Some(user.actor), k.tick);
+    user.sequence += 1;
+    k.use_chest(user, chest, false);
+    assert!(matches!(
+        k.take_door_outcome().unwrap().result,
+        Ok(DoorChange::ChestView { open: true, .. })
+    ));
+    assert_eq!(k.generators.machines[&chest].pending(), 1);
+    user.sequence += 1;
+    k.use_chest(user, chest, true);
+    assert!(matches!(
+        k.take_door_outcome().unwrap().result,
+        Ok(DoorChange::ChestView { open: false, .. })
+    ));
+    assert_eq!(k.generators.machines[&chest].pending(), 1);
 }

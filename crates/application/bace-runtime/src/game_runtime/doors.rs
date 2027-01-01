@@ -327,8 +327,28 @@ impl GameRuntime {
         } else {
             "The door is locked!"
         };
+        let talk = match result {
+            Ok(DoorChange::Motion {
+                door,
+                direct_front_open: true,
+                open: true,
+                ..
+            }) => self
+                .world
+                .as_ref()
+                .and_then(|world| world.regions.appraisal_source(door))
+                .and_then(emotes::activation_talk),
+            _ => None,
+        };
         let steps = [
-            P::Social(bace_wire::SocialEvent::Transient(text)),
+            if let Some(text) = talk {
+                P::System {
+                    text,
+                    chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+                }
+            } else {
+                P::Social(bace_wire::SocialEvent::Transient(text))
+            },
             P::Simple(bace_wire::SimpleGameEvent::UseDone(code)),
         ];
         let replica = self
@@ -339,7 +359,7 @@ impl GameRuntime {
             .events
             .project_inventory(
                 binding,
-                if locked.is_some() || chest_message {
+                if locked.is_some() || chest_message || talk.is_some() {
                     &steps
                 } else {
                     &steps[1..]

@@ -9,6 +9,8 @@ pub enum DoorChange {
     Motion {
         door: EntityId,
         open: bool,
+        /// Front-side direct opening. Only this recipient may see Door.OnTalk.
+        direct_front_open: bool,
         generation: u64,
         server_control: u16,
         animation_sequence: u16,
