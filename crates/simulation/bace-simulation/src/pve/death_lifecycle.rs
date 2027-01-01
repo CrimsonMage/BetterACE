@@ -528,7 +528,17 @@ impl Population {
         });
         Ok(prepared.forest)
     }
+    #[cfg(test)]
     pub(crate) fn maintain(&mut self, world: &mut World, tick: u64) {
+        self.maintain_with_scripts(world, tick, |_| true);
+    }
+
+    pub(crate) fn maintain_with_scripts(
+        &mut self,
+        world: &mut World,
+        tick: u64,
+        script_idle: impl Fn(EntityId) -> bool,
+    ) {
         for pending in self.pending.values_mut() {
             if self.proposals.len() == self.capacity {
                 break;
@@ -553,6 +563,14 @@ impl Population {
                 && !pending.submitted
                 && (pending.death_motion.is_some() || tick >= pending.ready)
             {
+                // Delay the first loot stage, before shared rewards reserve the
+                // killer. Death scripts still need their body and may award XP.
+                if pending.origin.is_some()
+                    && pending.proposal.awaiting_loot_stage
+                    && !script_idle(pending.proposal.victim)
+                {
+                    continue;
+                }
                 self.proposals.push_back(pending.proposal.clone());
                 pending.submitted = true;
             }

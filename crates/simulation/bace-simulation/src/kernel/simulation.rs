@@ -1093,7 +1093,10 @@ impl Kernel {
             .map_err(|_| SimulationError::SkillRefresh)?;
         self.stage_npc_shared_rewards()
             .map_err(|_| SimulationError::SkillRefresh)?;
-        self.population.maintain(&mut self.world, self.tick);
+        self.population
+            .maintain_with_scripts(&mut self.world, self.tick, |id| {
+                !self.npcs.has_source(id) || self.npcs.can_retire_idle_source(id)
+            });
         self.step_generators()?;
         self.population.think_with_targets(
             &mut self.world,

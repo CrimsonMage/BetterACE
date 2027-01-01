@@ -81,6 +81,9 @@ pub(super) struct NpcRuntime {
     registration: Option<PreparedNpcRegistration>,
     head_job: Option<Job<SourceHeadPrepared>>,
     definitions: BTreeMap<EntityId, PreparedNpcRegistration>,
+    // Subset of definitions. An accepted generated death can precede delivery
+    // of the final notification, even while the same landblock stays active.
+    dead_sources: BTreeSet<EntityId>,
     proposals: VecDeque<NpcProposal>,
     notifications: VecDeque<NpcNotification>,
     notifications_drained: bool,
@@ -103,6 +106,11 @@ pub(super) struct NpcRuntime {
     reported_failure: Option<String>,
 }
 impl NpcRuntime {
+    #[cfg(test)]
+    pub(super) fn retains_script(&self, actor: EntityId) -> bool {
+        self.definitions.contains_key(&actor) || self.coordinator.binding(actor).is_some()
+    }
+
     pub(super) fn appraisal_source(&self, id: EntityId) -> Option<&bace_content::WeenieV1> {
         self.definitions
             .get(&id)
@@ -173,6 +181,7 @@ impl NpcRuntime {
             registration: None,
             head_job: None,
             definitions: BTreeMap::new(),
+            dead_sources: BTreeSet::new(),
             proposals: VecDeque::new(),
             notifications: VecDeque::new(),
             notifications_drained: false,
@@ -192,8 +201,20 @@ impl NpcRuntime {
             reported_failure: None,
         }
     }
+    pub(super) fn note_dead_source(
+        &mut self,
+        id: EntityId,
+        identity: bace_simulation::NpcScriptIdentity,
+    ) {
+        if self.definitions.get(&id).is_some_and(|registration| {
+            registration.admitted && registration.script_identity() == identity
+        }) {
+            self.dead_sources.insert(id);
+        }
+    }
     pub(super) fn has_pending(&self) -> bool {
-        !self.generated_registrations.is_empty()
+        !self.dead_sources.is_empty()
+            || !self.generated_registrations.is_empty()
             || !self.regions.is_empty()
             || !self.source_inventory.is_empty()
             || self.deletion_job.is_some()
@@ -518,7 +539,7 @@ impl GameRuntime {
         failure.map_or(Ok(()), Err)
     }
     fn poll_npc_sources(&mut self) -> Result<(), String> {
-        self.retire_unloaded_npc_sources();
+        self.retire_inactive_npc_sources();
         if !self.npc.initialized {
             let Some(world) = &self.world else {
                 return Ok(());
@@ -755,6 +776,7 @@ impl GameRuntime {
                     self.npc.registration = Some(registration);
                     return Err("NPC previous source incarnation remains retained".into());
                 }
+                self.npc.dead_sources.remove(&registration.actor);
                 self.npc.definitions.remove(&registration.actor);
             }
             let mut invocation = [0; 16];
@@ -795,7 +817,10 @@ impl GameRuntime {
         Ok(())
     }
 
-    fn retire_unloaded_npc_sources(&mut self) {
+    fn retire_inactive_npc_sources(&mut self) {
+        if !self.npc.notifications_drained {
+            return;
+        }
         let Some(world) = &self.world else { return };
         let stale: Vec<_> = self
             .npc
@@ -803,10 +828,13 @@ impl GameRuntime {
             .iter()
             .filter(|(id, registration)| {
                 registration.admitted
-                    && world
-                        .regions
-                        .prepared_region(registration.landblock)
-                        .is_none_or(|region| region.fence.activation_epoch != registration.epoch)
+                    && (self.npc.dead_sources.contains(id)
+                        || world
+                            .regions
+                            .prepared_region(registration.landblock)
+                            .is_none_or(|region| {
+                                region.fence.activation_epoch != registration.epoch
+                            }))
                     && !self.npc.coordinator.busy(**id)
                     && !self.npc.idle.contains_key(id)
                     && !self.npc.handins.contains_key(id)
@@ -822,6 +850,7 @@ impl GameRuntime {
             .collect();
         for id in stale {
             if self.npc.coordinator.release_source(id).is_ok() {
+                self.npc.dead_sources.remove(&id);
                 self.npc.definitions.remove(&id);
             }
         }

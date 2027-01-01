@@ -351,7 +351,12 @@ impl GameRuntime {
                     p.phase = Phase::AwaitingRewards;
                 }
                 Ok(()) if stage => p.phase = Phase::Saving,
-                Ok(()) => p.phase = Phase::Finalizing,
+                Ok(()) => {
+                    if let Some(identity) = outcome.retired_script {
+                        self.npc.note_dead_source(p.proposal.victim, identity);
+                    }
+                    p.phase = Phase::Finalizing;
+                }
                 Err(error) if stage => {
                     p.phase = Phase::Cold;
                     p.prepared = None;

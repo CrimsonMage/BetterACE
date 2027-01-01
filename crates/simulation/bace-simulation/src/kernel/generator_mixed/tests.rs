@@ -494,3 +494,145 @@ fn external_generation_waits_for_recovery_and_skips_items_rejections_and_restore
         assert!(k.take_npc_notification().is_none());
     }
 }
+
+#[test]
+fn generated_script_lives_until_death_work_and_exact_corpse_receipt_finish() {
+    use crate::{CombatEvent, PveServiceAction as A, PveServiceCommand};
+    let (mut k, key, shape) = setup();
+    let actor = EntityId(0x8000_0064);
+    k.seed_npc_ticket_epoch(2).unwrap();
+    k.configure_npc_services_without_catalogs(
+        Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+        1000,
+    )
+    .unwrap();
+    let identity = crate::NpcScriptIdentity {
+        template: 200,
+        program_hash: [1; 32],
+        content_generation: [2; 32],
+    };
+    let mut properties = bace_entity::EntityProperties::new(16).unwrap();
+    properties
+        .adopt(
+            properties
+                .propose(
+                    bace_entity::PropertyFamily::Bool,
+                    29,
+                    Some(bace_entity::PropertyValue::Bool(true)),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+    let script = crate::PreparedNpcScriptSource {
+        identity,
+        activation_target: None,
+        properties,
+        use_radius: 3.,
+        program: Arc::new(
+            bace_emotes::NativeProgram::prepare(
+                vec![bace_content::Emote {
+                    category: 3,
+                    probability: 1.,
+                    actions: vec![bace_content::EmoteAction {
+                        r#type: 8,
+                        message: Some("last words".into()),
+                        delay: 1.,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                Default::default(),
+            )
+            .unwrap(),
+        ),
+    };
+    let command = crate::GeneratorCommand {
+        correlation: 1,
+        action: crate::GeneratorAction::AdmitWithScripts {
+            sources: vec![(actor, script)],
+            action: Box::new(crate::GeneratorAction::AdmitMixedTrees {
+                key,
+                roots: vec![npc(100), item(101, shape), npc(102)],
+            }),
+        },
+    };
+    assert_eq!(k.handle_generator_command(command).result, Ok(()));
+    k.npcs.bind_admitted(actor, identity).unwrap();
+    k.acknowledge_npc_recovery_ready(actor).unwrap();
+    let body = k.world.combatant_mut(actor).unwrap();
+    let maximum = body.profile().maximum_health;
+    body.damage(maximum).unwrap();
+    let epoch = body.incarnation();
+    let event = CombatEvent::Damage {
+        target: actor,
+        target_incarnation: epoch,
+        attacker: None,
+        death_blow: None,
+        amount: maximum,
+        current: 0,
+        maximum,
+        killed: true,
+        revision: body.revision(),
+    };
+    assert!(k.population.ingest(
+        event,
+        &k.world,
+        &mut k.characters,
+        k.tick,
+        (true, false),
+        |_| false
+    ));
+    k.population
+        .record_monster_death(&k.world, actor, epoch, None);
+    let mut rejected = vec![];
+    k.deliver_monster_emotes(&mut rejected);
+    assert!(rejected.is_empty());
+    k.tick += 300;
+    k.population
+        .maintain_with_scripts(&mut k.world, k.tick, |id| k.npcs.can_retire_idle_source(id));
+    assert!(k.population.take_proposal().is_none());
+    assert!(k.world.body(actor).is_ok());
+    assert!(k.step_native_npcs().is_empty());
+    assert_eq!(k.take_npc_notification().unwrap().context.source, actor);
+    k.population
+        .maintain_with_scripts(&mut k.world, k.tick, |id| k.npcs.can_retire_idle_source(id));
+    let proposal = k.population.take_proposal().unwrap();
+    assert!(proposal.no_corpse && proposal.awaiting_loot_stage && proposal.drops.is_empty());
+    let operation = proposal.operation;
+    let submit = |k: &mut Kernel, action| {
+        k.handle_pve_service(PveServiceCommand {
+            correlation: 2,
+            action,
+        });
+        k.take_pve_service_outcome().unwrap()
+    };
+    let staged = submit(
+        &mut k,
+        A::Stage {
+            operation,
+            forest: Box::default(),
+        },
+    );
+    assert_eq!(staged.result, Ok(()));
+    assert!(staged.retired_script.is_none());
+    k.population.clear_empty_shared_reward(operation).unwrap();
+    k.population.maintain(&mut k.world, k.tick);
+    let proposal = k.population.take_proposal().unwrap();
+    let receipt = |corpse| A::Committed {
+        operation,
+        corpse,
+        items: vec![],
+        credits: proposal.experience_state.clone(),
+        social: None,
+    };
+    let rejected = submit(&mut k, receipt(Some(EntityId(5))));
+    assert!(rejected.result.is_err() && rejected.retired_script.is_none());
+    assert!(k.npcs.has_source(actor));
+    let accepted = submit(&mut k, receipt(None));
+    assert_eq!(accepted.result, Ok(()));
+    assert_eq!(accepted.retired_script, Some(identity));
+    assert!(!k.npcs.has_source(actor));
+    assert!(k.world.body(actor).is_err());
+    let duplicate = submit(&mut k, receipt(None));
+    assert!(duplicate.result.is_err() && duplicate.retired_script.is_none());
+}

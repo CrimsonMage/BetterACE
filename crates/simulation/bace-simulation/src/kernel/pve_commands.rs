@@ -27,6 +27,13 @@ impl Kernel {
             .population
             .submitted_death(operation)
             .ok_or(PveError::UnknownOperation)?;
+        if self.population.generated_origin(proposal.victim).is_some()
+            && self.npcs.has_source(proposal.victim)
+            && !self.npcs.can_retire_idle_source(proposal.victim)
+        {
+            // Retain the same receipt and body until late participants drain.
+            return Err(PveError::Capacity);
+        }
         let block = (proposal
             .position
             .as_ref()
@@ -171,6 +178,14 @@ impl Kernel {
     }
     pub(super) fn handle_pve_service(&mut self, command: crate::PveServiceCommand) {
         use crate::PveServiceAction as A;
+        let generated_victim = match &command.action {
+            A::Committed { operation, .. } => self
+                .population
+                .submitted_death(*operation)
+                .map(|p| p.victim)
+                .filter(|id| self.population.generated_origin(*id).is_some()),
+            _ => None,
+        };
         let result = if !command.valid_bounds() {
             Err(PveError::InvalidReceipt)
         } else {
@@ -199,8 +214,19 @@ impl Kernel {
                 } => self.confirm_prepared_pve_committed(operation, corpse, &items, &credits, None),
             }
         };
+        let mut retired_script = None;
+        if result.is_ok()
+            && let Some(id) = generated_victim
+            && self.npcs.has_source(id)
+        {
+            retired_script = self.npcs.admitted_identity(id);
+            self.npcs
+                .retire_idle_source(id)
+                .expect("preflighted idle death script");
+        }
         self.pve_service_outcomes
             .push_back(crate::PveServiceOutcome {
+                retired_script,
                 correlation: command.correlation,
                 result,
             });

@@ -8,6 +8,7 @@ use bace_wire::{
 enum Case {
     Retaliation,
     Corpse,
+    ScriptedCorpse,
     InvalidCorpse,
     ContendedPlacement,
     LootAndLogout,
@@ -26,6 +27,12 @@ async fn academy_sparring_golem_retaliates_to_authenticated_melee() {
 #[ignore = "requires SQLite, approved DATs, and accepted full native pack"]
 async fn academy_sparring_golem_death_replaces_actor_with_durable_corpse() {
     spar_with_academy_golem(Case::Corpse).await;
+}
+
+#[tokio::test]
+#[ignore = "requires SQLite, approved DATs, and accepted full native pack"]
+async fn scripted_golem_releases_its_definition_after_the_death_message() {
+    spar_with_academy_golem(Case::ScriptedCorpse).await;
 }
 
 #[tokio::test]
@@ -106,6 +113,19 @@ async fn spar_with_academy_golem(case: Case) {
                 .unwrap();
             health.value.init_level = 1;
             health.value.current_level = 1;
+            if case == Case::ScriptedCorpse {
+                golem.properties.emotes = vec![bace_content::Emote {
+                    category: 3,
+                    probability: 1.,
+                    actions: vec![bace_content::EmoteAction {
+                        r#type: 8,
+                        message: Some("Farewell trainee".into()),
+                        delay: 0.25,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }];
+            }
             if matches!(case, Case::LootStack | Case::SplitStack) {
                 let loot = golem
                     .properties
@@ -234,6 +254,9 @@ async fn spar_with_academy_golem(case: Case) {
     .await
     .expect("Academy Golem and entered player must be visible");
     let golem = find_golem(&fixture.runtime, &fixture.client).unwrap();
+    if case == Case::ScriptedCorpse {
+        assert!(fixture.runtime.npc.retains_script(EntityId(golem)));
+    }
     let golem_appearance = fixture
         .runtime
         .visibility
@@ -496,6 +519,17 @@ async fn spar_with_academy_golem(case: Case) {
             return;
         }
         let corpse = corpse_id(&fixture.runtime, &fixture.client).unwrap();
+        if case == Case::ScriptedCorpse {
+            assert!(!fixture.runtime.npc.retains_script(EntityId(golem)));
+            let line = b"Farewell trainee";
+            assert_eq!(
+                fixture.client.messages[attack_start..]
+                    .iter()
+                    .filter(|msg| msg.bytes.windows(line.len()).any(|part| part == line))
+                    .count(),
+                1
+            );
+        }
         let appearance = fixture
             .runtime
             .visibility

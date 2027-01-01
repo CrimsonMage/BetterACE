@@ -73,6 +73,7 @@ pub(super) fn accept(
                     return Err((error, event));
                 }
                 npc.idle.remove(&source);
+                npc.dead_sources.remove(&source);
                 npc.definitions.remove(&source);
             }
             Ok(R::Applied) if idle.releasing => {

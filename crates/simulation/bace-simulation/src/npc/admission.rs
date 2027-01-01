@@ -40,6 +40,10 @@ impl Npcs {
             .map(|s| s.activation_target)
             .ok_or(NpcFailure::MissingActor)
     }
+    pub(crate) fn admitted_identity(&self, actor: EntityId) -> Option<NpcScriptIdentity> {
+        self.sources.get(&actor)?.admission
+    }
+
     pub(crate) fn admitted_same(&self, actor: EntityId, identity: NpcScriptIdentity) -> bool {
         self.sources
             .get(&actor)

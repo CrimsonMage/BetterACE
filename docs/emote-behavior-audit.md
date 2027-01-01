@@ -71,3 +71,31 @@ The simulation `kernel::npc::monster_emotes` fixtures check motion mismatch,
 the default and one-second cadences, disabling the timer, player and awake
 exclusion, recovery holds and a single birth. These are trigger tests.
 They do not verify every authored motion, subsequent action or client animation.
+
+## Generated creature retirement
+
+A death script can still need the creature's position and the killer's
+unreserved quest registry. For a generated creature with native loot, the
+simulation waits for script work to finish before the initial shared loot
+stage. This keeps the body present while the script runs. The owner rechecks
+that the script is idle before swapping the body for committed world roots.
+Only the successful correlated completion releases the registration. The
+runtime matches the admitted program and content generation, then releases
+the coordinator binding once pending notifications and work drain. A region
+can stay loaded throughout. Neither a generic item detach nor a rejected
+death receipt grants this permission.
+
+The simulation fixture `generated_script_lives_until_death_work_and_exact_corpse_receipt_finish`
+uses delayed speech, no corpse, a wrong receipt, a successful retry and
+a duplicate. This path does not handle static respawn, explicit DeleteSelf
+archives or recovery of interrupted post-death script work. A script held
+on a missing service or failed save can delay its loot stage.
+
+The runtime test
+`scripted_golem_releases_its_definition_after_the_death_message` adds one
+delayed Death line to a private Academy fixture. It checks delivery, corpse
+placement, runtime release and logout. Both that fixture and the ordinary
+golem case exposed a shutdown stall when a different NPC was mid-motion.
+The world now cancels unfinished nonplayer interactions on dormancy. The
+simulation also drains the exact Ready callback after normal completion.
+Neither path bypasses pending durable work to unload a region.
