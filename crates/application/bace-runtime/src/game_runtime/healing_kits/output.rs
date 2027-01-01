@@ -193,6 +193,15 @@ impl GameRuntime {
                         item_id: p.item.0,
                         error: 0,
                     }));
+                    if matches!(
+                        p.phase,
+                        Phase::Rejected(bace_simulation::HealingKitError::Cowers)
+                    ) {
+                        steps.push(P::Group(bace_wire::GroupEvent::ErrorWithString {
+                            code: bace_wire::WeenieErrorWithString::CowersFromYou as u32,
+                            text: &p.target_name,
+                        }));
+                    }
                 }
             }
             Phase::CraftToolSound(sound_id) => {

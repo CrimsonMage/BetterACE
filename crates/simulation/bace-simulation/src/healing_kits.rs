@@ -387,6 +387,7 @@ pub enum HealingKitDecision {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealingKitError {
+    Cowers,
     Cooldown,
     Key(bace_interactions::KeyUseError),
     Ownership,

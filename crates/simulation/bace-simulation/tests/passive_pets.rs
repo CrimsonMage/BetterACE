@@ -387,6 +387,10 @@ fn golem_buffs_its_owner_only_after_commit_and_refreshes_on_its_own_quest_timer(
 use bace_simulation::{HealingKitCommand as C, HealingKitDecision as D, HealingKitError as E};
 
 fn mouf(radius: f32) -> Kernel {
+    mouf_with_type(radius, None)
+}
+
+fn mouf_with_type(radius: f32, creature_type: Option<i32>) -> Kernel {
     use bace_content::{Emote, EmoteAction};
     use bace_simulation::PreparedPassivePetSpell;
     let (mut kernel, mut profile, _) = setup();
@@ -448,7 +452,8 @@ fn mouf(radius: f32) -> Kernel {
     let profile_mut = Arc::make_mut(&mut profile);
     profile_mut.template = 46024;
     profile_mut.owner_spell = Some(Arc::new(
-        PreparedPassivePetSpell::prepare_give(46024, &[give], radius, protection).unwrap(),
+        PreparedPassivePetSpell::prepare_give(46024, creature_type, &[give], radius, protection)
+            .unwrap(),
     ));
     kernel
         .propose_passive_pet(owner, EntityId(10), EntityId(0x8000_0050), profile)
@@ -567,4 +572,56 @@ fn mouf_consumes_one_cookie_and_casts_on_the_owner_only_after_a_matching_receipt
     };
     assert_eq!((entry.spell, entry.caster), (5973, 0x8000_0050));
     assert_eq!((entry.spec.duration, entry.spec.value), (5400., 0.85));
+}
+
+// ACE Player_Inventory.cs:3397–3402 precedes the Give emote and its spell.
+#[test]
+fn olthoi_owner_can_feed_only_an_olthoi_pet() {
+    for creature_type in [None, Some(31), Some(1)] {
+        let mut kernel = mouf_with_type(3., creature_type);
+        kernel
+            .register_social_presence(
+                bace_social::SocialPresence {
+                    identity: bace_gameplay_api::social::SocialIdentity {
+                        character: EntityId(1),
+                        account: AccountId(1),
+                        name: "Player".into(),
+                    },
+                    access: 0,
+                    online: true,
+                    appear_offline: false,
+                    afk: false,
+                    gagged: false,
+                    olthoi: true,
+                    no_olthoi_talk: false,
+                    ignore_fellowship_requests: false,
+                    auto_accept_fellowship: false,
+                    share_fellowship_loot: false,
+                    society: 0,
+                    listen_allegiance: true,
+                    listen_general: true,
+                    listen_trade: true,
+                    listen_lfg: true,
+                    listen_roleplay: true,
+                    listen_society: true,
+                },
+                Default::default(),
+            )
+            .unwrap();
+        let result = respond(&mut kernel, give(1, 1, 11, 3));
+        if creature_type == Some(1) {
+            assert!(matches!(result, Ok(D::Proposed(_))));
+        } else {
+            assert!(matches!(result, Err(E::Cowers)));
+            assert!(kernel.take_inventory_proposal().is_none());
+        }
+        assert!(
+            kernel
+                .magic_registry(EntityId(1))
+                .unwrap()
+                .entries()
+                .is_empty()
+        );
+        assert_eq!(kernel.inventory_item(EntityId(11)).unwrap().stack, 3);
+    }
 }

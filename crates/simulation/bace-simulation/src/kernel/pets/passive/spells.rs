@@ -21,6 +21,7 @@ impl PreparedPassivePetSpell {
     /// shape is supported. Conflicting choices or additional gates fail closed.
     pub fn prepare_give(
         template: u32,
+        creature_type: Option<i32>,
         emotes: &[bace_content::Emote],
         radius: f32,
         spell: Arc<crate::PreparedMagicDefinition>,
@@ -58,6 +59,7 @@ impl PreparedPassivePetSpell {
             template,
             spell,
             trigger: PassiveTrigger::Give {
+                creature_type,
                 item,
                 message: message.to_owned(),
                 radius,

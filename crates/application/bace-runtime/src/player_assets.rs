@@ -2,6 +2,7 @@
 mod magic_damage;
 mod missile;
 mod presence;
+pub(crate) use presence::olthoi_heritage;
 mod restore;
 mod stats;
 pub use magic_damage::prepare_player_magic_damage;

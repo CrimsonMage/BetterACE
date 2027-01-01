@@ -36,6 +36,7 @@ impl Kernel {
             .ok_or(E::UnsupportedTarget)?;
         let spell = active.owner_spell.as_ref().ok_or(E::UnsupportedTarget)?;
         let PassiveTrigger::Give {
+            creature_type,
             item: template,
             radius,
             ..
@@ -73,6 +74,11 @@ impl Kernel {
             || self.inventory.reserved(item)
         {
             return Err(E::Stale);
+        }
+        // ACE 47edade3 Player_Inventory.cs:3397–3402 checks the recipient's
+        // CreatureType before executing a Give emote, including passive pets.
+        if creature_type != Some(1) && self.social_presence(actor).is_some_and(|p| p.olthoi) {
+            return Err(E::Cowers);
         }
         let definition = spell.prepared.spell.clone();
         self.characters

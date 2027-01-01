@@ -113,6 +113,20 @@ impl Kernel {
             if !owns_this || registration.owner_account != Some(context.account.0) {
                 return Err(E::NotOwner);
             }
+            // Recheck the admitted player and live CreatureType after cold
+            // house preparation. This gate never applies to an owner command.
+            if self
+                .social_presence(context.actor)
+                .is_some_and(|p| p.olthoi)
+                && !matches!(
+                    self.world
+                        .properties(recipient)
+                        .and_then(|p| p.get(bace_entity::PropertyFamily::Int, 2)),
+                    Some(bace_entity::PropertyValue::Int(1))
+                )
+            {
+                return Err(E::AccessDenied);
+            }
             if self.inventory.reserved(recipient)
                 || !self
                     .npcs

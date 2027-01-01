@@ -234,6 +234,12 @@ fn owner_spell(
         }
         bace_simulation::PreparedPassivePetSpell::prepare_give(
             source.weenie_id,
+            source
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == 2)
+                .map(|p| p.value),
             &source.properties.emotes,
             float(54, 0.6) as f32,
             definition,

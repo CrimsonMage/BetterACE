@@ -34,6 +34,7 @@ pub(crate) enum PassiveTrigger {
         heartbeat: u64,
     },
     Give {
+        creature_type: Option<i32>,
         item: u32,
         message: String,
         radius: f32,

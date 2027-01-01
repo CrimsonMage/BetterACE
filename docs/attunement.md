@@ -114,3 +114,11 @@ type. BetterACE retains the original request while the NPC Use controller
 walks. It rechecks the item, target and distance before reserving a hand-in.
 The `native_npc/inventory.rs` tests cover arrival, cancellation, a different
 operation trying to poll the approach, and both recipient types.
+
+The recipient check also precedes scripted feeding and automatic deed
+return in `Player_Inventory.cs` lines 3397–3402, 3419–3440 and 3460–3472.
+The passive pet profile carries the authored CreatureType. Deed offers
+that require a refusal use the NPC feedback path, and housing checks the
+live recipient again before changing ownership. See `passive_pets.rs`
+and the runtime `deed_cowering_and_scripts_take_precedence_over_abandonment`
+test. These checks do not add walking to the special feeding or deed paths.

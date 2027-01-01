@@ -11,6 +11,17 @@ pub(super) struct Offer {
     pub item: EntityId,
 }
 
+// ACE 47edade3 Player_Inventory.cs:3397–3402,3419,3460. Leave explicit
+// scripts and Olthoi refusals on the NPC path for approach and feedback.
+fn needs_npc_handin(heritage: i32, target: &WeenieV1) -> bool {
+    (crate::player_assets::olthoi_heritage(heritage) && source::int(target, 2) != 1)
+        || target
+            .properties
+            .emotes
+            .iter()
+            .any(|e| matches!(e.category, 1 | 6) && e.weenie_class_id == Some(9549))
+}
+
 impl GameRuntime {
     /// Called after admission of the NPC source, before a generic Give owns
     /// any work. Explicit Give/Refuse scripts keep precedence.
@@ -31,12 +42,10 @@ impl GameRuntime {
             return None;
         }
         let target = self.npc.appraisal_source(recipient);
-        if target.is_some_and(|t| {
-            t.properties
-                .emotes
-                .iter()
-                .any(|e| matches!(e.category, 1 | 6) && e.weenie_class_id == Some(9549))
-        }) {
+        let (player, _, _) = self.online_saves.baseline(binding.actor.0)?;
+        if target
+            .is_some_and(|t| needs_npc_handin(source::int(&player.player.entity.state, 188), t))
+        {
             return None;
         }
         if self.housing.has_pending()
@@ -122,4 +131,33 @@ pub(super) fn current(
         return Err("offered deed is not the current dwelling's deed".into());
     }
     Ok(candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn deed_cowering_and_scripts_take_precedence_over_abandonment() {
+        let mut target = WeenieV1 {
+            schema_version: 1,
+            weenie_id: 1,
+            class_name: "recipient".into(),
+            weenie_type: 10,
+            last_modified: None,
+            properties: Default::default(),
+        };
+        assert!(needs_npc_handin(12, &target));
+        set(&mut target.properties.ints, 2, 31);
+        assert!(needs_npc_handin(13, &target));
+        assert!(!needs_npc_handin(14, &target));
+        set(&mut target.properties.ints, 2, 1);
+        assert!(!needs_npc_handin(12, &target));
+        target.properties.emotes.push(bace_content::Emote {
+            category: 6,
+            weenie_class_id: Some(9549),
+            ..Default::default()
+        });
+        assert!(needs_npc_handin(12, &target));
+        assert!(needs_npc_handin(1, &target));
+    }
 }

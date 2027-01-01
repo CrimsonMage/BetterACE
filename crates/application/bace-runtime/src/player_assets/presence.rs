@@ -109,7 +109,7 @@ pub(super) fn prepare_properties(
 
 // Pinned Player.cs and ACE.Entity/Enum/HeritageGroup.cs. Both Olthoi
 // heritages are excluded from direct player rewards and luminance.
-fn olthoi_heritage(heritage: i32) -> bool {
+pub(crate) fn olthoi_heritage(heritage: i32) -> bool {
     matches!(heritage, 12 | 13)
 }
 
