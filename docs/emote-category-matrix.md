@@ -23,7 +23,7 @@ in the selected set can finish. “Partial” identifies a narrower path.
 | ID | Category | Sets | Status and evidence |
 |---:|---|---:|---|
 | 1 | Refuse | 2,794 | Routed by `npc/handin.rs` before Give, retaining the player's item |
-| 2 | Vendor | 6,156 | Gap at audit. ACE `Vendor.cs` 305–357 and EM 1763–1770 select a vendor subtype then a separate vendor heartbeat. A shop window alone does not trigger these sets. |
+| 2 | Vendor | 6,156 | Routed by `kernel/vendor_lazy/emotes.rs` and `native.rs`. ACE `Vendor.cs` 248–265, 284–357 and EM 1512–1554, 1763–1770. See [vendor interactions](#vendor-interactions). |
 | 3 | Death | 1,303 | Partial. ACE `Creature_Death.cs` 123 and EM 1998–2008. Accepted combat deaths select the last attacker or active combat pet owner. BetterACE preserves existing busy work. Generator cleanup is a separate path. |
 | 4 | Portal | 61 | Partial in `kernel/portals/traversal.rs`. Distinct from category 7 on the same portal. |
 | 5 | HeartBeat | 14,233 | Routed in `npc/pulse.rs`, with motion, interval and idle checks. Includes 25 pet sets and 59 vendor sets. |
@@ -60,6 +60,33 @@ in the selected set can finish. “Partial” identifies a narrower path.
 | 36 | NumCharacterTitlesFailure | 0 | InqNumCharacterTitles branch, no authored rows |
 | 37 | ReceiveLocalSignal | 706 | Routed for admitted recipients in `npc/signals.rs`. Non-NPC recipient coverage remains partial. |
 | 38 | ReceiveTalkDirect | 88 | Routed from a directed tell in `kernel/social/emotes.rs` |
+
+## Vendor interactions
+
+Filtering category 2 by `vendor_type` yields 896 Open, 896 Close, 817 Sell,
+936 Buy and 2,611 vendor HeartBeat sets. Open runs on accepted shop access.
+Buy and Sell describe the player's action and require the committed trade
+receipt. Close checks the most recent visitor's binding and cylinder distance
+every 45 ticks (1.5 seconds). Disconnect and shop removal retire the check.
+At most 64 checks run per tick, retaining later deadlines during a burst.
+
+Each invocation draws a separate vendor HeartBeat, even if the first draw
+misses. The scheduler admits both selected chains together, preserving their
+individual delays. A busy source skips the pair to preserve its existing
+customer and pending operations. Ordinary category 5 remains independent.
+
+The 6,256 actions in these sets use existing interpreter paths for Tell
+(3,496), Motion (2,646), InqIntStat (73), InqQuest (15), TurnToTarget (11),
+StampQuest (8), Act (3), DirectBroadcast (2) and PopUp (2). Animation assets,
+query data and durable quest completion still gate the corresponding actions.
+
+`bace-emotes/tests/vendor.rs` covers subtype selection, timing, misses and
+capacity. `kernel/vendor_lazy/emotes/tests.rs` covers the last visitor, Close,
+cleanup and delayed stock receipts. Authenticated UDP tests in
+`game_runtime/vendors/tests/commerce.rs` exercise Pyreal and alternate-currency
+shops. The latter uses private Tell and DirectBroadcast rows to check Open,
+Buy, Sell, denied purchase, reopening and vendor HeartBeat. Retail animation,
+rotation back to home and every authored quest branch remain unverified.
 
 ## Action execution
 

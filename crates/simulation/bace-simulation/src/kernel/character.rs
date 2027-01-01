@@ -139,6 +139,7 @@ impl Kernel {
                 .remove(binding)
                 .expect("accepted character/staff binding");
         }
+        self.detach_vendor_customer(binding);
         self.close_viewer_house_containers(binding);
         self.skill_devices.confirmations.remove(&binding.actor);
         self.attribute_transfers
@@ -435,6 +436,7 @@ impl Kernel {
         self.world
             .retire_actor_motion(binding.actor)
             .expect("single-owner motion retirement preflight");
+        self.detach_vendor_customer(binding);
         self.close_viewer_house_containers(binding);
         self.skill_devices.confirmations.remove(&binding.actor);
         self.attribute_transfers
@@ -526,6 +528,7 @@ impl Kernel {
         self.world
             .retire_actor_motion(binding.actor)
             .expect("single-owner motion retirement preflight");
+        self.detach_vendor_customer(binding);
         self.close_viewer_house_containers(binding);
         self.skill_devices.confirmations.remove(&binding.actor);
         self.attribute_transfers

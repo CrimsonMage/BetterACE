@@ -254,7 +254,7 @@ impl Kernel {
             self.npcs
                 .retire_idle_source(actor)
                 .expect("preflighted idle script");
-            self.generated_vendors.remove(&actor);
+            self.remove_vendor_shop(actor);
         }
         Ok(())
     }

@@ -1,5 +1,6 @@
 //! First-Use Shop stock is prepared cold, reserved under one vendor owner, and
 //! published only after the exact marker plus item forest durable receipt.
+mod emotes;
 use super::*;
 use crate::vendor_commands::{
     VendorAction, VendorCommand, VendorCommandError, VendorDecision, VendorOutcome,
@@ -7,12 +8,14 @@ use crate::vendor_commands::{
 use crate::vendor_trees::{PreparedVendorLazyStock, VendorLazyStockReceipt, VendorLazyStockTicket};
 use crate::{GeneratorServiceError as G, VendorContents};
 use bace_economy::{VendorStock, VendorStockItem};
+pub(super) use emotes::VendorVisits;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
 pub(super) struct PendingVendorLazy {
+    opener: Option<CharacterBinding>,
     pub ticket: VendorLazyStockTicket,
     stock: VendorStock,
     items: BTreeMap<u32, Arc<bace_content::WeenieV1>>,
@@ -45,6 +48,7 @@ impl Kernel {
                 result: Err(error),
             };
         }
+        let cue = self.vendor_cue(&command.action);
         let result = match command.action {
             VendorAction::OpenResident {
                 context,
@@ -120,6 +124,9 @@ impl Kernel {
                 .map(VendorDecision::BuyConfirmed)
                 .map_err(VendorCommandError::Buy),
         };
+        if let (Some(cue), Ok(decision)) = (cue, &result) {
+            self.adopt_vendor_cue(cue, decision);
+        }
         VendorOutcome {
             correlation: command.correlation,
             result,
@@ -255,6 +262,11 @@ impl Kernel {
         context: bace_gameplay_api::ActionContext,
         vendor: EntityId,
     ) -> Result<(), G> {
+        let radius = self.vendor_use_radius(vendor)?;
+        self.authorize_world_use(context, vendor, radius)
+    }
+
+    fn vendor_use_radius(&self, vendor: EntityId) -> Result<f64, G> {
         let radius = match self
             .world
             .properties(vendor)
@@ -268,7 +280,7 @@ impl Kernel {
             Some(_) => return Err(G::Invalid),
             None => 0.6,
         };
-        self.authorize_world_use(context, vendor, radius)
+        Ok(radius)
     }
 
     pub(super) fn authorize_world_use(
@@ -464,6 +476,7 @@ impl Kernel {
             .get_mut(&batch.vendor)
             .ok_or(G::Missing)?
             .pending_lazy = Some(Box::new(PendingVendorLazy {
+            opener: None,
             ticket: ticket.clone(),
             stock,
             items: templates,

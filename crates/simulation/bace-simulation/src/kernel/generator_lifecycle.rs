@@ -247,7 +247,7 @@ impl Kernel {
                         .retire_idle_source(identity.entity)
                         .expect("preflighted idle script");
                 }
-                self.generated_vendors.remove(&identity.entity);
+                self.remove_vendor_shop(identity.entity);
                 self.generators.machines.remove(&identity.entity);
                 self.generators.cursors.remove(&identity.entity);
                 Ok(())

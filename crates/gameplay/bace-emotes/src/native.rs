@@ -331,6 +331,54 @@ impl NativeEmoteManager {
         if self.busy() {
             return Err(NativeError::Busy);
         }
+        // ACE EmoteManager.DoVendorEmote selects both sets independently,
+        // even if the requested subtype misses. Both use the same actor,
+        // audience and clock. Category 5 (ordinary HeartBeat) is unrelated.
+        if trigger.category == 2 && matches!(trigger.vendor, Some(1..=4)) {
+            let heartbeat = NativeTrigger {
+                category: 2,
+                vendor: Some(5),
+                ..Default::default()
+            };
+            let mut selected = [None; 2];
+            for (slot, query) in selected.iter_mut().zip([trigger, &heartbeat]) {
+                let draw = if query.random {
+                    Some(host.draw()?)
+                } else {
+                    None
+                };
+                *slot = self
+                    .program
+                    .select(query, draw)?
+                    .filter(|&index| !self.program.sets[index].actions.is_empty());
+            }
+            let count = selected.iter().flatten().count();
+            let actions: usize = selected
+                .iter()
+                .flatten()
+                .map(|&set| self.program.sets[set].actions.len())
+                .sum();
+            if count > self.program.limits.chains || actions > self.program.limits.instructions {
+                return Err(NativeError::Capacity);
+            }
+            self.order
+                .checked_add(count as u64)
+                .ok_or(NativeError::Budget)?;
+            if !now.is_finite()
+                || now < 0.
+                || selected.iter().flatten().any(|&set| {
+                    !(now + f64::from(self.program.sets[set].actions[0].delay)).is_finite()
+                })
+            {
+                return Err(NativeError::Time);
+            }
+            self.remaining = self.program.limits.instructions;
+            for set in selected.into_iter().flatten() {
+                // Equal scheduling depth keeps the subtype first on a tie.
+                self.schedule(set, 0, context, now, 0, true)?;
+            }
+            return Ok(count > 0);
+        }
         self.remaining = self.program.limits.instructions;
         self.enqueue_trigger(trigger, context, now, 0, host)
     }

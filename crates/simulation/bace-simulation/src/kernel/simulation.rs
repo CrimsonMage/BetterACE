@@ -1077,6 +1077,7 @@ impl Kernel {
         self.step_region_residency()?;
         self.step_corpse_expiries();
         self.step_region_unloads();
+        self.check_vendor_departures(&mut rejected);
         for (actor, error) in self.step_native_npcs() {
             rejected.push(format!("NPC {}: {error:?}", actor.0));
         }

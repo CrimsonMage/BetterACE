@@ -8,6 +8,50 @@ const GOODS: u32 = 12748;
 const TOKEN: u32 = 0x000f_8001;
 const PYREALS: u32 = 273;
 
+// ACE Vendor.ApproachVendor and EmoteManager.DoVendorEmote at 47edade3.
+// Each accepted interaction selects its subtype followed by a separate
+// HeartBeat. Use unambiguous texts in the private alternate-currency shop.
+const SCRIPT: [&str; 5] = [
+    "Merchant opened",
+    "Merchant closed",
+    "Merchant sold",
+    "Merchant bought",
+    "Merchant beat",
+];
+
+async fn check_script(
+    f: &mut crate::game_runtime::tests::entered::EnteredFixture,
+    currency: u32,
+    expected: &[usize],
+) {
+    if currency == PYREALS {
+        return;
+    }
+    poll_until(&mut f.runtime, &mut f.client, |_, c| {
+        c.messages
+            .iter()
+            .filter(|msg| {
+                msg.bytes
+                    .windows(SCRIPT[4].len())
+                    .any(|b| b == SCRIPT[4].as_bytes())
+            })
+            .count()
+            >= expected.len() / 2
+    })
+    .await;
+    let received = f
+        .client
+        .messages
+        .iter()
+        .filter_map(|msg| {
+            SCRIPT
+                .iter()
+                .position(|text| msg.bytes.windows(text.len()).any(|b| b == text.as_bytes()))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(received, expected);
+}
+
 fn commerce_records(currency: u32) -> (Vec<PackRecord>, u32) {
     let (mut records, area) = nearby_academy_shop_records();
     let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
@@ -30,6 +74,21 @@ fn commerce_records(currency: u32) -> (Vec<PackRecord>, u32) {
     vendor.properties.data_ids.retain(|p| p.id != 57);
     if currency != PYREALS {
         crate::game_inventory::set(&mut vendor.properties.data_ids, 57, currency);
+        vendor.properties.emotes = SCRIPT
+            .iter()
+            .enumerate()
+            .map(|(index, text)| bace_content::Emote {
+                category: 2,
+                vendor_type: Some(index as i32 + 1),
+                probability: 1.,
+                actions: vec![bace_content::EmoteAction {
+                    r#type: if index == 4 { 18 } else { 10 },
+                    message: Some((*text).into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect();
         let mut token = read(PYREALS.into());
         token.weenie_id = TOKEN;
         token.class_name = "commerce-fixture-token".into();
@@ -90,6 +149,7 @@ async fn trade(currency: u32) {
                 .any(|m| is_event(&m.bytes, GameEventType::ApproachVendor))
     })
     .await;
+    check_script(&mut f, currency, &[0, 4]).await;
     let stock = f.runtime.vendors.shops[&VENDOR].listing.items[0].object_id;
     if currency != PYREALS {
         assert_eq!(currency_from_last_listing(&f), Some((currency, 100)));
@@ -97,6 +157,7 @@ async fn trade(currency: u32) {
     let first = f.client.messages.len();
     request(&mut f, GameActionType::Buy, &trade_payload(stock));
     wait_for_trade(&mut f, first).await;
+    check_script(&mut f, currency, &[0, 4, 3, 4]).await;
     let mut debited = 0;
     for (id, before) in funds {
         let item = ItemSaveV5::decode(&store.load(id).await.unwrap().unwrap().bytes).unwrap();
@@ -121,6 +182,7 @@ async fn trade(currency: u32) {
     let first = f.client.messages.len();
     request(&mut f, GameActionType::Sell, &trade_payload(acquired));
     wait_for_trade(&mut f, first).await;
+    check_script(&mut f, currency, &[0, 4, 3, 4, 2, 4]).await;
     let sold = ItemSaveV5::decode(&store.load(acquired).await.unwrap().unwrap().bytes).unwrap();
     assert_eq!(sold.placement, bace_storage_codec::ItemPlacementV2::Removed);
     assert!(
@@ -177,6 +239,7 @@ async fn trade(currency: u32) {
         f.runtime.vendors.shops[&VENDOR].listing.items[0].object_id,
         stock
     );
+    check_script(&mut f, currency, &[0, 4, 3, 4, 2, 4, 0, 4]).await;
     f.shutdown().await;
 }
 
