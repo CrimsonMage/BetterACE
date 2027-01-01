@@ -24,16 +24,47 @@ Identify output lane shared with live weapon, shield and mana reads.
 Runtime checks visibility and session identities again before output. The
 public creature projection includes health on both results, plus attributes,
 stamina, mana and attribute highlights on success when a live character or
-NPC combat profile supplies those values. Peer titles retain the existing
-number-of-titles privacy option. A failed player assessment sends a
+NPC combat profile supplies those values. A failed player assessment sends a
 squelch-aware Appraisal notice. An idle creature with the Appraise
 tolerance bit acquires the examiner and queues Scream (18) before NewEnemy
 (17), including on failure.
 
-Static source-only NPCs retain authored properties. Separate friendly
-alerts, complete armor/ratings, all player social fields and vital highlight
-colors are outside this change. Item-only appraisals retain the separate
-owned-item path. This is not a stock-client qualification.
+## Player assessment properties and colors
+
+ACE `Network/Structure/AppraiseInfo.cs` lines 68–73 and 360–398 apply
+character display options on both successful and failed inspections.
+BetterACE reads the subject’s accepted options at assessment time,
+including on self inspection. A peer receives the current level, the
+displayed title and only the enabled fields below. The server omits a
+field when its source is absent. The property keys and bits come from
+`Source/ACE.Entity/Enum/CharacterOption.cs`, `CharacterOptions2.cs`
+and `Properties/PropertyInt.cs` and `PropertyString.cs` at the pin.
+
+| Display bit | Property | Source |
+|---|---|---|
+| 0x02 | DateOfBirth, String 43 | Saved character |
+| 0x04 | ChessRank, Int 181 | Saved character |
+| 0x08 | FakeFishingSkill, Int 192 | Saved character |
+| 0x10 | NumDeaths, Int 43 | Death state |
+| 0x20 | Age, Int 125 | Player time in seconds |
+| 0x2000 | NumCharacterTitles, Int 262 | Title book |
+
+ACE `WorldObjects/Entity/CreatureVital.cs` lines 125–193 compares
+`GetMaxValue(true)` with `GetMaxValue(false)`. On successful player
+assessments BetterACE compares accepted maxima to a second projection
+without attribute and vital enchantments. Both include equipped health,
+Enlightenment, Vitae, rounding and minimums. Depleted pools do not change
+the colors. Health, Stamina and Mana use bits 0x40, 0x80 and 0x100.
+Higher values are green and lower values are red. The two UInt16 masks
+are omitted when all nine comparisons are equal. The unenchanted
+attribute comparison also respects the minimum of one for zero-valued
+NPC attributes in `WorldObjects/Entity/CreatureAttribute.cs` lines 135–170.
+
+Static source-only NPCs retain authored properties. NPC combat assets
+lack the prepared live vital formulas used for player highlights. NPC
+vital colors, separate friendly alerts, complete armor and ratings,
+allegiance and fellowship fields remain open. Item-only appraisals
+retain the separate owned-item path. Stock-client display is unverified.
 
 ## Verification
 
@@ -42,6 +73,11 @@ owned-item path. This is not a stock-client qualification.
   `oracle/appraisal_roll.py`.
 * `bace-simulation/src/kernel/item_mana_query/assessment/tests.rs` exercises
   live skill selection, current vitals, option and squelch behavior, owner
-  rejection, stale sequence rejection and recycled bodies.
+  rejection, stale sequence rejection, recycled bodies, individual privacy
+  bits and the ACE comparison with Vitae, Enlightenment, Endurance,
+  debuffed Stamina and enhanced Mana.
+* `bace-runtime/src/game_runtime/appraisal/creatures.rs` tests self and peer
+  filtering and the ACE `CreatureProfile.Write` bytes for masks 0x1C2 and
+  0x142, including the high byte of Mana.
 * `bace-runtime/src/game_runtime/tests/entered/appraisal.rs` checks the
   0xC9 response, creature flag, adjacent item handling and wielding over UDP.

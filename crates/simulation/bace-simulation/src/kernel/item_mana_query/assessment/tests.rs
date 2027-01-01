@@ -25,6 +25,10 @@ fn context(sequence: u32) -> ActionContext {
     }
 }
 fn kernel(deceive: bool) -> Kernel {
+    kernel_with_options(deceive, 0)
+}
+
+fn kernel_with_options(deceive: bool, display: u32) -> Kernel {
     let mut k = crate::synthetic_scenario(2, 1).unwrap();
     k.configure_social_random(Arc::new(bace_random::RandomRoot::new([8; 32], 1).unwrap()))
         .unwrap();
@@ -95,10 +99,39 @@ fn kernel(deceive: bool) -> Kernel {
             continue;
         }
         let ranks = RankTable::new(&[0, 10]).unwrap();
+        use bace_character::{TraitProgress, TraitState};
+        use bace_gameplay_api::{AttributeId, ProgressionTarget, TraitDetails, VitalId};
+        let state = |target, details| TraitState {
+            progress: TraitProgress {
+                target,
+                experience_spent: 0,
+                advancement: SkillAdvancement::Inactive,
+            },
+            details,
+        };
+        let mut traits = (1..=6)
+            .map(|id| {
+                state(
+                    ProgressionTarget::Attribute(AttributeId::try_from(id).unwrap()),
+                    TraitDetails::Attribute {
+                        starting_value: id * 10,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        traits.extend([1, 3, 5].map(|id| {
+            state(
+                ProgressionTarget::Vital(VitalId::try_from(id).unwrap()),
+                TraitDetails::Vital {
+                    starting_value: 100,
+                    current: 7,
+                },
+            )
+        }));
         k.register_character(
             b,
-            CharacterProgression::new(
-                &[],
+            CharacterProgression::with_state(
+                &traits,
                 Arc::new(ProgressionTables {
                     attributes: ranks.clone(),
                     vitals: ranks.clone(),
@@ -116,6 +149,7 @@ fn kernel(deceive: bool) -> Kernel {
             crate::OwnedUiState {
                 state: bace_gameplay_api::CharacterUi {
                     options1: if deceive { 0x200 } else { 0 },
+                    options2: if id == 2 { display } else { !display },
                     ..Default::default()
                 },
                 known_spells: vec![],
@@ -268,4 +302,141 @@ fn failed_assessment_notifies_the_target_unless_appraisal_is_squelched() {
             assert_eq!(failed.notify_failure, !suppressed);
         }
     }
+}
+
+#[test]
+fn ace_vital_highlights_compare_enchanted_maxima_after_vitae_and_rounding() {
+    use bace_magic::{EnchantmentEntry, EnchantmentRegistry, EnchantmentSpec, MagicSchool};
+    let actor = EntityId(2);
+    for (deceive, enchanted) in [(false, false), (false, true), (true, true)] {
+        let mut k = kernel(deceive);
+        k.characters
+            .register_native_services(
+                actor,
+                bace_character::CharacterServiceState {
+                    titles: vec![],
+                    level: 28,
+                    total_experience: 0,
+                    enlightenment: 2,
+                    sanctuary: None,
+                    total_skill_credits: None,
+                },
+                bace_quests::ContractRegistry::restore(vec![]).unwrap(),
+            )
+            .unwrap();
+        k.vital_inputs.insert(
+            actor,
+            crate::PreparedVitalInputs {
+                formulas: [(2, 2), (2, 1), (6, 1)].map(|(attribute1, divisor)| VitalFormula {
+                    enabled: true,
+                    attribute1,
+                    attribute2: 0,
+                    divisor,
+                }),
+                equipped_health: vec![],
+            },
+        );
+        let enchant = |spell, stat_type, stat_key, value| EnchantmentEntry {
+            spell,
+            caster: actor.0,
+            school: MagicSchool::Life,
+            spec: EnchantmentSpec {
+                category: spell as u16,
+                power: 1,
+                duration: -1.,
+                layer: 1,
+                stat_type,
+                stat_key,
+                value,
+                beneficial: value > 0.,
+                set_id: None,
+            },
+            start_time: 0.,
+            is_set_spell: false,
+            is_level8_aura: false,
+            metadata: Default::default(),
+        };
+        let mut effects = vec![enchant(666, 0, 0, 0.5)];
+        if enchanted {
+            effects.extend([
+                enchant(101, 0x9001, 2, 10.),
+                enchant(102, 0x9002, 3, -10.),
+                enchant(103, 0x9002, 5, 4.),
+            ]);
+        }
+        k.register_magic_registry(
+            actor,
+            EnchantmentRegistry::restore(8, 1, effects).unwrap(),
+            true,
+        )
+        .unwrap();
+        // ACE CreatureVital.GetMaxValue(false) includes +4 Enlightenment and
+        // 50% Vitae. Endurance raises Health to Round(119/2), Stamina loses
+        // ten after scaling, and Mana gains four. Current pools are depleted.
+        assert_eq!(
+            k.project_unenchanted_maxima(actor).unwrap(),
+            Some([57, 60, 80])
+        );
+        let maxima = k.project_live_maxima(actor).unwrap().unwrap();
+        assert_eq!(
+            maxima,
+            if enchanted {
+                [60, 55, 84]
+            } else {
+                [57, 60, 80]
+            }
+        );
+        k.world.replace_vital_maxima(actor, maxima).unwrap();
+        k.world.damage_unattributed(actor, 5).unwrap();
+        let view = assess(&mut k, 1);
+        assert_eq!(view.level, Some(28));
+        assert_eq!(view.success, !deceive);
+        assert_eq!(
+            view.attribute_mask,
+            (enchanted && !deceive).then_some((0x1c2, 0x142))
+        );
+    }
+}
+
+#[test]
+fn player_display_options_use_the_subject_even_on_failed_assessment() {
+    for display in [0, 2, 4, 8, 16, 32, 0x3e] {
+        let mut k = kernel_with_options(true, display);
+        let actor = EntityId(2);
+        k.register_player_death_state(
+            actor,
+            crate::PlayerDeathState {
+                num_deaths: 9,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        k.social.chat_eligibility.insert(
+            actor,
+            (
+                bace_social::ChatEligibility {
+                    player_age_seconds: 91,
+                    ..Default::default()
+                },
+                0,
+            ),
+        );
+        let view = assess(&mut k, 1);
+        assert!(!view.success);
+        assert_eq!(view.age, (display & 32 != 0).then_some(91));
+        assert_eq!(view.deaths, (display & 16 != 0).then_some(9));
+        assert_eq!(view.display_saved, (display & 14) as u8);
+    }
+}
+
+#[test]
+fn ace_attribute_minimum_does_not_color_unmodified_zero_npc_stats() {
+    assert_eq!(
+        modifier_mask([0; 6], [1; 6], None, [Some(10), None, None]),
+        None
+    );
+    assert_eq!(
+        modifier_mask([0; 6], [1, 1, 1, 4, 1, 1], None, [Some(10), None, None]),
+        Some((8, 8))
+    );
 }

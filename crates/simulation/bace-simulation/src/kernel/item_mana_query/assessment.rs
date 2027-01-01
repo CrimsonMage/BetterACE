@@ -16,6 +16,11 @@ pub struct CreatureAssessment {
     pub attributes: Option<[u32; 10]>,
     pub attribute_mask: Option<(u16, u16)>,
     pub notify_failure: bool,
+    pub level: Option<i32>,
+    pub age: Option<i32>,
+    pub deaths: Option<i32>,
+    /// Only the display bits for persisted DateOfBirth, ChessRank and FakeFishingSkill.
+    pub display_saved: u8,
 }
 
 impl Kernel {
@@ -116,27 +121,40 @@ impl Kernel {
         if success {
             result.next.current_body = body;
         }
+        // AppraiseInfo.BuildProperties applies these even on a failed roll.
+        // Consult the target's current preferences and never expose private
+        // counters in the response sent to the runtime.
+        let display = expected_player
+            .and_then(|_| self.character_ui(target))
+            .map_or(0, |ui| ui.options2);
         let mut view = CreatureAssessment {
             success,
             health: combatant.health(),
             maximum_health: combatant.profile().maximum_health,
             attributes: None,
             attribute_mask: None,
+            level: expected_player
+                .and_then(|_| self.characters.native_services(target))
+                .and_then(|services| i32::try_from(services.level).ok()),
+            age: if display & 0x20 != 0 {
+                self.social_player_age(target)
+                    .and_then(|v| i32::try_from(v).ok())
+            } else {
+                None
+            },
+            deaths: if display & 0x10 != 0 {
+                self.player_death_state(target)
+                    .and_then(|s| i32::try_from(s.num_deaths).ok())
+            } else {
+                None
+            },
+            display_saved: (display & 0x0e) as u8,
             notify_failure: !success
                 && player
                 && !self.social.directory.squelched(target, actor, 0x10),
         };
         if success && (player || self.npc_combat_assets.contains_key(&target)) {
             let (base, current) = self.assessment_attributes(target)?;
-            let mut mask = (0, 0);
-            for (index, (before, after)) in base.into_iter().zip(current).enumerate() {
-                if before != after {
-                    mask.0 |= 1 << index;
-                }
-                if after > before {
-                    mask.1 |= 1 << index;
-                }
-            }
             let stamina = combatant.vital(EntityVital::Stamina);
             let mana = combatant.vital(EntityVital::Mana);
             let [strength, endurance, quickness, coordination, focus, will] = current;
@@ -152,7 +170,17 @@ impl Kernel {
                 stamina.map_or(0, |v| v.maximum),
                 mana.map_or(0, |v| v.maximum),
             ]);
-            view.attribute_mask = (mask.0 != 0).then_some(mask);
+            // CreatureVital.ModifierType compares maxima, independently of
+            // current damage, exhaustion or mana expenditure.
+            let unenchanted = self
+                .project_unenchanted_maxima(target)
+                .map_err(|_| E::CompleteStateRequired)?;
+            let maxima = [
+                Some(view.maximum_health),
+                stamina.map(|v| v.maximum),
+                mana.map(|v| v.maximum),
+            ];
+            view.attribute_mask = modifier_mask(base, current, unenchanted, maxima);
         }
         if !player && let Ok(Some(wake)) = self.preview_npc_appraisal_wake(context, target) {
             self.population
@@ -248,6 +276,38 @@ impl Kernel {
             .map_err(|_| RollError::InvalidRandom)?;
         crate::evaluate_appraisal_roll(check, Some(sample as f32 / 16777216.)).map(|r| r.success)
     }
+}
+
+// ACE 47edade3 Network/Enum/AttributeMask.cs. Bits 0..5 match AttributeId
+// order. Bits 6..8 belong to Health, Stamina and Mana respectively.
+fn modifier_mask(
+    base: [u32; 6],
+    current: [u32; 6],
+    unenchanted: Option<[u32; 3]>,
+    maxima: [Option<u32>; 3],
+) -> Option<(u16, u16)> {
+    let mut mask = (0, 0);
+    let mut compare = |index: usize, before, after| {
+        if before != after {
+            mask.0 |= 1 << index;
+        }
+        if after > before {
+            mask.1 |= 1 << index;
+        }
+    };
+    for (index, (before, after)) in base.into_iter().zip(current).enumerate() {
+        // CreatureAttribute.GetCurrent(false) applies its minimum even for
+        // zero-valued NPC attributes.
+        compare(index, before.max(1), after);
+    }
+    if let Some(plain) = unenchanted {
+        for (index, (before, after)) in plain.into_iter().zip(maxima).enumerate() {
+            if let Some(value) = after {
+                compare(index + 6, before, value);
+            }
+        }
+    }
+    (mask.0 != 0).then_some(mask)
 }
 
 #[cfg(test)]

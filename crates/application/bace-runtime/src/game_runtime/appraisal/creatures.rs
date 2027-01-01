@@ -97,6 +97,7 @@ impl GameRuntime {
                     // Never copy a peer's private character record. The live
                     // title book applies DisplayNumberCharacterTitles.
                     let (title, count) = self.progression.title_view(peer, saved)?;
+                    overlay_player(&mut profile, &saved.player.entity.state, live);
                     overlay_titles(&mut profile, title, count);
                     overlay_creature(&mut profile, live);
                     if live.notify_failure {
@@ -133,6 +134,41 @@ impl GameRuntime {
         self.send_appraisal(p.key, p.binding, p.target, &profile)
     }
 }
+// ACE 47edade3 AppraiseInfo.BuildProperties, lines 360–374. The subject's
+// options apply on self examination too. Do not restore a stale private field
+// from the character's entry snapshot after the current display bit was cleared.
+fn overlay_player(
+    profile: &mut AppraisalProfile,
+    source: &bace_content::WeenieV1,
+    live: CreatureAssessment,
+) {
+    profile
+        .integers
+        .retain(|(id, _)| !matches!(*id, 43 | 125 | 181 | 192));
+    profile.strings.retain(|(id, _)| *id != 43);
+    if let Some(level) = live.level {
+        set_int(&mut profile.integers, 25, level);
+    }
+    if let Some(age) = live.age {
+        set_int(&mut profile.integers, 125, age);
+    }
+    if let Some(deaths) = live.deaths {
+        set_int(&mut profile.integers, 43, deaths);
+    }
+    if live.display_saved & 2 != 0
+        && let Some(value) = string(source, 43)
+    {
+        set_string(&mut profile.strings, 43, value.to_owned());
+    }
+    for (bit, id) in [(4, 181), (8, 192)] {
+        if live.display_saved & bit != 0
+            && let Some(value) = int(source, id)
+        {
+            set_int(&mut profile.integers, id as u16, value);
+        }
+    }
+}
+
 fn overlay_creature(profile: &mut AppraisalProfile, live: CreatureAssessment) {
     profile.success = live.success;
     profile.integers.retain(|(id, _)| *id != 5);
@@ -142,4 +178,101 @@ fn overlay_creature(profile: &mut AppraisalProfile, live: CreatureAssessment) {
         attributes: live.attributes,
         attribute_mask: live.attribute_mask,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bace_content::{Property, WeenieV1};
+
+    fn assessment() -> CreatureAssessment {
+        CreatureAssessment {
+            success: true,
+            health: 55,
+            maximum_health: 60,
+            attributes: Some([10, 30, 30, 40, 50, 60, 7, 10, 55, 84]),
+            attribute_mask: Some((0x1c2, 0x142)),
+            notify_failure: false,
+            level: Some(28),
+            age: None,
+            deaths: None,
+            display_saved: 0,
+        }
+    }
+
+    #[test]
+    fn ace_creature_profile_writes_vital_colors_in_the_high_mask_byte() {
+        // ACE 47edade3 CreatureProfile.Write, AttributeMaskHelper. Green
+        // Endurance/Health/Mana, red Stamina. Both masks are UInt16.
+        let mut profile = AppraisalProfile::default();
+        overlay_creature(&mut profile, assessment());
+        let bytes = profile
+            .encode(
+                1,
+                2,
+                3,
+                AppraisalLimits {
+                    table_entries: 32,
+                    string_bytes: 128,
+                    message_bytes: 512,
+                },
+            )
+            .unwrap();
+        assert_eq!(&bytes[20..32], &[0, 1, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0]);
+        assert_eq!(&bytes[80..], &[0xc2, 1, 0x42, 1]);
+    }
+
+    #[test]
+    fn ace_display_options_filter_self_and_only_copy_public_fields_for_peers() {
+        // ACE AppraiseInfo.cs 360–374. PropertyInt and PropertyString share
+        // ID 43 but use different display bits.
+        let mut source = WeenieV1 {
+            schema_version: 1,
+            weenie_id: 123,
+            class_name: "assessment".into(),
+            weenie_type: 10,
+            last_modified: None,
+            properties: Default::default(),
+        };
+        source.properties.ints.extend([
+            Property { id: 25, value: 3 },
+            Property { id: 43, value: 40 },
+            Property {
+                id: 125,
+                value: 400,
+            },
+            Property { id: 181, value: 72 },
+            Property { id: 192, value: 11 },
+        ]);
+        source.properties.strings.extend([
+            Property {
+                id: 43,
+                value: "birth date".into(),
+            },
+            Property {
+                id: 16,
+                value: "private".into(),
+            },
+        ]);
+        let mut own = source_profile(&source);
+        overlay_player(&mut own, &source, assessment());
+        assert_eq!(own.integers, [(25, 28)]);
+        assert!(!own.strings.iter().any(|(key, _)| *key == 43));
+
+        let mut peer = AppraisalProfile::default();
+        let mut view = assessment();
+        view.age = Some(512);
+        view.deaths = Some(41);
+        view.display_saved = 4;
+        overlay_player(&mut peer, &source, view);
+        assert_eq!(peer.integers, [(25, 28), (125, 512), (43, 41), (181, 72)]);
+        assert!(peer.strings.is_empty());
+
+        view.display_saved = 10;
+        view.age = None;
+        view.deaths = None;
+        overlay_player(&mut peer, &source, view);
+        assert_eq!(peer.integers, [(25, 28), (192, 11)]);
+        assert_eq!(peer.strings, [(43, "birth date".into())]);
+    }
 }

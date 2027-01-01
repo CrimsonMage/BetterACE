@@ -12,6 +12,21 @@ impl Kernel {
         &self,
         actor: EntityId,
     ) -> Result<Option<[u32; 3]>, crate::SkillRefreshError> {
+        self.project_actor_maxima(actor, true)
+    }
+    // ACE 47edade3 CreatureVital.GetMaxValue(false) retains gear,
+    // enlightenment and vitae, excluding attribute and vital spells.
+    pub(super) fn project_unenchanted_maxima(
+        &self,
+        actor: EntityId,
+    ) -> Result<Option<[u32; 3]>, crate::SkillRefreshError> {
+        self.project_actor_maxima(actor, false)
+    }
+    fn project_actor_maxima(
+        &self,
+        actor: EntityId,
+        enchanted: bool,
+    ) -> Result<Option<[u32; 3]>, crate::SkillRefreshError> {
         let Some(inputs) = self.vital_inputs.get(&actor) else {
             return Ok(None);
         };
@@ -20,7 +35,7 @@ impl Kernel {
                 sum.checked_add(*health)
             } else { Some(sum) }
         }).ok_or(crate::SkillRefreshError::InvalidInput)?;
-        project_maxima(
+        project_maxima_with_enchantments(
             self.characters
                 .get(actor)
                 .ok_or(crate::SkillRefreshError::MissingActor)?,
@@ -33,6 +48,7 @@ impl Kernel {
                 .native_services(actor)
                 .ok_or(crate::SkillRefreshError::InvalidInput)?
                 .enlightenment,
+            enchanted,
         )
         .map(Some)
     }
@@ -43,6 +59,23 @@ pub(super) fn project_maxima(
     formulas: [VitalFormula; 3],
     gear_health: u32,
     enlightenment: u32,
+) -> Result<[u32; 3], crate::SkillRefreshError> {
+    project_maxima_with_enchantments(
+        character,
+        registry,
+        formulas,
+        gear_health,
+        enlightenment,
+        true,
+    )
+}
+fn project_maxima_with_enchantments(
+    character: &CharacterProgression,
+    registry: &bace_magic::EnchantmentRegistry,
+    formulas: [VitalFormula; 3],
+    gear_health: u32,
+    enlightenment: u32,
+    enchanted: bool,
 ) -> Result<[u32; 3], crate::SkillRefreshError> {
     use crate::SkillRefreshError as E;
     let mut attributes = [0; 6];
@@ -59,7 +92,11 @@ pub(super) fn project_maxima(
         let base = starting_value
             .checked_add(u32::from(p.ranks))
             .ok_or(E::InvalidInput)?;
-        let (multiplier, additive) = super::skill_modifiers::modifiers(registry, 1, key)?;
+        let (multiplier, additive) = if enchanted {
+            super::skill_modifiers::modifiers(registry, 1, key)?
+        } else {
+            (1., 0)
+        };
         *value = bace_character::project_attribute_value(base, multiplier, additive)
             .map_err(|_| E::InvalidInput)?;
     }
@@ -78,12 +115,17 @@ pub(super) fn project_maxima(
         let Some(TraitDetails::Vital { starting_value, .. }) = p.details else {
             return Err(E::InvalidInput);
         };
-        let multiplier = bace_magic::enchantment_modifiers(registry, 2 | 0x4000, key)
-            .iter()
-            .fold(1.0, |value, e| value * e.spec.value);
-        let additive = bace_magic::enchantment_modifiers(registry, 2 | 0x8000, key)
-            .iter()
-            .fold(0.0, |value, e| value + e.spec.value);
+        let (multiplier, additive) = if enchanted {
+            let multiplier = bace_magic::enchantment_modifiers(registry, 2 | 0x4000, key)
+                .iter()
+                .fold(1.0, |value, e| value * e.spec.value);
+            let additive = bace_magic::enchantment_modifiers(registry, 2 | 0x8000, key)
+                .iter()
+                .fold(0.0, |value, e| value + e.spec.value);
+            (multiplier, additive)
+        } else {
+            (1., 0.)
+        };
         let base_bonus = if index == 0 {
             enlightenment
                 .checked_mul(2)
