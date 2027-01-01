@@ -295,7 +295,16 @@ impl GameRuntime {
                             } else {
                                 &p.name
                             };
-                            text = if remaining == 0 {
+                            text = if p.weenie_type == 23 {
+                                if remaining == 0 {
+                                    "Your lockpicks are used up.".to_string()
+                                } else {
+                                    format!(
+                                        "Your lockpicks have {remaining} use{} left.",
+                                        if remaining == 1 { "" } else { "s" }
+                                    )
+                                }
+                            } else if remaining == 0 {
                                 format!(" Your {name} is used up.")
                             } else {
                                 format!(
@@ -317,7 +326,18 @@ impl GameRuntime {
                         } else {
                             "yourself"
                         };
-                        if ticket.unlock.is_some() {
+                        if p.weenie_type == 23 {
+                            append_vitals(&mut steps, ticket, binding.actor);
+                            text = if ticket.success {
+                                format!(
+                                    "You have successfully picked the lock!  It is now unlocked.\n {text}"
+                                )
+                            } else {
+                                format!(
+                                    "You have failed to pick the lock.  It is still locked.  {text}"
+                                )
+                            };
+                        } else if ticket.unlock.is_some() {
                             text = format!(
                                 "The {} has been unlocked.\n{}",
                                 p.target_name,

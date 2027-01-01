@@ -1,6 +1,8 @@
 //! Authored door Use ingress and retained output. Door state stays on the
 //! simulation owner; this adapter only submits requests and projects receipts.
+use super::housing::containers::{ContainerOutput, Panel};
 use super::*;
+mod chests;
 use bace_gameplay_api::{ActionContext, DoorChange, DoorOutcome, DoorRejection, UseDoor};
 use bace_simulation::{Command, DoorEvent};
 use bace_types::EntityId;
@@ -18,6 +20,7 @@ pub(super) enum DoorIngress {
 pub(super) struct DoorRuntime {
     outcome: Option<DoorOutcome>,
     event: Option<DoorEvent>,
+    panel: Option<Job<Result<Panel, String>>>,
     #[cfg(test)]
     pub(super) accepted_physics: Option<(EntityId, bace_interactions::DoorPhysics)>,
 }
@@ -40,7 +43,7 @@ impl GameRuntime {
         }
         let envelope = GameActionEnvelope::decode(&message.bytes, self.limits.message_bytes)
             .map_err(|error| error.to_string())?;
-        if envelope.action != Op::Use {
+        if !matches!(envelope.action, Op::Use | Op::NoLongerViewingContents) {
             return Ok(DoorIngress::Unsupported);
         }
         let decoded = bace_wire::InventoryRequest::decode(
@@ -50,14 +53,24 @@ impl GameRuntime {
             0,
         )
         .map_err(|error| error.to_string())?;
-        let InventoryAction::Use(raw_target) = decoded.action else {
-            return Ok(DoorIngress::Unsupported);
+        let (raw_target, close_only) = match decoded.action {
+            InventoryAction::Use(id) => (id, false),
+            InventoryAction::StopViewing(id) => (id, true),
+            _ => return Ok(DoorIngress::Unsupported),
         };
         let door = EntityId(raw_target);
         let Some(world) = self.world.as_ref() else {
             return Ok(DoorIngress::Blocked);
         };
-        if !world.regions.is_active_door(door) && !world.regions.is_active_door_switch(door) {
+        let chest = world
+            .regions
+            .appraisal_source(door)
+            .is_some_and(|w| w.weenie_type == 20);
+        if !chest
+            && (close_only
+                || !world.regions.is_active_door(door)
+                    && !world.regions.is_active_door_switch(door))
+        {
             return Ok(DoorIngress::Unsupported);
         }
         let Some(session) = self.sessions.get(&key) else {
@@ -83,10 +96,22 @@ impl GameRuntime {
             session: binding.session,
             sequence: message.sequence,
         };
-        match self.simulation.input().try_submit(Command::UseDoor {
-            context,
-            request: UseDoor { door },
-        }) {
+        let command = if chest {
+            if !close_only && !self.visibility.service.knows(key, door) {
+                return Ok(DoorIngress::Unsupported);
+            }
+            Command::UseChest {
+                context,
+                target: door,
+                close_only,
+            }
+        } else {
+            Command::UseDoor {
+                context,
+                request: UseDoor { door },
+            }
+        };
+        match self.simulation.input().try_submit(command) {
             Ok(()) => {
                 self.diagnostic(
                     "info",
@@ -225,6 +250,7 @@ impl GameRuntime {
             session: outcome.context.session,
         };
         let Some(replica) = self.players.replication(binding.actor) else {
+            self.doors.panel = None;
             self.doors.outcome = None;
             return Ok(());
         };
@@ -232,6 +258,7 @@ impl GameRuntime {
         if self.sessions.get(&key).is_none_or(|session| {
             session.disconnected || session.terminated || replica.binding != binding
         }) {
+            self.doors.panel = None;
             self.doors.outcome = None;
             return Ok(());
         }
@@ -239,6 +266,14 @@ impl GameRuntime {
             return Ok(());
         }
         let result = outcome.result;
+        if let Ok(DoorChange::ChestView {
+            chest,
+            open,
+            close_only,
+        }) = result
+        {
+            return self.publish_chest_view(key, binding, chest, open, close_only);
+        }
         let sequence = outcome.context.sequence;
         // GDLE's UseManager sends one NotifyUseDone for both completed and
         // cancelled world Uses. Error IDs follow ACE's WeenieError enum.
@@ -267,8 +302,21 @@ impl GameRuntime {
         } else {
             None
         };
+        let chest_message = matches!(result, Ok(DoorChange::ChestInUse));
+        let text = if chest_message {
+            "The chest is already in use by someone else!"
+        } else if locked.as_ref().is_some_and(|(id, _)| {
+            self.world
+                .as_ref()
+                .and_then(|w| w.regions.appraisal_source(*id))
+                .is_some_and(|w| w.weenie_type == 20)
+        }) {
+            "The chest is locked!"
+        } else {
+            "The door is locked!"
+        };
         let steps = [
-            P::Social(bace_wire::SocialEvent::Transient("The door is locked!")),
+            P::Social(bace_wire::SocialEvent::Transient(text)),
             P::Simple(bace_wire::SimpleGameEvent::UseDone(code)),
         ];
         let replica = self
@@ -279,7 +327,7 @@ impl GameRuntime {
             .events
             .project_inventory(
                 binding,
-                if locked.is_some() {
+                if locked.is_some() || chest_message {
                     &steps
                 } else {
                     &steps[1..]

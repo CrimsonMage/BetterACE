@@ -124,3 +124,42 @@ async fn locked_door_feedback_is_once_only_and_the_sound_origin_is_the_door() {
     runtime.acknowledge_reward_observers(work.sequence).unwrap();
     assert!(runtime.pending_reward_observers().is_none());
 }
+
+#[tokio::test]
+async fn chest_closure_is_private_and_stop_viewing_does_not_complete_a_second_use() {
+    let (_cluster, _directory, mut runtime, key, binding) =
+        Box::pin(crate::game_runtime::portals::tests::output_runtime()).await;
+    let chest = EntityId(0x7860_202c);
+    for close_only in [true, false] {
+        runtime.doors.outcome = Some(DoorOutcome {
+            context: ActionContext {
+                actor: binding.actor,
+                account: binding.account,
+                session: binding.session,
+                sequence: 42,
+            },
+            result: Ok(DoorChange::ChestView {
+                chest,
+                open: false,
+                close_only,
+            }),
+        });
+        runtime.poll_doors().unwrap();
+        let NetworkCommand::SendOrderedBatch { key: to, messages } =
+            runtime.network_output.pop_back().unwrap()
+        else {
+            panic!("missing private closure")
+        };
+        assert_eq!(to, key);
+        assert_eq!(messages.len(), if close_only { 1 } else { 2 });
+        assert_eq!(messages[0].0, 9);
+        let close = GameEventEnvelope::decode(&messages[0].1, 4).unwrap();
+        assert_eq!(close.event, GameEventType::CloseGroundContainer);
+        assert_eq!(close.payload, &[0x2c, 0x20, 0x60, 0x78]);
+        if !close_only {
+            let done = GameEventEnvelope::decode(&messages[1].1, 4).unwrap();
+            assert_eq!(done.event, GameEventType::UseDone);
+            assert_eq!(done.payload, &[0; 4]);
+        }
+    }
+}

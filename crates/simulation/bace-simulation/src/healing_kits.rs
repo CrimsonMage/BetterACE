@@ -49,10 +49,19 @@ impl PreparedHealingKit {
     }
 }
 
-/// Type-22 Key properties prepared from the accepted owned item and its cached
+/// Authored lockpick modifiers and resistance from the visible target.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedLockpick {
+    pub additive: i32,
+    pub multiplier: f64,
+    pub resistance: Option<i32>,
+}
+
+/// Key or lockpick properties prepared from the accepted owned item and its cached
 /// template. The live Structure and Value still come from inventory.
 #[derive(Clone, Debug)]
 pub struct PreparedKey {
+    pub pick: Option<PreparedLockpick>,
     pub code: Option<String>,
     pub opens_any_lock: bool,
     pub unlimited_use: bool,

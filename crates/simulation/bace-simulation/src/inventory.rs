@@ -168,6 +168,23 @@ impl Inventory {
             c.generation = c.generation.saturating_add(1);
         }
     }
+    /// A placed chest is a static generator container. Its root has no
+    /// independent InventoryItem and must never enter the player save.
+    pub(crate) fn open_chest(&mut self, id: EntityId) -> Result<u64, Error> {
+        if self.items.contains_key(&id) || self.reserved(id) {
+            return Err(Error::AccessDenied);
+        }
+        let container = self
+            .containers
+            .get_mut(&id)
+            .ok_or(Error::MissingContainer)?;
+        if container.root_owner.is_some() || !container.accessible || container.open {
+            return Err(Error::AccessDenied);
+        }
+        container.generation = container.generation.checked_add(1).ok_or(Error::Capacity)?;
+        container.open = true;
+        Ok(container.generation)
+    }
     pub(crate) fn set_world_container_open(
         &mut self,
         id: EntityId,
@@ -270,7 +287,17 @@ impl Inventory {
         inspected: &[InventoryItem],
     ) -> Result<u64, Error> {
         let (mut items, mut containers) = self.carried_graph(authority.actor)?;
-        for id in self.world_tree(root)? {
+        let ids = if self.item(root).is_none() {
+            let chest = self.container(root).ok_or(Error::MissingContainer)?;
+            if !chest.open || chest.root_owner.is_some() || !chest.accessible {
+                return Err(Error::AccessDenied);
+            }
+            containers.push(*chest);
+            self.container_descendants(root)?
+        } else {
+            self.world_tree(root)?
+        };
+        for id in ids {
             let current = self.item(id).ok_or(Error::MissingItem)?;
             let index = inspected
                 .binary_search_by_key(&id, |row| row.id)

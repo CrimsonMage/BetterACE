@@ -155,6 +155,10 @@ impl Generators {
 /// ACE Chest.SetEphemeralValues, String.LockCode and Float.UseRadius.
 #[derive(Clone)]
 pub struct PreparedChest {
+    pub reset_ticks: u64,
+    pub regen_on_close: bool,
+    pub quest_required: bool,
+    pub has_motion: bool,
     pub locked: bool,
     pub code: Option<Arc<str>>,
     pub use_radius: f32,

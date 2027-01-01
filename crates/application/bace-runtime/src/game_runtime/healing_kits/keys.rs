@@ -1,12 +1,16 @@
 //! ACE Key.HandleActionUseOnTarget and Lock.cs. Use the same bounded item
-//! receipt service as kits, but never request a heal motion or skill check.
+//! receipt service as kits. Only lockpicks request a skill contest.
 use super::*;
 use bace_content::WeenieV1;
 use bace_simulation::PreparedKey;
 
-pub(super) fn prepare(source: &WeenieV1, template: &WeenieV1) -> Result<PreparedKey, String> {
-    if source.weenie_type != 22
-        || template.weenie_type != 22
+pub(super) fn prepare(
+    source: &WeenieV1,
+    template: &WeenieV1,
+    resistance: Option<i32>,
+) -> Result<PreparedKey, String> {
+    if !matches!(source.weenie_type, 22 | 23)
+        || template.weenie_type != source.weenie_type
         || source.weenie_id != template.weenie_id
     {
         return Err("key template mismatch".into());
@@ -44,7 +48,18 @@ pub(super) fn prepare(source: &WeenieV1, template: &WeenieV1) -> Result<Prepared
             .transpose()
             .map_err(|_| "negative maximum key uses")
     };
+    let pick = (source.weenie_type == 23).then(|| bace_simulation::PreparedLockpick {
+        resistance,
+        additive: int(source, 88).unwrap_or(0),
+        multiplier: source
+            .properties
+            .floats
+            .iter()
+            .find(|f| f.id == 40)
+            .map_or(1., |f| f.value),
+    });
     Ok(PreparedKey {
+        pick,
         code,
         opens_any_lock: flag(62),
         unlimited_use: flag(63),
@@ -67,40 +82,45 @@ impl GameRuntime {
         let Some(incarnation) = p.lock_incarnation else {
             return Ok(true);
         };
-        if !p
+        let Some(result) = p
             .completion
             .as_ref()
-            .is_some_and(|c| c.committed && c.ticket.unlock == Some(p.target))
-        {
+            .filter(|c| c.committed && c.ticket.unlock == Some(p.target))
+        else {
             return Ok(true);
-        }
+        };
         let target = p.target;
+        let success = result.ticket.success;
+        let (origin, sound_id) = match (p.weenie_type, success) {
+            (23, true) => (p.context.actor, 0x69),
+            (23, false) => (target, 0x92),
+            _ => (target, 0x93),
+        };
         if self.visibility.service.lock_incarnation(target) == Some(incarnation) {
             if !self.observer_room(1, 128) {
                 return Ok(false);
             }
             let sound = bace_wire::CombatEffect::Sound {
-                object_id: target.0,
-                sound_id: 0x93,
+                object_id: origin.0,
+                sound_id,
                 volume: 1.,
             }
             .encode(1024, self.limits.message_bytes)
             .map_err(|e| e.to_string())?;
-            let property = self
-                .visibility
-                .service
-                .project_lock_change(target, false)
-                .map_err(|e| format!("unlock property: {e:?}"))?;
-            self.retain_observer_messages(vec![(
-                target,
-                vec![
-                    property,
-                    bace_replication::ReplicationMessage {
-                        queue: 10,
-                        bytes: sound,
-                    },
-                ],
-            )])?;
+            let mut messages = Vec::with_capacity(2);
+            if success {
+                messages.push(
+                    self.visibility
+                        .service
+                        .project_lock_change(target, false)
+                        .map_err(|e| format!("unlock property: {e:?}"))?,
+                );
+            }
+            messages.push(bace_replication::ReplicationMessage {
+                queue: 10,
+                bytes: sound,
+            });
+            self.retain_observer_messages(vec![(target, messages)])?;
         }
         self.healing_kits
             .pending
@@ -136,7 +156,7 @@ mod tests {
             (37620, Some("grandcasinokey"), 25, false),
         ] {
             let item = template(id);
-            let profile = prepare(&item, &item).unwrap();
+            let profile = prepare(&item, &item, None).unwrap();
             assert_eq!(
                 (
                     profile.code.as_deref(),
@@ -147,7 +167,11 @@ mod tests {
             );
             assert!(!profile.unlimited_use);
         }
+        let picks = template(512);
+        let profile = prepare(&picks, &picks, Some(187)).unwrap();
+        assert_eq!(profile.pick.unwrap().resistance, Some(187));
+        assert!(profile.max_structure.is_some());
         let storage = template(23194);
-        assert!(prepare(&storage, &storage).is_err());
+        assert!(prepare(&storage, &storage, None).is_err());
     }
 }

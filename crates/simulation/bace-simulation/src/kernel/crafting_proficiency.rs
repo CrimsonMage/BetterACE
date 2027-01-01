@@ -224,9 +224,10 @@ impl Kernel {
         Ok(Some(patch))
     }
 
-    pub(super) fn healing_proficiency(
+    pub(super) fn item_use_proficiency(
         &self,
         actor: EntityId,
+        skill: u32,
         difficulty: Option<u32>,
     ) -> Result<Option<crate::CraftingProficiency>, crate::HealingKitError> {
         let Some(difficulty) = difficulty else {
@@ -238,7 +239,7 @@ impl Kernel {
         {
             return Ok(None);
         }
-        self.prepare_skill_use(actor, 21, difficulty, true)
+        self.prepare_skill_use(actor, skill, difficulty, true)
             .map_err(|_| crate::HealingKitError::Content)
     }
 
@@ -251,7 +252,7 @@ impl Kernel {
             return Ok(());
         };
         if !ticket.success
-            || p.change.usage.skill != 21
+            || p.change.usage.skill != if ticket.unlock.is_some() { 23 } else { 21 }
             || !p.change.additional_change
             || (!p.vitals.is_empty() && p.vitals != ticket.vitals)
         {

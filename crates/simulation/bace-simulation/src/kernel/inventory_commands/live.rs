@@ -56,6 +56,17 @@ impl Kernel {
             return Err(E::AccessDenied);
         }
         let target = source_root.or(destination_root);
+        if let Some(chest) = target.filter(|id| self.chests.is_chest(*id)) {
+            // A static generator is not a durable container destination.
+            // Only an intact generated object can cross the first-save boundary.
+            if destination_root.is_some()
+                || !matches!(request, InventoryRequest::Move { .. })
+                || !self.chests.permits(context, chest, self.tick)
+                || !self.chests.in_range(&self.world, context.actor, chest)
+            {
+                return Err(E::AccessDenied);
+            }
+        }
         let house_view = target
             .map(|id| self.checked_house_view(context, id))
             .transpose()?
@@ -94,8 +105,10 @@ impl Kernel {
             return Err(E::InvalidEquip);
         }
         if let Some(root) = source_root.or(destination_root.filter(|_| house_view.is_some())) {
-            for id in self.inventory.world_tree(root)? {
-                rows.insert(id);
+            if self.chests.is_chest(root) {
+                rows.extend(self.inventory.container_descendants(root)?);
+            } else {
+                rows.extend(self.inventory.world_tree(root)?);
             }
         }
         if rows.len() > 1024 {
@@ -124,6 +137,9 @@ impl Kernel {
         for _ in 0..1024 {
             if id == actor {
                 return Ok(None);
+            }
+            if self.chests.is_chest(id) {
+                return Ok(Some(id));
             }
             if !rows.insert(id) && self.inventory.item(id).is_none() {
                 return Err(E::InvalidState);
@@ -485,6 +501,14 @@ impl Kernel {
     // and quantity after approach and again after the pickup animation.
     fn recheck_inventory_source(&self, prepared: &InventoryLivePrepared) -> Result<(), E> {
         let evidence = &prepared.evidence;
+        if let Some(chest) = evidence.target.filter(|id| self.chests.is_chest(*id))
+            && (!self.chests.permits(evidence.context, chest, self.tick)
+                || !self
+                    .chests
+                    .in_range(&self.world, evidence.context.actor, chest))
+        {
+            return Err(E::AccessDenied);
+        }
         if evidence
             .target
             .map(|id| self.checked_house_view(evidence.context, id))

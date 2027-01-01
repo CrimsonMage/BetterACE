@@ -174,6 +174,11 @@ pub enum Command {
         context: ActionContext,
         request: bace_gameplay_api::CastRequest,
     },
+    UseChest {
+        context: ActionContext,
+        target: bace_types::EntityId,
+        close_only: bool,
+    },
     UseDoor {
         context: ActionContext,
         request: UseDoor,

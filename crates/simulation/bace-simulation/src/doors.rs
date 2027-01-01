@@ -87,6 +87,33 @@ impl Doors {
     pub(crate) fn can_accept(&self) -> bool {
         self.events.len() < self.capacity
     }
+    /// ACE Chest.DoOnOpenMotionChanges / DoOnCloseMotionChanges uses the
+    /// same NonCombat On/Off motion as Door, without changing solidity.
+    pub(crate) fn chest_event(
+        &mut self,
+        chest: EntityId,
+        movement: Option<(bool, u64)>,
+        relock: bool,
+    ) {
+        if movement.is_none() && !relock {
+            return;
+        }
+        debug_assert!(self.can_accept());
+        self.events.push_back(DoorEvent {
+            door: chest,
+            style: 0x3d,
+            motion: movement.map(|(open, generation)| DoorMotion {
+                open,
+                generation,
+                autonomous: false,
+                server_control: 0,
+                animation_sequence: 0,
+            }),
+            switch_motion: None,
+            physics: None,
+            locked: relock.then_some(true),
+        });
+    }
     pub(crate) fn can_register(&self, additional: usize) -> bool {
         additional <= self.capacity.saturating_sub(self.entries.len())
     }

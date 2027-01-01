@@ -1,6 +1,6 @@
 //! Receipt-gated retail Slumlord interaction and housing maintenance.
 mod access;
-mod containers;
+pub(super) mod containers;
 mod roots;
 pub(crate) use roots::bootstrap_container_roots;
 mod maintenance;

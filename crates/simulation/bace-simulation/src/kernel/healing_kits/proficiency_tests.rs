@@ -5,6 +5,11 @@ use bace_types::AccountId;
 
 fn progressing_healer(total: u64) -> Kernel {
     let mut k = tests::fixture();
+    enable_progression(&mut k, total);
+    k
+}
+
+pub(super) fn enable_progression(k: &mut Kernel, total: u64) {
     k.set_social_epoch(10000).unwrap();
     k.register_social_presence(
         bace_social::SocialPresence {
@@ -51,7 +56,6 @@ fn progressing_healer(total: u64) -> Kernel {
         bace_character::CharacterLevelTable::prepare(vec![0, 0, 10000], vec![0; 3]).unwrap(),
     ))
     .unwrap();
-    k
 }
 
 #[test]

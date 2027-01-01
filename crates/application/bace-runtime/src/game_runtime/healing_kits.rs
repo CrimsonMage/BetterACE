@@ -248,7 +248,7 @@ impl GameRuntime {
         };
         if !matches!(
             (kind, saved.entity.state.weenie_type),
-            (18, 18 | 34) | (28, 28 | 22)
+            (18, 18 | 34) | (28, 28 | 22 | 23)
         ) {
             return Ok(I::Unsupported);
         }
@@ -274,7 +274,7 @@ impl GameRuntime {
             .map_or("Healing Kit".to_owned(), |p| p.value.clone());
         let healer_name = loading.loaded.player.player.name.clone();
         let other = target_id != binding.actor.0;
-        let is_key = saved.entity.state.weenie_type == 22;
+        let is_key = matches!(saved.entity.state.weenie_type, 22 | 23);
         let lock_incarnation =
             if is_key && other && self.visibility.service.knows(key, EntityId(target_id)) {
                 self.visibility
@@ -489,13 +489,14 @@ impl GameRuntime {
                         p.key,
                         p.context.actor,
                         p.item,
+                        p.target,
                         p.patient.is_some(),
                         snapshot.clone(),
                         *unix,
                     )),
                     _ => None,
                 });
-            if let Some((key, actor, item, other, snapshot, unix)) = captured {
+            if let Some((key, actor, item, target, other, snapshot, unix)) = captured {
                 let table = self
                     .sessions
                     .get(&key)
@@ -515,6 +516,15 @@ impl GameRuntime {
                     .entity
                     .state
                     .clone();
+                let resistance = if source.weenie_type == 23 {
+                    self.world
+                        .as_ref()
+                        .and_then(|w| w.regions.appraisal_source(target))
+                        .and_then(|w| w.properties.ints.iter().find(|p| p.id == 38))
+                        .map(|p| p.value)
+                } else {
+                    None
+                };
                 let current = snapshot
                     .entry_motion()
                     .ok_or("healing accepted motion state missing")?;
@@ -547,8 +557,8 @@ impl GameRuntime {
                         };
                         let template = bace_content_tools::decode(record.bytes())
                             .map_err(|error| error.to_string())?;
-                        if source.weenie_type == 22 {
-                            return keys::prepare(&source, &template)
+                        if matches!(source.weenie_type, 22 | 23) {
+                            return keys::prepare(&source, &template, resistance)
                                 .map(|key| PreparedUse::Key(Box::new(key)));
                         }
                         let mut profile = preparation::profile(&source, &template)?;

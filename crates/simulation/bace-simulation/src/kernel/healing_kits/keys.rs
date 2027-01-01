@@ -4,7 +4,55 @@ use super::*;
 use bace_interactions::{KeyCharge, KeyState, KeyTarget, KeyUseError, plan_key_unlock};
 use bace_inventory::{InventoryItem, InventoryProposal, InventoryView, ItemChange};
 
+fn effective_skill(current: u32, pick: crate::PreparedLockpick) -> Result<i32, E> {
+    let multiplier = if pick.multiplier > 1. {
+        1. + pick.multiplier * 0.01
+    } else {
+        pick.multiplier
+    };
+    let effective = (f64::from(current) * multiplier + f64::from(pick.additive)).round_ties_even();
+    if !effective.is_finite() || effective > f64::from(i32::MAX) {
+        return Err(E::Content);
+    }
+    Ok(effective.max(0.) as i32)
+}
+
 impl Kernel {
+    fn pick_contest(
+        &mut self,
+        actor: EntityId,
+        operation: u64,
+        contest: Option<(i32, i32)>,
+    ) -> Result<(bool, Option<crate::CraftingProficiency>), E> {
+        let Some((effective, resistance)) = contest else {
+            return Ok((true, None));
+        };
+        let mut stream = self
+            .combat
+            .healing_stream(operation)
+            .map_err(|_| E::Content)?
+            .fork(b"lockpick", 0)
+            .map_err(|_| E::Content)?;
+        let draw =
+            (stream.next_u64().map_err(|_| E::Capacity)? >> 11) as f64 / (1_u64 << 53) as f64;
+        if draw >= bace_combat::skill_chance(effective, resistance).map_err(|_| E::Content)? {
+            return Ok((false, None));
+        }
+        let proficiency = self.item_use_proficiency(actor, 23, Some(resistance as u32))?;
+        if let Some(p) = &proficiency
+            && !p.vitals.is_empty()
+        {
+            let resources: Vec<_> = p.vitals.iter().map(|v| (v.actor, v.vital)).collect();
+            self.world
+                .reserve_vitals(&resources, token(operation))
+                .map_err(|_| E::Busy)?;
+            self.world
+                .validate_vital_batch_reserved(&p.vitals, None, token(operation))
+                .map_err(|_| E::Busy)?;
+        }
+        Ok((true, proficiency))
+    }
+
     pub(super) fn propose_key(
         &mut self,
         context: ActionContext,
@@ -85,20 +133,34 @@ impl Kernel {
         } else {
             return Err(E::Key(KeyUseError::CannotLockOrUnlock));
         };
-        let plan = plan_key_unlock(
-            KeyState {
-                code: profile.code.as_deref(),
-                opens_any_lock: profile.opens_any_lock,
-                unlimited_use: profile.unlimited_use,
-                structure: source.structure,
-                max_structure: profile.max_structure,
-                value: source.unit_value,
-                template_value: profile.template_value,
-                template_max_structure: profile.template_max_structure,
-            },
-            lock,
-        )
-        .map_err(E::Key)?;
+        let tool = KeyState {
+            code: profile.code.as_deref(),
+            opens_any_lock: profile.opens_any_lock,
+            unlimited_use: profile.unlimited_use,
+            structure: source.structure,
+            max_structure: profile.max_structure,
+            value: source.unit_value,
+            template_value: profile.template_value,
+            template_max_structure: profile.template_max_structure,
+        };
+        let (plan, contest) = if let Some(pick) = profile.pick {
+            let skill = self
+                .combat
+                .skills
+                .get(&actor)
+                .and_then(|s| s.values.get(&23))
+                .filter(|s| {
+                    matches!(
+                        s.advancement,
+                        SkillAdvancement::Trained | SkillAdvancement::Specialized
+                    )
+                })
+                .ok_or(E::Key(KeyUseError::NotTrained))?;
+            let (plan, resist) = tool.plan_pick(lock, pick.resistance).map_err(E::Key)?;
+            (plan, Some((effective_skill(skill.current, pick)?, resist)))
+        } else {
+            (plan_key_unlock(tool, lock).map_err(E::Key)?, None)
+        };
         let proposal = self.key_inventory_proposal(actor, source, plan.charge)?;
         let operation = self
             .stage_inventory(actor, |inventory| inventory.reserve(actor, proposal))
@@ -109,18 +171,26 @@ impl Kernel {
             self.doors.reserve_unlock(target, operation)
         };
         let result = if held && self.inventory.claim(operation).is_ok() {
-            self.characters.reserve_healing_kit(actor, operation)
+            self.pick_contest(actor, operation, contest)
+                .and_then(|(success, proficiency)| {
+                    let revision = self
+                        .characters
+                        .reserve_healing_kit(actor, operation)
+                        .map_err(|_| E::Busy)?;
+                    Ok((revision, success, proficiency))
+                })
         } else {
-            Err(())
+            Err(E::Busy)
         };
-        let Ok(actor_revision) = result else {
+        let Ok((actor_revision, success, proficiency)) = result else {
+            self.world.release_vitals(token(operation));
             if held {
                 self.finish_lock(target, operation, None);
             }
             self.release_inventory_registries(operation)
                 .map_err(|_| E::Receipt)?;
             self.inventory.reject(operation).map_err(|_| E::Receipt)?;
-            return Err(E::Busy);
+            return Err(result.unwrap_err());
         };
         let inventory = (plan.charge != KeyCharge::Unchanged).then(|| {
             self.inventory
@@ -137,10 +207,13 @@ impl Kernel {
             learned_spell: None,
             inventory,
             actor_revision,
-            vitals: Vec::new(),
+            vitals: proficiency
+                .as_ref()
+                .map(|p| p.vitals.clone())
+                .unwrap_or_default(),
             spell_change: None,
-            proficiency: None,
-            success: true,
+            proficiency,
+            success,
             critical: false,
             heal_amount: 0,
             stamina_cost: 0,
@@ -217,7 +290,7 @@ impl Kernel {
             self.finish_lock(
                 target,
                 ticket.operation,
-                committed.then_some(ticket.context.actor),
+                (committed && ticket.success).then_some(ticket.context.actor),
             );
         }
     }

@@ -481,8 +481,7 @@ fn mismatched_registry_capacity_and_corpse_contents_cannot_partially_admit() {
     assert!(!k.inventory.has_state());
 }
 
-#[test]
-fn chest_unlock_pins_admitted_root_until_exact_completion() {
+fn chest_fixture() -> (Kernel, EntityId, EntityId, EntityId) {
     let (mut kernel, mut input) = fixture();
     let chest = EntityId(203);
     let actor = EntityId(204);
@@ -490,7 +489,7 @@ fn chest_unlock_pins_admitted_root_until_exact_completion() {
     let mut container = input.items.containers[0];
     container.id = chest;
     input.region.containers.push(container);
-    for (entity, x) in [(chest, 4.), (actor, 5.5), (far, 17.)] {
+    for (entity, x) in [(chest, 4.), (actor, 5.5), (far, 17.), (EntityId(206), 2.5)] {
         input.region.roots.push(crate::PreparedGeneratorRoot {
             entity,
             script: None,
@@ -502,6 +501,10 @@ fn chest_unlock_pins_admitted_root_until_exact_completion() {
             shape: input.items.roots[0].shape.clone(),
             chest: (entity == chest).then(|| crate::PreparedChest {
                 code: Some("pathwardenchestkey".into()),
+                reset_ticks: 3600,
+                regen_on_close: false,
+                quest_required: false,
+                has_motion: true,
                 use_radius: 1.,
                 locked: true,
             }),
@@ -517,6 +520,12 @@ fn chest_unlock_pins_admitted_root_until_exact_completion() {
     assert!(kernel.chests.lock_state(far).is_none());
     assert!(kernel.chests.in_range(&kernel.world, actor, chest));
     assert!(!kernel.chests.in_range(&kernel.world, far, chest));
+    (kernel, chest, actor, far)
+}
+
+#[test]
+fn chest_unlock_pins_admitted_root_until_exact_completion() {
+    let (mut kernel, chest, actor, _) = chest_fixture();
     assert!(kernel.chests.reserve_unlock(chest, 25));
     assert!(!kernel.chests.reserve_unlock(chest, 26));
     kernel.chests.finish_unlock(chest, 26, Some(actor), 21);
@@ -540,4 +549,189 @@ fn chest_unlock_pins_admitted_root_until_exact_completion() {
     assert!(kernel.chests.begin_drain(0x1234));
     kernel.chests.retire_region(0x1234);
     assert!(kernel.chests.lock_state(chest).is_none());
+}
+
+fn chest_visitor(k: &mut Kernel, actor: EntityId) -> ActionContext {
+    use bace_character::{CharacterProgression, ProgressionTables, RankTable};
+    use bace_gameplay_api::{CharacterUi, SessionId};
+    let binding = CharacterBinding {
+        actor,
+        session: SessionId(u64::from(actor.0)),
+        account: bace_types::AccountId(u64::from(actor.0)),
+    };
+    let rank = RankTable::new(&[0, 10]).unwrap();
+    let character = CharacterProgression::new(
+        &[],
+        Arc::new(ProgressionTables {
+            attributes: rank.clone(),
+            vitals: rank.clone(),
+            trained_skills: rank.clone(),
+            specialized_skills: rank,
+        }),
+        0,
+        0,
+    )
+    .unwrap();
+    k.register_character(binding, character).unwrap();
+    k.register_character_ui(
+        binding,
+        crate::OwnedUiState {
+            state: CharacterUi::default(),
+            known_spells: vec![],
+            component_templates: vec![],
+            entered: true,
+        },
+    )
+    .map_err(|e| e.0)
+    .unwrap();
+    k.register_inventory_container(InventoryContainer {
+        id: actor,
+        revision: 1,
+        root_owner: Some(actor),
+        slots: 10,
+        pack_slots: 2,
+        burden_limit: 100,
+        accessible: true,
+        open: false,
+        generation: 1,
+    })
+    .unwrap();
+    ActionContext {
+        actor,
+        account: binding.account,
+        session: binding.session,
+        sequence: 1,
+    }
+}
+
+#[test]
+fn chest_exclusive_window_withdrawal_replay_and_relock() {
+    use bace_gameplay_api::InventoryRequest;
+    use bace_gameplay_api::{DoorChange as D, DoorRejection};
+    use bace_inventory::InventoryAuthority;
+    let (mut k, chest, actor, far) = chest_fixture();
+    let mut user = chest_visitor(&mut k, actor);
+    let mut other = chest_visitor(&mut k, EntityId(206));
+    let distant = chest_visitor(&mut k, far);
+    let mut loot = k.inventory.item(EntityId(101)).unwrap().clone();
+    loot.id = EntityId(0x8000_0001);
+    loot.revision = 1;
+    loot.place = ItemPlace::Contained {
+        container: chest,
+        slot: 0,
+        equipped: 0,
+    };
+    k.inventory
+        .register_generated(std::slice::from_ref(&loot), &[])
+        .unwrap();
+    k.use_chest(user, chest, false);
+    assert_eq!(
+        k.take_door_outcome().unwrap().result,
+        Ok(D::Locked { door: chest })
+    );
+    assert!(k.chests.reserve_unlock(chest, 5));
+    k.chests.finish_unlock(chest, 5, Some(user.actor), k.tick);
+    k.use_chest(distant, chest, false);
+    assert_eq!(
+        k.take_door_outcome().unwrap().result,
+        Err(DoorRejection::OutOfRange)
+    );
+    k.tick += 299;
+    k.use_chest(other, chest, false);
+    assert_eq!(k.take_door_outcome().unwrap().result, Ok(D::ChestInUse));
+    k.tick += 1;
+    other.sequence += 1;
+    k.use_chest(other, chest, false);
+    let open = Ok(D::ChestView {
+        chest,
+        open: true,
+        close_only: false,
+    });
+    assert_eq!(k.take_door_outcome().unwrap().result, open);
+    user.sequence += 1;
+    k.use_chest(user, chest, false);
+    assert_eq!(k.take_door_outcome().unwrap().result, Ok(D::ChestInUse));
+    let request = InventoryRequest::Move {
+        item: loot.id,
+        container: other.actor,
+        placement: 0,
+    };
+    assert!(
+        k.inspect_inventory_live(
+            user,
+            InventoryRequest::Move {
+                item: loot.id,
+                container: user.actor,
+                placement: 0
+            }
+        )
+        .is_err()
+    );
+    let evidence = k.inspect_inventory_live(other, request).unwrap();
+    assert_eq!(evidence.rows, [loot.clone()]);
+    let mut auth = InventoryAuthority {
+        actor: other.actor,
+        busy: false,
+        in_range: true,
+        clear_path: true,
+        geometry_ready: true,
+        drop_validated: false,
+        source_view: Some(k.inventory.container(chest).unwrap().generation),
+        destination_view: None,
+        new_item: None,
+    };
+    other.sequence += 1;
+    k.use_chest(other, chest, true);
+    let close = Ok(D::ChestView {
+        chest,
+        open: false,
+        close_only: true,
+    });
+    assert_eq!(k.take_door_outcome().unwrap().result, close);
+    assert!(k.inspect_inventory_live(other, request).is_err());
+    other.sequence += 1;
+    k.use_chest(other, chest, false);
+    assert_eq!(k.take_door_outcome().unwrap().result, open);
+    assert!(
+        k.inventory
+            .apply_live_pickup(request, auth, None, chest, &evidence.rows)
+            .is_err()
+    );
+    auth.source_view = Some(k.inventory.container(chest).unwrap().generation);
+    let op = k
+        .inventory
+        .apply_live_pickup(request, auth, None, chest, &evidence.rows)
+        .unwrap();
+    assert_eq!(k.inventory.generated_changes(op).unwrap(), [loot.id]);
+    assert!(k.inventory.reserved(chest));
+    other.sequence += 1;
+    k.use_chest(other, chest, true);
+    assert!(!k.chests.permits(other, chest, k.tick));
+    k.poll_chests();
+    assert!(k.take_door_outcome().is_none());
+    k.inventory.claim(op).unwrap();
+    k.inventory
+        .confirm(&crate::InventoryReceipt {
+            operation: op,
+            revisions: vec![(loot.id, 2)],
+        })
+        .unwrap();
+    k.inventory.adopt_generated_durability(&[loot.id]);
+    k.poll_chests();
+    assert_eq!(k.take_door_outcome().unwrap().result, close);
+    assert!(k.inventory.owned(other.actor, loot.id));
+    user.sequence += 1;
+    k.use_chest(user, chest, false);
+    assert_eq!(k.take_door_outcome().unwrap().result, open);
+    k.tick += 3600;
+    k.poll_chests();
+    assert_eq!(k.take_door_outcome().unwrap().result, close);
+    assert!(k.chests.lock_state(chest).unwrap().locked);
+    assert!(!k.inventory.container(chest).unwrap().open);
+    assert_eq!(
+        std::iter::from_fn(|| k.take_door_event())
+            .filter_map(|e| e.locked)
+            .collect::<Vec<_>>(),
+        [true]
+    );
 }

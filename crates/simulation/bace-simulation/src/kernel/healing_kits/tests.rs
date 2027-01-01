@@ -123,9 +123,9 @@ fn item_fixture(food: bool) -> Kernel {
         .unwrap();
     let ranks = RankTable::new(&[0, 10, 100]).unwrap();
     let character = CharacterProgression::with_state(
-        &[TraitState {
+        &[21, 23].map(|skill| TraitState {
             progress: TraitProgress {
-                target: ProgressionTarget::Skill(21),
+                target: ProgressionTarget::Skill(skill),
                 advancement: SkillAdvancement::Trained,
                 experience_spent: 0,
             },
@@ -134,7 +134,7 @@ fn item_fixture(food: bool) -> Kernel {
                 resistance_at_last_check: 0,
                 last_used_time: 0.0,
             },
-        }],
+        }),
         Arc::new(ProgressionTables {
             attributes: ranks.clone(),
             vitals: ranks.clone(),
@@ -185,7 +185,7 @@ fn item_fixture(food: bool) -> Kernel {
             EntityId(1),
             crate::PreparedCharacterSkillInputs {
                 attack_skill: 21,
-                inputs: vec![(21, input)],
+                inputs: vec![(21, input), (23, input)],
                 shield: None,
                 attribute_modifiers: [crate::PreparedAttributeModifier::default(); 6],
             },

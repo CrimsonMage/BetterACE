@@ -380,7 +380,7 @@ fn freeze(
     scroll::freeze(&mut player, ticket, online)?;
     if let Some(patch) = &ticket.proficiency {
         if !ticket.success
-            || patch.change.usage.skill != 21
+            || patch.change.usage.skill != if ticket.unlock.is_some() { 23 } else { 21 }
             || !patch.change.additional_change
             || ticket.actor_revision.checked_add(1)
                 != Some(patch.change.earned.experience.after_revision)

@@ -58,10 +58,39 @@ pub enum KeyUseError {
     CannotLockOrUnlock = 0x04b0,
     Open = 0x04b1,
     IncorrectKey = 0x04b2,
+    NotTrained = 0x04b4,
     CannotUseItem = 0x058d,
 }
 
 impl KeyState<'_> {
+    /// A valid pick contest spends one charge on either result. A key code
+    /// is neither required nor sufficient to pick a lock.
+    pub fn plan_pick(
+        self,
+        target: KeyTarget<'_>,
+        resistance: Option<i32>,
+    ) -> Result<(KeyUnlock, i32), KeyUseError> {
+        let resistance = resistance
+            .filter(|r| *r < 9999)
+            .ok_or(KeyUseError::CannotLockOrUnlock)?;
+        let lock = match target {
+            KeyTarget::Door(lock) | KeyTarget::Chest(lock) => lock,
+            KeyTarget::Other => return Err(KeyUseError::CannotLockOrUnlock),
+        };
+        if lock.open {
+            return Err(KeyUseError::Open);
+        }
+        if !lock.locked {
+            return Err(KeyUseError::AlreadyUnlocked);
+        }
+        Ok((
+            KeyUnlock {
+                charge: self.charge()?,
+                record_chest_unlocker: matches!(target, KeyTarget::Chest(_)),
+            },
+            resistance.max(0),
+        ))
+    }
     fn charge(self) -> Result<KeyCharge, KeyUseError> {
         let Some(uses) = self.structure else {
             return Ok(KeyCharge::Unchanged);

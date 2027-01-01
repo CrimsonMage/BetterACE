@@ -2,6 +2,7 @@
 //! SetEphemeralValues and Unlock set a closed chest's lock independently of
 //! opening the container. Only a matching, committed key operation unlocks it.
 use super::*;
+mod access;
 use bace_interactions::LockState;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Chests {
     roots: BTreeMap<EntityId, Chest>,
     draining: BTreeSet<u16>,
+    // Only active chests require work each tick. Allocation is reused.
+    active: BTreeSet<EntityId>,
+    scratch: Vec<EntityId>,
 }
 
 struct Chest {
@@ -16,6 +20,9 @@ struct Chest {
     prepared: crate::PreparedChest,
     operation: Option<u64>,
     unlocked_by: Option<(EntityId, u64)>,
+    viewer: Option<ActionContext>,
+    reset_at: Option<u64>,
+    close_pending: bool,
 }
 
 impl Chests {
@@ -56,6 +63,9 @@ impl Chests {
                         prepared: prepared.clone(),
                         operation: None,
                         unlocked_by: None,
+                        viewer: None,
+                        reset_at: None,
+                        close_pending: false,
                     },
                 );
             }
@@ -67,7 +77,7 @@ impl Chests {
         Some(LockState {
             code: entry.prepared.code.as_deref(),
             locked: entry.prepared.locked && entry.unlocked_by.is_none(),
-            open: false,
+            open: entry.viewer.is_some(),
         })
     }
 
@@ -126,6 +136,8 @@ impl Chests {
         if operation == 0
             || self.draining.contains(&entry.block)
             || entry.operation.is_some()
+            || entry.viewer.is_some()
+            || entry.prepared.quest_required
             || !entry.prepared.locked
             || entry.unlocked_by.is_some()
         {
@@ -165,6 +177,8 @@ impl Chests {
     }
 
     pub(super) fn retire_region(&mut self, block: u16) {
+        self.active
+            .retain(|id| self.roots.get(id).is_some_and(|e| e.block != block));
         self.roots.retain(|_, entry| entry.block != block);
         self.draining.remove(&block);
     }

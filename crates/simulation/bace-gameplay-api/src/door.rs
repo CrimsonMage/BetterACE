@@ -13,6 +13,13 @@ pub enum DoorChange {
         server_control: u16,
         animation_sequence: u16,
     },
+    /// Private ViewContents or CloseContainer. The public motion is separate.
+    ChestView {
+        chest: EntityId,
+        open: bool,
+        close_only: bool,
+    },
+    ChestInUse,
     Busy,
     /// The authoritative locked door, including a switch's linked target.
     Locked {

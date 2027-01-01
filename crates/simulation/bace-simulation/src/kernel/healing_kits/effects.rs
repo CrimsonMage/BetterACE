@@ -97,7 +97,7 @@ impl Kernel {
             missing,
         )?;
         let difficulty = success.then_some(check.difficulty as u32);
-        let proficiency = self.healing_proficiency(actor, difficulty)?;
+        let proficiency = self.item_use_proficiency(actor, 21, difficulty)?;
         if let Some(p) = &proficiency
             && !p.vitals.is_empty()
         {

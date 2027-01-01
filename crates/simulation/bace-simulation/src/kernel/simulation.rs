@@ -150,7 +150,7 @@ impl Kernel {
             || self
                 .commands
                 .iter()
-                .any(|c| matches!(c, Command::UseDoor { .. }))
+                .any(|c| matches!(c, Command::UseDoor { .. } | Command::UseChest { .. }))
     }
     pub fn door_physics(&self, id: EntityId) -> Option<bace_interactions::DoorPhysics> {
         self.doors.physics(id)
@@ -185,7 +185,7 @@ impl Kernel {
     pub fn has_queued_door(&self) -> bool {
         self.commands
             .iter()
-            .any(|command| matches!(command, Command::UseDoor { .. }))
+            .any(|command| matches!(command, Command::UseDoor { .. } | Command::UseChest { .. }))
     }
     pub fn progression_backpressured(&self) -> bool {
         self.progression_outcomes.len() == self.outcome_capacity
@@ -543,8 +543,10 @@ impl Kernel {
             {
                 break;
             }
-            if matches!(self.commands.front(), Some(Command::UseDoor { .. }))
-                && (self.door_outcomes.len() == self.outcome_capacity || !self.doors.can_accept())
+            if matches!(
+                self.commands.front(),
+                Some(Command::UseDoor { .. } | Command::UseChest { .. })
+            ) && (self.door_outcomes.len() == self.outcome_capacity || !self.doors.can_accept())
             {
                 break;
             }
@@ -785,6 +787,14 @@ impl Kernel {
                         context: ticket.context,
                         result,
                     });
+                    Ok(())
+                }
+                Command::UseChest {
+                    context,
+                    target,
+                    close_only,
+                } => {
+                    self.use_chest(context, target, close_only);
                     Ok(())
                 }
                 Command::UseDoor { context, request } => {
@@ -1030,6 +1040,7 @@ impl Kernel {
             rejected.push(format!("NPC {}: {error:?}", actor.0));
         }
         self.doors.step(&mut self.world, self.tick);
+        self.poll_chests();
         while self.door_outcomes.len() < self.outcome_capacity {
             let Some(outcome) = self.doors.take_completion() else {
                 break;

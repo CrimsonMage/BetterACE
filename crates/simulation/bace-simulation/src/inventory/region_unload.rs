@@ -12,6 +12,12 @@ impl Inventory {
         {
             return Err(Error::InvalidState);
         }
+        let mut ids = self.container_descendants(root)?;
+        ids.push(root);
+        ids.sort_unstable();
+        Ok(ids)
+    }
+    pub(crate) fn container_descendants(&self, root: EntityId) -> Result<Vec<EntityId>, Error> {
         let mut ids = std::collections::BTreeSet::from([root]);
         for _ in 0..64 {
             let before = ids.len();
@@ -25,6 +31,7 @@ impl Inventory {
                 return Err(Error::Capacity);
             }
             if before == ids.len() {
+                ids.remove(&root);
                 return Ok(ids.into_iter().collect());
             }
         }

@@ -68,12 +68,15 @@ pub(super) async fn load_source(
     .map_err(|e| e.to_string())?
 }
 
-pub(super) struct Panel {
-    children: Vec<RegionItemSource>,
+pub(in crate::game_runtime) struct Panel {
+    pub(super) children: Vec<RegionItemSource>,
     appearance: Option<PreparedEntryAppearanceAssets>,
 }
 impl Panel {
-    pub(super) fn capture(runtime: &GameRuntime, id: EntityId) -> Result<Self, String> {
+    pub(in crate::game_runtime) fn capture(
+        runtime: &GameRuntime,
+        id: EntityId,
+    ) -> Result<Self, String> {
         let regions = &runtime
             .world
             .as_ref()
@@ -96,7 +99,7 @@ impl Panel {
         })
     }
 
-    pub(super) async fn prepare(
+    pub(in crate::game_runtime) async fn prepare(
         mut self,
         manifest: crate::region_activation::RegionAssetManifest,
     ) -> Result<Self, String> {
@@ -152,107 +155,139 @@ pub(super) fn render(
     let Mode::Container(id, close_only) = work.mode else {
         return Err("unexpected housing panel".into());
     };
-    let mut steps = Vec::new();
-    let mut objects = Vec::new();
-    let entries;
-    let subentries;
-    match work.container_open {
-        Some(true) => {
-            let panel = work
-                .prepared
-                .as_ref()
-                .and_then(|p| p.contents.as_ref())
-                .ok_or("missing housing contents")?;
-            entries = panel.entries(id.0);
-            subentries = entries
-                .iter()
-                .filter(|e| e.container_type == 1)
-                .map(|e| (e.object_id, panel.entries(e.object_id)))
-                .collect::<Vec<_>>();
-            if !panel.children.is_empty() {
-                let assets = panel
-                    .appearance
-                    .as_ref()
-                    .ok_or("missing container appearance")?
-                    .borrowed(chargen.ok_or("missing container chargen")?);
-                for child in &panel.children {
-                    let saved = ItemSaveV4 {
-                        previous: ItemSaveV3 {
-                            previous: ItemSaveV2 {
-                                entity: child.item.entity.clone(),
-                                placement: child
-                                    .item
-                                    .placement
-                                    .clone()
-                                    .ok_or("missing container placement")?,
+    ContainerOutput {
+        id,
+        close_only,
+        binding: work.binding,
+        open: work.container_open,
+        panel: work.prepared.as_ref().and_then(|p| p.contents.as_ref()),
+    }
+    .render(events, props, items, chargen, max)
+}
+
+pub(in crate::game_runtime) struct ContainerOutput<'a> {
+    pub(in crate::game_runtime) id: EntityId,
+    pub(in crate::game_runtime) close_only: bool,
+    pub(in crate::game_runtime) binding: CharacterBinding,
+    pub(in crate::game_runtime) open: Option<bool>,
+    pub(in crate::game_runtime) panel: Option<&'a Panel>,
+}
+
+impl ContainerOutput<'_> {
+    pub(in crate::game_runtime) fn render(
+        self,
+        events: &mut bace_replication::EventSequencer,
+        props: &mut Sequences,
+        items: &mut BTreeMap<EntityId, Sequences>,
+        chargen: Option<&bace_dat::CharGen>,
+        max: usize,
+    ) -> Result<bace_replication::SessionBatch, String> {
+        let Self {
+            id,
+            close_only,
+            binding,
+            open,
+            panel,
+        } = self;
+        let mut steps = Vec::new();
+        let mut objects = Vec::new();
+        let entries;
+        let subentries;
+        match open {
+            Some(true) => {
+                let panel = panel.ok_or("missing container contents")?;
+                entries = panel.entries(id.0);
+                subentries = entries
+                    .iter()
+                    .filter(|e| e.container_type == 1)
+                    .map(|e| (e.object_id, panel.entries(e.object_id)))
+                    .collect::<Vec<_>>();
+                if !panel.children.is_empty() {
+                    let assets = panel
+                        .appearance
+                        .as_ref()
+                        .ok_or("missing container appearance")?
+                        .borrowed(chargen.ok_or("missing container chargen")?);
+                    for child in &panel.children {
+                        let saved = ItemSaveV4 {
+                            previous: ItemSaveV3 {
+                                previous: ItemSaveV2 {
+                                    entity: child.item.entity.clone(),
+                                    placement: child
+                                        .item
+                                        .placement
+                                        .clone()
+                                        .ok_or("missing container placement")?,
+                                },
+                                enchantments: child.item.enchantments.clone(),
                             },
-                            enchantments: child.item.enchantments.clone(),
-                        },
-                        construction: child.item.construction.clone(),
-                    };
-                    let object = EntityId(saved.entity.object_id);
-                    if items.len() >= 1023 && !items.contains_key(&object) {
-                        return Err("container sequence capacity".into());
+                            construction: child.item.construction.clone(),
+                        };
+                        let object = EntityId(saved.entity.object_id);
+                        if items.len() >= 1023 && !items.contains_key(&object) {
+                            return Err("container sequence capacity".into());
+                        }
+                        let owner = items.entry(object).or_insert(
+                            Sequences::new(256)
+                                .map_err(|e| format!("container sequences: {e:?}"))?,
+                        );
+                        objects.push(prepare_entry_object(
+                            object.0,
+                            &saved.entity.state,
+                            prepare_item_model(&saved.entity.state, &assets)?,
+                            crate::game_runtime::inventory::output::committed_state(&saved, owner)?,
+                        )?);
                     }
-                    let owner = items.entry(object).or_insert(
-                        Sequences::new(256).map_err(|e| format!("container sequences: {e:?}"))?,
-                    );
-                    objects.push(prepare_entry_object(
-                        object.0,
-                        &saved.entity.state,
-                        prepare_item_model(&saved.entity.state, &assets)?,
-                        crate::game_runtime::inventory::output::committed_state(&saved, owner)?,
-                    )?);
                 }
-            }
-            steps.push(P::Event(InventoryEvent::ViewContents {
-                container_id: id.0,
-                items: &entries,
-            }));
-            for (container, children) in &subentries {
                 steps.push(P::Event(InventoryEvent::ViewContents {
-                    container_id: *container,
-                    items: children,
+                    container_id: id.0,
+                    items: &entries,
                 }));
+                for (container, children) in &subentries {
+                    steps.push(P::Event(InventoryEvent::ViewContents {
+                        container_id: *container,
+                        items: children,
+                    }));
+                }
+                steps.extend(objects.iter().map(P::Create));
             }
-            steps.extend(objects.iter().map(P::Create));
+            Some(false) => steps.push(P::Event(InventoryEvent::CloseContainer {
+                container_id: id.0,
+            })),
+            None if close_only => steps.push(P::Event(InventoryEvent::CloseContainer {
+                container_id: id.0,
+            })),
+            None => steps.push(P::System {
+                text: "You do not have permission to access this container, or it is unavailable.",
+                chat_type: 0,
+            }),
         }
-        Some(false) => steps.push(P::Event(InventoryEvent::CloseContainer {
-            container_id: id.0,
-        })),
-        None if close_only => steps.push(P::Event(InventoryEvent::CloseContainer {
-            container_id: id.0,
-        })),
-        None => steps.push(P::System {
-            text: "You do not have permission to access this container, or it is unavailable.",
-            chat_type: 0,
-        }),
+        if !close_only {
+            steps.push(P::Simple(SimpleGameEvent::UseDone(0)));
+        }
+        events
+            .project_inventory_with_actor(
+                binding,
+                &steps,
+                items,
+                Some(props),
+                bace_wire::ObjectCodecLimits {
+                    max_message_bytes: max,
+                    max_model_entries: 255,
+                    max_children: 128,
+                    max_restrictions: 1024,
+                    max_motion_commands: 32,
+                    max_string_bytes: 4096,
+                },
+                bace_replication::BatchLimits {
+                    max_messages: 2048,
+                    max_bytes: max.saturating_mul(8),
+                    max_message_bytes: max,
+                    max_string_bytes: 4096,
+                },
+            )
+            .map_err(|e| format!("housing container output: {e:?}"))
     }
-    if !close_only {
-        steps.push(P::Simple(SimpleGameEvent::UseDone(0)));
-    }
-    events
-        .project_inventory_with_actor(
-            work.binding,
-            &steps,
-            items,
-            Some(props),
-            bace_wire::ObjectCodecLimits {
-                max_message_bytes: max,
-                max_model_entries: 255,
-                max_children: 128,
-                max_restrictions: 1024,
-                max_motion_commands: 32,
-                max_string_bytes: 4096,
-            },
-            bace_replication::BatchLimits {
-                max_messages: 2048,
-                max_bytes: max.saturating_mul(8),
-                max_message_bytes: max,
-                max_string_bytes: 4096,
-            },
-        )
-        .map_err(|e| format!("housing container output: {e:?}"))
 }
 
 #[cfg(test)]

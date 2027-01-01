@@ -82,6 +82,7 @@ fn request(sequence: u32, any: bool) -> C {
         item_revision: 1,
         target: DOOR,
         profile: Box::new(PreparedKey {
+            pick: None,
             code: (!any).then(|| "dungeonkey1".into()),
             opens_any_lock: any,
             unlimited_use: false,
@@ -210,4 +211,112 @@ fn stale_distant_or_wrong_keys_cannot_spend_and_an_unlimited_key_stays_unchanged
             .unwrap_err(),
         E::Key(KeyUseError::AlreadyUnlocked)
     );
+}
+
+fn pick(seq: u32, resistance: Option<i32>, additive: i32) -> C {
+    let mut command = request(seq, false);
+    if let C::UseKey { profile, .. } = &mut command {
+        profile.pick = Some(crate::PreparedLockpick {
+            resistance,
+            additive,
+            multiplier: 1.,
+        });
+    }
+    command
+}
+
+#[test]
+fn lockpick_modifiers_use_percent_for_values_above_one_and_even_rounding() {
+    let adjusted = |current, multiplier, additive| {
+        effective_skill(
+            current,
+            crate::PreparedLockpick {
+                resistance: Some(25),
+                multiplier,
+                additive,
+            },
+        )
+    };
+    assert_eq!(adjusted(120, 10., -2), Ok(130));
+    assert_eq!(adjusted(13, 0.5, 0), Ok(6));
+    assert_eq!(adjusted(15, 0.5, 0), Ok(8));
+    assert_eq!(adjusted(4, 1., -9), Ok(0));
+    assert_eq!(adjusted(100, f64::NAN, 0), Err(E::Content));
+}
+
+#[test]
+fn absent_resistance_or_training_is_not_a_failed_pick_roll() {
+    let mut k = setup(Some(2), None, 1.5);
+    for (seq, resistance) in [(1, None), (2, Some(9999))] {
+        assert_eq!(
+            k.apply_healing_kit_command(pick(seq, resistance, 0))
+                .result
+                .unwrap_err(),
+            E::Key(KeyUseError::CannotLockOrUnlock)
+        );
+    }
+    k.combat.skills.get_mut(&ACTOR).unwrap().values.remove(&23);
+    assert_eq!(
+        k.apply_healing_kit_command(pick(3, Some(100), 0))
+            .result
+            .unwrap_err(),
+        E::Key(KeyUseError::NotTrained)
+    );
+    assert!(k.healing_kits.pending.is_empty());
+    assert_eq!(k.inventory.item(KEY).unwrap().structure, Some(2));
+    assert!(k.doors.lock_state(DOOR).unwrap().locked);
+}
+
+#[test]
+fn failed_lockpick_spends_one_charge_only_on_commit_and_keeps_lock_closed() {
+    let mut k = setup(Some(2), None, 1.5);
+    let attempt = |k: &mut Kernel, seq| {
+        let D::Proposed(ticket) = k
+            .apply_healing_kit_command(pick(seq, Some(9998), 0))
+            .result
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(!ticket.success);
+        assert!(ticket.proficiency.is_none());
+        assert!(k.doors.holds_unlock(DOOR, ticket.operation));
+        ticket
+    };
+    let ticket = attempt(&mut k, 1);
+    k.apply_healing_kit_command(C::Reject {
+        correlation: 4,
+        operation: ticket.operation,
+    })
+    .result
+    .unwrap();
+    assert_eq!(k.inventory.item(KEY).unwrap().structure, Some(2));
+    let ticket = attempt(&mut k, 2);
+    adopt(&mut k, &ticket);
+    assert_eq!(k.inventory.item(KEY).unwrap().structure, Some(1));
+    assert!(k.doors.lock_state(DOOR).unwrap().locked);
+    assert!(!k.doors.holds_unlock(DOOR, ticket.operation));
+}
+
+#[test]
+fn successful_lockpick_spends_final_charge_and_credits_lockpick_only_once() {
+    let mut k = setup(Some(1), None, 1.5);
+    super::super::proficiency_tests::enable_progression(&mut k, 0);
+    let D::Proposed(ticket) = k
+        .apply_healing_kit_command(pick(1, Some(120), 2000))
+        .result
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(ticket.success);
+    let patch = ticket.proficiency.as_ref().expect("lockpick credit");
+    assert_eq!(patch.change.usage.skill, 23);
+    assert_eq!(patch.change.usage.difficulty, 120);
+    assert_eq!(k.character(ACTOR).unwrap().available_experience(), 0);
+    assert!(k.doors.lock_state(DOOR).unwrap().locked);
+    adopt(&mut k, &ticket);
+    assert_eq!(k.character(ACTOR).unwrap().available_experience(), 132);
+    assert!(!k.doors.lock_state(DOOR).unwrap().locked);
+    assert!(k.inventory.item(KEY).is_none());
 }

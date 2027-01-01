@@ -342,8 +342,8 @@ impl PreparedRegionActivation {
         let container = if crate::generator_preparation::is_container_template(template.weenie_type)
             && loadout.is_none()
         {
-            let capacity = int(6).unwrap_or(0);
-            let pack_capacity = int(7).unwrap_or(0);
+            let capacity = int(6).unwrap_or(if template.weenie_type == 20 { 120 } else { 0 });
+            let pack_capacity = int(7).unwrap_or(if template.weenie_type == 20 { 10 } else { 0 });
             Some(bace_inventory::InventoryContainer {
                 id: entity,
                 revision: 1,
@@ -386,7 +386,30 @@ impl PreparedRegionActivation {
             {
                 return Err("unsupported chest lock data".into());
             }
+            // ACE Chest.ChestResetInterval clamps intervals below 15 seconds to 120.
+            let interval = properties
+                .floats
+                .iter()
+                .find(|p| p.id == 11)
+                .map_or(120., |p| p.value);
+            if !interval.is_finite() {
+                return Err("invalid chest reset interval".into());
+            }
             Some(bace_simulation::PreparedChest {
+                reset_ticks: if interval < 15. {
+                    3600
+                } else {
+                    (interval * 30.).ceil() as u64
+                },
+                regen_on_close: properties.bools.iter().any(|p| p.id == 86 && p.value),
+                quest_required: properties
+                    .strings
+                    .iter()
+                    .any(|p| p.id == 33 && !p.value.is_empty()),
+                has_motion: properties
+                    .data_ids
+                    .iter()
+                    .any(|p| p.id == 2 && p.value != 0),
                 locked: properties.bools.iter().any(|p| p.id == 3 && p.value),
                 code: code.map(Arc::from),
                 use_radius,
