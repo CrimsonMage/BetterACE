@@ -240,6 +240,19 @@ impl Pending {
                 }
                 Phase::Output
             }
+            (Step::Enter, Ok(HousingDecision::ApproachingDeed)) => {
+                let Mode::Abandon(Some(offer)) = self.mode else {
+                    return Phase::Held("unexpected deed approach".into());
+                };
+                send(
+                    Step::Enter,
+                    HousingAction::PollDeed {
+                        context: self.context,
+                        recipient: offer.recipient,
+                        cancel: false,
+                    },
+                )
+            }
             (Step::Enter, Ok(HousingDecision::Read)) => Phase::Output,
             (Step::Enter, Ok(HousingDecision::Reserved(ticket, revision))) => {
                 self.ticket = Some((ticket, revision));
@@ -555,6 +568,23 @@ impl GameRuntime {
                 Some(Err(error)) => save_failure(work, error, true),
             },
             Phase::Send(step, mut command) => {
+                if let Mode::Abandon(Some(offer)) = work.mode
+                    && matches!(step, Step::Enter)
+                    && (self.draining
+                        || !self.visibility.service.knows(work.key, offer.recipient)
+                        || self
+                            .sessions
+                            .get(&work.key)
+                            .is_none_or(|session| session.disconnected || session.terminated))
+                {
+                    if let HousingAction::PollDeed { cancel, .. } = &mut command.action {
+                        *cancel = true;
+                    } else {
+                        work.rejection = Some(bace_gameplay_api::HousingRejection::OutOfRange);
+                        work.phase = work.reject("deed approach cancelled".into());
+                        return Ok(false);
+                    }
+                }
                 let correlation = self.token()?;
                 command.correlation = correlation;
                 match self

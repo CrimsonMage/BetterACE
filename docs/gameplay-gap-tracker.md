@@ -141,8 +141,9 @@ unchanged. Run `cargo test -p bace-runtime --test generator_enchantments`.
   recipient. Pet and deed routes check Olthoi recipient eligibility.
 - [Worn NPC hand-ins](attunement.md) cover a forced save rejection and
   successful retry with an equipped wand. Simulation covers partial stacks.
-- Walking for automatic deed transfers, turning toward an
-  already reachable NPC and exact retail animation timing remain unverified.
+- [Automatic deed returns](deed-handin.md) walk into range. An authenticated
+  UDP replay verified cancellation and retry against SQLite. Turning toward
+  an already reachable NPC and exact retail animation timing remain unverified.
 - A two-player UDP replay covers player bag transfers. A retail-client
   replay of multiple equipped world drops and the next queued death is
   still outstanding.

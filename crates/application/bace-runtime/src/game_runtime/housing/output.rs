@@ -197,12 +197,23 @@ fn render(
         };
         let mut steps = Vec::with_capacity(3);
         if let Mode::Abandon(Some(offer)) = work.mode {
+            // ACE Player_Inventory.cs:3240–3249. An interrupted Give is
+            // completed by the inventory error alone.
+            let cancelled = work.rejection == Some(bace_gameplay_api::HousingRejection::OutOfRange);
             steps.push(P::Event(InventoryEvent::SaveFailed {
                 item_id: offer.item.0,
-                error: 0,
+                error: if cancelled {
+                    WeenieError::ActionCancelled.value()
+                } else {
+                    0
+                },
             }));
+            if !cancelled {
+                steps.extend([failure, P::Simple(SimpleGameEvent::UseDone(0))]);
+            }
+        } else {
+            steps.extend([failure, P::Simple(SimpleGameEvent::UseDone(0))]);
         }
-        steps.extend([failure, P::Simple(SimpleGameEvent::UseDone(0))]);
         return events
             .project_inventory_with_actor(
                 work.binding,

@@ -48,3 +48,17 @@ views. The existing policy retains stored contents.
   The Town Crier fixture supplies a test position and use radius. The test
   checks an invalid amount, stale purchase evidence and the final house and
   deed rows.
+
+## Walking to a deed recipient
+
+ACE `Player_Inventory.cs` lines 3238–3257 run the Give movement chain before
+the automatic fallback at lines 3460–3472. The simulation keeps the original
+house snapshot through approach. It verifies the character binding, teleport
+epoch, NPC script identity and available incarnation, ownership, trade state,
+deed revision and accepted range. The live hand-in still checks the recipient's
+flags and script before reserving the house.
+
+The authenticated Town Crier test places the NPC outside reach in an approved
+DAT cell. A manual stop returns InventoryServerSaveFailed with ActionCancelled
+(0x36). The house and deed stay unchanged. Retrying walks into range and
+commits the deed removal and ownership release together in SQLite.

@@ -129,7 +129,7 @@ fn dwelling_records(crier_id: Option<u32>) -> (Vec<PackRecord>, u32, u32, u32) {
         );
         crier.weenie_id = house_template + 2;
         crier.class_name = "deedfixturecrier".into();
-        crate::game_inventory::set(&mut crier.properties.floats, 54, 10.);
+        crate::game_inventory::set(&mut crier.properties.floats, 54, 0.7);
         let mut instance = nearby;
         instance.guid = crier_id;
         instance.weenie_class_id = crier.weenie_id;
@@ -629,6 +629,59 @@ async fn authenticated_dwelling_deed_return_is_bound_to_one_purchase() {
             .inventory_baseline(actor.0, item)
             .is_some()
     );
+    // Player_Inventory.cs:3240–3249. Stop the first MoveTo chain
+    // with real movement input before retrying the same deed.
+    let before = store.load(item).await.unwrap().unwrap().bytes;
+    let position = |r: &GameRuntime| {
+        r.visibility
+            .service
+            .test_accepted_view(actor)
+            .unwrap()
+            .position
+    };
+    let initial = position(&f.runtime);
+    let destination = f
+        .runtime
+        .visibility
+        .service
+        .test_accepted_view(EntityId(crier))
+        .unwrap()
+        .position;
+    assert!(
+        (initial[0] - destination[0]).hypot(initial[1] - destination[1]) > 1.6,
+        "{initial:?} {destination:?}"
+    );
+    let start = f.client.messages.len();
+    request(&mut f, GameActionType::GiveObjectRequest, &[crier, item, 1]);
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        assert!(!c.messages[start..].iter().any(|m| event(&m.bytes, GameEventType::InventoryServerSaveFailed) || event(&m.bytes, GameEventType::HouseStatus)), "expected walk from {initial:?} to {destination:?}, got {:?}",position(r));
+        r.housing.pending.as_ref().is_some_and(|p| {
+            matches!(&p.phase, Phase::Send(_, cmd) if matches!(cmd.action, HousingAction::PollDeed { .. }))
+        })
+    }).await;
+    stop_deed_walk(&mut f);
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        !r.housing.blocks(key)
+            && c.messages[start..].iter().any(|m| {
+                event(&m.bytes, GameEventType::InventoryServerSaveFailed)
+                    || event(&m.bytes, GameEventType::HouseStatus)
+            })
+    })
+    .await;
+    let failures: Vec<_> = f.client.messages[start..]
+        .iter()
+        .filter(|m| event(&m.bytes, GameEventType::InventoryServerSaveFailed))
+        .map(|m| &m.bytes[16..])
+        .collect();
+    assert_eq!(
+        failures,
+        vec![[item.to_le_bytes(), 0x36u32.to_le_bytes()].concat()]
+    );
+    assert_eq!(store.load(item).await.unwrap().unwrap().bytes, before);
+    assert_eq!(
+        HouseSaveV3::decode_migrate(&store.load(house_id).await.unwrap().unwrap().bytes).unwrap(),
+        house
+    );
     let start = f.client.messages.len();
     request(&mut f, GameActionType::GiveObjectRequest, &[crier, item, 1]);
     poll_until(&mut f.runtime, &mut f.client, |r, c| {
@@ -639,6 +692,7 @@ async fn authenticated_dwelling_deed_return_is_bound_to_one_purchase() {
             })
     })
     .await;
+    assert_ne!(position(&f.runtime), initial);
     let vacant =
         HouseSaveV3::decode_migrate(&store.load(house_id).await.unwrap().unwrap().bytes).unwrap();
     assert!(vacant.owner_id.is_none());
@@ -698,6 +752,8 @@ fn place_crier(
         .unwrap_or_default();
     let existing = crate::world_content::prepare(generation, block).unwrap();
     for (dx, dy) in [
+        (3.7, 0.),
+        (-3.7, 0.),
         (2., 0.),
         (-2., 0.),
         (0., 2.),
@@ -706,8 +762,6 @@ fn place_crier(
         (2., -2.),
         (-2., 2.),
         (-2., -2.),
-        (3.7, 0.),
-        (-3.7, 0.),
     ] {
         let position =
             bace_geometry::Vec3::new(start.origin[0] + dx, start.origin[1] + dy, start.origin[2]);
@@ -742,4 +796,43 @@ fn place_crier(
         return;
     }
     panic!("approved DAT has no clear Town Crier placement");
+}
+
+fn stop_deed_walk(f: &mut crate::game_runtime::tests::entered::EnteredFixture) {
+    use bace_replication::SequenceKind as K;
+    let runtime = &mut f.runtime;
+    let actor = f.binding.actor;
+    let view = runtime
+        .visibility
+        .service
+        .test_accepted_view(actor)
+        .unwrap();
+    let (sin, cos) = (view.heading_radians * 0.5).sin_cos();
+    let mut payload = bace_wire::Writer::new();
+    payload.u32(4);
+    payload.u32(0x4100_0003);
+    bace_wire::WirePosition {
+        cell: view.cell,
+        origin: view.position,
+        rotation: [cos, 0., 0., sin],
+    }
+    .write(&mut payload);
+    let replica = runtime.players.replication(actor).unwrap();
+    for kind in [
+        K::ObjectInstance,
+        K::ObjectServerControl,
+        K::ObjectTeleport,
+        K::ObjectForcePosition,
+    ] {
+        payload.u16(replica.properties.current(kind, 0));
+    }
+    payload.bytes(&[1, 0, 0, 0]);
+    let request = bace_wire::GameActionEnvelope {
+        sequence: 3,
+        action: GameActionType::MoveToState,
+        payload: &payload.into_bytes(),
+    }
+    .encode(1024)
+    .unwrap();
+    f.client.send_message_on_queue(runtime, f.key, 3, &request);
 }

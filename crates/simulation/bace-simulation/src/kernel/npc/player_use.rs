@@ -7,6 +7,7 @@ use bace_gameplay_api::{ActionContext, NpcFailure};
 use bace_geometry::Vec3;
 use bace_motion::{MotionIntent, TurnControl, TurnIntent, heading_delta};
 use bace_types::EntityId;
+mod deed;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,7 @@ enum Action {
     Use { event: [u8; 16], operation: u64 },
     Give(NpcHandInRequest),
     Pet(PetOffer),
+    Deed(Box<deed::Walk>),
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +36,7 @@ enum Poll {
     Use,
     Give(u64),
     Pet(ActionContext, u64),
+    Deed(ActionContext),
 }
 
 impl Action {
@@ -210,6 +213,7 @@ impl Kernel {
             Action::Use { .. } => Poll::Use,
             Action::Give(request) => Poll::Give(request.operation),
             Action::Pet(offer) => Poll::Pet(approach.context, offer.correlation),
+            Action::Deed(_) => Poll::Deed(approach.context),
         };
         if approach.source != source || pending != expected {
             self.npc_player_uses.insert(actor, approach);
@@ -236,6 +240,7 @@ impl Kernel {
             Action::Pet(offer) => self
                 .pet_give_in_range(approach.context, source, *offer)
                 .map_err(|_| NpcFailure::Cancelled),
+            Action::Deed(walk) => walk.in_range(self, source),
             _ => self.npcs.player_use_in_range(source, actor, &self.world),
         };
         let in_range = match range {
@@ -268,14 +273,16 @@ impl Kernel {
     }
 
     pub(in crate::kernel) fn finish_player_npc_approach(&mut self, approach: &Approach) {
-        if let Some(control) = approach.control {
-            self.world
-                .finish_server_move(approach.context.actor, control);
-            if let Ok(body) = self.world.body_mut(approach.context.actor) {
+        self.release_approach_control(approach.context.actor, approach.control);
+    }
+
+    fn release_approach_control(&mut self, actor: EntityId, control: Option<TurnControl>) {
+        if let Some(control) = control {
+            self.world.finish_server_move(actor, control);
+            if let Ok(body) = self.world.body_mut(actor) {
                 body.finish_server_turn(control);
             }
-            self.world
-                .clear_movement_goal(approach.context.actor, control);
+            self.world.clear_movement_goal(actor, control);
         }
     }
 
@@ -287,8 +294,8 @@ impl Kernel {
             return;
         }
         approach.cancelled = true;
-        let approach = approach.clone();
-        self.finish_player_npc_approach(&approach);
+        let control = approach.control.take();
+        self.release_approach_control(actor, control);
     }
 
     fn advance_player_npc_approach(&mut self, approach: &mut Approach) -> Result<(), NpcFailure> {

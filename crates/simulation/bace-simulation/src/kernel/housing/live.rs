@@ -20,6 +20,19 @@ impl Kernel {
                 self.evict_house_access(house, generation);
                 Ok(HousingDecision::Finished)
             }
+            HousingAction::Enter(entry)
+                if matches!(entry.interaction, HousingInteraction::GiveDeed { .. }) =>
+            {
+                self.begin_deed_give(entry)
+                    .and_then(|entry| self.settle_deed_walk(entry))
+            }
+            HousingAction::PollDeed {
+                context,
+                recipient,
+                cancel,
+            } => self
+                .poll_deed_give(context, recipient, cancel)
+                .and_then(|entry| self.settle_deed_walk(entry)),
             HousingAction::Enter(entry) => self.enter_housing(*entry),
             HousingAction::Prepare { operation, grants } => {
                 self.prepare_live_housing(operation, &grants)
@@ -41,6 +54,13 @@ impl Kernel {
         HousingCommandOutcome {
             correlation: command.correlation,
             result,
+        }
+    }
+
+    fn settle_deed_walk(&mut self, entry: Option<Box<HousingEntry>>) -> Result<HousingDecision, E> {
+        match entry {
+            None => Ok(HousingDecision::ApproachingDeed),
+            Some(entry) => self.enter_housing(*entry),
         }
     }
 
@@ -95,7 +115,11 @@ impl Kernel {
             }
             self.authorize_vendor_use(context, slumlord)
                 .map_err(|_| E::OutOfRange)?;
-        } else if !matches!(interaction, HousingInteraction::Due { .. }) {
+        } else if !matches!(
+            interaction,
+            HousingInteraction::Due { .. } | HousingInteraction::GiveDeed { .. }
+        ) {
+            // A Give already consumed its sequence before movement.
             self.characters
                 .authorize(context, self.world.body(context.actor).is_ok())
                 .map_err(|_| E::NotBound)?;

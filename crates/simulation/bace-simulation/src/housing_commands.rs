@@ -56,6 +56,11 @@ pub enum HousingAction {
         generation: u64,
     },
     Enter(Box<HousingEntry>),
+    PollDeed {
+        context: ActionContext,
+        recipient: bace_types::EntityId,
+        cancel: bool,
+    },
     Prepare {
         operation: u64,
         grants: Vec<bace_inventory::InventoryItem>,
@@ -72,6 +77,7 @@ pub enum HousingAction {
 }
 
 pub enum HousingDecision {
+    ApproachingDeed,
     HiddenHook(Option<usize>),
     Boot {
         submitted: u32,
@@ -97,6 +103,9 @@ impl HousingCommand {
                 HousingAction::Evict { house, generation } => {
                     house.0 != 0 && (1..=i64::MAX as u64).contains(generation)
                 }
+                HousingAction::PollDeed {
+                    context, recipient, ..
+                } => context.actor.0 != 0 && recipient.0 != 0,
                 HousingAction::Enter(entry) => {
                     entry.context.actor.0 != 0
                         && entry.source_revision != 0
