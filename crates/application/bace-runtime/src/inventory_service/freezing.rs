@@ -134,6 +134,37 @@ pub(super) fn freeze(
             }
         }
     }
+    if let Some((fence, change)) = &p.drop_stamp {
+        let bace_gameplay_api::InventoryRequest::Drop { item } = p.request else {
+            return Err("quest stamp without a ground drop".into());
+        };
+        let source = items
+            .iter()
+            .find(|i| i.entity.object_id == item.0)
+            .and_then(|i| bace_emotes::DropStamp::prepare(&i.entity.state))
+            .ok_or("missing Drop StampQuest source")?;
+        if p.equipment.is_some()
+            || p.world_placement.is_none_or(|pose| pose.item != item)
+            || !p
+                .ticket
+                .proposal
+                .changes
+                .iter()
+                .any(|c| c.after.id == item && c.after.place == bace_inventory::ItemPlace::World)
+            || bace_quests::quest_key(source.quest()).as_ref() != Ok(&change.name)
+        {
+            return Err("Drop StampQuest source or placement mismatch".into());
+        }
+        player = crate::npc_persistence::freeze_player_effect(
+            &player,
+            &bace_simulation::NpcEffect::Quest {
+                actor: work.binding.actor,
+                aggregate: Some(*fence),
+                change: change.clone(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
     if let Some(patch) = &p.equipment {
         let vitals = p
             .equipment_vitals

@@ -2,6 +2,7 @@
 //! reserved until exact durable adoption; packet/service work is bounded output.
 mod admission;
 mod archive;
+mod drop_stamp;
 pub use admission::{NpcScriptIdentity, PreparedNpcScriptSource};
 pub(crate) mod enlightenment;
 mod handin;

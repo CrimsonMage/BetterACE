@@ -34,7 +34,7 @@ authored surface. They do not measure how often the affected scripts run.
 | 61 Portal sets | [Portal emotes](portal-emotes.md) tested over UDP for denial, successful Use and the post-teleport trigger. |
 | 36 Homesick sets | Simulation checks a single cue targeting the former enemy at the home leash. |
 | 14,233 HeartBeat, 754 Generation sets | Simulation checks idle intervals, motion state and fresh generated creature births. Static placements and item Generation remain open. |
-| 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | Immediate owner messages covered after committed pickup and equipment changes. Drop, delayed and combined scripts remain open. |
+| 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | Immediate owner messages covered after committed pickup and equipment changes. Four Memory Game ground drops stamp quests. Split drops, storage, delayed scripts and the test sword remain open. |
 | 5 door Use sets | Local text tested on successful activation. Reset and contact motion do not replay text. |
 
 The [category and action matrix](emote-category-matrix.md) maps each route to its owner. The catalog test does

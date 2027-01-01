@@ -32,7 +32,7 @@ in the selected set can finish. “Partial” identifies a narrower path.
 | 8 | Activation | 187 | Partial. `kernel/npc/generators.rs` handles admitted instance links. See [activation limits](interaction-emotes.md). |
 | 9 | Generation | 754 | Partial for newly generated creatures in `kernel/generator_npc_staging.rs` and `npc/pulse.rs`. Type 10 accounts for 532 sets. Other types account for 222. |
 | 10 | PickUp | 50 | Partial. `game_runtime/inventory/output/emotes.rs` after committed pickup |
-| 11 | Drop | 5 | Gap. ACE `Player_Inventory.cs` 1076 and 1447 call EM 1953–1956. BetterACE's item broadcast helper requires a contained destination. |
+| 11 | Drop | 5 | Partial. [Four ground-drop stamps](interaction-emotes.md) commit with inventory. Storage and the test sword remain open. ACE `Player_Inventory.cs` 1076 and 1447, EM 1953–1956. |
 | 12 | QuestSuccess | 8,161 | Branch via `native_queries.rs` and quest updates in `npc/host.rs` |
 | 13 | QuestFailure | 8,128 | Branch via the same query and update paths |
 | 14 | Taunt | 156 | Routed for attacks admitted by the physical or spell owner. ACE `Monster_Combat.cs` 266 and EM 1978–1981. |

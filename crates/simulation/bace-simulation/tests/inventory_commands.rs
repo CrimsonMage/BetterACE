@@ -450,14 +450,15 @@ fn inspect(
     };
     *evidence
 }
-#[test]
-fn live_drop_inspection_animation_and_stop_gate_exact_durable_adoption() {
-    let mut k = fixture();
+fn start_live_drop(
+    k: &mut Kernel,
+    drop_stamp: Option<bace_emotes::DropStamp>,
+) -> InventoryOperation {
     let request = bace_gameplay_api::InventoryRequest::Drop { item: SOURCE };
-    let evidence = inspect(&mut k, 1, request);
+    let evidence = inspect(k, 1, request);
     // Repeating the same authenticated sequence is legal until actual proposal admission.
-    assert_eq!(inspect(&mut k, 1, request).rows, evidence.rows);
-    let shape = drop(&k, 1).spawn.shape;
+    assert_eq!(inspect(k, 1, request).rows, evidence.rows);
+    let shape = drop(k, 1).spawn.shape;
     k.try_enqueue(Command::Inventory(Box::new(InventoryCommand {
         correlation: 2,
         kind: InventoryCommandKind::ProposeLive(Box::new(bace_simulation::InventoryLivePrepared {
@@ -471,6 +472,7 @@ fn live_drop_inspection_animation_and_stop_gate_exact_durable_adoption() {
             },
             motions: pickup_chains(),
             constructed_acquisition: false,
+            drop_stamp,
             drop_shape: Some(shape),
             use_radius: 0.6,
         })),
@@ -503,6 +505,13 @@ fn live_drop_inspection_animation_and_stop_gate_exact_durable_adoption() {
         k.inventory_item(SOURCE).unwrap().place,
         ItemPlace::Contained { .. }
     ));
+    proposed
+}
+
+#[test]
+fn live_drop_inspection_animation_and_stop_gate_exact_durable_adoption() {
+    let mut k = fixture();
+    let proposed = start_live_drop(&mut k, None);
     let pose = proposed.world_placement.expect("accepted swept drop pose");
     assert!((pose.position.y - 1.1).abs() < 0.001);
     commit(&mut k, &proposed, 3);
@@ -632,6 +641,7 @@ fn live_pickup_moves_authoritatively_then_adopts_only_after_receipt() {
             },
             motions: pickup_chains(),
             constructed_acquisition: false,
+            drop_stamp: None,
             drop_shape: None,
             use_radius: 0.6,
         })),
@@ -686,6 +696,7 @@ fn teleport_during_pickup_cancels_without_consuming_action_sequence() {
             },
             motions: pickup_chains(),
             constructed_acquisition: false,
+            drop_stamp: None,
             drop_shape: Some(shape),
             use_radius: 0.6,
         })),
@@ -718,3 +729,6 @@ fn teleport_during_pickup_cancels_without_consuming_action_sequence() {
     // The canceled inspection/animation never authorized this action sequence.
     inspect(&mut k, 1, request);
 }
+
+#[path = "inventory_commands/drop_stamp.rs"]
+mod drop_stamp;

@@ -744,3 +744,6 @@ async fn native_two_player_visibility_save_and_reconnect() {
     drop(reconnect);
     fixture.shutdown().await;
 }
+
+#[path = "inventory/drop_stamp.rs"]
+mod drop_stamp;

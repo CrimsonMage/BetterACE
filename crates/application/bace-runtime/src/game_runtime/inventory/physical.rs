@@ -261,7 +261,12 @@ pub(super) async fn prepare(
             .chain(fresh.as_ref().map(|f| &f.frozen.entity.state))
             .collect();
         let appearance = assets.prepare_entry_appearance(&sources)?;
+        let drop_stamp = match evidence.request {
+            InventoryRequest::Drop { .. } => bace_emotes::DropStamp::prepare(source),
+            _ => None,
+        };
         let command = InventoryCommandKind::ProposeLive(Box::new(InventoryLivePrepared {
+            drop_stamp,
             evidence,
             request,
             motions,

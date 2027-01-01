@@ -215,6 +215,13 @@ impl Kernel {
                     return Err(E::InvalidState);
                 }
                 self.validate_inventory_corpse_decay(&operation.corpse_decay)?;
+                if let Some((fence, change)) = &operation.drop_stamp {
+                    self.characters
+                        .validate_npc_aggregate(operation.binding.actor, *fence)
+                        .map_err(|_| E::InvalidState)?;
+                    self.npcs
+                        .validate_drop_stamp(operation.binding.actor, change)?;
+                }
                 let constructed = self
                     .inventory
                     .constructed_acquisition_roots(receipt.operation)
@@ -224,6 +231,12 @@ impl Kernel {
                 } else {
                     self.confirm_inventory_committed_inner(&receipt)?
                 };
+                if let Some((fence, change)) = operation.drop_stamp {
+                    self.npcs.adopt_drop_stamp(ticket.actor, change);
+                    self.characters
+                        .adopt_npc_aggregate(ticket.actor, fence)
+                        .expect("checked Drop aggregate");
+                }
                 self.adopt_inventory_corpse_decay(&operation.corpse_decay);
                 if !constructed && !transient.is_empty() {
                     self.inventory.adopt_generated_durability(&transient);
@@ -466,6 +479,7 @@ impl Kernel {
             None
         };
         Ok(InventoryOperation {
+            drop_stamp: None,
             storage_fence,
             corpse_decay,
             equipment: None,

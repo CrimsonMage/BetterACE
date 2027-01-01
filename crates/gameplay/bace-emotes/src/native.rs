@@ -1,5 +1,6 @@
 //! Pinned native EmoteManager category selection and explicit-time execution.
 mod checkpoint;
+pub mod drop_stamp;
 use bace_content::{Emote, EmoteAction};
 use bace_gameplay_api::{
     NpcCompletion, NpcContext, NpcFailure, NpcOperation, NpcQuery, NpcQueryValue,

@@ -9,6 +9,7 @@ mod script;
 pub use script::{EmoteAction, EmoteEffect, EmoteError, EmoteScript, EmoteStep};
 
 mod native;
+pub use native::drop_stamp::DropStamp;
 mod native_actions;
 mod native_queries;
 pub use native::{

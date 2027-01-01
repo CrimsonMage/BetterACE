@@ -3,7 +3,7 @@
 The baseline is ACEmulator/ACE `47edade3`, under
 `Source/ACE.Server/WorldObjects`. The control paths are
 `Managers/EmoteManager.cs` (Activate, DirectBroadcast, LocalBroadcast,
-OnUse, OnActivation, OnPickup, OnWield and OnUnwield),
+OnUse, OnActivation, OnPickup, OnDrop, OnWield and OnUnwield),
 `WorldObject_Use.cs` (OnActivate), `WorldObject_Properties.cs` (Active and
 ActivationResponse), `Door.cs` (SetLinkProperties), `Player_Inventory.cs`
 and `WorldObject_Equipment.cs`. The system chat fixture follows ACE
@@ -48,10 +48,26 @@ replay a pickup.
 The accepted pack surveyed during implementation contains five doors
 with Use LocalBroadcast and 114 immediate item broadcast sets over
 15 templates. The four prism chest Activation sets have a CastSpell
-response without Emote. They are not ordinary Use broadcasts. Quest
-mutation, delayed item scripts, text substitutions, combined pickup and
-wield triggers in a single operation, and general drop scripts remain
-unsupported here. See `house-finder-and-activation.md` for hidden hooks.
+response without Emote. They are not ordinary Use broadcasts. Delayed item
+scripts, text substitutions and combined pickup and wield triggers in one
+operation remain unsupported here. See `house-finder-and-activation.md` for hidden hooks.
+
+## Ground drops
+
+ACE `Player_Inventory.cs` invokes `OnDrop` after a successful
+`TryDropItem` (line 1447). BetterACE recognizes the four unconditional
+category 11 StampQuest sets on the Memory Game axe, mace, spear and sword
+(29613, 29616, 29619 and 29620). The cold worker binds the single action
+to the carried item. Simulation rechecks identity after approach and
+prepares the quest change using the existing quest definition and clock.
+Ground placement and the player save commit together. Only a matching
+inventory receipt adopts both changes. Failure, rejection, a repeated
+receipt, moving into a bag and dropping a split stack do not grant credit.
+
+The separate transfer to external storage in ACE at line 1076 remains
+unsupported for Drop emotes. Pickup quest erasure, delayed actions,
+conditional sets and the test sword's combined Say and Goto (6385) also
+remain unsupported. No approved DAT contract monitors these four flags.
 
 ## Checks
 
@@ -63,6 +79,13 @@ unsupported here. See `house-finder-and-activation.md` for hidden hooks.
   accepted `BACE_WORLD_MANIFEST`, run
   `cargo test -p bace-runtime --lib game_runtime::doors::emotes -- --include-ignored`
   for the five authored doors, four chests, coin and mask fixtures.
+
+* `cargo test -p bace-simulation --test inventory_commands drop_stamp`
+  checks rejected and repeated receipts plus a competing NPC quest stamp.
+  With the accepted world and DATs, run
+  `cargo test -p bace-runtime --lib memory_game_drop -- --ignored`
+  for the four source rows and a private starter-slot UDP drop with
+  SQLite verification.
 
 These tests do not establish live retail-client playback or coverage of
 all world placements.

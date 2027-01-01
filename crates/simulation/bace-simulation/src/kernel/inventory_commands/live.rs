@@ -215,6 +215,18 @@ impl Kernel {
         {
             return Err(E::MissingGeometry);
         }
+        if let Some(stamp) = &prepared.drop_stamp {
+            let InventoryRequest::Drop { item } = current.request else {
+                return Err(E::InvalidState);
+            };
+            if !current
+                .rows
+                .iter()
+                .any(|row| row.id == item && row.template == stamp.template())
+            {
+                return Err(E::InvalidState);
+            }
+        }
         let constructed_source = match current.request {
             InventoryRequest::Move { item, .. } => {
                 let mut ancestry = BTreeSet::new();
@@ -432,6 +444,27 @@ impl Kernel {
                 {
                     return Err(E::Busy);
                 }
+                // ACE invokes OnDrop only after TryDropItem succeeds. Prepare
+                // the quest without touching live state, then include it in
+                // the same inventory transaction as the accepted ground pose.
+                let stamp = if let Some(stamp) = &live.prepared.drop_stamp {
+                    let change = self
+                        .npcs
+                        .propose_drop_stamp(actor, stamp.quest(), self.tick)?;
+                    let before_revision = self.characters.get(actor).ok_or(E::NotBound)?.revision();
+                    let after_revision = before_revision
+                        .checked_add(u64::from(change.before != change.after))
+                        .ok_or(E::Capacity)?;
+                    Some((
+                        crate::NpcAggregateFence {
+                            before_revision,
+                            after_revision,
+                        },
+                        change,
+                    ))
+                } else {
+                    None
+                };
                 if let Some(shape) = live.prepared.drop_shape.clone() {
                     live.prepared.request.drop =
                         Some(Box::new(self.inventory_live_drop(actor, shape)?));
@@ -455,7 +488,7 @@ impl Kernel {
                     .source_motion_state(actor)
                     .ok_or(E::InvalidState)?
                     .style;
-                let operation = if live.prepared.constructed_acquisition {
+                let mut operation = if live.prepared.constructed_acquisition {
                     self.prepare_constructed_inventory_operation(request)?
                 } else if let Some(root) = live.prepared.evidence.target
                     && (live.prepared.evidence.house_view.is_some()
@@ -471,6 +504,14 @@ impl Kernel {
                 } else {
                     self.prepare_inventory_operation(request)?
                 };
+                if let Some(stamp) = stamp {
+                    self.inventory_commands
+                        .pending
+                        .get_mut(&operation.ticket.operation)
+                        .expect("claimed live drop")
+                        .drop_stamp = Some(stamp.clone());
+                    operation.drop_stamp = Some(stamp);
+                }
                 self.inventory_commands
                     .outcomes
                     .push_back(InventoryOutcome {
