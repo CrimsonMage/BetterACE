@@ -103,3 +103,19 @@ jump charge is refused in Crouch, Sitting and Sleeping per retail
 stationary root playback immediately. Transitional animation blending and
 stock-client timing remain unqualified. The approved DAT regression uses
 motion table `0x09000001` and checks missing links and moving cycles.
+
+## Leaving the ground
+
+ACE `47edade3` Physics/Animation/MotionInterp.cs lines 654–699,
+GDLE `353cbab5` MovementManager.cpp lines 869–906 and Vitaeum
+`a8b6e6cf2` live_movement/jump.rs lines 110–170 use interpreted speeds
+for takeoff. `MotionDrive::jump_planar_velocity` applies the combined
+run-speed limit before rotating into world space with the accepted yaw.
+The simulation supplies the current burden-adjusted cap. Physics retains
+the launch vector across later movement requests before the first sweep.
+
+`physical_locomotion.rs` checks signed and capped velocity vectors.
+`bace-simulation/tests/player_admission/flight.rs` checks capability and
+heading changes at release. With approved assets, the runtime test
+`human_jump_speed_and_range_are_independent_of_release_frame` samples
+five drives at 48 release ticks with the human setup and motion table.

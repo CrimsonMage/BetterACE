@@ -1,4 +1,5 @@
 mod geometry_colliders;
+mod jump;
 mod rest;
 mod server_move;
 use crate::SyntheticScene;
@@ -64,7 +65,7 @@ pub struct Body {
     locomotion_autonomous: bool,
     locomotion_run_rate: Option<f32>,
     locomotion_controls: Option<bace_motion::LocomotionAxes>,
-    authorized_jump: Option<f32>,
+    authorized_jump: Option<Vec3>,
     jump_takeoff_speed: f32,
     capabilities: Capabilities,
     radius: f32,
@@ -322,7 +323,7 @@ impl Body {
         };
         let jumping = self.authorized_jump.filter(|_| self.accepted.grounded);
         if let Some(impulse) = jumping {
-            velocity.z = impulse;
+            velocity = impulse;
         }
         let gravity = if !self.accepted.grounded || jumping.is_some() {
             -GRAVITY
@@ -349,7 +350,7 @@ impl Body {
         if !next.grounded && final_velocity.z == velocity.z {
             final_velocity.z += gravity * STEP_SECONDS * 0.5;
         }
-        let jump_takeoff_speed = jumping.unwrap_or(self.jump_takeoff_speed);
+        let jump_takeoff_speed = jumping.map_or(self.jump_takeoff_speed, |v| v.z);
         let landing = landing_speed.map(|downward_speed| LandingImpact {
             downward_speed,
             jump_takeoff_speed,
@@ -494,63 +495,6 @@ impl Body {
             last_server_move: None,
             last_issued_control: None,
         })
-    }
-    /// Call only after the character owner preflights its stamina debit. A raw
-    /// movement intent cannot authorize a geometry-body jump.
-    pub fn validate_jump_command(
-        &self,
-        epoch: u16,
-        sequence: u32,
-        height: f32,
-    ) -> Result<(), PhysicsError> {
-        if epoch != self.accepted.epoch {
-            return Err(PhysicsError::StaleEpoch);
-        }
-        if self.last_sequence.is_some_and(|old| {
-            let advance = sequence.wrapping_sub(old);
-            advance == 0 || advance >= 0x80000000
-        }) {
-            return Err(PhysicsError::StaleSequence);
-        }
-        if self.geometry_shape.is_none()
-            || !self.accepted.grounded
-            || self.authorized_jump.is_some()
-            || !height.is_finite()
-            || !(0.0..=100.0).contains(&height)
-        {
-            return Err(PhysicsError::InvalidState);
-        }
-        Ok(())
-    }
-    pub fn authorize_jump_command(
-        &mut self,
-        epoch: u16,
-        sequence: u32,
-        height: f32,
-    ) -> Result<(), PhysicsError> {
-        self.validate_jump_command(epoch, sequence, height)?;
-        self.authorize_jump(height)?;
-        self.last_sequence = Some(sequence);
-        if let Some(control) = self.server_move() {
-            self.finish_server_move(control);
-        }
-        if let Some(control) = self.server_turn() {
-            self.finish_server_turn(control);
-        }
-        Ok(())
-    }
-    pub fn authorize_jump(&mut self, height: f32) -> Result<(), PhysicsError> {
-        if self.geometry_shape.is_none()
-            || !self.accepted.grounded
-            || self.authorized_jump.is_some()
-            || !height.is_finite()
-            || !(0.0..=100.0).contains(&height)
-        {
-            return Err(PhysicsError::InvalidState);
-        }
-        self.leave_rest();
-        self.authorized_jump = Some((2.0 * GRAVITY * height).sqrt());
-        Ok(())
     }
     pub fn submit_locomotion(
         &mut self,

@@ -18,3 +18,21 @@ server PK activity timer and charge limits remain in effect.
 
 `bace-character/tests/locomotion.rs` checks exact-cost admission and
 a one-point deficit for both formulas.
+
+## Takeoff
+
+Indexed retail `CMotionInterp.cpp:242–272,502–535,1125–1145`, ACE
+`Physics/Animation/MotionInterp.cs:654–699` and Vitaeum
+`live_movement/jump.rs:110–171` use interpreted forward and sidestep
+rates. The simulation limits their combined speed to four times the
+character's current run rate. Capture yaw and the permitted velocity at
+authorization. Neither later controls nor a variable number of animation
+frames can change a jump that is already queued.
+
+The approved-DAT `human_jump_speed_and_range_are_independent_of_release_frame`
+test uses the human setup and motion table for five directions and speeds
+at 48 release phases each. At run rate 1.5 the prior forward speed varied
+from 4 to 8 m/s. The reference and all corrected samples give 6 m/s.
+Use `cargo test -p bace-runtime --test indoors_settle -- --include-ignored`
+with the approved DAT directory. This is a server trace comparison.
+Live retail playback remains unverified.

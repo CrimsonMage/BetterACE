@@ -16,14 +16,16 @@ impl Kernel {
             .extend(self.locomotion_dirty.iter().copied());
         for index in 0..self.locomotion_refresh_scratch.len() {
             let actor = self.locomotion_refresh_scratch[index];
-            let active = self
-                .world
-                .body(actor)
-                .ok()
-                .and_then(|b| b.locomotion_projection())
-                .is_some_and(|(_, drive)| {
-                    drive.local_velocity != Vec3::ZERO || drive.angular_velocity != 0.
-                });
+            let active = self.world.body(actor).ok().is_some_and(|body| {
+                // The human DAT run cycle advances on position frames
+                // with zero cycle velocity. Its held axes still need a
+                // fresh interpreted speed when capabilities change.
+                body.locomotion_projection().is_some_and(|(_, drive)| {
+                    body.has_manual_translation()
+                        || drive.local_velocity != Vec3::ZERO
+                        || drive.angular_velocity != 0.
+                })
+            });
             if !active || self.characters.get(actor).is_none() {
                 self.locomotion_dirty.remove(&actor);
                 continue;

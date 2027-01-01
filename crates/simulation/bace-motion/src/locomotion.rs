@@ -84,6 +84,36 @@ pub struct MotionDrive {
     pub side_rate: f32,
     pub turn_rate: f32,
 }
+impl MotionDrive {
+    /// Horizontal leave-ground velocity in world space. Use the admitted
+    /// interpreted rates and server heading, independent of the DAT frame
+    /// most recently reached by the grounded walk or run.
+    ///
+    /// ACE 47edade3 MotionInterp.cs:654–699 and Vitaeum a8b6e6cf2
+    /// live_movement/jump.rs:110–170. AC-local X is right and Y is forward.
+    pub fn jump_planar_velocity(self, run_rate: f32, heading: f32) -> Vec3 {
+        let mut right = 1.25 * self.side_rate;
+        let mut forward = match self.forward_motion {
+            0x4500_0005 => 3.12 * self.forward_rate,
+            0x4400_0007 => 4.0 * self.forward_rate,
+            _ => 0.0,
+        };
+        // Limit the combined vector before adding the vertical impulse.
+        let speed = right.hypot(forward);
+        let limit = 4.0 * run_rate.max(0.0);
+        if speed > limit && speed > f32::EPSILON {
+            let factor = limit / speed;
+            right *= factor;
+            forward *= factor;
+        }
+        let (sin, cos) = heading.sin_cos();
+        Vec3::new(
+            right * cos - forward * sin,
+            right * sin + forward * cos,
+            0.0,
+        )
+    }
+}
 impl LocomotionProfile {
     pub fn interpret(
         &self,

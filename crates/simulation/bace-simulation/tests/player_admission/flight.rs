@@ -228,3 +228,72 @@ fn repeated_jump_ready_rest_and_heading_reports_cannot_suspend_or_redirect_fligh
         .unwrap();
     assert_eq!(stamina(&kernel, binding), 38);
 }
+
+// Vitaeum a8b6e6cf2 live_movement/jump.rs:421–485 queries fresh speed at
+// release. Subsequent commands may change the drive before the physics tick.
+#[test]
+fn jump_captures_live_burden_cap_and_facing_before_same_tick_ready() {
+    use bace_inventory::{InventoryItem, ItemPlace};
+    let (kernel, mut input) = fixture();
+    input.containers[0].burden_limit = 45_000;
+    let (mut kernel, binding) = admit_locomotion(kernel, input, 1.0);
+    kernel.step().unwrap();
+    let mut run = command(binding, 1, LocomotionRequest::State(state()));
+    run.manual_heading = Some(std::f32::consts::FRAC_PI_2);
+    kernel.apply_locomotion(run).result.unwrap();
+    // Directly change burden before the normal dirty-drive refresh.
+    kernel
+        .register_inventory_item(InventoryItem {
+            id: EntityId(0x8000_1234),
+            revision: 1,
+            template: 100,
+            stack_key: 100,
+            place: ItemPlace::Contained {
+                container: binding.actor,
+                slot: 0,
+                equipped: 0,
+            },
+            structure: None,
+            stack: 1,
+            maximum_stack: 1,
+            unit_burden: 22_500,
+            unit_value: 1,
+            pack_slot: false,
+            is_container: false,
+            attuned: false,
+            trade_reserved: false,
+            active_pet: false,
+            unique: false,
+            quest_allowed: true,
+            valid_wield: 0,
+            incompatible_wield: 0,
+            wield_requirements_met: true,
+        })
+        .unwrap();
+    kernel
+        .apply_locomotion(command(binding, 2, LocomotionRequest::Jump { extent: 1. }))
+        .result
+        .unwrap();
+    let mut stop = command(
+        binding,
+        3,
+        LocomotionRequest::State(RawLocomotionState {
+            forward: (0x4100_0003, 0, 1.),
+            ..state()
+        }),
+    );
+    stop.manual_heading = Some(0.);
+    kernel.apply_locomotion(stop).result.unwrap();
+    kernel.step().unwrap();
+    let launched = accepted(&kernel, binding);
+    // Run 100, capacity 15000. Pinned ACE MovementSystem gives 7.66667
+    // m/s unloaded and 5.83333 m/s at load 1.5. The old heading faces -X.
+    assert!(!launched.grounded());
+    assert!(launched.heading_radians().abs() < 1e-5);
+    assert!(
+        (launched.velocity().x + 5.833_333).abs() < 1e-5,
+        "{launched:?}"
+    );
+    assert!(launched.velocity().y.abs() < 1e-5);
+    assert_eq!(stamina(&kernel, binding), 32);
+}

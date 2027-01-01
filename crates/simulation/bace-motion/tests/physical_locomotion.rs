@@ -103,3 +103,68 @@ fn explicit_axis_override_is_not_replaced_by_current_run_key() {
         .is_err()
     );
 }
+
+// Vitaeum a8b6e6cf2 live_movement/jump.rs:280–388,421–485 and
+// ACE 47edade3 MotionInterp.get_state_velocity. The fixture uses
+// intentionally different grounded DAT velocities (walk 1, run 2).
+#[test]
+fn jump_takes_interpreted_axes_and_caps_the_combined_vector_before_yaw() {
+    let neutral = RawLocomotion {
+        current_hold: 1,
+        forward: (0x4100_0003, 0, 1.),
+        sidestep: (0, 0, 1.),
+        turn: (0, 0, 1.),
+    };
+    let jump = |raw, rate, cap, yaw| {
+        profile()
+            .interpret_axes(interpret_raw_controls(raw).unwrap(), rate)
+            .unwrap()
+            .jump_planar_velocity(cap, yaw)
+    };
+    let forward = RawLocomotion {
+        forward: (0x4500_0005, 0, 1.),
+        ..neutral
+    };
+    let run = RawLocomotion {
+        current_hold: 2,
+        ..forward
+    };
+    let backward = RawLocomotion {
+        forward: (0x4500_0006, 0, 1.),
+        ..neutral
+    };
+    let turn = RawLocomotion {
+        turn: (0x6500_000d, 0, 1.),
+        ..neutral
+    };
+    let close = |actual: Vec3, expected: Vec3| {
+        assert!(
+            (actual - expected).length_squared() < 1e-9,
+            "{actual:?} vs {expected:?}"
+        );
+    };
+    for still in [neutral, turn] {
+        assert_eq!(jump(still, 4.5, 4.5, 1.), Vec3::ZERO);
+    }
+    close(jump(forward, 1., 1., 0.), Vec3::new(0., 3.12, 0.));
+    close(jump(backward, 1., 1., 0.), Vec3::new(0., -2.028, 0.));
+    close(
+        jump(run, 1.5, 1.5, std::f32::consts::FRAC_PI_2),
+        Vec3::new(-6., 0., 0.),
+    );
+    close(jump(run, 4.5, 1., 0.), Vec3::new(0., 4., 0.));
+    for (side, expected) in [(0x6500_000f, 3.75), (0x6500_0010, -3.75)] {
+        let strafe = RawLocomotion {
+            sidestep: (side, 2, 1.),
+            ..neutral
+        };
+        close(jump(strafe, 4.5, 4.5, 0.), Vec3::new(expected, 0., 0.));
+        let diagonal = RawLocomotion {
+            sidestep: strafe.sidestep,
+            ..run
+        };
+        let launch = jump(diagonal, 4.5, 4.5, 0.);
+        assert!((launch.x.hypot(launch.y) - 18.).abs() < 1e-5);
+        assert!((launch.x / launch.y - expected / 18.).abs() < 1e-5);
+    }
+}

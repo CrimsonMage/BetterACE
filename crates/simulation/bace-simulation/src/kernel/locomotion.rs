@@ -177,6 +177,8 @@ impl Kernel {
                 {
                     return Err(E::Invalid);
                 }
+                let translating =
+                    body.has_manual_translation() && body.locomotion_projection().is_some();
                 let (strength, skill, augment, _) = self.locomotion_attributes(actor, 22)?;
                 let burden = self.actor_inventory_burden(actor).map_err(|_| E::Busy)?;
                 let load = bace_character::encumbrance(strength, augment, burden)
@@ -211,6 +213,18 @@ impl Kernel {
                     .map_err(|_| E::NotBound)?
                     .validate_jump_command(command.teleport, context.sequence, proposal.height)
                     .map_err(physics_error)?;
+                // MotionInterp.get_state_velocity queries the live run cap
+                // before debiting stamina, even for a previously held drive.
+                let run_rate = if translating {
+                    let rate = self.run_rate_with_burden(actor, burden)?;
+                    if !(0.0..=20.0).contains(&rate) {
+                        return Err(E::Invalid);
+                    }
+                    rate
+                } else {
+                    // Ready and turn-only drives have no planar component.
+                    1.0
+                };
                 let change = VitalMutation {
                     actor,
                     vital: EntityVital::Stamina,
@@ -224,7 +238,12 @@ impl Kernel {
                 self.world
                     .body_mut(actor)
                     .map_err(|_| E::NotBound)?
-                    .authorize_jump_command(command.teleport, context.sequence, proposal.height)
+                    .authorize_jump_command_with_run_rate(
+                        command.teleport,
+                        context.sequence,
+                        proposal.height,
+                        run_rate,
+                    )
                     .expect("same-owner preflighted jump");
                 self.world
                     .apply_vital_batch(&[change], None)
@@ -302,8 +321,16 @@ impl Kernel {
     }
     fn live_run_rate(&mut self, actor: EntityId) -> Result<f32, LocomotionRejection> {
         use LocomotionRejection as E;
-        let (strength, skill, augment, scale) = self.locomotion_attributes(actor, 24)?;
         let burden = self.actor_inventory_burden(actor).map_err(|_| E::Busy)?;
+        self.run_rate_with_burden(actor, burden)
+    }
+    fn run_rate_with_burden(
+        &mut self,
+        actor: EntityId,
+        burden: u64,
+    ) -> Result<f32, LocomotionRejection> {
+        use LocomotionRejection as E;
+        let (strength, skill, augment, scale) = self.locomotion_attributes(actor, 24)?;
         let burden = bace_character::encumbrance(strength, augment, burden)
             .map_err(|_| E::Invalid)?
             .ratio;

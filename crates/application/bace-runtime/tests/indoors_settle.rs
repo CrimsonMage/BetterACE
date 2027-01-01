@@ -184,3 +184,114 @@ fn academy_run_and_turn_crosses_the_south_arch() {
     assert!(outside.grounded());
     assert_eq!(outside.epoch(), 0);
 }
+
+// The human RunForward cycle has 24 frames. At rate 1.5 a 30 Hz
+// simulation advances alternating counts of root frames per tick. Sample
+// two full cycles of release times against Vitaeum a8b6e6cf2
+// live_movement/jump.rs:143–170 with the corresponding interpreted rates.
+#[test]
+#[ignore = "requires approved retail DATs"]
+fn human_jump_speed_and_range_are_independent_of_release_frame() {
+    use bace_motion::{Capabilities, LocomotionAxes};
+    use bace_physics::{Body, GeometryRegion, GeometrySpawn};
+
+    let manifest = retail_manifest();
+    let model = retail_avatar_locomotion(&manifest);
+    let mut portal = bace_dat::DatArchive::open(&manifest.portal).unwrap();
+    let setup = bace_dat::CollisionSetup::decode(&portal.read(0x0200_0001).unwrap()).unwrap();
+    let shape = bace_runtime::world_admission::prepare_collision_shape(&setup, 1.0).unwrap();
+    let land = bace_dat::RegionLand::decode_prefix(&portal.read(0x1300_0000).unwrap()).unwrap();
+    let flat = bace_dat::Landblock {
+        id: 0x7d64_ffff,
+        has_objects: false,
+        terrain: [0; 81],
+        heights: [10; 81],
+    };
+    let geometry = GeometryRegion::prepare(
+        bace_runtime::region_geometry::terrain_cells(&flat, &land).unwrap(),
+    )
+    .unwrap();
+    let cell = 0x7d64_0001;
+    let position = Vec3::new(8., 3., land.heights[10] + 0.005);
+    let step = |body: &mut Body| {
+        assert_eq!(
+            body.step_geometry_with_access(&geometry, cell, 7, &[], &[], Some(2))
+                .unwrap(),
+            cell
+        );
+    };
+
+    for (forward, sidestep, run, rate, expected_speed) in [
+        (1., 0., true, 1., 4.),
+        (1., 0., true, 1.5, 6.),
+        (1., 0., false, 1., 3.12),
+        (1., 1., true, 1.5, 6.),
+        (0., 1., true, 1.5, 2.34),
+    ] {
+        let controls = LocomotionAxes {
+            forward,
+            sidestep,
+            forward_run: run,
+            sidestep_run: run,
+            ..Default::default()
+        };
+        let mut range = None;
+        for phase in 0..48 {
+            let mut body = Body::spawn_geometry(
+                &geometry,
+                GeometrySpawn {
+                    cell,
+                    position,
+                    shape: shape.clone(),
+                    capabilities: Capabilities {
+                        speed: 4.,
+                        jump_impulse: 3.,
+                    },
+                    heading: 0.,
+                    maximum_turn_rate: 3.,
+                },
+            )
+            .unwrap();
+            for _ in 0..8 {
+                step(&mut body);
+            }
+            body.submit_animated_axes(0, 1, model.clone(), controls, rate, Some(0.))
+                .unwrap();
+            for _ in 0..phase {
+                step(&mut body);
+            }
+            let start = body.accepted().position();
+            body.authorize_jump_command(0, 2, 2.).unwrap();
+            step(&mut body);
+            assert!(!body.accepted().grounded());
+            let launch = body.accepted().velocity();
+            assert!(
+                (launch.x.hypot(launch.y) - expected_speed).abs() < 0.0001,
+                "phase {phase}, {controls:?}, rate {rate}: {launch:?}"
+            );
+            body.submit_animated_axes(
+                0,
+                3,
+                model.clone(),
+                LocomotionAxes::default(),
+                rate,
+                Some(0.),
+            )
+            .unwrap();
+            for _ in 0..60 {
+                if body.accepted().grounded() {
+                    break;
+                }
+                step(&mut body);
+            }
+            assert!(body.accepted().grounded());
+            let delta = body.accepted().position() - start;
+            let traveled = delta.x.hypot(delta.y);
+            let first = *range.get_or_insert(traveled);
+            assert!(
+                traveled > expected_speed && (traveled - first).abs() < 0.001,
+                "phase {phase}, {controls:?}, rate {rate}: {traveled} vs {first}"
+            );
+        }
+    }
+}
