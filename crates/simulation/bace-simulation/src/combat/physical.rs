@@ -1,6 +1,55 @@
 //! Connected prepared physical attacks. One owner, immutable equipment snapshots,
 //! bounded hook/cleave output and keyed random domains; no client pose authority.
 use super::*;
+mod permission;
+use bace_types::ObjectGuid;
+pub(super) use permission::{live_pk, runtime_permission};
+
+pub(super) fn defense_pose(world: &World, target: EntityId) -> bace_combat::physical::DefensePose {
+    let Ok(body) = world.body(target) else {
+        return Default::default();
+    };
+    let accepted = body.accepted();
+    bace_combat::physical::DefensePose {
+        airborne: !accepted.grounded(),
+        moving: accepted.velocity() != bace_geometry::Vec3::ZERO,
+        forward_motion: body
+            .locomotion_projection()
+            .map_or(0, |(_, drive)| drive.forward_motion),
+    }
+}
+
+pub(super) struct PendingTargets {
+    pub(super) aliases: [Option<EntityId>; 32],
+    pub(super) count: usize,
+    guids: [ObjectGuid; 32],
+}
+impl PendingTargets {
+    fn capture(aliases: [Option<EntityId>; 32], count: usize, world: &World) -> Box<Self> {
+        let mut guids = [ObjectGuid(0); 32];
+        for (i, target) in aliases[..count].iter().enumerate() {
+            if let Some(state) = target.and_then(|id| world.combatant(id)) {
+                guids[i] = state.body_guid();
+            }
+        }
+        Box::new(Self {
+            aliases,
+            count,
+            guids,
+        })
+    }
+
+    fn stale(&self, world: &World) -> bool {
+        self.aliases[..self.count]
+            .iter()
+            .enumerate()
+            .any(|(i, target)| {
+                target
+                    .and_then(|id| world.combatant(id))
+                    .is_none_or(|state| state.body_guid() != self.guids[i])
+            })
+    }
+}
 use bace_combat::physical::{
     PhysicalDamageInput, SelectedPhysicalAttack, resolve_physical, select_melee,
     validate_physical_profile,
@@ -13,15 +62,16 @@ pub(crate) struct PhysicalAttackState {
     pub(super) profile: Arc<PhysicalCombatProfile>,
     pub(super) selected: SelectedPhysicalAttack,
     pub(super) target: EntityId,
+    pub(super) target_guid: ObjectGuid,
     credited_owner: EntityId,
     pub(super) height: u32,
     pub(super) power: f32,
     start: f64,
     next_hook: usize,
-    pub(super) pending_targets: Option<Box<([Option<EntityId>; 32], usize)>>,
+    pub(super) pending_targets: Option<Box<PendingTargets>>,
     pub(super) hook_cost: Option<(u32, f32)>,
     completed_targets: u32,
-    stamina_spent: bool,
+    spent_power: Option<f32>,
     pending_angles: [f32; 32],
     random: bace_random::RandomStream,
     pub(super) faulted: bool,
@@ -37,7 +87,12 @@ pub enum PhysicalCombatEvent {
         actor: EntityId,
         actor_incarnation: u64,
     },
+    AttackCancelled {
+        actor: EntityId,
+        actor_incarnation: u64,
+    },
     ProjectileCreated {
+        guid: bace_types::ObjectGuid,
         proposal: PhysicalLaunchProposal,
         tick: u64,
         launch: Arc<bace_gameplay_api::visibility::AcceptedProjectileLaunch>,
@@ -52,14 +107,17 @@ pub enum PhysicalCombatEvent {
         event: bace_motion::MotionExecutionEvent,
     },
     ProjectileDestroy {
+        guid: bace_types::ObjectGuid,
         actor: EntityId,
         tick: u64,
     },
     ProjectileResting {
+        guid: bace_types::ObjectGuid,
         actor: EntityId,
         tick: u64,
     },
     ProjectileRemoved {
+        guid: bace_types::ObjectGuid,
         actor: EntityId,
         tick: u64,
     },
@@ -184,6 +242,10 @@ impl Combat {
             .get(&actor)
             .ok_or(CombatRejection::MissingCombatProfile)?
             .clone();
+        let target_guid = world
+            .combatant(target)
+            .ok_or(CombatRejection::MissingActor)?
+            .body_guid();
         let target_profile = self
             .physical
             .get(&target)
@@ -195,7 +257,7 @@ impl Combat {
             &profile,
             height,
             power,
-            self.offhand.get(&actor).copied().unwrap_or(false),
+            self.use_offhand(actor, profile.player),
         )
         .map_err(|_| CombatRejection::InvalidRequest)?;
         let deadline = now
@@ -262,6 +324,7 @@ impl Combat {
                 profile,
                 selected,
                 target,
+                target_guid,
                 credited_owner: world.damage_owner(actor),
                 height,
                 power,
@@ -270,7 +333,7 @@ impl Combat {
                 pending_targets: None,
                 hook_cost: None,
                 completed_targets: 0,
-                stamina_spent: false,
+                spent_power: None,
                 pending_angles: [0.0; 32],
                 random,
                 faulted: false,
@@ -282,7 +345,7 @@ impl Combat {
         &mut self,
         world: &mut World,
         now: f64,
-        inventory: Option<&crate::inventory::Inventory>,
+        mut inventory: Option<&mut crate::inventory::Inventory>,
         only_pending: bool,
     ) {
         let mut remove = None;
@@ -299,7 +362,29 @@ impl Combat {
             if attack.faulted {
                 continue;
             }
+            if world
+                .combatant(attack.target)
+                .is_none_or(|s| s.body_guid() != attack.target_guid)
+                || attack
+                    .pending_targets
+                    .as_ref()
+                    .is_some_and(|targets| targets.stale(world))
+            {
+                if self.physical_events.len() == self.capacity.max(2) {
+                    break;
+                }
+                // Exact operation cleanup also releases owned movement and
+                // waits for any already submitted proc to settle.
+                self.physical_events
+                    .push_back(PhysicalCombatEvent::AttackDone {
+                        actor,
+                        actor_incarnation: incarnation(world, actor),
+                    });
+                attack.faulted = true;
+                continue;
+            }
             if inventory
+                .as_deref()
                 .is_some_and(|i| !super::equipment::equipment_current(&attack.profile, actor, i))
             {
                 if self.physical_events.len() == self.capacity.max(2) {
@@ -364,10 +449,13 @@ impl Combat {
                     {
                         continue;
                     }
-                    self.offhand.insert(
-                        actor,
-                        !matches!(attack.selected.hand, PhysicalHand::Offhand),
-                    );
+                    if attack.profile.style == 0x8000_0046
+                        && attack.selected.hand == PhysicalHand::Main
+                    {
+                        self.offhand.insert(actor);
+                    } else {
+                        self.offhand.remove(&actor);
+                    }
                     self.physical_events
                         .push_back(PhysicalCombatEvent::AttackDone {
                             actor,
@@ -387,7 +475,7 @@ impl Combat {
             targets[0] = Some(attack.target);
             let mut count = 1;
             if let Some(pending) = &attack.pending_targets {
-                (targets, count) = **pending;
+                (targets, count) = (pending.aliases, pending.count);
             }
             let weapon = if attack.selected.hand == PhysicalHand::Offhand {
                 &attack.profile.offhand
@@ -435,7 +523,7 @@ impl Combat {
                 })
             {
                 if attack.pending_targets.is_none() {
-                    attack.pending_targets = Some(Box::new((targets, count)));
+                    attack.pending_targets = Some(PendingTargets::capture(targets, count, world));
                 }
                 continue;
             }
@@ -444,7 +532,7 @@ impl Combat {
                 || self.dirty.len() + count > self.capacity
             {
                 if attack.pending_targets.is_none() {
-                    attack.pending_targets = Some(Box::new((targets, count)));
+                    attack.pending_targets = Some(PendingTargets::capture(targets, count, world));
                 }
                 break;
             }
@@ -507,14 +595,19 @@ impl Combat {
             } else {
                 0.5
             };
-            let cost = if attack.stamina_spent { 0 } else { attack_cost };
-            let (cost, impact_power) = attack.hook_cost.unwrap_or((cost, impact_power));
+            let (cost, impact_power) = attack.spent_power.map_or_else(
+                || attack.hook_cost.unwrap_or((attack_cost, impact_power)),
+                |spent_power| (0, spent_power),
+            );
             if self.physical_procs_enabled && attack.hook_cost.is_none() {
                 attack.hook_cost = Some((cost, impact_power));
-                attack.pending_targets = Some(Box::new((targets, count)));
+                attack.pending_targets = Some(PendingTargets::capture(targets, count, world));
                 for (index, target) in targets[..count].iter().enumerate() {
-                    attack.pending_angles[index] =
-                        accepted_angle(world, actor, target.expect("selected")).unwrap_or(0.0);
+                    let Ok(angle) = accepted_angle(world, actor, target.expect("selected")) else {
+                        invalid = true;
+                        break;
+                    };
+                    attack.pending_angles[index] = angle;
                 }
             }
             let active_target =
@@ -527,6 +620,9 @@ impl Combat {
             }
 
             for index in 0..count {
+                if invalid {
+                    break;
+                }
                 if self.physical_procs_enabled && Some(index) != active_target {
                     continue;
                 }
@@ -536,6 +632,7 @@ impl Combat {
                     break;
                 };
                 if inventory
+                    .as_deref()
                     .is_some_and(|i| !super::equipment::equipment_current(defender, target, i))
                 {
                     invalid = true;
@@ -564,6 +661,14 @@ impl Combat {
                         break;
                     }
                 };
+                let angle = if self.physical_procs_enabled {
+                    attack.pending_angles[index]
+                } else if let Ok(angle) = accepted_angle(world, actor, target) {
+                    angle
+                } else {
+                    invalid = true;
+                    break;
+                };
                 let input = PhysicalDamageInput {
                     attacker: &attack.profile,
                     pk_override: Some((
@@ -584,14 +689,17 @@ impl Combat {
                     height: attack.height,
                     original_power: attack.power,
                     power: impact_power,
-                    target_angle_degrees: f64::from(if self.physical_procs_enabled {
-                        attack.pending_angles[index]
-                    } else {
-                        accepted_angle(world, actor, target).unwrap_or(0.0)
-                    }),
+                    target_angle_degrees: f64::from(angle),
                     defender_stamina: state
                         .vital(bace_entity::EntityVital::Stamina)
                         .map_or(0, |v| v.current),
+                    defender_burden_modifier: super::equipment::defense_burden_modifier(
+                        defender,
+                        target,
+                        inventory.as_deref_mut(),
+                        self.physical_sources.get(&target),
+                    ),
+                    defender_pose: defense_pose(world, target),
                     defender_in_combat: state.mode() != 1,
                     rolls,
                 };
@@ -678,7 +786,7 @@ impl Combat {
                 }
             }
             if pending_proc {
-                attack.pending_targets = Some(Box::new((targets, count)));
+                attack.pending_targets = Some(PendingTargets::capture(targets, count, world));
                 continue;
             }
             if world
@@ -729,7 +837,7 @@ impl Combat {
                 break;
             }
             let attacker_incarnation = incarnation(world, actor);
-            if !attack.stamina_spent {
+            if attack.spent_power.is_none() {
                 world
                     .combatant_mut(actor)
                     .expect("preflight")
@@ -740,7 +848,7 @@ impl Combat {
                         None,
                     )
                     .expect("preflight");
-                attack.stamina_spent = true;
+                attack.spent_power = Some(impact_power);
             }
             for index in 0..count {
                 let target = targets[index].expect("selected");
@@ -863,94 +971,6 @@ pub(super) fn impact_rolls(
         weapon_proc: draw()?,
     })
 }
-impl Combat {
-    pub(crate) fn spell_permission(
-        &self,
-        source: EntityId,
-        target: EntityId,
-        helpful: bool,
-        world: &World,
-    ) -> Result<(), bace_gameplay_api::CastRejection> {
-        use bace_gameplay_api::CastRejection as E;
-        let source_state = world.combatant(source).ok_or(E::MissingActor)?;
-        let target_state = world.combatant(target).ok_or(E::MissingActor)?;
-        if source == target {
-            return Ok(());
-        }
-        if !helpful && target_state.lifestone_protected() {
-            return Err(E::InvalidTarget);
-        }
-        match (self.physical.get(&source), self.physical.get(&target)) {
-            (Some(a), Some(b)) => {
-                if !helpful && (!b.attackable || b.immune || b.lifestone_protected) {
-                    return Err(E::InvalidTarget);
-                }
-                if a.player && b.player {
-                    let allowed = if helpful {
-                        bace_combat::physical::pk_action_allowed(
-                            true,
-                            live_pk(world, source, a.pk),
-                            live_pk(world, target, b.pk),
-                        )
-                    } else {
-                        runtime_permission(world, source, target, a, b)
-                    };
-                    if !allowed {
-                        return Err(E::InvalidTarget);
-                    }
-                }
-                Ok(())
-            }
-            _ if source_state.profile().player && target_state.profile().player => {
-                Err(E::InvalidTarget)
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
-pub(super) fn live_pk(world: &World, actor: EntityId, fallback: PkStatus) -> PkStatus {
-    if let Some(value) = world.combatant(actor).and_then(|c| c.death_pk_status()) {
-        return match value {
-            2 => PkStatus::Npk,
-            4 => PkStatus::Pk,
-            64 => PkStatus::PkLite,
-            32 => PkStatus::Free,
-            16 => PkStatus::RubberGlue,
-            _ => PkStatus::Protected,
-        };
-    }
-
-    match world
-        .properties(actor)
-        .and_then(|p| p.get(bace_entity::PropertyFamily::Int, 134))
-    {
-        Some(bace_entity::PropertyValue::Int(v)) => match v {
-            2 => PkStatus::Npk,
-            4 => PkStatus::Pk,
-            64 => PkStatus::PkLite,
-            32 => PkStatus::Free,
-            16 => PkStatus::RubberGlue,
-            _ => PkStatus::Protected,
-        },
-        _ => fallback,
-    }
-}
-pub(super) fn runtime_permission(
-    world: &World,
-    a: EntityId,
-    b: EntityId,
-    source: &PhysicalCombatProfile,
-    target: &PhysicalCombatProfile,
-) -> bool {
-    bace_combat::physical::physical_permission_with_status(
-        source,
-        target,
-        live_pk(world, a, source.pk),
-        live_pk(world, b, target.pk),
-    )
-}
-
 pub(super) fn capture_combat_name(
     world: &World,
     actor: EntityId,

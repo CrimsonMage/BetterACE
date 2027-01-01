@@ -21,10 +21,21 @@ pub struct PreparedRecallHouse {
     pub house_type: u32,
     pub destination: PortalPosition,
 }
+/// Bounded ownership evidence from SQLite plus the linked Slumlord position.
+/// The durable portal commit rechecks the same permission generation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreparedDwellingRecall {
+    pub anchor: PreparedRecallHouse,
+    pub owner: EntityId,
+    pub owner_account: u64,
+    pub access_generation: u64,
+    pub allegiance_monarch: Option<EntityId>,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecallCommand {
     /// Live adapter input uses the captured revision and a verified DAT chain.
     StartPrepared {
+        dwelling: Option<PreparedDwellingRecall>,
         context: ActionContext,
         kind: RecallKind,
         before_revision: u64,
@@ -37,6 +48,10 @@ pub enum RecallCommand {
         context: ActionContext,
         kind: RecallKind,
         animation_seconds: f64,
+    },
+    UseAltar {
+        context: ActionContext,
+        object: EntityId,
     },
     UseBinding {
         context: ActionContext,
@@ -56,6 +71,16 @@ pub enum RecallEvent {
     /// be recaptured and retried; its sequence has not been consumed.
     Retry {
         context: ActionContext,
+    },
+    AltarMotion {
+        context: ActionContext,
+        object: EntityId,
+        motion: u32,
+    },
+    PkFinished {
+        context: ActionContext,
+        response: bace_interactions::bindings::PkResponse,
+        text: Option<Arc<str>>,
     },
     BindingStarted {
         context: ActionContext,
@@ -96,6 +121,7 @@ pub enum RecallEvent {
     },
 }
 pub(crate) struct PendingRecall {
+    pub dwelling: Option<PreparedDwellingRecall>,
     pub context: ActionContext,
     pub kind: RecallKind,
     pub start: PortalPosition,
@@ -113,6 +139,7 @@ pub struct PreparedBindingObject {
     pub entity: EntityId,
     pub kind: bace_interactions::BindingKind,
     pub use_radius: f32,
+    pub altar: Option<Arc<bace_interactions::bindings::PkAltar>>,
     pub use_message: Arc<str>,
 }
 pub(crate) struct PendingBinding {
@@ -125,13 +152,14 @@ pub(crate) struct PendingBinding {
     pub action_sequence: u64,
     pub action_started: bool,
     pub action_announced: bool,
+    pub pk: Option<bace_interactions::bindings::PkResponse>,
 }
 pub(crate) struct PendingBindingApproach {
     pub context: ActionContext,
     pub object: EntityId,
     pub animation_seconds: f64,
     pub style: Option<Arc<bace_motion::PreparedMotionChain>>,
-    pub motion: Arc<bace_motion::PreparedMotionChain>,
+    pub motion: Option<Arc<bace_motion::PreparedMotionChain>>,
     pub movement: crate::kernel::world_use::WorldApproach,
 }
 pub(crate) struct Recalls {

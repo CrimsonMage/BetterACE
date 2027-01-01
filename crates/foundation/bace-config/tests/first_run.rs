@@ -52,14 +52,17 @@ fn creates_readable_valid_template_with_conventional_gameplay_paths() {
         config.random_key_file,
         Some(PathBuf::from("state/random-key"))
     );
-    assert!(config.database_url.is_none());
+    assert_eq!(
+        config.database_url.as_deref(),
+        Some("sqlite://.local/betterace.sqlite3")
+    );
     let source = std::fs::read_to_string(&path).unwrap();
     assert!(source.contains("dat_directory = \"data/dats\""));
     assert!(source.contains("world_name = \"BetterACE\""));
     assert!(source.contains("[dat_distribution]\nenabled = false"));
     assert!(source.contains("pack_directory = \".local/world-packs\""));
     assert!(source.contains("random_key_file = \"state/random-key\""));
-    assert!(source.contains("# database_url ="));
+    assert!(source.contains("database_url = \"sqlite://.local/betterace.sqlite3\""));
     assert_eq!(ServerConfig::load(&path).unwrap().max_sessions, 512);
 }
 
@@ -133,10 +136,10 @@ fn database_url_falls_back_to_config_or_reports_missing() {
         config.resolve_database_url().unwrap_err().to_string(),
         format!("{unique} is not set and database_url is not configured")
     );
-    config.database_url = Some("postgresql:///configured".into());
+    config.database_url = Some("sqlite:///configured.db".into());
     assert_eq!(
         config.resolve_database_url().unwrap(),
-        "postgresql:///configured"
+        "sqlite:///configured.db"
     );
     config.database_url = Some(" \t ".into());
     assert!(config.validate().is_err());
@@ -157,7 +160,7 @@ fn database_url_environment_override_runs_in_child_process() {
             "--nocapture",
         ])
         .env("BACE_TEST_DATABASE_URL_ENV_NAME", &unique)
-        .env(&unique, "postgresql:///environment")
+        .env(&unique, "sqlite:///environment.db")
         .output()
         .unwrap();
     assert!(
@@ -174,11 +177,11 @@ fn database_url_environment_override_child() {
     };
     let config = ServerConfig {
         database_url_env: unique,
-        database_url: Some("postgresql:///configured".into()),
+        database_url: Some("sqlite:///configured.db".into()),
         ..ServerConfig::default()
     };
     assert_eq!(
         config.resolve_database_url().unwrap(),
-        "postgresql:///environment"
+        "sqlite:///environment.db"
     );
 }

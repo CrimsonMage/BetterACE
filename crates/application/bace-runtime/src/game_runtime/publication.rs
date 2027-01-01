@@ -140,7 +140,7 @@ impl GameRuntime {
     }
 }
 async fn recover_authority(
-    store: bace_db_postgres::PgStore,
+    store: bace_db_sqlite::SqliteStore,
     worker: PackIoWorker,
     mut pack: PreparedPack,
     directory: Option<std::path::PathBuf>,

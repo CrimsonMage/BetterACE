@@ -25,5 +25,8 @@ The retention policy is explicit BetterACE behavior; it is not inferred from ACE
 message claiming stored items were lost. `oracle/generate.py` compiles unchanged
 GetRentTimestamp/GetRentDue methods with an explicit synthetic clock; 42 vectors
 cover month/apartment boundaries. Domain tests cover partial payments, retention,
-revocation, offline due arithmetic and deadline retention. Complete housing packet,
-barrier, hook and stock-client qualification requires integrated owner tests.
+revocation, offline due arithmetic and deadline retention. The runtime connects
+authored house and Slumlord pairs to SQLite purchase and maintenance operations.
+The live owner panel manages guest and storage permissions, allegiance grants,
+public access and empty-hook visibility. See [dwelling access and ownership](../../../docs/housing-permissions.md)
+for the lifecycle, source references, tests and remaining scope.

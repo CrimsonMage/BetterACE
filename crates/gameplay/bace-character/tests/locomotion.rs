@@ -6,6 +6,9 @@ fn carrying_capacity_and_refused_jump_boundaries() {
     assert_eq!(load.maximum_inventory_burden, 54000);
     assert_eq!(load.modifier, 1.0);
     assert_eq!(encumbrance(100, 1, 36000).unwrap().modifier, 0.0);
+    assert!(encumbrance(100, 1, 35999).unwrap().permits_jump());
+    assert!(!encumbrance(100, 1, 36000).unwrap().permits_jump());
+    assert!(!encumbrance(100, 1, 36001).unwrap().permits_jump());
     let jump = JumpInput {
         skill: 100,
         burden: 1.0,

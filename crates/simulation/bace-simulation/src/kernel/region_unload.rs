@@ -130,6 +130,9 @@ impl Kernel {
         if self.region_unloads.pending[&block].epoch != state.epoch {
             return Err(E::Stale);
         }
+        if !self.chests.begin_drain(block) {
+            return Err(E::Busy);
+        }
         if self.region_unloads.pending[&block].ticket.is_none() {
             self.drain_region_generators(block)?;
             self.capture_region_unload(block, state.epoch)?;
@@ -510,6 +513,7 @@ impl Kernel {
             }
         }
         self.doors.retire_region(block).map_err(|_| E::Busy)?;
+        self.chests.retire_region(block);
         self.world.evict_empty_region(block).map_err(|_| E::Busy)?;
         self.generators
             .machines

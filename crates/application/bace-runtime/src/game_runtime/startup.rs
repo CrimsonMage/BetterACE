@@ -18,6 +18,9 @@ pub struct GameRuntimeStartupAssets {
     pub runtime: GameRuntimeAssets,
     pub staff_magic: Arc<crate::staff_magic_assets::PreparedStaffMagicAssets>,
     pub levels: Arc<bace_character::CharacterLevelTable>,
+    pub quests: Vec<(String, bace_quests::QuestDefinition)>,
+    pub events: Vec<bace_content::EventRowV1>,
+    pub contracts: Vec<(u32, String)>,
     pub treasure: Arc<bace_loot::TreasureAssets>,
     pub creatures: CreatureAdmissionPolicy,
     pub generators: GeneratorPreparationOptions,
@@ -162,9 +165,10 @@ impl GameRuntimeStartup {
         let bootstrap = self.bootstrap.as_ref().ok_or("startup already completed")?;
         if self.kernel.is_none() && self.simulation.is_none() {
             self.kernel = Some(
-                bace_simulation::Kernel::new(
+                bace_simulation::Kernel::new_hosted(
                     bace_world::World::default(),
                     bootstrap.config.command_capacity,
+                    self.limits.sessions,
                 )
                 .map_err(|e| format!("kernel startup: {e:?}"))?,
             );
@@ -186,7 +190,14 @@ impl GameRuntimeStartup {
                 self.kernel.as_mut().ok_or("startup kernel missing")?,
                 self.clock,
                 self.assets.levels.clone(),
+                std::mem::take(&mut self.assets.quests),
+                std::mem::take(&mut self.assets.events),
             )?;
+            self.kernel
+                .as_mut()
+                .ok_or("startup kernel missing")?
+                .register_npc_contract_catalog(std::mem::take(&mut self.assets.contracts))
+                .map_err(|error| format!("NPC contract catalog startup: {error:?}"))?;
             let staff = &self.assets.staff_magic;
             self.kernel
                 .as_mut()
@@ -225,7 +236,9 @@ impl GameRuntimeStartup {
         if self.preparation.is_none() {
             self.preparation = Some(PlayerPreparationWorker::start(
                 bootstrap.assets.clone(),
-                self.limits.loading,
+                self.limits
+                    .loading
+                    .min(crate::player_preparation_worker::MAX_PLAYER_PREPARATION_JOBS),
             )?);
             return Ok(None);
         }
@@ -251,6 +264,12 @@ impl GameRuntimeStartup {
                 RegionServiceConfig {
                     world_epoch: bootstrap.world_owner.epoch(),
                     capacity: bootstrap.world_settings.max_resident_regions,
+                    permanent_preloads: bootstrap
+                        .world_settings
+                        .expanded_preloads()?
+                        .into_iter()
+                        .filter_map(|(landblock, permanent)| permanent.then_some(landblock))
+                        .collect(),
                     assets: bootstrap.assets.clone(),
                     generation: bootstrap.pack.generation.clone(),
                     creature_policy: self.assets.creatures,
@@ -283,7 +302,7 @@ impl GameRuntimeStartup {
             return Ok(None);
         }
         if self.generators.is_none() {
-            self.generators = Some(GeneratorService::start(
+            self.generators = Some(GeneratorService::start_prepared(
                 bootstrap.store.clone(),
                 GeneratorServiceConfig {
                     world_epoch: bootstrap.world_owner.epoch(),
@@ -333,7 +352,7 @@ impl GameRuntimeStartup {
                 peer.max_outgoing_bytes = 24 * 1024 * 1024;
             }
             self.network = Some(
-                NetworkThread::spawn(crate::network::NetworkThreadConfig {
+                NetworkThread::spawn_with_command_results(crate::network::NetworkThreadConfig {
                     bind_address: bootstrap
                         .config
                         .bind_address
@@ -343,6 +362,7 @@ impl GameRuntimeStartup {
                     max_sessions: self.limits.sessions,
                     command_capacity: bootstrap.config.command_capacity,
                     event_capacity: self.limits.messages,
+                    batch_size: self.limits.sessions.clamp(64, 256),
                     network: bootstrap.config.network.clone(),
                     peer,
                     ..Default::default()

@@ -20,9 +20,10 @@ pub struct Combatant {
     profile: CombatantProfile,
     health: u32,
     revision: u64,
-    /// Immutable admitted player generation for queued private output. This is
+    /// Admitted player generation or nonplayer transient object GUID. This is
     /// a lifetime stamp, never an authorization or mutable session registry.
     incarnation: u64,
+    body_guid: bace_types::ObjectGuid,
     mode: u32,
     lifestone_protected: bool,
     death_pk_status: Option<u32>,
@@ -62,6 +63,7 @@ impl Combatant {
             profile,
             revision: 0,
             incarnation: 0,
+            body_guid: bace_types::ObjectGuid(0),
             mode: 1,
             lifestone_protected: false,
             death_pk_status: None,
@@ -74,6 +76,28 @@ impl Combatant {
 
     pub fn incarnation(&self) -> u64 {
         self.incarnation
+    }
+    /// Physical lifetime. A second admission in the same authenticated
+    /// session still creates a different body.
+    pub fn body_guid(&self) -> bace_types::ObjectGuid {
+        self.body_guid
+    }
+    pub fn stamp_body(&mut self, guid: bace_types::ObjectGuid) -> Result<(), CombatantError> {
+        if self.body_guid.0 != 0 || !guid.is_transient() {
+            return Err(CombatantError::InvalidProfile);
+        }
+        self.body_guid = guid;
+        Ok(())
+    }
+    /// Stamp once, before world publication. Player authentication uses its
+    /// own session generation and must never accept this lifetime token.
+    pub fn stamp_nonplayer(&mut self, guid: bace_types::ObjectGuid) -> Result<(), CombatantError> {
+        if self.profile.player || self.incarnation != 0 || !guid.is_transient() {
+            return Err(CombatantError::InvalidProfile);
+        }
+        self.stamp_body(guid)?;
+        self.incarnation = guid.0;
+        Ok(())
     }
     pub fn validate_incarnation(&self, generation: u64) -> Result<(), CombatantError> {
         if !self.profile.player

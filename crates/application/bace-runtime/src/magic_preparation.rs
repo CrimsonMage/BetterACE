@@ -187,7 +187,7 @@ pub fn prepare_projectile_motion(
         || speed <= 0.0
         || speed > 1000.0
         || shape.spheres().len() != 1
-        || shape.spheres()[0].center != bace_geometry::Vec3::ZERO
+        || shape.spheres()[0].center.length_squared() > 400.
         || shape.obstacles().any(|(_, height)| height.is_some())
     {
         return Err(MagicPreparationError::InvalidComponent);

@@ -2,7 +2,7 @@
 use crate::saves::{
     SaveBackend, SaveHandle, SaveWorkerConfig, SaveWorkerSummary, spawn_save_worker,
 };
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use std::{future::Future, thread, time::Duration};
 use tokio::sync::oneshot;
 
@@ -23,13 +23,13 @@ pub struct PersistenceThread {
 }
 impl PersistenceThread {
     /// Pool construction occurs inside the new thread, never on the caller's executor.
-    pub async fn postgres(
+    pub async fn sqlite(
         url: String,
         config: SaveWorkerConfig,
     ) -> Result<Self, PersistenceThreadError> {
         let timeout = config.operation_timeout;
         Self::spawn(config, move || async move {
-            PgStore::connect_writer(&url, timeout)
+            SqliteStore::connect_writer(&url, timeout)
                 .await
                 .map_err(|e| e.to_string())
         })

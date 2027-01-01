@@ -1,6 +1,6 @@
 # bace-auth
 
-Implemented fresh-account repository contracts, canonical account names, official access-level numbers, and bounded Argon2id password hashing/verification. `AccountRepository` has async-compatible `find_by_name` and atomic `create`; PostgreSQL implementation belongs exclusively to `bace-db-postgres`. A duplicate creation must preserve the existing password and privilege. Fresh accounts are Player/enabled; the first account is never automatically promoted.
+Implemented fresh-account repository contracts, canonical account names, official access-level numbers, and bounded Argon2id password hashing/verification. `AccountRepository` has async-compatible `find_by_name` and atomic `create`; SQLite implementation belongs exclusively to `bace-db-sqlite`. A duplicate creation must preserve the existing password and privilege. Fresh accounts are Player/enabled; the first account is never automatically promoted.
 
 `PasswordService` uses Argon2id v19, 19 MiB memory, two passes, one lane, 32-byte output and an OS-random 16-byte salt. The PHC record stores algorithm/parameters/salt/hash in one bounded string. See the [RustCrypto Argon2 0.5.3 API](https://docs.rs/argon2/0.5.3/argon2/). Passwords are nonempty and limited to 1,024 bytes. PHC parsing happens before hash work and rejects other algorithms/versions, omitted/extra parameters, invalid salt/hash lengths, and costs outside 19–64 MiB, 2–4 passes, 1–4 lanes.
 

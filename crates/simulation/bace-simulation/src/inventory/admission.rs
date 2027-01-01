@@ -10,8 +10,8 @@ impl Inventory {
     ) -> Result<PreparedInventoryAdmission, Error> {
         if items.len() > 1023
             || containers.len() > 1024
-            || self.items.len() + items.len() > self.capacity
-            || self.containers.len() + containers.len() > self.capacity
+            || self.items.len() + items.len() > self.row_capacity
+            || self.containers.len() + containers.len() > self.row_capacity
         {
             return Err(Error::Capacity);
         }
@@ -89,13 +89,7 @@ impl Inventory {
         {
             return Err(Error::InvalidState);
         }
-        let ids: Vec<_> = self
-            .items
-            .values()
-            .filter(|i| self.owned(actor, i.id))
-            .map(|i| i.id)
-            .take(1024)
-            .collect();
+        let ids: Vec<_> = self.owned_items(actor).map(|i| i.id).take(1024).collect();
         if ids.len() > 1023
             || ids
                 .iter()
@@ -116,12 +110,7 @@ impl Inventory {
         &mut self,
         actor: EntityId,
     ) -> (Vec<InventoryItem>, Vec<InventoryContainer>) {
-        let ids: Vec<_> = self
-            .items
-            .values()
-            .filter(|i| self.owned(actor, i.id))
-            .map(|i| i.id)
-            .collect();
+        let ids: Vec<_> = self.owned_items(actor).map(|i| i.id).collect();
         let items = ids
             .iter()
             .map(|id| self.items.remove(id).expect("preflighted owned item"))

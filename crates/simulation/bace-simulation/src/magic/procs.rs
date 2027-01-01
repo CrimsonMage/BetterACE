@@ -143,10 +143,33 @@ impl Magic {
         });
         Some(self.next_item_proc)
     }
+    /// Preserve GDLE slot rates, duplicate handling and RNG order. ACE
+    /// Aetheria.CalcProcRate adds 0.1% per purchased aura per sigil before
+    /// scaling that increment for the wielder's active combat mode.
+    pub(super) fn sigil_policy(
+        world: &World,
+        actor: EntityId,
+    ) -> Result<bace_magic::MagicProcPolicy, CastRejection> {
+        let mut policy = bace_magic::MagicProcPolicy::default();
+        if let Some(bace_entity::PropertyValue::Int(rank)) = world
+            .properties(actor)
+            .and_then(|props| props.get(bace_entity::PropertyFamily::Int, 338))
+            && *rank > 0
+        {
+            let mode = world
+                .combatant(actor)
+                .ok_or(CastRejection::InvalidState)?
+                .mode();
+            policy.sigil_bonus = bace_character::aetheria_proc_rate(0, *rank as u32, mode)
+                .map_err(|_| CastRejection::InvalidState)?;
+        }
+        Ok(policy)
+    }
     pub(super) fn sigil_procs(
         &self,
         source: EntityId,
         target: Option<EntityId>,
+        world: &World,
         random: &mut RandomStream,
     ) -> Result<Vec<bace_magic::MagicItemProc>, CastRejection> {
         let Some(profile) = self.damage_profiles.get(&source).filter(|p| p.player) else {
@@ -165,7 +188,7 @@ impl Magic {
             source.0,
             target.map(|t| t.0),
             &draws,
-            bace_magic::MagicProcPolicy::default(),
+            Self::sigil_policy(world, source)?,
             |spell| self.damage_spell_flags.get(&spell).copied(),
         )
         .map_err(|_| CastRejection::InvalidState)

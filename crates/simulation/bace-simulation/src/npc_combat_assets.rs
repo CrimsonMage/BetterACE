@@ -35,6 +35,10 @@ pub struct PreparedNpcRegistryRestore {
 pub struct PreparedNpcCombatAssets {
     pub caster: crate::MagicCaster,
     pub server_magic: crate::PreparedMagicAssetBatch,
+    /// Native effects that cannot currently be executed. Keep the original
+    /// probability slot so later spells do not acquire those opportunities.
+    pub unsupported_monster_spells: std::collections::BTreeMap<u32, String>,
+    pub monster_cast_motions: Vec<Arc<bace_motion::PreparedMotionChain>>,
     pub registry_items: Vec<EntityId>,
     pub restored_registries: Option<Vec<PreparedNpcRegistryRestore>>,
     pub damage: bace_magic::MagicDamageProfile,
@@ -49,6 +53,37 @@ pub struct PreparedNpcCombatAssets {
     pub base_attributes: [u32; 6],
 }
 impl PreparedNpcCombatAssets {
+    /// Native spellbook iteration order is significant. Passive NPC spellbooks
+    /// belong to their scripts and must not enable autonomous attacks.
+    pub fn monster_spellbook(
+        &self,
+    ) -> Result<Option<bace_ai::MonsterSpellcasting>, bace_ai::MonsterCastError> {
+        use bace_ai::{MonsterCastError, MonsterSpell, MonsterSpellcasting};
+        if !self.physical.attackable && self.physical.maneuvers.is_empty() {
+            return Ok(None);
+        }
+        let mut entries = Vec::new();
+        for row in &self.source.properties.spell_book {
+            if let Some(entry) = MonsterSpell::from_stored(row.id, row.value)? {
+                if entries.len() == 64 || !self.caster.known_spells.contains(&entry.spell) {
+                    return Err(MonsterCastError::InvalidProfile);
+                }
+                entries.push(entry);
+            }
+        }
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let delay = self
+            .source
+            .properties
+            .floats
+            .iter()
+            .find(|row| row.id == 80)
+            .map_or(0., |row| row.value);
+        MonsterSpellcasting::new(entries, delay).map(Some)
+    }
+
     pub fn bind_physical_source(
         &self,
         actor: EntityId,

@@ -22,7 +22,7 @@ pub struct StagedWorld {
 
 #[derive(Debug, Error)]
 pub enum SqlStagingError {
-    #[error("isolated SQL staging unavailable: {0}; native runtime requires PostgreSQL only")]
+    #[error("isolated SQL staging unavailable: {0}; native runtime requires SQLite only")]
     Unavailable(String),
     #[error("SQL staging/extraction failed: {0}")]
     Extraction(String),
@@ -40,7 +40,7 @@ pub enum SqlStagingError {
 /// container with no production connectivity), load the complete upstream dump
 /// using MariaDB's SQL parser, and extract typed rows with explicit ORDER BY for
 /// authored sequences. The dump recreates databases and MUST NOT be sent to an
-/// existing ACE instance or PostgreSQL. Regex SQL conversion is prohibited.
+/// existing ACE instance or SQLite. Regex SQL conversion is prohibited.
 ///
 /// `MariaDbStaging` provides a concrete weenie-only implementation. Populated
 /// unsupported tables fail explicitly; production integrations must verify the

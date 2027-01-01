@@ -8,6 +8,10 @@ pub struct PlayerDeathState {
     pub death_level: u32,
     pub vitae_pool: i32,
     pub pk_status: u32,
+    /// PropertyInt.PkLevelModifier (99) controls restoration after respite.
+    pub pk_level: u8,
+    /// ACE PropertyFloat.PkTimestamp, used by NPK altars, distinct from attack activity.
+    pub last_pk_kill: Option<f64>,
     pub pk_respite_elapsed: Option<f64>,
     pub protection_elapsed: Option<f64>,
     /// ACE PositionType.LastOutsideDeath, owned with death metadata.
@@ -21,6 +25,8 @@ impl Default for PlayerDeathState {
             death_level: 1,
             vitae_pool: 0,
             pk_status: 2,
+            pk_level: 0,
+            last_pk_kill: None,
             pk_respite_elapsed: None,
             protection_elapsed: None,
             last_outside_death: None,
@@ -35,6 +41,8 @@ impl PlayerDeathState {
             || self.death_level > 275
             || self.vitae_pool < 0
             || self.pk_status > 127
+            || self.pk_level > 3
+            || self.last_pk_kill.is_some_and(|t| !t.is_finite() || t < 0.)
             || self.num_deaths > i32::MAX as u32
             || self
                 .pk_respite_elapsed
@@ -78,6 +86,7 @@ pub(crate) struct PlayerDeaths {
     pub(crate) random: Option<std::sync::Arc<bace_random::RandomRoot>>,
     pub(crate) epoch: u64,
     pub(crate) timers: BTreeMap<EntityId, u64>,
+    pub(crate) pk_login_notices: BTreeMap<EntityId, u64>,
     pub(crate) timer_scratch: Vec<EntityId>,
     pub(crate) corpse_access: BTreeMap<EntityId, CorpseAccessState>,
     pub(crate) corpse_access_outcomes: VecDeque<CorpseAccessOutcome>,
@@ -183,6 +192,8 @@ pub enum CorpseAccessCommand {
         corpse: EntityId,
         has_loot_permit: bool,
         decision: CorpseAccessDecision,
+        /// Present only after the new corpse aggregate revision has committed.
+        checkpoint_revision: Option<u64>,
     },
 }
 impl CorpseAccessCommand {
@@ -241,6 +252,16 @@ pub enum CorpseAccessDecision {
     Open { consume_permit: bool },
     Close { mark_looted: bool },
     Denied(CorpseAccessDenial),
+}
+impl CorpseAccessDecision {
+    pub fn requires_checkpoint(self) -> bool {
+        matches!(
+            self,
+            Self::Open {
+                consume_permit: true
+            } | Self::Close { mark_looted: true }
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -345,9 +366,19 @@ pub enum PlayerDeathEvent {
     },
     PkStatus {
         actor: EntityId,
+        origin: PkStatusOrigin,
         status: u32,
         recipient: Option<bace_gameplay_api::CharacterBinding>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PkStatusOrigin {
+    Death,
+    LiteDeath,
+    Login,
+    Restored,
+    Staff(&'static str),
 }
 
 /// Text selected from the accepted final blow, before the victim leaves the
@@ -371,6 +402,7 @@ impl PlayerDeaths {
             random: None,
             epoch: 0,
             timers: BTreeMap::new(),
+            pk_login_notices: BTreeMap::new(),
             timer_scratch: Vec::new(),
             corpse_access: BTreeMap::new(),
             corpse_access_outcomes: VecDeque::with_capacity(capacity),

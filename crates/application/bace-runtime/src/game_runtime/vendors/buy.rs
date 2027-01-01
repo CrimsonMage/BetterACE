@@ -1,8 +1,8 @@
-//! Retained joined default Shop Buy. Every retry after save admission reuses the
+//! Receipt-gated Shop commerce. Every retry after save admission reuses the
 //! same operation bytes and ID, and only an exact receipt releases the owner.
 use super::*;
 mod output;
-use crate::saves::{SaveSubmitError, WriteOutcome};
+use crate::saves::{SaveFailure, SaveSubmitError, WriteOutcome};
 use bace_gameplay_api::CharacterBinding;
 use bace_persistence::{OperationOutcome, SaveSnapshot, VendorStockOperation};
 use bace_simulation::{
@@ -10,13 +10,16 @@ use bace_simulation::{
     VendorBuyRequest, VendorBuyReservation,
 };
 
-pub(super) struct Begin {
+pub(super) struct ResidentBegin {
     pub key: SessionKey,
     pub context: ActionContext,
     pub vendor: EntityId,
     pub correlation: u64,
     pub epoch: u64,
-    pub fence: VendorSourceFence,
+    pub stock: Option<Arc<ResidentStock>>,
+    pub source: bace_content::WeenieV1,
+    pub generation: Arc<bace_storage_codec::PackGeneration>,
+    pub selling: bool,
     pub requests: Vec<VendorBuyRequest>,
 }
 
@@ -29,13 +32,32 @@ pub(super) struct Pending {
     requests: Vec<VendorBuyRequest>,
     prepared: Option<super::buy_preparation::Prepared>,
     ticket: Option<VendorBuyReservation>,
-    operation: Option<VendorStockOperation>,
+    operation: Option<TradeSave>,
     committed: Vec<SaveSnapshot>,
     receipt: Option<VendorBuyReceipt>,
     critical: bool,
     cancel_requested: bool,
     failures: u32,
     phase: Phase,
+}
+
+enum TradeSave {
+    Durable(VendorStockOperation),
+    Resident(bace_persistence::WorldPlacementOperation),
+}
+
+impl TradeSave {
+    fn inventory(&self) -> &bace_persistence::PlacementOperation {
+        match self {
+            Self::Durable(op) => &op.inventory,
+            Self::Resident(op) => &op.inventory,
+        }
+    }
+}
+
+enum TradeWriteError {
+    Rejected(String),
+    Uncertain(String),
 }
 
 enum Phase {
@@ -47,7 +69,7 @@ enum Phase {
     Capturing(u64),
     Freeze(std::sync::Arc<bace_simulation::PlayerReadSnapshot>, u64),
     Save,
-    Saving(Job<Result<OperationOutcome, String>>),
+    Saving(Job<Result<OperationOutcome, TradeWriteError>>),
     Retry {
         until: tokio::time::Instant,
         error: String,
@@ -165,77 +187,48 @@ impl VendorRuntime {
 }
 
 impl GameRuntime {
-    pub(super) fn begin_vendor_buy(&mut self, begin: Begin) -> Result<(), String> {
-        if self.vendors.has_pending()
-            || begin.epoch == 0
-            || begin.requests.is_empty()
-            || begin.requests.len() > 1024
-        {
-            return Err("vendor Buy admission bounds".into());
-        }
+    pub(super) fn begin_resident_trade(&mut self, begin: ResidentBegin) {
         let store = self.bootstrap.store.clone();
         let manifest = self.bootstrap.assets.clone();
-        let max = self.limits.message_bytes;
-        let vendor = begin.vendor;
         let actor = begin.context.actor;
-        let fence = begin.fence;
+        let owned = if begin.selling {
+            self.online_saves.inventory_baselines(actor.0)
+        } else {
+            vec![]
+        };
         let requests = begin.requests.clone();
-        let job = Box::pin(async move {
-            let state = store
-                .load_vendor_state(vendor.0)
+        let phase = match begin.stock {
+            None => Phase::Rejected,
+            Some(stock) => Phase::Cold(Box::pin(async move {
+                let plan = tokio::task::spawn_blocking(move || {
+                    super::resident_trade::Plan::prepare(
+                        stock,
+                        &begin.source,
+                        &begin.generation,
+                        &requests,
+                        begin.selling,
+                        &owned,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                let ids = store
+                    .allocate_dynamic_ids(plan.count())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                tokio::task::spawn_blocking(move || {
+                    let mut assets =
+                        crate::region_activation::VerifiedRegionAssets::open(&manifest)?;
+                    plan.materialize(actor, ids, &mut assets)
+                })
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or("vendor Buy durable source absent")?;
-            let durable = bace_storage_codec::ItemSaveV5::decode(&state.source.aggregate.bytes)
-                .map_err(|e| e.to_string())?;
-            if state.source.aggregate.persisted_version <= 0
-                || durable.entity.object_id != vendor.0
-                || durable.entity.state.weenie_id != fence.template
-                || durable.entity.state.weenie_type != 12
-                || state.source.cell >> 16 != u32::from(fence.landblock)
-                || fence.epoch == 0
-            {
-                return Err("vendor Buy durable source fence".into());
-            }
-            let (plans, source, listing) = super::buy_preparation::plan(
-                &state,
-                vendor,
-                fence.revision,
-                fence.hash,
-                &requests,
-                max,
-            )?;
-            let count =
-                u16::try_from(plans.len()).map_err(|_| "vendor Buy grant identity count")?;
-            let ids = store
-                .allocate_dynamic_ids(count)
-                .await
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .map(EntityId)
-                .collect::<Vec<_>>();
-            if ids.len() != plans.len() {
-                return Err("vendor Buy grant allocation mismatch".into());
-            }
-            tokio::task::spawn_blocking(move || {
-                let mut assets = crate::region_activation::VerifiedRegionAssets::open(&manifest)?;
-                super::buy_preparation::materialize(
-                    state,
-                    actor,
-                    source,
-                    listing,
-                    &plans,
-                    &ids,
-                    &mut assets,
-                )
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        });
+            })),
+        };
         self.vendors.buy = Some(Pending {
             key: begin.key,
             context: begin.context,
-            vendor,
+            vendor: begin.vendor,
             correlation: begin.correlation,
             epoch: begin.epoch,
             requests: begin.requests,
@@ -247,9 +240,8 @@ impl GameRuntime {
             critical: false,
             cancel_requested: false,
             failures: 0,
-            phase: Phase::Cold(job),
+            phase,
         });
-        Ok(())
     }
 
     pub(super) fn poll_vendor_buy(&mut self) -> Result<(), String> {
@@ -278,14 +270,15 @@ impl GameRuntime {
             p.phase = match phase {
                 Phase::Cold(mut job) => match poll_job(&mut job) {
                     None => Phase::Cold(job),
-                    Some(Ok(prepared))
-                        if prepared.state.source.aggregate.object_id == p.vendor.0 =>
-                    {
+                    Some(Ok(prepared)) if prepared.listing.vendor_id == p.vendor.0 => {
                         p.prepared = Some(prepared);
                         Phase::Reserve
                     }
                     Some(Ok(_)) => Phase::Rejected,
-                    Some(Err(_)) => Phase::Rejected,
+                    Some(Err(error)) => {
+                        self.diagnostic("info", "game.vendor_trade_rejected", &error);
+                        Phase::Rejected
+                    }
                 },
                 Phase::Reserve => {
                     let prepared = p
@@ -294,13 +287,17 @@ impl GameRuntime {
                         .ok_or("vendor Buy prepared source missing")?;
                     let command = Command::Vendor(Box::new(VendorCommand {
                         correlation: p.correlation,
-                        action: VendorAction::ReserveDefaultBuy {
+                        action: VendorAction::ReserveResidentTrade {
                             context: p.context,
                             vendor: p.vendor,
                             source: prepared.source,
                             requests: p.requests.clone(),
                             prepared: prepared.inventory.clone(),
                             operation_id: prepared.operation_id.clone(),
+                            trade: prepared
+                                .resident
+                                .clone()
+                                .ok_or("resident vendor terms missing")?,
                         },
                     }));
                     match self.simulation.input().try_submit(command) {
@@ -345,25 +342,40 @@ impl GameRuntime {
                 }
                 Phase::Freeze(snapshot, unix) => {
                     let ticket = p.ticket.as_ref().ok_or("vendor Buy ticket missing")?;
-                    let prepared = p
-                        .prepared
-                        .as_ref()
-                        .ok_or("vendor Buy prepared state missing")?;
-                    match super::buy_freezing::freeze_captured(
-                        ticket,
-                        &snapshot,
-                        &self.online_saves,
-                        &prepared.fresh,
-                        &prepared.state,
-                        p.epoch,
-                        unix,
-                    ) {
+                    let prepared = p.prepared.as_mut().ok_or("vendor prepared state missing")?;
+                    let operation = if let Some(state) = &prepared.state {
+                        super::buy_freezing::freeze_captured(
+                            ticket,
+                            &snapshot,
+                            &self.online_saves,
+                            &prepared.fresh,
+                            state,
+                            p.epoch,
+                            unix,
+                        )
+                        .map(TradeSave::Durable)
+                    } else {
+                        super::resident_trade::freeze(
+                            ticket,
+                            &snapshot,
+                            &self.online_saves,
+                            prepared,
+                            unix,
+                        )
+                        .map(|inventory| {
+                            TradeSave::Resident(bace_persistence::WorldPlacementOperation {
+                                world_epoch: p.epoch,
+                                inventory,
+                            })
+                        })
+                    };
+                    match operation {
                         Ok(operation) => {
                             // The saved bytes are the exact proposed after state.
                             // Preflight their full private transcript before SQL:
                             // NetworkThread's reliable admission is bounded to 256
                             // messages and one configured message byte budget.
-                            p.committed = operation.inventory.snapshots.clone();
+                            p.committed = operation.inventory().snapshots.clone();
                             p.operation = Some(operation);
                             if self.preflight_vendor_buy_output(&p).is_err() {
                                 p.committed.clear();
@@ -376,7 +388,8 @@ impl GameRuntime {
                                 Phase::Save
                             }
                         }
-                        Err(_) => {
+                        Err(error) => {
+                            self.diagnostic("info", "game.vendor_trade_rejected", &error);
                             self.online_saves.cancel_critical(&[p.context.actor.0])?;
                             p.critical = false;
                             Phase::Reject
@@ -394,16 +407,31 @@ impl GameRuntime {
                 Phase::Saving(mut job) => match poll_job(&mut job) {
                     None => Phase::Saving(job),
                     Some(Ok(outcome)) => {
-                        let (receipt, committed) = super::buy_freezing::receipt(
-                            p.ticket.as_ref().ok_or("vendor Buy ticket missing")?,
-                            p.operation.as_ref().ok_or("vendor Buy operation missing")?,
-                            outcome,
-                        )?;
+                        let ticket = p
+                            .ticket
+                            .as_ref()
+                            .ok_or("vendor transaction ticket missing")?;
+                        let operation = p
+                            .operation
+                            .as_ref()
+                            .ok_or("vendor transaction operation missing")?;
+                        let (receipt, committed) = match operation {
+                            TradeSave::Durable(op) => {
+                                super::buy_freezing::receipt(ticket, op, outcome)
+                            }
+                            TradeSave::Resident(op) => {
+                                super::resident_trade::receipt(ticket, &op.inventory, outcome)
+                            }
+                        }?;
                         p.receipt = Some(receipt);
                         p.committed = committed;
                         Phase::Confirm
                     }
-                    Some(Err(error)) => {
+                    Some(Err(TradeWriteError::Rejected(error))) => {
+                        self.diagnostic("warn", "game.vendor_trade_rolled_back", &error);
+                        Phase::Reject
+                    }
+                    Some(Err(TradeWriteError::Uncertain(error))) => {
                         p.failures = p.failures.saturating_add(1);
                         Phase::Retry {
                             until: tokio::time::Instant::now()
@@ -488,18 +516,28 @@ impl GameRuntime {
 }
 
 fn save_future(
-    operation: &VendorStockOperation,
+    operation: &TradeSave,
     saves: &crate::saves::SaveHandle,
-) -> Result<Job<Result<OperationOutcome, String>>, SaveSubmitError> {
-    let ticket = saves.try_vendor_stock(operation)?;
+) -> Result<Job<Result<OperationOutcome, TradeWriteError>>, SaveSubmitError> {
+    let ticket = match operation {
+        TradeSave::Durable(op) => saves.try_vendor_stock(op)?,
+        TradeSave::Resident(op) => saves.try_world_placement(op)?,
+    };
     Ok(Box::pin(async move {
         let report = ticket
             .await
-            .map_err(|_| "vendor Buy save reply closed".to_string())?;
+            .map_err(|_| TradeWriteError::Uncertain("vendor save reply closed".into()))?;
         match report.result {
             Ok(WriteOutcome::Valuable(outcome)) => Ok(outcome),
-            Ok(_) => Err("vendor Buy save receipt kind".into()),
-            Err(error) => Err(error.to_string()),
+            Ok(_) => Err(TradeWriteError::Uncertain(
+                "vendor save receipt kind".into(),
+            )),
+            Err(
+                error @ SaveFailure::Storage {
+                    uncertain: false, ..
+                },
+            ) => Err(TradeWriteError::Rejected(error.to_string())),
+            Err(error) => Err(TradeWriteError::Uncertain(error.to_string())),
         }
     }))
 }

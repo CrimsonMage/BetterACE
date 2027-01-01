@@ -1,4 +1,5 @@
 //! One cold worker; admission counts executing and unclaimed results together.
+use super::MAX_PLAYER_PREPARATION_JOBS;
 use std::{collections::BTreeSet, sync::mpsc, thread};
 pub(super) struct Lane<J, V> {
     jobs: mpsc::SyncSender<(u64, J)>,
@@ -12,8 +13,8 @@ impl<J: Send + 'static, V: Send + 'static> Lane<J, V> {
         capacity: usize,
         mut prepare: impl FnMut(J) -> V + Send + 'static,
     ) -> Result<Self, String> {
-        if !(1..=4).contains(&capacity) {
-            return Err("player preparation capacity must be 1..4".into());
+        if !(1..=MAX_PLAYER_PREPARATION_JOBS).contains(&capacity) {
+            return Err("player preparation capacity outside supported bounds".into());
         }
         let (jobs, inbox) = mpsc::sync_channel::<(u64, J)>(capacity);
         let (outbox, results) = mpsc::sync_channel(capacity);

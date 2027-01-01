@@ -41,7 +41,7 @@ Read `ARCHITECTURE.md`, `architecture.toml`, and the target crate's README befor
 
 - **DATA-01:** Native authoring MUST use TOML; runtime content/saves MUST use versioned binary aggregates and relational identity/constraint columns. JSON is permitted only for legacy conversion, tooling metadata and oracle inputs, not native content or saves.
 - **DATA-02:** Binary storage MUST use frozen versioned DTOs with explicit migrations, decode limits and integrity checks. Do not persist evolving gameplay structs directly.
-- **DATA-03:** All production SQL/connections MUST belong to `bace-db-postgres`. Live native SQL content insertion MUST enter the same durable candidate-publication journal as tooling.
+- **DATA-03:** All production SQL/connections MUST belong to `bace-db-sqlite`. Live native SQL content insertion MUST enter the same durable candidate-publication journal as tooling.
 - **DATA-04:** Catalog publication MUST be validated and atomic across indexes. Rejected content MUST preserve persisted last-known-good heads. Notifications alone are not a durable change feed.
 - **SAVE-01:** Routine state MUST use dirty revisions and a five-second scheduling cadence. Completion of an older save MUST NOT clear newer changes or overwrite newer durable state.
 - **SAVE-02:** Valuable operations MUST commit atomically with revision checks and durable operation IDs before success is reported. Uncertain commit outcomes MUST be resolved before retrying.

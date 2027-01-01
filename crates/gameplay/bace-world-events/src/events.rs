@@ -57,6 +57,14 @@ impl Events {
             revision: 0,
         })
     }
+    /// ACE EventManager.IsEventAvailable and IsEventEnabled inspect the
+    /// catalog, even for EventIsPKWorld. Only the started/status query
+    /// substitutes the configured PK policy for that special name.
+    pub fn enabled(&self, name: &str) -> Option<bool> {
+        self.values
+            .get(&key(name))
+            .map(|event| event.state != EventState::Disabled)
+    }
     pub fn state(&self, name: &str) -> Option<EventState> {
         if key(name) == "EVENTISPKWORLD" {
             Some(if self.pk_world {

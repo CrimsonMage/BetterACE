@@ -14,6 +14,10 @@ Intentional hardening: reject truncated fragment bodies, zero counts, out-of-ran
 
 Login hardening rejects malformed UTF-8 and truncated string contents; ignored declared-length metadata and missing final secret padding preserve tested official behavior. Mixed initial-login header flags remain unsupported. Login/password DTO Debug output redacts credentials. Nine synthetic official C# login vectors cover ASCII, accented/astral text, 255/256-unit secrets, absent terminal padding, GLS ticket and account-only forms.
 
+The unsequenced tracker reply follows pinned GDLE `Network.cpp`
+`SendConnectLoginFailure` and `SendConnectlessBlob` and uses the ordinary
+clear-packet checksum. It carries `STR_LOGIN_FAILED` and `ST_SERVER_ERRORS`.
+
 The `opcode` module preserves all 82 message names (including aliases), 163 action names, 104 event names, 21 character-error names and 13 queue names at the pin. Newtype identifiers preserve unknown values, and `NAMED` exposes every upstream spelling. The catalog is evidence of identifiers only; upstream unused identifiers and unimplemented payloads are not automatically supported.
 
 Implemented message families:
@@ -103,6 +107,31 @@ also have independent source-derived fixtures. Character input account strings
 remain untrusted and cannot establish ownership. The original handler's ignored
 suffixes are reported; missing required string padding is rejected as hardening.
 These codecs do not authorize or commit world entry.
+
+`SetCharacterOptions` (GameAction `0x01A1`) carries the retail window and panel
+layout as the opaque `0x0200` suffix. `PlayerDescription` (GameEvent `0x0013`)
+restores those bytes after `options2` and before possessions. The input codec
+consumes the legacy timestamp `0x0080` and the generic qualities `0x0100` prefix
+when present. Those fields determine the offset of the opaque layout saved for
+the next login.
+
+The pinned ACE handler oracle covers legacy timestamps, integer and boolean
+qualities, and opaque layout bytes. Its double and string skip widths differ
+from `GenericQualitiesData::Pack` and the `PackableHashTable` serializers in the
+pinned retail client. The corresponding pinned GDLE serializers provide
+independent vectors for doubles, padded strings, and both present and absent
+layout sections. `oracle/ui_layout_generate.py` records both pins and source
+hashes. The decoder checks lengths and padding, rejects unknown quality flag
+bits and nonempty tables with zero buckets, and caps layouts at 65,536 bytes.
+
+Pinned `GameActionSetTitle.cs` reads one UInt32 at action 0x002C.
+`GameEventUpdateTitle.cs` writes the title and the display flag as two
+UInt32 values at event 0x002B. `tests/messages.rs` checks the input,
+truncation, ignored suffix and both output layouts. The server restricts
+selection to owned titles and allows zero to clear the display. This
+hardens `Player_Character.HandleActionSetTitle`, which calls `AddTitle` even
+for an unearned enum value. Grants follow `Player_Character.AddTitle`
+with the display flag clear and the transient notice after the update.
 
 `WorldControlRequest` decodes LoginComplete and ForceObjectDescSend using original
 handler fixtures. Portal exit is a world-session observation, never permission to

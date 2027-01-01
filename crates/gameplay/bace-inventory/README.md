@@ -12,6 +12,16 @@ reserved ancestor identities; it does not adopt changes before durable success.
 Conflicting equipped items return to the pack atomically. Main and backpack
 placement lanes shift independently using pinned `Container.cs` ordering.
 
+`InventoryItem::transfer_amount` checks signed quantities against the current
+source. Splits must leave at least one unit. A full merge retires its source.
+`InventoryProposal::validate_transfer_quantities` checks every resulting row
+against the exact request, including the one permitted new identity and any
+unchanged quantities on reindexed siblings. The bounded check covers up to
+4,096 visible rows and one fresh split. It runs per transfer, outside steady
+physics updates. See pinned ACE `Player_Inventory.cs` and `tests/actions.rs`.
+BetterACE rechecks quantities at the storage boundary and rejects a stale
+view even when its proposed debits and credits balance.
+
 A container's `root_owner` denotes carried/equipped character inventory only.
 Housing storage, hooks, chests and corpses use None, even if privately owned.
 Their access/open/view generation comes from their authoritative subsystem. This
@@ -73,6 +83,14 @@ C# oracle in `oracle/physical/generate.py` produces 140 fixtures, including
 cylinder overlap, vertical separation, corpse height, and all pickup thresholds.
 Simulation supplies accepted geometry and rechecks after the actual prepared
 animation callback. Non-finite dimensions fail closed.
+
+`WieldCriterion::from_ints` reads ACE PropertyInt 158–160 and 270–278
+regardless of row order. The same skill predicate serves equipment admission
+and the additional simulation check on the equipped ammunition revision before
+firing. That check revalidates base Fletching, Missile Weapons and training so
+a restored stack cannot bypass a skill change. The simulation regression
+`equipped_deadly_prismatic_ammo_requires_specialization_and_both_base_skills`
+checks specialization, each threshold and rejection without reserving a shot.
 
 `check_wield_requirements` implements the same source file's four ordered
 requirements, heritage and AllowedWielder gates, and the source configuration

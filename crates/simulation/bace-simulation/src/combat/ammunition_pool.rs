@@ -22,3 +22,18 @@ impl Combat {
         Ok(())
     }
 }
+
+/// Consume the unique operation removed from Combat's map. A windup has
+/// never entered a launch queue, valuable ammunition operation, world, or
+/// client projection. Submission is irreversible, even on definite rejection.
+/// A concurrent refill can exhaust local capacity. In that case the ID stays
+/// spent in SQLite, as it does on restart. No global release is attempted.
+pub(super) fn return_windup(
+    ids: &mut VecDeque<EntityId>,
+    capacity: usize,
+    state: missile::MissileAttackState,
+) {
+    if !state.submitted && !state.launched && ids.len() < capacity {
+        ids.push_back(EntityId(state.proposal.projectile));
+    }
+}

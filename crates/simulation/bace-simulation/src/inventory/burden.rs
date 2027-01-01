@@ -90,3 +90,23 @@ impl Inventory {
         }
     }
 }
+
+impl Inventory {
+    /// The device proposal verified the root and both limits before reserving it.
+    pub(crate) fn augment_capacity(
+        &mut self,
+        actor: EntityId,
+        slots: Option<i32>,
+        capacity: Option<i32>,
+    ) {
+        if let Some(root) = self.containers.get_mut(&actor) {
+            if let Some(n) = slots {
+                root.pack_slots = n as u32;
+            }
+            if let Some(n) = capacity {
+                root.burden_limit = 3 * n as u64;
+            }
+            self.burden_dirty.insert(actor);
+        }
+    }
+}

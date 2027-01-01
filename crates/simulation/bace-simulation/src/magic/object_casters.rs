@@ -27,7 +27,7 @@ impl Magic {
             return Err(CastRejection::InvalidState);
         }
         if !self.casters.contains_key(&actor) && self.casters.len() >= 4096
-            || !self.registries.contains_key(&actor) && self.registries.len() >= 4096
+            || !self.registries.contains_key(&actor) && !self.registry_room(1)
         {
             return Err(CastRejection::Capacity);
         }

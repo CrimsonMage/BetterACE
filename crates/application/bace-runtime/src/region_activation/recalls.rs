@@ -22,7 +22,20 @@ impl VerifiedRegionAssets {
         source: &bace_content::WeenieV1,
         current: bace_motion::SourceMotionState,
     ) -> Result<PreparedBindingMotion, String> {
-        const SANCTUARY: u32 = 0x1000_0057;
+        self.prepare_binding_action(source, current, bace_interactions::BindingKind::Lifestone)
+    }
+    pub(crate) fn prepare_binding_action(
+        &mut self,
+        source: &bace_content::WeenieV1,
+        current: bace_motion::SourceMotionState,
+        kind: bace_interactions::BindingKind,
+    ) -> Result<PreparedBindingMotion, String> {
+        use bace_interactions::BindingKind;
+        let action = match kind {
+            BindingKind::PkLite => 0x1000_0167,
+            BindingKind::Allegiance | BindingKind::Lifestone => 0x1000_0057,
+            BindingKind::PkAltar => return Err("altar uses its own animation".into()),
+        };
         let data = self.prepare_avatar_action_data(source)?;
         let style = if current.style != 0x8000_003d {
             Some(data.chain(current, 0x8000_003d)?)
@@ -35,7 +48,7 @@ impl VerifiedRegionAssets {
                 .expect("prepared style transition")
                 .after
         });
-        let source_animation_seconds = source_animation_length(&data.table, SANCTUARY, |id| {
+        let source_animation_seconds = source_animation_length(&data.table, action, |id| {
             data.animations.get(&id).map(|a| a.num_frames as usize)
         })?;
         let stance_seconds = style
@@ -47,7 +60,7 @@ impl VerifiedRegionAssets {
             .map_err(|e| format!("binding timer: {e:?}"))?;
         Ok(PreparedBindingMotion {
             style,
-            motion: data.chain(current, SANCTUARY)?,
+            motion: data.chain(current, action)?,
             seconds: total_seconds,
         })
     }

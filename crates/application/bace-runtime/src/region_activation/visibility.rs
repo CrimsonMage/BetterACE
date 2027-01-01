@@ -10,9 +10,17 @@ impl VerifiedRegionAssets {
         &mut self,
         rows: Vec<VisibilitySource<'_>>,
     ) -> Result<Vec<PreparedVisibilityObject>, String> {
+        self.prepare_with_hook_items(rows, &BTreeMap::new())
+    }
+    fn prepare_with_hook_items(
+        &mut self,
+        rows: Vec<VisibilitySource<'_>>,
+        displayed: &BTreeMap<u32, &bace_content::WeenieV1>,
+    ) -> Result<Vec<PreparedVisibilityObject>, String> {
         let sources: Vec<_> = rows
             .iter()
             .flat_map(|r| std::iter::once(r.source).chain(r.equipment.iter().map(|(_, s, _)| *s)))
+            .chain(displayed.values().copied())
             .collect();
         let chargen = bace_dat::CharGen::decode(
             &self
@@ -35,7 +43,22 @@ impl VerifiedRegionAssets {
         )?;
         let assets = appearance.borrowed(&chargen);
         rows.into_iter()
-            .map(|row| prepare_visibility_object(row, &assets))
+            .map(|row| {
+                if let Some(item) = displayed.get(&row.entity.0) {
+                    return Ok(PreparedVisibilityObject {
+                        incarnation: row.incarnation,
+                        revision: row.revision,
+                        description: crate::visibility_assets::hook_description(
+                            row.entity,
+                            row.source,
+                            Some(item),
+                            &assets,
+                        )?,
+                        children: vec![],
+                    });
+                }
+                prepare_visibility_object(row, &assets)
+            })
             .collect()
     }
     pub fn prepare_region_visibility(
@@ -51,7 +74,23 @@ impl VerifiedRegionAssets {
             .content
             .instances
             .iter()
-            .filter(|i| !i.source.is_link_child)
+            // Dwelling controllers and hooks require their live access
+            // projection. Their authored Slumlord still owns the buy panel.
+            .filter(|i| !matches!(i.template.weenie_type, 53 | 56))
+            .filter(|i| {
+                !i.source.is_link_child
+                    || prepared
+                        .door_switches
+                        .contains_key(&EntityId(i.source.guid))
+                    || i.template.weenie_type == 55
+                        && prepared.content.instances.iter().any(|parent| {
+                            parent.template.weenie_type == 53
+                                && parent
+                                    .links
+                                    .iter()
+                                    .any(|link| link.child_guid == i.source.guid)
+                        })
+            })
             .map(|i| (EntityId(i.source.guid), i.template.as_ref()))
             .chain(
                 prepared
@@ -102,6 +141,20 @@ impl VerifiedRegionAssets {
                 missile_combat: false,
             });
         }
-        self.prepare_visibility_sources(rows)
+        let mut displayed = BTreeMap::new();
+        for source in sources.values() {
+            if let Some(bace_storage_codec::ItemPlacementV2::Contained { container, .. }) =
+                source.item.placement
+                && sources
+                    .get(&container)
+                    .is_some_and(|s| s.item.entity.state.weenie_type == 56)
+                && displayed
+                    .insert(container, &source.item.entity.state)
+                    .is_some()
+            {
+                return Err("multiple items on one hook".into());
+            }
+        }
+        self.prepare_with_hook_items(rows, &displayed)
     }
 }

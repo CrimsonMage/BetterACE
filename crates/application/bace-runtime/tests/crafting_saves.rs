@@ -133,6 +133,14 @@ fn craft(
     target: &CraftingSavedItem,
     player: &CraftingSavedPlayer,
 ) -> CraftProposal {
+    craft_for(source, target, player, None)
+}
+fn craft_for(
+    source: &CraftingSavedItem,
+    target: &CraftingSavedItem,
+    player: &CraftingSavedPlayer,
+    ammunition: Option<AmmunitionStack>,
+) -> CraftProposal {
     let source = craft_item_snapshot(&source.saved, ACTOR).unwrap();
     let target = craft_item_snapshot(&target.saved, ACTOR).unwrap();
     let ctx = CraftContext {
@@ -150,13 +158,13 @@ fn craft(
             target_workmanship: 10.0,
             material: 0x3d,
             times_tinkered: 0,
-            imbue: true,
+            imbue: ammunition.is_none(),
             imbue_augmentation: false,
-            foolproof: true,
+            foolproof: ammunition.is_none(),
         },
         properties: crafting_properties(&player.saved.player.entity.state.properties),
     };
-    let branch = RecipeBranch {
+    let mut branch = RecipeBranch {
         consume_source: 1,
         consume_target: 0,
         destroy_source_chance: 1.0,
@@ -170,14 +178,21 @@ fn craft(
             kind: MutationKind::Add(PropertyValue::Int(1)),
         }],
     };
+    if ammunition.is_some() {
+        branch.consume_target = 1;
+        branch.destroy_target_chance = 1.;
+        branch.mutations.clear();
+    }
     let recipe = PreparedRecipe {
+        keyring: None,
         id: 1,
         revision: 1,
         requirements: vec![],
         success: branch.clone(),
         failure: branch,
-        increment_tinker_count: true,
-        proficiency: None,
+        ammunition: ammunition.into_iter().collect(),
+        increment_tinker_count: ammunition.is_none(),
+        proficiency: ammunition.map(|_| (37, 385)),
     };
     let quote = quote_craft(&ctx, &source, &target, &recipe, 0, 30).unwrap();
     propose_craft(
@@ -223,6 +238,7 @@ fn craft_freeze_retains_ui_registry_unknown_properties_and_slot_changes() {
         requires_pickup_motion: false,
     };
     let operation = freeze_craft(CraftFreezeInput {
+        ammunition: &[],
         proposal: &proposal,
         player: &player,
         source: &source,
@@ -509,4 +525,128 @@ fn salvage_freeze_keeps_shifted_sibling_and_creates_every_bag() {
         shifted.placement,
         ItemPlacementV2::Contained { slot: 2, .. }
     ));
+}
+
+#[test]
+fn fletching_freezes_both_ingredients_and_a_new_stack_from_the_quoted_template() {
+    const ID: u32 = 0x80000042;
+    let source = item(2, 0);
+    let target = item(3, 1);
+    let player = player();
+    let mut template = entity(ID).state;
+    template.weenie_id = 43951;
+    template.weenie_type = 5;
+    template.properties.ints = [(9, 0x800000), (11, 3000), (12, 1), (13, 1), (15, 100)]
+        .into_iter()
+        .map(|(id, value)| Property { id, value })
+        .collect();
+    let mut fresh = bace_runtime::stack_factory::prepare_split_stack(
+        &template,
+        7,
+        EntityId(ID),
+        100,
+        graph(2, 0).place,
+        false,
+    )
+    .unwrap();
+    fresh.item.revision = 1;
+    let result = AmmunitionStack {
+        structure: None,
+        id: ID,
+        template: 43951,
+        amount: 100,
+        maximum: 3000,
+        unit_value: 100,
+        unit_burden: 1,
+        stack_key: fresh.item.stack_key,
+        valid_wield: 0x800000,
+        attuned: false,
+    };
+    let proposal = craft_for(&source, &target, &player, Some(result));
+    let remove = |id, slot| {
+        let before = graph(id, slot);
+        let mut after = before.clone();
+        after.stack = 0;
+        after.revision = 2;
+        after.place = ItemPlace::Removed;
+        ItemChange {
+            before: Some(before),
+            after,
+        }
+    };
+    let inventory = InventoryProposal {
+        changes: vec![
+            remove(2, 0),
+            remove(3, 1),
+            ItemChange {
+                before: None,
+                after: fresh.item,
+            },
+        ],
+        participants: vec![
+            (EntityId(ACTOR), 1),
+            (EntityId(2), 1),
+            (EntityId(3), 1),
+            (EntityId(ID), 0),
+        ],
+        actor_burden: 100,
+        requires_pickup_motion: false,
+    };
+    let freeze = |ammunition| {
+        freeze_craft(CraftFreezeInput {
+            ammunition,
+            proposal: &proposal,
+            player: &player,
+            source: &source,
+            target: &target,
+            participants: &[ACTOR, 2, 3, ID],
+            lease: lease(),
+            inventory: &inventory,
+            other_items: &[],
+        })
+    };
+    assert!(freeze(&[]).is_err());
+    let mut forged = fresh.frozen.entity.clone();
+    forged
+        .state
+        .properties
+        .ints
+        .iter_mut()
+        .find(|p| p.id == 15)
+        .unwrap()
+        .value += 1;
+    assert!(freeze(std::slice::from_ref(&forged)).is_err());
+    let operation = freeze(std::slice::from_ref(&fresh.frozen.entity)).unwrap();
+    assert_eq!(operation.changes.len(), 3);
+    let snapshot = operation
+        .snapshots
+        .iter()
+        .find(|s| s.object_id == ID)
+        .unwrap();
+    assert_eq!(
+        (snapshot.expected_version, snapshot.mutation_revision),
+        (0, 1)
+    );
+    let saved = ItemSaveV5::decode(&snapshot.bytes).unwrap();
+    assert_eq!(saved.entity.state.weenie_id, 43951);
+    assert!(matches!(
+        saved.placement,
+        ItemPlacementV2::Contained {
+            container: ACTOR,
+            slot: 0,
+            equipped: 0,
+            ..
+        }
+    ));
+    for (id, value) in [(12, 100), (5, 100), (19, 10000)] {
+        assert!(
+            saved
+                .entity
+                .state
+                .properties
+                .ints
+                .iter()
+                .any(|p| p.id == id && p.value == value)
+        );
+    }
 }

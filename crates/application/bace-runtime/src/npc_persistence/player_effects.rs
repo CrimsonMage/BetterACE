@@ -38,6 +38,17 @@ pub fn freeze_player_effect(
                     V::Int,
                     |v| if let V::Int(v) = v { Some(*v) } else { None },
                 )?,
+                F::Int64
+                    if change.stat == 6
+                        && change.before == Some(V::Int64(0))
+                        && scalar(&props.int64s, 6).is_none() =>
+                {
+                    if let Some(V::Int64(amount)) = change.after {
+                        set(&mut props.int64s, 6, amount);
+                    } else {
+                        return Err(CONFLICT);
+                    }
+                }
                 F::Int64 => property(
                     &mut props.int64s,
                     change.stat,
@@ -72,6 +83,16 @@ pub fn freeze_player_effect(
                     return Err(SaveCodecError::Invalid(
                         "NPC trait effect requires its character owner adapter",
                     ));
+                }
+            }
+            if change.family == F::Int64 && matches!(change.stat, 6 | 7) {
+                let available = scalar(&props.int64s, 6).unwrap_or(0);
+                let maximum = scalar(&props.int64s, 7).unwrap_or(0);
+                if !(0..=maximum).contains(&available)
+                    || change.before_revision != fence.before_revision
+                    || change.after_revision != fence.after_revision
+                {
+                    return Err(CONFLICT);
                 }
             }
             (*actor, fence.before_revision, fence.after_revision)
@@ -130,18 +151,28 @@ pub fn freeze_player_effect(
         }
         NpcEffect::Luminance { actor, credit } => {
             let props = &mut next.player.entity.state.properties;
-            if scalar(&props.int64s, 6) != Some(credit.before.available)
+            if scalar(&props.int64s, 6).unwrap_or(0) != credit.before.available
                 || scalar(&props.int64s, 7) != Some(credit.before.maximum)
             {
                 return Err(CONFLICT);
             }
-            if credit.after.available < 0
-                || credit.after.maximum < 0
-                || credit.after.available > credit.after.maximum
+            let before = credit.before.available;
+            let after = credit.after.available;
+            if credit.before.maximum != credit.after.maximum
+                || !(0..=credit.before.maximum).contains(&before)
+                || !(0..=credit.after.maximum).contains(&after)
+                || credit.requested < 0
+                || if before > after {
+                    before - after != credit.requested
+                } else {
+                    after - before != credit.requested.min(credit.before.maximum - before)
+                }
             {
                 return Err(CONFLICT);
             }
-            set(&mut props.int64s, 6, credit.after.available);
+            if credit.after.available != credit.before.available {
+                set(&mut props.int64s, 6, credit.after.available);
+            }
             set(&mut props.int64s, 7, credit.after.maximum);
             (*actor, credit.before_revision, credit.after_revision)
         }

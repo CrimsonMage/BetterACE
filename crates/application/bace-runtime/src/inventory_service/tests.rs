@@ -164,7 +164,8 @@ async fn split_preserves_unsaved_ui_and_retries_exact_bytes_before_owner_adoptio
                 service.accept_capture(capture, 10_000).unwrap();
             }
             while let Some(outcome) = kernel.take_inventory_outcome() {
-                service.accept_outcome(outcome).unwrap();
+                service.accept_outcome(outcome.clone()).unwrap();
+                assert!(service.accept_outcome(outcome).is_err());
             }
             tokio::task::yield_now().await;
         }
@@ -190,6 +191,24 @@ async fn split_preserves_unsaved_ui_and_retries_exact_bytes_before_owner_adoptio
             assert_eq!(pair[0].leases, pair[1].leases);
             assert_eq!(pair[0].changes, pair[1].changes);
         }
+        let quantities = [SOURCE, FRESH].map(|id| {
+            let row = seen[0]
+                .snapshots
+                .iter()
+                .find(|s| s.object_id == id.0)
+                .unwrap();
+            let item = bace_storage_codec::ItemSaveV5::decode(&row.bytes).unwrap();
+            item.entity
+                .state
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == 12)
+                .unwrap()
+                .value
+        });
+        assert_eq!(quantities, [3, 2]);
+        assert_eq!(quantities.iter().sum::<i32>(), 5);
         let saved = bace_storage_codec::PlayerSaveV6::decode(
             &seen[0]
                 .snapshots
@@ -274,4 +293,38 @@ async fn unsubmitted_cancellation_waits_for_exact_owner_ack_and_releases_baselin
     assert!(kernel.inventory_item(SOURCE).is_some());
     worker.handle.close();
     worker.task.await.unwrap();
+}
+
+#[test]
+fn split_cannot_rewrite_held_quantity_even_with_balanced_proposal() {
+    let (mut kernel, mut online, mut work) = fixture();
+    let binding = work.binding;
+    let snapshot = kernel
+        .read_player_operation_snapshot(
+            binding,
+            PlayerSnapshotOperation::Inventory(work.operation.ticket.operation),
+            work.operation.actor_revision,
+        )
+        .unwrap();
+    online.begin_critical(&[binding.actor.0]).unwrap();
+    assert!(freezing::freeze(&work, &snapshot, 10_000, &online).is_ok());
+    let source = work
+        .operation
+        .ticket
+        .proposal
+        .changes
+        .iter_mut()
+        .find(|c| c.after.id == SOURCE)
+        .unwrap();
+    // A stale before count of four instead of five still balances with
+    // a two-unit split and two-unit remainder. The owner snapshot must win.
+    source.before.as_mut().unwrap().stack = 4;
+    source.after.stack = 2;
+    assert_eq!(
+        freezing::freeze(&work, &snapshot, 10_000, &online)
+            .err()
+            .as_deref(),
+        Some("inventory stack baseline mismatch")
+    );
+    online.cancel_critical(&[binding.actor.0]).unwrap();
 }

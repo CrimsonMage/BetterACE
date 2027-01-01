@@ -2,10 +2,11 @@
 //! exact accepted pose, loot and player credits before SQL, stages the complete
 //! world forest in simulation, and publishes only after a durable receipt.
 mod cold;
+mod notice;
 use super::*;
 use crate::{
-    placement_saves::{PendingPlacementSave, PlacementResolution},
-    saves::SaveSubmitError,
+    placement_saves::{PendingPlacementSave, PlacementResolution, WRITER_RETRY_DELAY},
+    saves::{SaveFailure, SaveSubmitError},
 };
 use bace_simulation::{
     Command, DeathProposal, PlayerSnapshotOperation, PlayerSnapshotOutcome, PlayerSnapshotRequest,
@@ -14,6 +15,9 @@ use bace_simulation::{
 use bace_types::EntityId;
 use std::sync::mpsc::TrySendError;
 const LIMIT: usize = 64;
+// The Population owner retains every submitted operation until receipt and
+// caps the total at 4096. A follow-up reward ticket may follow other drafts.
+const PROPOSAL_LIMIT: usize = 4096;
 
 enum Phase {
     Barrier,
@@ -22,6 +26,9 @@ enum Phase {
     Cold,
     Staging,
     StageSent(u64),
+    AwaitingRewards,
+    FreezeRewards,
+    FreezingRewards,
     Saving,
     Committing,
     CommitSent(u64),
@@ -37,10 +44,15 @@ struct Pending {
     item_baselines: BTreeMap<EntityId, Vec<crate::game_inventory::FrozenInventoryItem>>,
     leases: Vec<bace_persistence::CharacterLease>,
     ids: Vec<EntityId>,
+    victim_appearance: Option<Arc<bace_wire::ObjectDescription>>,
     prepared: Option<cold::Prepared>,
+    loot_staged: bool,
+    cold_retries: u8,
+    retry_cold_at: Duration,
     save: Option<PendingPlacementSave>,
     save_submitted: bool,
     save_rejected: bool,
+    retry_save_at: Duration,
     durable: bool,
     cache_registered: bool,
     ledger_accepted: bool,
@@ -50,9 +62,13 @@ struct Pending {
 pub(super) struct PveDeathRuntime {
     proposals: VecDeque<DeathProposal>,
     pending: Option<Pending>,
+    reward_proposal: Option<DeathProposal>,
     cold: Option<Job<cold::Completion>>,
+    rewards: Option<Job<Result<cold::FrozenPlacement, String>>>,
     unexpected: Option<bace_simulation::PveServiceOutcome>,
     events: VecDeque<PveEvent>,
+    notices: VecDeque<PveEvent>,
+    held: VecDeque<(Pending, String)>,
     published: BTreeMap<u64, Vec<EntityId>>,
     blocked: Option<String>,
 }
@@ -61,9 +77,13 @@ impl PveDeathRuntime {
         Self {
             proposals: VecDeque::new(),
             pending: None,
+            reward_proposal: None,
             cold: None,
+            rewards: None,
             unexpected: None,
             events: VecDeque::new(),
+            notices: VecDeque::new(),
+            held: VecDeque::new(),
             published: BTreeMap::new(),
             blocked: None,
         }
@@ -71,15 +91,39 @@ impl PveDeathRuntime {
     pub(super) fn has_pending(&self) -> bool {
         !self.proposals.is_empty()
             || self.pending.is_some()
+            || self.reward_proposal.is_some()
             || self.cold.is_some()
+            || self.rewards.is_some()
             || self.unexpected.is_some()
             || !self.events.is_empty()
+            || !self.notices.is_empty()
+            || !self.held.is_empty()
             || !self.published.is_empty()
     }
     pub(super) fn owns_capture(&self, outcome: &PlayerSnapshotOutcome) -> bool {
         self.pending
             .as_ref()
             .is_some_and(|p| matches!(p.phase, Phase::Capturing(id) if id == outcome.correlation))
+    }
+
+    #[cfg(test)]
+    pub(super) fn save_waiting(&self, retry: bool) -> bool {
+        self.pending.as_ref().is_some_and(|pending| {
+            if retry {
+                matches!(pending.phase, Phase::Saving)
+                    && !pending.save_submitted
+                    && pending.retry_save_at != Duration::ZERO
+            } else {
+                matches!(pending.phase, Phase::FreezingRewards)
+                    || (!pending.proposal.awaiting_loot_stage
+                        && matches!(pending.phase, Phase::StageSent(_)))
+            }
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn allocated_death_ids(&self) -> Option<usize> {
+        self.pending.as_ref().map(|pending| pending.ids.len())
     }
 }
 impl GameRuntime {
@@ -96,6 +140,9 @@ impl GameRuntime {
                 // Respawn and decay need their own durable source/visibility
                 // transcript. The FIFO keeps those obligations intact.
                 PveEvent::Respawned { .. } | PveEvent::CorpseDecayed { .. } => break,
+                PveEvent::KillerNotice { .. } => {
+                    return Err("PVE notice in publication queue".into());
+                }
             };
             let Some(registered) = self.pve_deaths.published.get(&operation) else {
                 break;
@@ -134,12 +181,24 @@ impl GameRuntime {
         Ok(())
     }
     pub fn pve_death_failure(&self) -> Option<&str> {
-        self.pve_deaths.blocked.as_deref()
+        self.pve_deaths.blocked.as_deref().or_else(|| {
+            self.pve_deaths
+                .held
+                .front()
+                .map(|(_, error)| error.as_str())
+        })
     }
     /// Retain the accepted proposal and exact allocated identities across a
     /// transient source, queue, or uncertain-receipt failure.
     pub fn retry_pve_death(&mut self) {
         self.pve_deaths.blocked = None;
+        if self.pve_deaths.pending.is_none()
+            && let Some((mut pending, _)) = self.pve_deaths.held.pop_front()
+        {
+            pending.cold_retries = 0;
+            pending.retry_cold_at = Duration::ZERO;
+            self.pve_deaths.pending = Some(pending);
+        }
         if let Some(pending) = self.pve_deaths.pending.as_mut()
             && matches!(pending.phase, Phase::Saving)
             && !pending.durable
@@ -216,7 +275,11 @@ impl GameRuntime {
         p.leases.push(lease);
         p.captured += 1;
         p.phase = if p.captured == p.actors.len() {
-            Phase::Cold
+            if p.loot_staged {
+                Phase::FreezeRewards
+            } else {
+                Phase::Cold
+            }
         } else {
             Phase::Capture
         };
@@ -224,22 +287,45 @@ impl GameRuntime {
     }
     pub(super) fn poll_pve_deaths(&mut self, elapsed: Duration, unix: u64) -> Result<(), String> {
         for _ in 0..self.limits.work_per_poll {
-            if self.pve_deaths.proposals.len() >= LIMIT {
+            if self.pve_deaths.proposals.len() >= PROPOSAL_LIMIT {
                 break;
             }
             let Ok(proposal) = self.simulation.death_proposals().try_recv() else {
                 break;
             };
-            self.pve_deaths.proposals.push_back(proposal);
+            if self.pve_deaths.pending.as_ref().is_some_and(|p| {
+                p.proposal.awaiting_loot_stage && p.proposal.operation == proposal.operation
+            }) && !proposal.awaiting_loot_stage
+            {
+                if self.pve_deaths.reward_proposal.is_some() {
+                    return Err("duplicate PVE reward proposal".into());
+                }
+                self.pve_deaths.reward_proposal = Some(proposal);
+            } else {
+                self.pve_deaths.proposals.push_back(proposal);
+            }
         }
         for _ in 0..self.limits.work_per_poll {
-            if self.pve_deaths.events.len() >= LIMIT {
+            if self.pve_deaths.events.len() >= LIMIT || self.pve_deaths.notices.len() >= LIMIT {
                 break;
             }
             let Ok(event) = self.simulation.pve_events().try_recv() else {
                 break;
             };
-            self.pve_deaths.events.push_back(event);
+            if matches!(event, PveEvent::KillerNotice { .. }) {
+                self.pve_deaths.notices.push_back(event);
+            } else {
+                self.pve_deaths.events.push_back(event);
+            }
+        }
+        for _ in 0..self.limits.work_per_poll {
+            let Some(notice) = self.pve_deaths.notices.front().cloned() else {
+                break;
+            };
+            if !self.project_pve_killer_notice(&notice)? {
+                break;
+            }
+            self.pve_deaths.notices.pop_front();
         }
         self.poll_pve_publications()?;
         if let Some(unexpected) = &self.pve_deaths.unexpected {
@@ -260,12 +346,16 @@ impl GameRuntime {
                 return Err("PVE service correlation mismatch".into());
             }
             match outcome.result {
+                Ok(()) if stage && p.proposal.awaiting_loot_stage => {
+                    p.loot_staged = true;
+                    p.phase = Phase::AwaitingRewards;
+                }
                 Ok(()) if stage => p.phase = Phase::Saving,
                 Ok(()) => p.phase = Phase::Finalizing,
                 Err(error) if stage => {
-                    self.pve_deaths.blocked = Some(format!("PVE world stage: {error:?}"));
                     p.phase = Phase::Cold;
                     p.prepared = None;
+                    self.hold_pve_preflight(format!("PVE world stage: {error:?}"));
                 }
                 Err(error) => {
                     self.pve_deaths.blocked = Some(format!("PVE committed admission: {error:?}"));
@@ -286,13 +376,42 @@ impl GameRuntime {
                     p.phase = Phase::Staging;
                 }
                 Err(error) => {
-                    self.pve_deaths.blocked = Some(error);
                     p.phase = Phase::Cold;
+                    if p.proposal.awaiting_loot_stage
+                        && p.cold_retries < 2
+                        && error.contains("database is locked")
+                    {
+                        p.cold_retries += 1;
+                        p.retry_cold_at = elapsed + Duration::from_millis(250);
+                    } else {
+                        self.hold_pve_preflight(error);
+                    }
                 }
             }
         }
-        if let Some(error) = &self.pve_deaths.blocked {
-            return Err(error.clone());
+        if let Some(done) = ready(&mut self.pve_deaths.rewards) {
+            let p = self
+                .pve_deaths
+                .pending
+                .as_mut()
+                .ok_or("PVE reward owner missing")?;
+            match done {
+                Ok(frozen) => {
+                    p.prepared
+                        .as_mut()
+                        .ok_or("PVE admitted loot missing")?
+                        .join_rewards(frozen)?;
+                    p.phase = Phase::Saving;
+                }
+                Err(error) => {
+                    p.phase = Phase::FreezeRewards;
+                    self.diagnostic("error", "game.pve_reward_held", &error);
+                    self.pve_deaths.blocked = Some(error);
+                }
+            }
+        }
+        if self.pve_deaths.blocked.is_some() {
+            return Ok(());
         }
         if self.pve_deaths.pending.is_none()
             && let Some(proposal) = self.pve_deaths.proposals.pop_front()
@@ -303,18 +422,27 @@ impl GameRuntime {
                 .map(|(id, _)| *id)
                 .collect();
             self.pve_deaths.pending = Some(Pending {
+                phase: if proposal.awaiting_loot_stage {
+                    Phase::Cold
+                } else {
+                    Phase::Barrier
+                },
                 proposal,
-                phase: Phase::Barrier,
                 actors,
                 captured: 0,
                 players: vec![],
                 item_baselines: BTreeMap::new(),
                 leases: vec![],
                 ids: vec![],
+                victim_appearance: None,
                 prepared: None,
+                loot_staged: false,
+                cold_retries: 0,
+                retry_cold_at: Duration::ZERO,
                 save: None,
                 save_submitted: false,
                 save_rejected: false,
+                retry_save_at: Duration::ZERO,
                 durable: false,
                 cache_registered: false,
                 ledger_accepted: false,
@@ -331,6 +459,51 @@ impl GameRuntime {
         }
         result
     }
+    fn hold_pve_preflight(&mut self, error: String) {
+        let operation = self
+            .pve_deaths
+            .pending
+            .as_ref()
+            .map(|p| p.proposal.operation);
+        self.diagnostic(
+            "error",
+            "game.pve_death_held",
+            &format!("operation {operation:?}: {error}"),
+        );
+        if self.pve_deaths.held.len() < LIMIT
+            && self
+                .pve_deaths
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.proposal.awaiting_loot_stage || p.actors.is_empty())
+            && let Some(pending) = self.pve_deaths.pending.take()
+        {
+            self.pve_deaths.held.push_back((pending, error));
+        } else {
+            self.pve_deaths.blocked = Some(error);
+        }
+    }
+    fn pve_reward_input(&self, p: &Pending) -> Result<cold::RewardInput, String> {
+        Ok(cold::RewardInput {
+            epoch: self.bootstrap.world_owner.epoch(),
+            players: p
+                .players
+                .iter()
+                .map(|player| crate::death_saves::DeathPlayer {
+                    saved: player.saved.clone(),
+                    persisted_version: player.persisted_version,
+                })
+                .collect(),
+            leases: p.leases.clone(),
+            item_baselines: p.item_baselines.clone(),
+            social_before: p
+                .proposal
+                .social
+                .as_ref()
+                .map(|ticket| self.allegiance_before_images(ticket))
+                .transpose()?,
+        })
+    }
     fn advance_pve_death(
         &mut self,
         p: &mut Pending,
@@ -341,7 +514,11 @@ impl GameRuntime {
             Phase::Barrier => {
                 let actors: Vec<_> = p.actors.iter().map(|id| id.0).collect();
                 if actors.is_empty() {
-                    p.phase = Phase::Cold;
+                    p.phase = if p.loot_staged {
+                        Phase::FreezeRewards
+                    } else {
+                        Phase::Cold
+                    };
                 } else if self.online_saves.critical_ready(&actors)? {
                     self.online_saves.begin_critical(&actors)?;
                     p.phase = Phase::Capture;
@@ -377,7 +554,7 @@ impl GameRuntime {
                 }
             }
             Phase::Cold => {
-                if self.pve_deaths.cold.is_some() {
+                if self.pve_deaths.cold.is_some() || elapsed < p.retry_cold_at {
                     return Ok(());
                 }
                 let position = p
@@ -394,9 +571,16 @@ impl GameRuntime {
                 else {
                     return Ok(());
                 };
+                if !p.proposal.no_corpse && p.victim_appearance.is_none() {
+                    p.victim_appearance = self
+                        .visibility
+                        .service
+                        .registered_object_description(p.proposal.victim);
+                }
                 let input = cold::Input {
                     proposal: p.proposal.clone(),
                     ids: p.ids.clone(),
+                    victim_appearance: p.victim_appearance.clone(),
                     generation: self.bootstrap.pack.generation.clone(),
                     region,
                     manifest: self.bootstrap.assets.clone(),
@@ -404,22 +588,7 @@ impl GameRuntime {
                     unix_seconds: i64::try_from(unix / 1000).map_err(|_| "PVE Unix overflow")?,
                     tick: u64::try_from(elapsed.as_nanos() * 30 / 1_000_000_000)
                         .map_err(|_| "PVE tick overflow")?,
-                    players: p
-                        .players
-                        .iter()
-                        .map(|player| crate::death_saves::DeathPlayer {
-                            saved: player.saved.clone(),
-                            persisted_version: player.persisted_version,
-                        })
-                        .collect(),
-                    leases: p.leases.clone(),
-                    item_baselines: p.item_baselines.clone(),
-                    social_before: p
-                        .proposal
-                        .social
-                        .as_ref()
-                        .map(|ticket| self.allegiance_before_images(ticket))
-                        .transpose()?,
+                    rewards: self.pve_reward_input(p)?,
                 };
                 let store = self.bootstrap.store.clone();
                 self.pve_deaths.cold = Some(Box::pin(cold::prepare(store, input)));
@@ -456,7 +625,41 @@ impl GameRuntime {
                     }
                 }
             }
+            Phase::AwaitingRewards => {
+                if let Some(proposal) = &self.pve_deaths.reward_proposal {
+                    let mut expected = p.proposal.clone();
+                    expected.awaiting_loot_stage = false;
+                    expected
+                        .experience_state
+                        .clone_from(&proposal.experience_state);
+                    expected.social.clone_from(&proposal.social);
+                    if &expected != proposal {
+                        return Err("PVE staged death reward proposal mismatch".into());
+                    }
+                    p.actors = expected
+                        .experience_state
+                        .iter()
+                        .map(|(actor, _)| *actor)
+                        .collect();
+                    p.proposal = expected;
+                    self.pve_deaths.reward_proposal = None;
+                    p.phase = Phase::Barrier;
+                }
+            }
+            Phase::FreezeRewards => {
+                let prepared = p.prepared.as_ref().ok_or("PVE admitted loot missing")?;
+                self.pve_deaths.rewards = Some(Box::pin(cold::freeze_rewards(
+                    self.bootstrap.store.clone(),
+                    p.proposal.clone(),
+                    prepared.loot.clone(),
+                    self.pve_reward_input(p)?,
+                )));
+                p.phase = Phase::FreezingRewards;
+            }
             Phase::Saving => {
+                if elapsed < p.retry_save_at {
+                    return Ok(());
+                }
                 let prepared = p.prepared.as_ref().ok_or("PVE frozen save missing")?;
                 if p.save.is_none() {
                     p.save = Some(
@@ -493,16 +696,38 @@ impl GameRuntime {
                     None => {}
                     Some(PlacementResolution::Uncertain(error)) => {
                         p.save_submitted = false;
+                        p.retry_save_at = elapsed.saturating_add(WRITER_RETRY_DELAY);
                         return Err(error);
+                    }
+                    Some(PlacementResolution::Rejected(SaveFailure::WriterContended)) => {
+                        p.save_submitted = false;
+                        p.retry_save_at = elapsed.saturating_add(WRITER_RETRY_DELAY);
+                        self.diagnostic(
+                            "warn",
+                            "game.pve_death_save_contended",
+                            &format!("operation {} retained for retry", p.proposal.operation),
+                        );
                     }
                     Some(PlacementResolution::Rejected(error)) => {
                         p.save_submitted = false;
                         p.save_rejected = true;
-                        return Err(format!("PVE death rejected: {error}"));
+                        let error = format!("PVE death rejected: {error}");
+                        self.pve_deaths.blocked = Some(error.clone());
+                        return Err(error);
                     }
                     Some(PlacementResolution::Committed(_)) => {
                         p.durable = true;
-                        p.committed_rows = prepared.operation.snapshots.clone();
+                        // The durable world roots and death receipt are owned
+                        // by the region and PVE lanes, never by a player save.
+                        let death_ids: std::collections::BTreeSet<_> =
+                            p.ids.iter().copied().collect();
+                        p.committed_rows = prepared
+                            .operation
+                            .snapshots
+                            .iter()
+                            .filter(|row| !death_ids.contains(&EntityId(row.object_id)))
+                            .cloned()
+                            .collect();
                         for row in &mut p.committed_rows {
                             row.expected_version = row
                                 .expected_version
@@ -522,10 +747,10 @@ impl GameRuntime {
                         .as_ref()
                         .ok_or("PVE accepted pose missing")?;
                     let block = (position.obj_cell_id >> 16) as u16;
-                    let world = self
-                        .world
-                        .as_mut()
-                        .ok_or("PVE source cache owner unavailable")?;
+                    // The async world poll temporarily takes the owner.
+                    let Some(world) = self.world.as_mut() else {
+                        return Ok(());
+                    };
                     if p.proposal.no_corpse {
                         world
                             .regions
@@ -538,8 +763,17 @@ impl GameRuntime {
                     p.cache_registered = true;
                 }
                 let correlation = self.token()?;
-                let corpse = (!p.proposal.no_corpse).then_some(p.ids[0]);
-                let items = p.ids[usize::from(!p.proposal.no_corpse)..p.ids.len() - 1].to_vec();
+                let corpse_count = usize::from(!p.proposal.no_corpse);
+                let corpse = p
+                    .ids
+                    .get(..corpse_count)
+                    .and_then(|ids| ids.first())
+                    .copied();
+                let items = p
+                    .ids
+                    .get(corpse_count..cold::death_world_id_count(&p.proposal))
+                    .ok_or("PVE commit identity partition")?
+                    .to_vec();
                 let command = Command::PveService(PveServiceCommand {
                     correlation,
                     action: PveServiceAction::Committed {
@@ -597,13 +831,13 @@ impl GameRuntime {
                     self.accept_source_allegiance_commit(ticket, allegiance)?;
                     p.ledger_accepted = true;
                 }
+                if self.pve_deaths.published.len() >= LIMIT {
+                    return Ok(());
+                }
                 let actors: Vec<_> = p.actors.iter().map(|id| id.0).collect();
                 if !actors.is_empty() {
                     self.online_saves
                         .finish_critical_for(&actors, &p.committed_rows)?;
-                }
-                if self.pve_deaths.published.len() >= LIMIT {
-                    return Err("PVE publication acknowledgment capacity".into());
                 }
                 self.pve_deaths.published.insert(
                     p.proposal.operation,
@@ -613,10 +847,21 @@ impl GameRuntime {
                         .map(|visible| EntityId(visible.description.object_id))
                         .collect(),
                 );
+                self.diagnostic(
+                    "info",
+                    "game.pve_death_committed",
+                    &format!(
+                        "operation {} retired creature {:#010x}",
+                        p.proposal.operation, p.proposal.victim.0,
+                    ),
+                );
                 p.phase = Phase::Finalized;
             }
             Phase::Finalized => {}
-            Phase::Capturing(_) | Phase::StageSent(_) | Phase::CommitSent(_) => {}
+            Phase::Capturing(_)
+            | Phase::StageSent(_)
+            | Phase::CommitSent(_)
+            | Phase::FreezingRewards => {}
         }
         Ok(())
     }

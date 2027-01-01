@@ -1,11 +1,13 @@
 //! Bounded cold DAT/content join. Every completion retains its immutable pack
 //! generation and activation fence; only the simulation owner can adopt it.
+mod asset_cache;
 mod avatar;
 mod avatar_action;
 mod bindings;
 pub(crate) use bindings::prepare_binding_objects;
 mod crafting;
 mod deaths;
+mod door_switches;
 mod doors;
 mod healing;
 mod physical;
@@ -96,6 +98,7 @@ pub struct PreparedRegionActivation {
     pub visibility: Vec<bace_world::PreparedCellVisibility>,
     pub fence: RegionActivationFence,
     pub content: crate::world_content::PreparedRegion,
+    pub(crate) door_switches: BTreeMap<bace_types::EntityId, bace_types::EntityId>,
     pub catalog: Arc<crate::generator_catalog::PreparedGeneratorCatalog>,
     pub item_spells: Result<crate::generator_spell_assets::PreparedGeneratorSpellAssets, String>,
     pub geometry: Arc<GeometryRegion>,
@@ -177,7 +180,7 @@ pub struct VerifiedRegionAssets {
     setups: BTreeMap<u32, Arc<CollisionSetup>>,
     motions: BTreeMap<u32, Arc<MotionTable>>,
     animations: BTreeMap<u32, Arc<Animation>>,
-    cached_record_bytes: usize,
+    cached_asset_bytes: usize,
 }
 impl VerifiedRegionAssets {
     pub fn open(manifest: &RegionAssetManifest) -> Result<Self, String> {
@@ -198,22 +201,15 @@ impl VerifiedRegionAssets {
             setups: BTreeMap::new(),
             motions: BTreeMap::new(),
             animations: BTreeMap::new(),
-            cached_record_bytes: 0,
+            cached_asset_bytes: 0,
         })
     }
     fn cache_record(&mut self, size: usize) -> bool {
-        // The worker owns these immutable decoded records; never grow a process
-        // cache in proportion to the number of landblocks visited by players.
-        let Some(next) = self.cached_record_bytes.checked_add(size) else {
-            return false;
-        };
-        if next > 32 * 1024 * 1024
-            || self.setups.len() + self.motions.len() + self.animations.len() >= 2048
-        {
-            return false;
-        }
-        self.cached_record_bytes = next;
-        true
+        asset_cache::charge(
+            &mut self.cached_asset_bytes,
+            self.setups.len() + self.motions.len() + self.animations.len(),
+            size,
+        )
     }
     fn record_size(&self, id: u32) -> Result<usize, String> {
         self.portal
@@ -229,11 +225,9 @@ impl VerifiedRegionAssets {
                 .ok_or("region asset byte budget")?;
             return Ok(value.clone());
         }
-        let size = self.record_size(id)?;
-        let value = Arc::new(
-            CollisionSetup::decode(&read(&mut self.portal, id, budget)?)
-                .map_err(|error| error.to_string())?,
-        );
+        let bytes = read(&mut self.portal, id, budget)?;
+        let size = bytes.len();
+        let value = Arc::new(CollisionSetup::decode(&bytes).map_err(|error| error.to_string())?);
         if self.cache_record(size) {
             self.setups.insert(id, value.clone());
         }
@@ -246,11 +240,9 @@ impl VerifiedRegionAssets {
                 .ok_or("region asset byte budget")?;
             return Ok(value.clone());
         }
-        let size = self.record_size(id)?;
-        let value = Arc::new(
-            MotionTable::decode(&read(&mut self.portal, id, budget)?)
-                .map_err(|error| error.to_string())?,
-        );
+        let bytes = read(&mut self.portal, id, budget)?;
+        let size = bytes.len();
+        let value = Arc::new(MotionTable::decode(&bytes).map_err(|error| error.to_string())?);
         if self.cache_record(size) {
             self.motions.insert(id, value.clone());
         }
@@ -263,12 +255,10 @@ impl VerifiedRegionAssets {
                 .ok_or("region asset byte budget")?;
             return Ok(value.clone());
         }
-        let size = self.record_size(id)?;
-        let value = Arc::new(
-            Animation::decode(&read(&mut self.portal, id, budget)?)
-                .map_err(|error| error.to_string())?,
-        );
-        if self.cache_record(size) {
+        let bytes = read(&mut self.portal, id, budget)?;
+        let size = bytes.len();
+        let value = Arc::new(Animation::decode(&bytes).map_err(|error| error.to_string())?);
+        if self.cache_record(asset_cache::animation_weight(&value, size)) {
             self.animations.insert(id, value.clone());
         }
         Ok(value)
@@ -308,6 +298,7 @@ impl VerifiedRegionAssets {
         }
         let physical_at = std::time::Instant::now();
         let mut creatures = BTreeMap::new();
+        let mut loot_templates = None;
         for (&id, template) in &content.templates {
             if crate::generator_preparation::is_creature_template(template.weenie_type) {
                 let prepared = physical.get(&id).expect("complete immutable closure");
@@ -315,12 +306,14 @@ impl VerifiedRegionAssets {
                     (Ok(prepared), Some(policy)) => self
                         .prepare_creature(template, prepared, policy)
                         .and_then(|mut creature| {
-                            creature.ace_loot = Some(prepare_ace_loot(
-                                request,
-                                template,
-                                &content.templates,
-                                &catalog,
-                            )?);
+                            let templates = loot_templates.get_or_insert_with(|| {
+                                merge_loot_templates(
+                                    request.treasure_assets.as_deref(),
+                                    &content.templates,
+                                )
+                            });
+                            creature.ace_loot =
+                                Some(prepare_ace_loot(request, template, templates, &catalog)?);
                             Ok(creature)
                         }),
                     (Err(error), _) => Err(error.clone()),
@@ -342,6 +335,7 @@ impl VerifiedRegionAssets {
             content.templates.len(),
             creatures.len(),
         );
+        let door_switches = door_switches::authored_links(&content);
         Ok(PreparedRegionActivation {
             source_manifest: request.content_hash,
             npc_recovery: BTreeMap::new(),
@@ -357,6 +351,7 @@ impl VerifiedRegionAssets {
                 content_generation: request.generation.revision(),
             },
             content,
+            door_switches,
             geometry,
             physical,
         })
@@ -454,6 +449,23 @@ impl VerifiedRegionAssets {
                 &mut outdoors,
             )?);
         }
+        // Some apartment blocks repeat the EnvCell restriction in the
+        // block table. Never silently drop a lock or replace a different one.
+        if let Some(info) = &info {
+            for (&id, &restriction) in &info.restrictions {
+                if id & 0xffff < 0x100 || restriction == 0 {
+                    continue;
+                }
+                let index = cells
+                    .binary_search_by_key(&id, |cell| cell.id)
+                    .map_err(|_| "restriction references missing interior")?;
+                let cell = &mut cells[index];
+                if cell.restriction.is_some_and(|old| old != restriction) {
+                    return Err("conflicting dwelling restriction".into());
+                }
+                cell.restriction = Some(restriction);
+            }
+        }
         cells.extend(outdoors);
         let buildings = info
             .as_ref()
@@ -505,7 +517,7 @@ impl VerifiedRegionAssets {
         };
         let mut budget = 32 * 1024 * 1024usize;
         let motions = self.cached_motion(did(2)?, &mut budget)?;
-        let cmt = template
+        let mut cmt = template
             .properties
             .data_ids
             .iter()
@@ -519,6 +531,21 @@ impl VerifiedRegionAssets {
                 .map_err(|error| error.to_string())
             })
             .transpose()?;
+        // The generic humanoid CMT also lists optional weapon attacks that
+        // the skeleton motion table cannot play. Keep only real links for
+        // these stances. Required unarmed attacks still fail closed below.
+        if let Some(table) = &mut cmt
+            && table.id == 0x3000_0000
+            && motions.id == 0x0900_0025
+        {
+            table.maneuvers.retain(|m| {
+                m.style == 0x8000_003c
+                    || motions.style_defaults.get(&m.style).is_some_and(|&ready| {
+                        crate::world_admission::transition_data(&motions, m.style, ready, m.motion)
+                            .is_ok()
+                    })
+            });
+        }
         if self.skills.is_none() {
             self.skills = Some(
                 bace_dat::SkillTable::decode(&read(&mut self.portal, 0x0e000004, &mut budget)?)
@@ -558,6 +585,12 @@ impl VerifiedRegionAssets {
                 }
             }
         }
+        // Only an innate Armor Cleaving creature with a book needs spell levels
+        // here. The verified Portal archive shares the decoded table with gear.
+        let spell_table = (!template.properties.spell_book.is_empty()
+            && template.properties.floats.iter().any(|p| p.id == 155))
+        .then(|| self.prepare_world_spell_table())
+        .transpose()?;
         crate::generator_preparation::prepare_creature(
             template,
             crate::generator_preparation::CreatureAdmissionAssets {
@@ -565,6 +598,7 @@ impl VerifiedRegionAssets {
                 maneuvers: cmt.as_ref(),
                 animations: &animations,
                 skills: self.skills.as_ref().expect("prepared skill table"),
+                spell_table: spell_table.as_deref(),
                 quality_filter: self
                     .quality_filter
                     .as_ref()
@@ -596,7 +630,7 @@ impl VerifiedRegionAssets {
             .iter()
             .find(|p| p.id == 39)
             .map_or(1.0, |p| p.value) as f32;
-        let shape = crate::world_admission::prepare_collision_shape(&setup, scale)?;
+        let shape = restoration::object_shape(&setup, scale, template)?;
         let (locomotion, stationary) = (|| {
             let id = did(2).unwrap_or(setup.default_motion_table);
             let table = self.cached_motion(id, &mut budget)?;
@@ -612,24 +646,7 @@ impl VerifiedRegionAssets {
                     }
                 }
             }
-            let normal = crate::world_admission::prepare_animated_locomotion(
-                &table,
-                table.default_style,
-                &animations,
-                scale,
-            );
-            match normal {
-                Ok(locomotion) => Ok((locomotion, false)),
-                Err(_) if crate::generator_preparation::is_passive_npc(template) => {
-                    crate::world_admission::prepare_stationary_locomotion(
-                        &table,
-                        &animations,
-                        scale,
-                    )
-                    .map(|locomotion| (locomotion, true))
-                }
-                Err(error) => Err(error),
-            }
+            prepare_source_locomotion(template, &table, &animations, scale)
         })()
         .map_or_else(
             |error| (Err(error), false),
@@ -642,20 +659,53 @@ impl VerifiedRegionAssets {
         })
     }
 }
+fn prepare_source_locomotion(
+    template: &bace_content::WeenieTemplate,
+    table: &MotionTable,
+    animations: &BTreeMap<u32, Animation>,
+    scale: f32,
+) -> Result<(Arc<bace_motion::AnimatedLocomotion>, bool), String> {
+    let prepare = if crate::generator_preparation::is_creature_template(template.weenie_type) {
+        crate::world_admission::prepare_npc_animated_locomotion
+    } else {
+        crate::world_admission::prepare_animated_locomotion
+    };
+    match prepare(table, table.default_style, animations, scale) {
+        Ok(locomotion) => Ok((locomotion, false)),
+        Err(_) if crate::generator_preparation::is_passive_npc(template) => {
+            crate::world_admission::prepare_stationary_locomotion(table, animations, scale)
+                .map(|locomotion| (locomotion, true))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn read(archive: &mut DatArchive, id: u32, budget: &mut usize) -> Result<Vec<u8>, String> {
-    let size = archive
-        .records()
-        .get(&id)
-        .ok_or_else(|| format!("missing DAT record {id:08x}"))?
-        .size as usize;
+    let entry = archive
+        .entry(id)
+        .ok_or_else(|| format!("missing DAT record {id:08x}"))?;
+    let size = entry.metadata().size as usize;
     *budget = budget.checked_sub(size).ok_or("region asset byte budget")?;
-    archive.read(id).map_err(|e| e.to_string())
+    entry.read().map_err(|e| e.to_string())
+}
+
+fn merge_loot_templates(
+    global: Option<&bace_loot::TreasureAssets>,
+    templates: &BTreeMap<u32, Arc<bace_content::WeenieTemplate>>,
+) -> Arc<BTreeMap<u32, Arc<bace_content::WeenieTemplate>>> {
+    let mut merged = global.map_or_else(BTreeMap::new, |assets| assets.templates.clone());
+    merged.extend(
+        templates
+            .iter()
+            .map(|(&id, template)| (id, template.clone())),
+    );
+    Arc::new(merged)
 }
 
 fn prepare_ace_loot(
     request: &RegionActivationRequest,
     source: &Arc<bace_content::WeenieTemplate>,
-    templates: &BTreeMap<u32, Arc<bace_content::WeenieTemplate>>,
+    templates: &Arc<BTreeMap<u32, Arc<bace_content::WeenieTemplate>>>,
     catalog: &crate::generator_catalog::PreparedGeneratorCatalog,
 ) -> Result<bace_simulation::AceCreatureLootPolicy, String> {
     use sha2::Digest;
@@ -688,11 +738,6 @@ fn prepare_ace_loot(
     } else {
         None
     };
-    let mut all = request
-        .treasure_assets
-        .as_ref()
-        .map_or_else(BTreeMap::new, |a| a.templates.clone());
-    all.extend(templates.iter().map(|(&id, t)| (id, t.clone())));
     let level = source
         .properties
         .ints
@@ -703,9 +748,9 @@ fn prepare_ace_loot(
         initial_items: vec![],
         initial_parents: vec![],
         initial_ids: vec![],
-        source: source.clone(),
+        source: crate::world_content::prepared_death_source(&request.generation, source)?,
         treasure,
-        templates: Arc::new(all),
+        templates: templates.clone(),
         profile_id: death_id.unwrap_or(source.weenie_id),
         profile_revision: hash.finalize().into(),
         content_generation: request.content_hash,

@@ -58,6 +58,7 @@ pub(crate) struct AccountSession {
     pub account: AccountId,
     pub name: AccountName,
     pub state: AdmissionState,
+    pub listed_characters: Vec<u32>,
 }
 /// Bounded lifecycle metadata only. Removing a pending/online session is forbidden;
 /// termination must resolve its operation and transfer/drain the single world owner.
@@ -99,6 +100,7 @@ impl AdmissionRegistry {
                 account,
                 name,
                 state: AdmissionState::Roster,
+                listed_characters: vec![],
             },
         );
         Ok(())
@@ -121,6 +123,15 @@ impl AdmissionRegistry {
             .ok_or(super::game_login::GameLoginError::StaleSession)?
             .state = state;
         Ok(())
+    }
+    pub(crate) fn listed_characters(
+        &mut self,
+        key: SessionKey,
+    ) -> Result<&mut Vec<u32>, super::game_login::GameLoginError> {
+        self.sessions
+            .get_mut(&key)
+            .map(|session| &mut session.listed_characters)
+            .ok_or(super::game_login::GameLoginError::StaleSession)
     }
     pub(crate) fn retire(
         &mut self,

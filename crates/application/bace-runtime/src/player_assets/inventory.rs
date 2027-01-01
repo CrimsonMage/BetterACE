@@ -95,14 +95,7 @@ pub fn prepare_player_inventory(
         let requirements =
             super::wield::wield_requirements(loaded.binding.actor, w, source, state, stats)?;
         items.push(InventoryItem {
-            structure: w
-                .properties
-                .ints
-                .iter()
-                .find(|p| p.id == 92)
-                .map(|p| u32::try_from(p.value))
-                .transpose()
-                .map_err(|_| "invalid item structure")?,
+            structure: crate::game_inventory::structure(w)?,
             id,
             revision: saved.entity.mutation_revision,
             template: w.weenie_id,

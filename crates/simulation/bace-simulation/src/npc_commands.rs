@@ -57,6 +57,7 @@ pub enum NpcServiceAction {
         proposal: NpcProposal,
         items: Vec<bace_inventory::InventoryItem>,
         containers: Vec<bace_inventory::InventoryContainer>,
+        enlightenment_credits: Option<u32>,
     },
     Use {
         context: bace_gameplay_api::ActionContext,

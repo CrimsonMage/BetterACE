@@ -1,7 +1,10 @@
 //! ACE Healer UseWithTarget route. One retained action survives cold content,
 //! simulation output, exact durable receipt and canonical client publication.
+mod food_magic;
+mod keys;
 mod output;
-mod preparation;
+pub(in crate::game_runtime) mod preparation;
+mod scroll;
 use super::*;
 use crate::healing_kit_service::{HealingKitCompletion, HealingKitService};
 use bace_gameplay_api::{ActionContext, CharacterBinding};
@@ -21,12 +24,20 @@ type PreparedHealingResult = Result<
     String,
 >;
 
+enum PreparedUse {
+    Animated(
+        Box<bace_simulation::PreparedHealingKit>,
+        Arc<bace_motion::PreparedMotionChain>,
+    ),
+    Key(Box<bace_simulation::PreparedKey>),
+}
+
 enum Phase {
     Capture,
     Capturing(u64),
     Captured(Arc<bace_simulation::PlayerReadSnapshot>, u64),
     Preparing,
-    Ready(Option<HealingKitCommand>),
+    Ready(Box<Option<HealingKitCommand>>),
     Submitted,
     Animating,
     Saving,
@@ -39,21 +50,36 @@ struct Pending {
     item: EntityId,
     name: String,
     target_name: String,
+    healer_name: String,
+    patient: Option<(SessionKey, CharacterBinding)>,
+    patient_delivered: bool,
+    lock_incarnation: Option<u64>,
+    weenie_type: u32,
     vital: Option<bace_entity::EntityVital>,
+    food: Option<(u32, i32)>,
+    scroll: Option<Arc<bace_simulation::PreparedScroll>>,
     revision: u64,
     target: EntityId,
     correlation: u64,
     motion: Option<(u32, u32)>,
+    return_style: Option<u32>,
     phase: Phase,
     ticket: Option<HealingKitTicket>,
     completion: Option<HealingKitCompletion>,
 }
+impl Pending {
+    fn delays_combat_mode(&self) -> bool {
+        // Healer or scroll, including while cold preparation is still in flight.
+        matches!(self.weenie_type, 28 | 34)
+    }
+}
 pub(super) struct HealingKitRuntime {
     service: HealingKitService,
     pending: Option<Pending>,
-    cold: Option<Job<PreparedHealingResult>>,
+    cold: Option<Job<Result<PreparedUse, String>>>,
     unexpected: Option<Box<HealingKitOutcome>>,
     failures: BTreeMap<SessionKey, String>,
+    mode_delay: BTreeMap<SessionKey, std::time::Instant>,
 }
 impl HealingKitRuntime {
     pub(super) fn new() -> Self {
@@ -63,6 +89,7 @@ impl HealingKitRuntime {
             cold: None,
             unexpected: None,
             failures: BTreeMap::new(),
+            mode_delay: BTreeMap::new(),
         }
     }
     pub(super) fn has_pending(&self) -> bool {
@@ -124,11 +151,22 @@ impl GameRuntime {
                     .flatten()
             })
     }
+    // ACE Player_Combat.HandleActionChangeCombatMode waits for NextUseTime
+    // plus UseTimeEpsilon (50 ms). Leave the reliable message in ingress.
+    pub(super) fn healing_delays_combat_mode(&self, key: SessionKey) -> bool {
+        self.healing_kits
+            .mode_delay
+            .get(&key)
+            .is_some_and(|until| std::time::Instant::now() < *until)
+            // Keep the owner's completion and return-to-ready messages ahead
+            // of a mode change even under reliable output backpressure.
+            || self.healing_kits.pending.as_ref().is_some_and(|p| p.delays_combat_mode() && p.key == key)
+    }
     pub(super) fn healing_kit_ingress_blocked(&self, key: SessionKey) -> bool {
         self.healing_kits
             .pending
             .as_ref()
-            .is_some_and(|p| p.key == key)
+            .is_some_and(|p| p.key == key || p.patient.is_some_and(|(k, _)| k == key))
     }
     pub(super) fn retry_healing_kit(&mut self, key: SessionKey) -> bool {
         if self.healing_kit_ingress_blocked(key) && self.healing_kits.service.blocked().is_some() {
@@ -144,6 +182,7 @@ impl GameRuntime {
             return Err("healing kit durable work remains pending".into());
         }
         self.healing_kits.failures.remove(&key);
+        self.healing_kits.mode_delay.remove(&key);
         Ok(())
     }
     pub(super) fn handle_healing_kit_message(
@@ -165,22 +204,40 @@ impl GameRuntime {
             session: binding.session,
             sequence: message.sequence,
         };
-        let decoded = match bace_session::decode_crafting(
+        let (source_id, target_id, kind) = match bace_session::decode_crafting(
             bace_session::SessionState::WorldConnected,
             context,
             &message.bytes,
             self.limits.message_bytes,
         ) {
-            Ok(value) => value,
-            Err(bace_session::DispatchError::UnsupportedAction(_)) => return Ok(I::Unsupported),
+            Ok(value) => match value.request {
+                bace_wire::CraftingAction::UseWithTarget {
+                    source_id,
+                    target_id,
+                } => (source_id, target_id, 28),
+                _ => return Ok(I::Unsupported),
+            },
+            Err(bace_session::DispatchError::UnsupportedAction(_)) => {
+                match bace_session::decode_skill_device(
+                    bace_session::SessionState::WorldConnected,
+                    context,
+                    &message.bytes,
+                    self.limits.message_bytes,
+                ) {
+                    Ok(value) => match value.request {
+                        bace_session::SkillDeviceAction::Use { item } => {
+                            (item, binding.actor.0, 18)
+                        }
+                        _ => return Ok(I::Unsupported),
+                    },
+                    Err(
+                        bace_session::DispatchError::UnsupportedAction(_)
+                        | bace_session::DispatchError::InvalidTarget(_),
+                    ) => return Ok(I::Unsupported),
+                    Err(error) => return Err(format!("consumable input: {error:?}")),
+                }
+            }
             Err(error) => return Err(format!("healing-kit input: {error:?}")),
-        };
-        let bace_wire::CraftingAction::UseWithTarget {
-            source_id,
-            target_id,
-        } = decoded.request
-        else {
-            return Ok(I::Unsupported);
         };
         let item = EntityId(source_id);
         let Some(saved) = self
@@ -189,7 +246,10 @@ impl GameRuntime {
         else {
             return Ok(I::Unsupported);
         };
-        if saved.entity.state.weenie_type != 28 {
+        if !matches!(
+            (kind, saved.entity.state.weenie_type),
+            (18, 18 | 34) | (28, 28 | 22)
+        ) {
             return Ok(I::Unsupported);
         }
         if self.healing_kits.has_pending()
@@ -212,8 +272,54 @@ impl GameRuntime {
             .iter()
             .find(|p| p.id == 1)
             .map_or("Healing Kit".to_owned(), |p| p.value.clone());
-        let target_name = loading.loaded.player.player.name.clone();
+        let healer_name = loading.loaded.player.player.name.clone();
+        let other = target_id != binding.actor.0;
+        let is_key = saved.entity.state.weenie_type == 22;
+        let lock_incarnation =
+            if is_key && other && self.visibility.service.knows(key, EntityId(target_id)) {
+                self.visibility
+                    .service
+                    .lock_incarnation(EntityId(target_id))
+            } else {
+                None
+            };
+        let patient = if other
+            && !is_key
+            && kind == 28
+            && self.visibility.service.knows(key, EntityId(target_id))
+            && self.players.entered(EntityId(target_id))
+        {
+            self.players
+                .replication(EntityId(target_id))
+                .and_then(|replica| {
+                    let session = self.sessions.get(&replica.key)?;
+                    if session.disconnected
+                        || session.terminated
+                        || session.loading.as_ref()?.loaded.binding != replica.binding
+                    {
+                        return None;
+                    }
+                    Some((replica.key, replica.binding))
+                })
+        } else {
+            None
+        };
+        let target_name = if is_key {
+            self.visibility
+                .service
+                .registered_object_name(EntityId(target_id))
+                .unwrap_or("lock")
+                .to_owned()
+        } else {
+            patient
+                .and_then(|(key, _)| self.sessions.get(&key)?.loading.as_ref())
+                .map_or_else(
+                    || healer_name.clone(),
+                    |loading| loading.loaded.player.player.name.clone(),
+                )
+        };
         let revision = saved.entity.mutation_revision;
+        let weenie_type = saved.entity.state.weenie_type;
         let correlation = self.token()?;
         self.healing_kits.pending = Some(Pending {
             key,
@@ -221,12 +327,28 @@ impl GameRuntime {
             item,
             name,
             target_name,
+            healer_name,
+            patient,
+            patient_delivered: false,
+            lock_incarnation,
+            weenie_type,
             vital: None,
+            food: None,
+            scroll: None,
             revision,
             target: EntityId(target_id),
             correlation,
             motion: None,
-            phase: Phase::Capture,
+            return_style: None,
+            phase: if is_key && lock_incarnation.is_none() {
+                Phase::Rejected(bace_simulation::HealingKitError::Key(
+                    bace_interactions::KeyUseError::CannotLockOrUnlock,
+                ))
+            } else if !is_key && other && patient.is_none() {
+                Phase::Rejected(bace_simulation::HealingKitError::UnsupportedTarget)
+            } else {
+                Phase::Capture
+            },
             ticket: None,
             completion: None,
         });
@@ -258,8 +380,15 @@ impl GameRuntime {
                     .service
                     .accept_owner(outcome)
                     .map_err(|outcome| {
+                        let error = format!(
+                            "healing-kit durable resolution mismatch: {:?}",
+                            outcome.result.as_ref().err()
+                        );
+                        self.healing_kits
+                            .failures
+                            .insert(pending.key, error.clone());
                         self.healing_kits.unexpected = Some(outcome);
-                        "healing-kit durable resolution mismatch".to_owned()
+                        error
                     })?;
                 continue;
             }
@@ -270,7 +399,14 @@ impl GameRuntime {
                 self.healing_kits.unexpected = Some(Box::new(outcome));
                 return Err("healing-kit proposal correlation mismatch".into());
             }
+            if matches!(pending.phase, Phase::Animating) && pending.delays_combat_mode() {
+                self.healing_kits.mode_delay.insert(
+                    pending.key,
+                    std::time::Instant::now() + std::time::Duration::from_millis(50),
+                );
+            }
             match outcome.result {
+                Ok(HealingKitDecision::Approaching) if pending.patient.is_some() => {}
                 Ok(HealingKitDecision::MotionStarted {
                     actor,
                     style,
@@ -279,7 +415,11 @@ impl GameRuntime {
                     pending.motion = Some((style, command));
                     pending.phase = Phase::Animating;
                 }
-                Ok(HealingKitDecision::Proposed(ticket)) if ticket.context == pending.context => {
+                Ok(HealingKitDecision::Proposed(ticket))
+                    if ticket.context == pending.context
+                        && ticket.unlock == pending.lock_incarnation.map(|_| pending.target)
+                        && ticket.patient.map(|(b, _)| b) == pending.patient.map(|(_, b)| b) =>
+                {
                     let mut identity = [0; 16];
                     OsRng
                         .try_fill_bytes(&mut identity)
@@ -345,12 +485,22 @@ impl GameRuntime {
                 .pending
                 .as_ref()
                 .and_then(|p| match &p.phase {
-                    Phase::Captured(snapshot, unix) => {
-                        Some((p.context.actor, p.item, snapshot.clone(), *unix))
-                    }
+                    Phase::Captured(snapshot, unix) => Some((
+                        p.key,
+                        p.context.actor,
+                        p.item,
+                        p.patient.is_some(),
+                        snapshot.clone(),
+                        *unix,
+                    )),
                     _ => None,
                 });
-            if let Some((actor, item, snapshot, unix)) = captured {
+            if let Some((key, actor, item, other, snapshot, unix)) = captured {
+                let table = self
+                    .sessions
+                    .get(&key)
+                    .and_then(|s| s.loading.as_ref())
+                    .and_then(|l| l.spell_table.clone());
                 let baseline = self
                     .online_saves
                     .baseline(actor.0)
@@ -372,6 +522,20 @@ impl GameRuntime {
                 let manifest = self.bootstrap.assets.clone();
                 self.healing_kits.cold = Some(Box::pin(async move {
                     tokio::task::spawn_blocking(move || {
+                        if source.weenie_type == 34 {
+                            let mut assets =
+                                crate::region_activation::VerifiedRegionAssets::open(&manifest)?;
+                            return scroll::prepare(
+                                &mut assets,
+                                &player.player.entity.state,
+                                current,
+                                &source,
+                                table.as_deref().ok_or("scroll table missing")?,
+                            )
+                            .map(|(profile, motion)| {
+                                PreparedUse::Animated(Box::new(profile), motion)
+                            });
+                        }
                         let bace_storage_codec::PackLookup::Record(record) = generation
                             .lookup(bace_storage_codec::PackKey {
                                 namespace: 1,
@@ -383,12 +547,30 @@ impl GameRuntime {
                         };
                         let template = bace_content_tools::decode(record.bytes())
                             .map_err(|error| error.to_string())?;
-                        let profile = preparation::profile(&source, &template)?;
+                        if source.weenie_type == 22 {
+                            return keys::prepare(&source, &template)
+                                .map(|key| PreparedUse::Key(Box::new(key)));
+                        }
+                        let mut profile = preparation::profile(&source, &template)?;
+                        if let Some(food) = &mut profile.consumable {
+                            food.spell =
+                                food_magic::prepare(&manifest, &generation, &source, actor)?;
+                        }
                         let mut assets =
                             crate::region_activation::VerifiedRegionAssets::open(&manifest)?;
-                        let motion =
-                            assets.prepare_healing_motion(&player.player.entity.state, current)?;
-                        Ok((profile, motion))
+                        let motion = if profile.consumable.is_some() {
+                            assets.prepare_consumable_motion(
+                                &player.player.entity.state,
+                                current,
+                                profile.motion(),
+                            )?
+                        } else if other {
+                            assets
+                                .prepare_heal_other_motion(&player.player.entity.state, current)?
+                        } else {
+                            assets.prepare_healing_motion(&player.player.entity.state, current)?
+                        };
+                        Ok(PreparedUse::Animated(Box::new(profile), motion))
                     })
                     .await
                     .map_err(|error| error.to_string())?
@@ -407,23 +589,47 @@ impl GameRuntime {
                 .as_mut()
                 .ok_or("healing cold request missing")?;
             match result {
-                Ok((profile, motion)) => {
-                    p.vital = Some(profile.vital);
-                    p.phase = Phase::Ready(Some(HealingKitCommand::Use {
+                Ok(PreparedUse::Key(profile)) => {
+                    p.phase = Phase::Ready(Box::new(Some(HealingKitCommand::UseKey {
                         correlation: p.correlation,
                         context: p.context,
                         item: p.item,
                         item_revision: p.revision,
                         target: p.target,
                         profile,
+                    })));
+                }
+                Ok(PreparedUse::Animated(profile, motion)) => {
+                    p.vital = profile.vital;
+                    p.scroll = profile.consumable.as_ref().and_then(|c| c.scroll.clone());
+                    p.food = profile
+                        .consumable
+                        .as_ref()
+                        .map(|food| (food.sound, profile.boost_value));
+                    p.phase = Phase::Ready(Box::new(Some(HealingKitCommand::Use {
+                        correlation: p.correlation,
+                        context: p.context,
+                        item: p.item,
+                        item_revision: p.revision,
+                        target: p.target,
+                        patient: p.patient.map(|(_, binding)| binding),
+                        profile,
                         motion,
-                    }));
+                    })));
                 }
                 Err(error) => {
                     self.healing_kits.failures.insert(p.key, error);
                     p.phase = Phase::Rejected(bace_simulation::HealingKitError::Content);
                 }
             }
+        }
+        if let Some(p) = self.healing_kits.pending.as_mut()
+            && matches!(p.phase, Phase::Ready(_))
+            && p.lock_incarnation.is_some()
+            && (self.visibility.service.lock_incarnation(p.target) != p.lock_incarnation
+                || !self.visibility.service.knows(p.key, p.target))
+        {
+            p.phase = Phase::Rejected(bace_simulation::HealingKitError::UnsupportedTarget);
         }
         if let Some(p) = self.healing_kits.pending.as_mut()
             && let Phase::Ready(command) = &mut p.phase
@@ -435,9 +641,9 @@ impl GameRuntime {
                 .try_submit(Command::HealingKit(value))
             {
                 Ok(()) => p.phase = Phase::Submitted,
-                Err(TrySendError::Full(Command::HealingKit(value))) => *command = Some(value),
+                Err(TrySendError::Full(Command::HealingKit(value))) => **command = Some(value),
                 Err(TrySendError::Disconnected(Command::HealingKit(value))) => {
-                    *command = Some(value);
+                    **command = Some(value);
                     return Err("healing owner input closed".into());
                 }
                 Err(_) => return Err("healing command ownership".into()),

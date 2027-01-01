@@ -10,6 +10,9 @@ movement from a client pose.
 The inventory projection can also assign the actor's private Position property
 sequence and encode 0x02DB for committed outdoor corpse LastOutsideDeath output.
 Its focused test checks the sequence and retained capacity boundary.
+Private NPC tells and popups share the recipient's canonical event sequence.
+`tests/session_output.rs` checks the pinned ACE `GameEventTell` and
+`GameEventPopupString` bytes, UI queue and counter behavior under pressure.
 
 `Sequences` follows pinned ACE `Network/Sequence/{SequenceManager,ByteSequence,
 UShortSequence}.cs`: byte properties begin at 0 on first increment, object counters
@@ -30,6 +33,10 @@ retains knowledge for 25 seconds without resetting the original deadline; re-ent
 before expiry cancels the pending forget. Expiry precedes admission at the exact
 deadline, so a qualifying re-entry gets a fresh create. Actual entity destruction
 has a separate immediate retirement path.
+
+Per-observer scratch starts with room for up to 32 objects and grows with actual
+visibility demand. Admission checks still enforce the configured knowledge limit,
+and each observer reuses its grown buffers until retirement.
 
 Every delta is staged with a unique receipt ticket. Knowledge remains unchanged
 until the complete exact remove-before-create batch enters reliable output; retries
@@ -166,3 +173,27 @@ the same bounded batch as pickup sound and UseDone. Its queue-9 listing consumes
 the canonical session event sequence before UseDone. Focused tests verify order,
 exact bytes against the independently qualified listing codec, and rejection
 without counter advance. Live Buy still needs its joined durable/output owner.
+
+The accepted kill reward can include a luminance balance. Pinned ACE
+`Player_Luminance.UpdateLuminance` sends the private Int64 property 6
+immediately while `Player_Xp.GrantXP` queues the XP update. Both share one
+owner preflight in `project_experience`. The maximum-level regression in
+`tests/experience.rs` checks the Int64 bytes and failed output capacity
+against the same pinned serializer as `tests/fixtures/experience.csv`.
+
+The non-skill augmentation projection follows pinned ACE
+AugmentationDevice.DoAugmentation and AugTypeHelper.GetEffect. Any attribute
+or capacity update precedes gem consumption. The rank and remaining XP
+precede the success notice and observer script/chat. See
+`tests/skill_devices.rs` for source-ordered packet traces.
+
+Allegiance updates and their successful completion use two consecutive
+event numbers in a single bounded UI batch. An information response stays
+a single message. The source is official ACE at the pin in
+[baselines.toml](../../../docs/baselines.toml), under `Source/ACE.Server/`,
+specifically `Network/GameAction/Actions/GameActionAllegianceUpdateRequest.cs`,
+`Managers/AllegianceManager.cs`, `WorldObjects/Allegiance.cs` and
+`WorldObjects/Player_Allegiance.cs`. See the compiled C# vectors in
+[`groups.csv`](../bace-wire/tests/fixtures/groups.csv), the capacity and
+counter test in `tests/session_output.rs` and BetterACE's approved-asset
+`early_retail_login_complete_waits_for_world_entry` test.

@@ -6,6 +6,41 @@ pub struct WieldCriterion {
     pub key: i32,
     pub difficulty: i32,
 }
+impl WieldCriterion {
+    /// ACE PropertyInt WieldRequirements, WieldSkillType and WieldDifficulty
+    /// occupy four triples. Read each item once, irrespective of property order.
+    pub fn from_ints(properties: impl Iterator<Item = (u32, i32)>) -> [Self; 4] {
+        let mut result = [Self::default(); 4];
+        for (id, value) in properties {
+            let offset = match id {
+                158..=160 => id - 158,
+                270..=278 => id - 270 + 3,
+                _ => continue,
+            };
+            let criterion = &mut result[(offset / 3) as usize];
+            match offset % 3 {
+                0 => criterion.kind = value as u32,
+                1 => criterion.key = value,
+                _ => criterion.difficulty = value,
+            }
+        }
+        result
+    }
+
+    pub fn check_skill(self, skill: Option<(u32, u32, u32)>) -> Result<(), WieldFailure> {
+        let (base, current, training) = skill.ok_or(WieldFailure::MissingValue)?;
+        let actual = match self.kind {
+            1 => current,
+            2 => base,
+            8 => training,
+            _ => return Err(WieldFailure::MissingValue),
+        };
+        if actual < self.difficulty as u32 {
+            return Err(WieldFailure::SkillTooLow);
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WieldPolicy {
     pub enabled: bool,
@@ -75,13 +110,8 @@ pub fn check_wield_requirements(
         let key = criterion.key;
         let fail = match criterion.kind {
             1 | 2 | 8 => {
-                let (base, current, training) =
-                    values.skill(key).ok_or(WieldFailure::MissingValue)?;
-                (match criterion.kind {
-                    1 => current,
-                    2 => base,
-                    _ => training,
-                }) < difficulty
+                criterion.check_skill(values.skill(key))?;
+                continue;
             }
             3 | 4 => {
                 let (base, current) = values.attribute(key).ok_or(WieldFailure::MissingValue)?;

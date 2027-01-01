@@ -93,6 +93,40 @@ pub(super) fn fixture() -> Kernel {
 }
 
 #[test]
+fn fall_damage_waits_for_reserved_health_and_is_applied_once() {
+    let mut kernel = fixture();
+    let token = bace_world::VitalReservationToken {
+        domain: bace_world::VitalReservationDomain::Equipment,
+        operation: 1,
+    };
+    kernel
+        .world
+        .reserve_vitals(&[(ACTOR, bace_entity::EntityVital::Health)], token)
+        .unwrap();
+    let before = kernel.world.combatant(ACTOR).unwrap().health();
+    kernel.pending_fall_damage.insert(ACTOR, 7);
+    kernel.step_physics_with_fall_damage().unwrap();
+    assert_eq!(kernel.world.combatant(ACTOR).unwrap().health(), before);
+    assert_eq!(kernel.pending_fall_damage.get(&ACTOR), Some(&7));
+    assert!(kernel.combat.peek_event().is_none());
+
+    kernel.world.release_vitals(token);
+    kernel.step_physics_with_fall_damage().unwrap();
+    kernel.step_physics_with_fall_damage().unwrap();
+    assert_eq!(kernel.world.combatant(ACTOR).unwrap().health(), before - 7);
+    assert!(kernel.pending_fall_damage.is_empty());
+    assert!(matches!(
+        kernel.combat.take_event(),
+        Some(crate::CombatEvent::Damage {
+            attacker: None,
+            amount: 7,
+            ..
+        })
+    ));
+    assert!(kernel.combat.take_event().is_none());
+}
+
+#[test]
 fn accepted_blow_freezes_source_death_text_and_keeps_unresolved_blow_explicit() {
     let mut k = fixture();
     let victim = bace_entity::EntityProperties::restore_snapshot(
@@ -176,6 +210,7 @@ fn pending_recall_blocks_crafting_and_skill_device_before_sequence_admission() {
     k.recalls.pending_bindings.insert(
         ACTOR,
         crate::recalls::PendingBinding {
+            pk: None,
             context,
             object: EntityId(99),
             due: 100,
@@ -327,7 +362,10 @@ fn fixture_with_entry(extra: Option<EnchantmentEntry>) -> Kernel {
 pub(super) fn prepare(k: &mut Kernel) -> crate::PreparedPlayerDeath {
     prepare_with_killer(k, None)
 }
-fn prepare_with_killer(k: &mut Kernel, killer: Option<EntityId>) -> crate::PreparedPlayerDeath {
+pub(super) fn prepare_with_killer(
+    k: &mut Kernel,
+    killer: Option<EntityId>,
+) -> crate::PreparedPlayerDeath {
     k.world.combatant_mut(ACTOR).unwrap().damage(100).unwrap();
     k.begin_player_death(ACTOR, killer).unwrap();
     let crate::PlayerDeathEvent::Prepare { operation, .. } = k.take_player_death_event().unwrap()

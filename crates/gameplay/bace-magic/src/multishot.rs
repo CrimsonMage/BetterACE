@@ -36,7 +36,7 @@ pub fn gdle_projectiles(
         || spec.count == 0
         || spec.count > 1024
         || [nx, ny, nz].contains(&0)
-        || u64::from(nx) * u64::from(ny) * u64::from(nz) != u64::from(spec.count)
+        || !spec.valid_grid_count()
         || !spec.spread_degrees.is_finite()
         || !(0.0..=360.0).contains(&spec.spread_degrees)
         || !matches!(spec.gravity, 0.0 | 9.8)
@@ -61,6 +61,13 @@ pub fn gdle_projectiles(
             }))
     {
         return Err(E::InvalidRandom);
+    }
+    if u64::from(nx) * u64::from(ny) * u64::from(nz) != u64::from(spec.count) {
+        // Only the targeted Flame Chain partial grid passed valid_grid_count.
+        if self_target {
+            return Err(E::InvalidSpec);
+        }
+        return crate::strike::ace_grid_projectiles(spec, source, target, draws);
     }
     let angled = spec.spread_degrees > 0.0 && nx > 1;
     let ring = angled && spec.spread_degrees > 180.0;

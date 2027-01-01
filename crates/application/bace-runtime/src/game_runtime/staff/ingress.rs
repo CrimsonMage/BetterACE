@@ -1,6 +1,8 @@
 use super::*;
 use crate::game_runtime::social::SocialIngress;
-use crate::staff_game_dispatch::{PreparedStaffGame, StaffGameInput, prepare_staff_game_command};
+use crate::staff_game_dispatch::{
+    PreparedStaffGame, StaffGameInput, dispatch_staff_game_command, prepare_staff_line,
+};
 use bace_admin::StaffTarget;
 use bace_auth::{CharacterPrivileges, StaffPrincipal};
 impl GameRuntime {
@@ -106,7 +108,7 @@ impl GameRuntime {
         request: &StaffRequest,
         snapshot: &bace_simulation::PlayerReadSnapshot,
         unix: u64,
-    ) -> Result<Phase, String> {
+    ) -> Result<Option<Phase>, String> {
         let registration = snapshot
             .staff()
             .ok_or("staff live registration unavailable")?;
@@ -175,7 +177,7 @@ impl GameRuntime {
 
             StaffRequest::Map(request) => {
                 if !principal.character.map_teleport() {
-                    return Err("map teleport is not authorized".into());
+                    return Ok(None);
                 }
                 Phase::MapPrepare(StaffMapWork {
                     token,
@@ -184,6 +186,17 @@ impl GameRuntime {
                 })
             }
             StaffRequest::Line(line) => {
+                // GameActionTalk leaves unauthorized requests unanswered. Never
+                // keep an untrusted syntax or permission failure in the shared
+                // retry lane, where it would block every later staff command.
+                let Ok(operation) = prepare_staff_line(line, principal) else {
+                    return Ok(None);
+                };
+                if let Some((teleport, sudo)) = operation.teleport() {
+                    return Ok(Some(
+                        self.prepare_staff_teleport(pending, snapshot, teleport, sudo),
+                    ));
+                }
                 // Names resolve only to accepted online bindings; no synthetic
                 // player presence or guessed target identity enters the owner.
                 let mut names = BTreeMap::new();
@@ -206,7 +219,8 @@ impl GameRuntime {
                 } else {
                     Vec::new()
                 };
-                let prepared = prepare_staff_game_command(
+                let direct_reward = operation.is_direct_reward();
+                let prepared = dispatch_staff_game_command(
                     StaffGameInput {
                         line,
                         principal,
@@ -215,8 +229,11 @@ impl GameRuntime {
                         definitions: &self.staff.definitions,
                         equipment,
                     },
+                    operation,
                     |target| match target {
                         StaffTarget::SelfActor => Ok(context.actor),
+                        StaffTarget::Named(name) if direct_reward => reward_target(&names, &name)
+                            .ok_or_else(|| "reward player is not online".into()),
                         StaffTarget::Named(name) => names
                             .get(&name.trim_start_matches('+').to_lowercase())
                             .copied()
@@ -246,7 +263,12 @@ impl GameRuntime {
                                 .unwrap_or(context.actor))
                         }
                     },
-                )?;
+                );
+                // A missing grant recipient is terminal input, not retryable work.
+                let prepared = match prepared {
+                    Err(_) if direct_reward => return Ok(None),
+                    other => other?,
+                };
                 match prepared {
                     PreparedStaffGame::Simulation(mut command) => {
                         if let bace_gameplay_api::staff::StaffAction::Heal {
@@ -272,10 +294,24 @@ impl GameRuntime {
                 }
             }
         };
-        Ok(phase)
+        Ok(Some(phase))
     }
 }
 
+// Pinned CommandParameterHelpers.OnlinePlayerNameOrIid resolves a single
+// decimal uint as an IID. Only accepted, entered bindings may qualify.
+fn reward_target(
+    names: &BTreeMap<String, bace_types::EntityId>,
+    name: &str,
+) -> Option<bace_types::EntityId> {
+    if let Ok(id) = name.parse::<u32>() {
+        names.values().find(|actor| actor.0 == id).copied()
+    } else {
+        names
+            .get(&name.trim_start_matches('+').to_lowercase())
+            .copied()
+    }
+}
 fn selected_generator_target(
     selection: &bace_gameplay_api::selection::TargetSelection,
 ) -> Option<bace_types::EntityId> {
@@ -332,6 +368,84 @@ mod generator_selection_tests {
         assert!(staff_equipment_needed("sudo FELLOWBUFF"));
         for line in ["@regen", "@myiid", "@time", "@heal", "@acehelp buff"] {
             assert!(!staff_equipment_needed(line));
+        }
+    }
+}
+
+#[cfg(test)]
+mod reward_tests {
+    use super::*;
+    use bace_auth::AccessLevel;
+    use bace_gameplay_api::{ActionContext, SessionId, staff::StaffAction};
+    use bace_types::{AccountId, EntityId};
+
+    #[test]
+    fn developer_grants_resolve_self_multi_word_name_and_online_decimal_iid() {
+        let names = BTreeMap::from([("mighty hero".to_owned(), EntityId(0x50000001))]);
+        let principal = StaffPrincipal {
+            account_access: AccessLevel::Admin,
+            character: CharacterPrivileges {
+                admin: true,
+                ..Default::default()
+            },
+            in_world: true,
+        };
+        let context = ActionContext {
+            actor: EntityId(1),
+            account: AccountId(2),
+            session: SessionId(3),
+            sequence: 4,
+        };
+        for (line, target) in [
+            ("@grantluminance 100", Some(EntityId(1))),
+            (
+                "@grantluminance Mighty Hero 100",
+                Some(EntityId(0x50000001)),
+            ),
+            ("@grantxp Mighty Hero 100", Some(EntityId(0x50000001))),
+            ("@grantluminance 1342177281 100", Some(EntityId(0x50000001))),
+            ("@grantluminance 1342177282 100", None),
+            ("@grantluminance 0", None),
+            ("@grantluminance -1", None),
+            ("@grantluminance 9223372036854775808", None),
+        ] {
+            let resolved = crate::staff_game_dispatch::prepare_staff_game_command(
+                StaffGameInput {
+                    line,
+                    principal,
+                    context,
+                    token: 5,
+                    definitions: &[],
+                    equipment: vec![],
+                },
+                |target| match target {
+                    StaffTarget::SelfActor => Ok(context.actor),
+                    StaffTarget::Named(name) => {
+                        reward_target(&names, &name).ok_or("offline".into())
+                    }
+                    _ => panic!("unexpected target"),
+                },
+            );
+            if let Some(id) = target {
+                let PreparedStaffGame::Simulation(command) = resolved.unwrap() else {
+                    panic!("not routed")
+                };
+                match command.action {
+                    StaffAction::GrantExperience {
+                        target,
+                        amount: 100,
+                        ..
+                    } if line.starts_with("@grantxp") => assert_eq!(target, id),
+                    StaffAction::GrantLuminance {
+                        target,
+                        amount: 100,
+                        ..
+                    } if line.starts_with("@grantluminance") => assert_eq!(target, id),
+                    _ => panic!("wrong grant owner"),
+                }
+            } else {
+                assert!(resolved.is_err(), "{line}");
+            }
         }
     }
 }

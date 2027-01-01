@@ -77,9 +77,9 @@ pub fn prepare_world_settings(
 }
 
 impl PreparedWorldSettings {
-    /// Apply once before launching the dedicated simulation owner. Expand and
-    /// bound neighboring preloads before any kernel mutation.
-    pub fn install(self, kernel: &mut bace_simulation::Kernel) -> Result<(), String> {
+    pub(crate) fn expanded_preloads(
+        &self,
+    ) -> Result<std::collections::BTreeMap<u16, bool>, String> {
         let mut regions = std::collections::BTreeMap::<u16, bool>::new();
         for preload in &self.preloads {
             let x = i32::from(preload.landblock >> 8);
@@ -98,6 +98,13 @@ impl PreparedWorldSettings {
         if regions.len() > self.max_resident_regions {
             return Err("expanded preloads exceed region capacity".into());
         }
+        Ok(regions)
+    }
+
+    /// Apply once before launching the dedicated simulation owner. Expand and
+    /// bound neighboring preloads before any kernel mutation.
+    pub fn install(self, kernel: &mut bace_simulation::Kernel) -> Result<(), String> {
+        let regions = self.expanded_preloads()?;
         kernel
             .configure_world_policies(
                 self.zones,

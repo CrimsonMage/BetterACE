@@ -556,3 +556,133 @@ fn accepted_noncombat_program_fizzles_even_when_numeric_mode_is_magic() {
         Ok(bace_gameplay_api::CastChange::Completed { .. })
     ));
 }
+
+#[test]
+fn turn_before_gesture_finishes_on_fractional_physics_step_in_both_directions() {
+    // The actor turns 6 degrees per simulation step. Full-sized turns at
+    // 93 degrees used to alternate between +/-3 degrees until the timeout.
+    for angle in [93_f32, 267_f32] {
+        let mut k = kernel_fixture_heading(32, false, false, true, angle.to_radians());
+        // A walk superseded by TurnToObject must not resume between ticks.
+        k.enqueue(Command::Movement {
+            actor: EntityId(1),
+            epoch: 0,
+            sequence: 1,
+            intent: MotionIntent::new(Vec3::new(1., 0., 0.), false).unwrap(),
+        })
+        .unwrap();
+        let mut s = spell(
+            100,
+            SpellEffect::Boost {
+                vital: Vital::Health,
+                minimum: 10,
+                maximum: 10,
+            },
+        );
+        s.gestures[0].motion_chain = Some(chain(s.gestures[0].gesture.motion, 0.));
+        k.register_magic_spell(s).unwrap();
+        k.enqueue(Command::Cast {
+            context: context(1),
+            request: CastRequest::Targeted {
+                target: EntityId(2),
+                spell: 100,
+            },
+        })
+        .unwrap();
+        let mut turns = 0;
+        let mut windups = 0;
+        for _ in 0..40 {
+            for event in step(&mut k) {
+                match event {
+                    MagicEvent::Turning {
+                        actor: EntityId(1),
+                        target: EntityId(2),
+                        ..
+                    } => turns += 1,
+                    MagicEvent::Motion {
+                        actor: EntityId(1), ..
+                    } => {
+                        assert_eq!(turns, 1);
+                        let body = k.world().body(EntityId(1)).unwrap();
+                        assert!(body.server_turn().is_none());
+                        assert_eq!(body.accepted().position().x, 0.);
+                        let delta =
+                            bace_motion::heading_delta(body.accepted().heading_radians(), 0.)
+                                .unwrap();
+                        assert!(delta.abs() < 1e-5);
+                        windups += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!((turns, windups), (1, 1), "starting angle {angle}");
+        assert_eq!(
+            k.world()
+                .vital(EntityId(2), EntityVital::Health)
+                .unwrap()
+                .current,
+            60
+        );
+        assert_eq!(
+            k.world()
+                .vital(EntityId(1), EntityVital::Mana)
+                .unwrap()
+                .current,
+            90
+        );
+    }
+}
+
+#[test]
+fn losing_contact_after_admission_prevents_release_and_payment() {
+    let mut k = kernel(32);
+    let mut s = spell(
+        100,
+        SpellEffect::Boost {
+            vital: Vital::Health,
+            minimum: 10,
+            maximum: 10,
+        },
+    );
+    s.gestures[0].motion_chain = Some(chain(s.gestures[0].gesture.motion, 0.0));
+    k.register_magic_spell(s).unwrap();
+    let actor = EntityId(1);
+    k.enqueue(Command::Cast {
+        context: context(1),
+        request: CastRequest::Targeted {
+            target: actor,
+            spell: 100,
+        },
+    })
+    .unwrap();
+    step(&mut k);
+    assert!(k.take_cast_outcome().unwrap().result.is_ok());
+    // Inject a physics change directly. Authenticated jump requests already
+    // fail during the windup, so they cannot exercise this independent guard.
+    let epoch = k.world().body(actor).unwrap().accepted().epoch();
+    k.enqueue(Command::Movement {
+        actor,
+        epoch,
+        sequence: 1,
+        intent: MotionIntent::new(Vec3::ZERO, true).unwrap(),
+    })
+    .unwrap();
+    step(&mut k);
+    assert!(!k.world().body(actor).unwrap().accepted().grounded());
+    for _ in 0..16 {
+        step(&mut k);
+    }
+    assert_eq!(
+        k.take_cast_outcome().unwrap().result,
+        Err(CastRejection::Busy)
+    );
+    assert_eq!(
+        k.world().vital(actor, EntityVital::Health).unwrap().current,
+        50
+    );
+    assert_eq!(
+        k.world().vital(actor, EntityVital::Mana).unwrap().current,
+        100
+    );
+}

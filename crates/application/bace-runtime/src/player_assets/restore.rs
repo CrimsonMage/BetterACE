@@ -155,8 +155,8 @@ pub fn prepare_loaded_avatar(
         &stats,
         assets.projectile_shapes,
     )?;
-    let profile =
-        bace_combat::preparation::prepare_physical(bace_combat::preparation::PhysicalPreparation {
+    let profile = bace_combat::preparation::prepare_physical_with_spell_levels(
+        bace_combat::preparation::PhysicalPreparation {
             actor: actor.0,
             revision: state.character.progression.revision(),
             content_hash: hash,
@@ -173,8 +173,15 @@ pub fn prepare_loaded_avatar(
             missile,
             melee_defense_modifier: 1.,
             missile_defense_modifier: 1.,
-        })
-        .map_err(|e| format!("player physical preparation: {e:?}"))?;
+        },
+        |id| {
+            dat.spells
+                .spells
+                .get(&id)
+                .map(|s| bace_magic::spell_formula_level(&s.formula))
+        },
+    )
+    .map_err(|e| format!("player physical preparation: {e:?}"))?;
     stats.skills.attack_skill = profile
         .main
         .as_ref()
@@ -182,7 +189,7 @@ pub fn prepare_loaded_avatar(
         .map_or(44, |w| w.skill);
     if let Some(shield) = &profile.shield {
         stats.skills.shield = Some(bace_simulation::PreparedShield {
-            effective_armor: shield.armor.raw as f32,
+            effective_armor: bace_combat::physical::enchanted(shield.armor) as f32,
             magic_absorption: equipment
                 .iter()
                 .find(|e| e.location == 0x200000)
@@ -307,7 +314,7 @@ pub fn prepare_loaded_avatar(
         ),
         shape: dat.shape.clone(),
         capabilities: bace_motion::Capabilities {
-            speed: dat.locomotion.profile.run.velocity.length_squared().sqrt() * run,
+            speed: dat.locomotion.server_run_speed() * run,
             jump_impulse: (jump.height * 19.6).sqrt(),
         },
         heading: 2. * position.rotation_z.atan2(position.rotation_w),

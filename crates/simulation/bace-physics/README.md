@@ -8,6 +8,38 @@ See root ARCHITECTURE.md and AGENTS.md for MUST rules.
 
 `SyntheticScene::segment_clear` adds a conservative checked obstacle query for synthetic melee tests. It rejects invalid/outside endpoints and does not establish DAT/BSP combat visibility.
 
+Finishing server movement returns an animated body to Ready in its current
+admitted style. This gives subsequent NPC motions a source state and leaves
+the superseded controls cleared. See pinned GDLE `MovementManager.cpp`
+movement completion and `bace-world/tests/locomotion.rs`.
+
+If a side contact conceals adjacent walkable support from a standing actor's
+vertical probe, the solver checks for support through the same bounded swept
+slide used by gravity. A stationary actor with verified walkable contact and
+no accepted displacement settles at rest. The approved DAT regression in
+`bace-runtime/tests/indoors_settle.rs` covers the Academy stair lip.
+An indoor portal crossing uses the same primary sphere center as cell
+membership, following pinned GDLE `CObjCell::find_cell_list`. The raised
+doorway regression exercises both a crossing and a start on the portal plane.
+An authenticated yaw sample anchors manual facing while the held turn modifier
+continues on the physics clock. Pinned GDLE `Source/PhatSDK/MovementManager.cpp`
+applies forward motion and the turn modifier independently. The approved-DAT
+Academy test runs through the authored south arch while changing heading.
+A validated jump retires any superseded server movement and turn through their
+normal completion paths. This restores the admitted Ready drive and clears the
+abandoned turn rate before the next physics step. The simulation's door approach
+regression exercises the handoff from a server turn into an accepted jump.
+
+The resident geometry index shares independently validated cell maps by
+landblock. The 1,024-cell preparation limit applies to cold input, and the
+resident index follows the configured landblock limit of at most 4,096 blocks.
+Admission and eviction preserve the common landblock metric and the same
+immutable cells for other regions. Pinned ACE `LandblockManager` and GDLE
+`CServerCellManager::GetObjCell` resolve a block before resolving its local cell.
+Both pinned `LandDefs` implementations derive the block offset from that
+shared grid. The approved-DAT replay combines e74e, 7f03 and Academy 8602
+and checks cell sharing, frame translation and eviction.
+
 ## GDLE scalar cell-local query foundation
 
 `GdleBspCell` now supplies source-backed collision **queries** independent of the
@@ -111,6 +143,19 @@ sphere/cylinder contacts. A failed query returns no accepted body state. Each
 query is work-bounded; no scene query opens files or waits. The world retains this
 same Body and reports geometry failures per actor. Prepared object collision can
 be disabled/re-enabled for doors while immutable face data remains shared.
+
+The ordered dynamic-collider index groups primitives by cell while keeping one
+object-ID-ordered collider buffer. Body sweeps query the same current and portal
+neighbor cells as the slice scan. Placement checks query the accepted destination
+cell. Collider membership and poses update during the tick before the next body
+steps. The slice entry point provides a scalar reference for the portal, exact
+contact tie and 250-body differential tests in `tests/dynamic_colliders.rs`.
+The index changes candidate lookup and keeps the admitted collision predicates,
+portal translations and work budget.
+Three optimized runs of 250 synthetic bodies over 300 ticks took 44.3–63.8 ms
+with slice scans and 30.5–45.8 ms with the index, including index rebuilds.
+Each pair preserved identical final accepted states and contacts. These elapsed
+times cover the collision workload in this test.
 
 `GeometrySpawn` requires a prepared collision shape. Geometry bodies reject raw
 jump flags; only an explicit character-authorized jump may consume the jump

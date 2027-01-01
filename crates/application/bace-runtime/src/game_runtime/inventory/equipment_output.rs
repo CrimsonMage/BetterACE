@@ -54,13 +54,15 @@ fn equipment_focus_item(
 }
 impl GameRuntime {
     pub fn pending_inventory_equipment_visibility(&self) -> Option<&EquipmentVisibilityUpdate> {
-        self.inventory
-            .equipment
-            .as_ref()
-            .filter(|g| !g.visibility_accepted)?
-            .visibility
-            .as_ref()
+        self.inventory.lanes().find_map(|(_, lane)| {
+            lane.equipment
+                .as_ref()
+                .filter(|gear| !gear.visibility_accepted)?
+                .visibility
+                .as_ref()
+        })
     }
+
     /// Only after the visibility owner accepts this exact durable model/child graph.
     pub fn acknowledge_inventory_equipment_visibility(
         &mut self,
@@ -68,46 +70,42 @@ impl GameRuntime {
     ) -> Result<(), String> {
         let gear = self
             .inventory
-            .equipment
-            .as_mut()
+            .equipment_lanes
+            .iter_mut()
+            .flatten()
+            .find_map(|lane| {
+                lane.equipment.as_mut().filter(|gear| {
+                    gear.visibility
+                        .as_ref()
+                        .is_some_and(|update| update.operation == operation)
+                })
+            })
             .ok_or("equipment visibility owner missing")?;
-        if gear
-            .visibility
-            .as_ref()
-            .is_none_or(|v| v.operation != operation)
-            || gear.visibility_accepted
-        {
-            return Err("equipment visibility correlation".into());
-        }
-        gear.visibility_accepted = true;
-        Ok(())
+        gear.acknowledge_visibility(operation)
     }
-    pub(super) fn project_inventory_equipment(&mut self) -> Result<(), String> {
+
+    pub(super) fn project_inventory_equipment(
+        &mut self,
+        lane: &mut InventoryLane,
+    ) -> Result<(), String> {
         if self.network_output.len() >= self.limits.messages {
             return Ok(());
         }
-        if self
-            .inventory
+        if lane
             .equipment
             .as_ref()
             .is_none_or(|g| g.visibility.is_none())
         {
-            let fresh = self
-                .inventory
+            let fresh = lane
                 .pending
                 .as_ref()
                 .and_then(|p| p.completion.as_ref())
                 .and_then(|c| c.work.fresh.as_ref())
                 .map(|stack| stack.item.id);
             if let Some(id) = fresh
-                && !self
-                    .inventory
-                    .equipment
-                    .as_ref()
-                    .is_some_and(|g| g.fresh_registered)
+                && !lane.equipment.as_ref().is_some_and(|g| g.fresh_registered)
             {
-                let actor = self
-                    .inventory
+                let actor = lane
                     .pending
                     .as_ref()
                     .expect("equipment owner")
@@ -127,34 +125,34 @@ impl GameRuntime {
                     bace_replication::Sequences::new(256)
                         .map_err(|e| format!("fresh equipment sequences: {e:?}"))?,
                 );
-                self.inventory
-                    .equipment
+                lane.equipment
                     .as_mut()
                     .expect("equipment owner")
                     .fresh_registered = true;
             }
-            let value = self.prepare_equipment_visibility()?;
-            self.inventory
-                .equipment
+            let value = self.prepare_equipment_visibility(lane)?;
+            lane.equipment
                 .as_mut()
                 .ok_or("equipment output owner missing")?
                 .visibility = Some(value);
         }
-        if !self
-            .inventory
+        if !lane
             .equipment
             .as_ref()
             .is_some_and(|g| g.visibility_accepted)
         {
-            let update = self
-                .inventory
+            let update = lane
                 .equipment
                 .as_ref()
                 .and_then(|g| g.visibility.as_ref())
                 .ok_or("equipment visibility handoff missing")?;
             let operation = update.operation;
             match self.visibility.service.replace_equipment_blueprint(update) {
-                Ok(()) => self.acknowledge_inventory_equipment_visibility(operation)?,
+                Ok(()) => lane
+                    .equipment
+                    .as_mut()
+                    .ok_or("equipment visibility owner missing")?
+                    .acknowledge_visibility(operation)?,
                 Err(crate::visibility_service::VisibilityServiceError::Capacity) => return Ok(()),
                 Err(error) => return Err(format!("equipment visibility retained: {error:?}")),
             }
@@ -164,8 +162,7 @@ impl GameRuntime {
         if !self.observer_room(1, 1024 * 1024) {
             return Ok(());
         }
-        let pending = self
-            .inventory
+        let pending = lane
             .pending
             .as_ref()
             .ok_or("equipment pending owner missing")?;
@@ -184,8 +181,7 @@ impl GameRuntime {
             .equipment
             .as_ref()
             .ok_or("equipment patch missing")?;
-        let visibility = self
-            .inventory
+        let visibility = lane
             .equipment
             .as_ref()
             .and_then(|g| g.visibility.as_ref())
@@ -478,15 +474,14 @@ impl GameRuntime {
                     .map(|m| (m.queue, m.bytes))
                     .collect(),
             });
-        self.inventory.pending = None;
+        lane.pending = None;
         Ok(())
     }
-    fn prepare_equipment_visibility(&mut self) -> Result<EquipmentVisibilityUpdate, String> {
-        let p = self
-            .inventory
-            .pending
-            .as_ref()
-            .ok_or("equipment output missing")?;
+    fn prepare_equipment_visibility(
+        &mut self,
+        lane: &InventoryLane,
+    ) -> Result<EquipmentVisibilityUpdate, String> {
+        let p = lane.pending.as_ref().ok_or("equipment output missing")?;
         let c = p
             .completion
             .as_ref()

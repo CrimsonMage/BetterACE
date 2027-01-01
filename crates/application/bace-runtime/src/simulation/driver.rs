@@ -1,6 +1,10 @@
 //! Tick pacing, bounded output delivery and recoverable worker exit.
 use super::*;
 
+// Service several owners per tick while each channel retains the remaining
+// receipts in FIFO order under pressure.
+const PLAYER_RECEIPTS_PER_PASS: usize = 16;
+
 pub(super) struct SimulationOutputs {
     pub(super) social: super::social::SocialSenders,
     pub(super) player_deaths: super::death_outputs::DeathSenders,
@@ -46,6 +50,7 @@ pub(super) struct SimulationOutputs {
     pub(super) pet_events: mpsc::SyncSender<PetEvent>,
     pub(super) pet_outcomes: mpsc::SyncSender<bace_simulation::PetOutcome>,
     pub(super) vendor_outcomes: mpsc::SyncSender<bace_simulation::VendorOutcome>,
+    pub(super) housing_outcomes: mpsc::SyncSender<bace_simulation::HousingCommandOutcome>,
     pub(super) portal_proposals: mpsc::SyncSender<PortalServiceTicket>,
     pub(super) portal_events: mpsc::SyncSender<PortalServiceEvent>,
     pub(super) generator_requests: mpsc::SyncSender<GeneratorHostRequest>,
@@ -99,6 +104,7 @@ pub(super) fn drive_owned(
     let mut pending_pet_events = None;
     let mut pending_pet_outcomes = None;
     let mut pending_vendor_outcomes = None;
+    let mut pending_housing_outcomes = None;
     let mut pending_portal_proposals = None;
     let mut pending_portal_events = None;
     let mut pending_generator_requests = None;
@@ -130,9 +136,13 @@ pub(super) fn drive_owned(
             .interactions
             .flush(&mut kernel, config.command_capacity);
         outputs.regions.flush(&mut kernel, config.command_capacity);
-        outputs.player_admissions.flush(&mut kernel, 1);
+        outputs
+            .player_admissions
+            .flush(&mut kernel, bace_simulation::PLAYER_ADMISSION_BATCH);
         outputs.region_admissions.flush(&mut kernel, 1);
-        outputs.player_snapshots.flush(&mut kernel, 1);
+        outputs
+            .player_snapshots
+            .flush(&mut kernel, bace_simulation::PLAYER_SNAPSHOT_BATCH);
         outputs
             .item_mana_queries
             .flush(&mut kernel, config.command_capacity);
@@ -145,9 +155,15 @@ pub(super) fn drive_owned(
         outputs
             .inventory_output
             .flush(&mut kernel, config.command_capacity);
-        outputs.visibility.flush(&mut kernel, 1);
-        outputs.object_view.flush(&mut kernel, 1);
-        outputs.locomotion.flush(&mut kernel, 1);
+        outputs
+            .visibility
+            .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
+        outputs
+            .object_view
+            .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
+        outputs
+            .locomotion
+            .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
         outputs.physical_resource.flush(&mut kernel, 1);
         outputs.magic_resource.flush(&mut kernel, 1);
         // Preserve output before draining new inputs. A stalled consumer applies
@@ -321,6 +337,12 @@ pub(super) fn drive_owned(
             config.command_capacity,
         );
         flush_outputs(
+            || kernel.pop_housing_outcome(),
+            &outputs.housing_outcomes,
+            &mut pending_housing_outcomes,
+            config.command_capacity,
+        );
+        flush_outputs(
             || kernel.take_portal_proposal(),
             &outputs.portal_proposals,
             &mut pending_portal_proposals,
@@ -391,9 +413,13 @@ pub(super) fn drive_owned(
             .interactions
             .flush(&mut kernel, config.command_capacity);
         outputs.regions.flush(&mut kernel, config.command_capacity);
-        outputs.player_admissions.flush(&mut kernel, 1);
+        outputs
+            .player_admissions
+            .flush(&mut kernel, bace_simulation::PLAYER_ADMISSION_BATCH);
         outputs.region_admissions.flush(&mut kernel, 1);
-        outputs.player_snapshots.flush(&mut kernel, 1);
+        outputs
+            .player_snapshots
+            .flush(&mut kernel, bace_simulation::PLAYER_SNAPSHOT_BATCH);
         outputs
             .item_mana_queries
             .flush(&mut kernel, config.command_capacity);
@@ -406,9 +432,15 @@ pub(super) fn drive_owned(
         outputs
             .inventory_output
             .flush(&mut kernel, config.command_capacity);
-        outputs.visibility.flush(&mut kernel, 1);
-        outputs.object_view.flush(&mut kernel, 1);
-        outputs.locomotion.flush(&mut kernel, 1);
+        outputs
+            .visibility
+            .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
+        outputs
+            .object_view
+            .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
+        outputs
+            .locomotion
+            .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
         outputs.physical_resource.flush(&mut kernel, 1);
         outputs.magic_resource.flush(&mut kernel, 1);
         flush_outputs(
@@ -580,6 +612,12 @@ pub(super) fn drive_owned(
             config.command_capacity,
         );
         flush_outputs(
+            || kernel.pop_housing_outcome(),
+            &outputs.housing_outcomes,
+            &mut pending_housing_outcomes,
+            config.command_capacity,
+        );
+        flush_outputs(
             || kernel.take_portal_proposal(),
             &outputs.portal_proposals,
             &mut pending_portal_proposals,
@@ -665,9 +703,13 @@ pub(super) fn drive_owned(
         .interactions
         .flush(&mut kernel, config.command_capacity);
     outputs.regions.flush(&mut kernel, config.command_capacity);
-    outputs.player_admissions.flush(&mut kernel, 1);
+    outputs
+        .player_admissions
+        .flush(&mut kernel, bace_simulation::PLAYER_ADMISSION_BATCH);
     outputs.region_admissions.flush(&mut kernel, 1);
-    outputs.player_snapshots.flush(&mut kernel, 1);
+    outputs
+        .player_snapshots
+        .flush(&mut kernel, bace_simulation::PLAYER_SNAPSHOT_BATCH);
     outputs
         .item_mana_queries
         .flush(&mut kernel, config.command_capacity);
@@ -680,9 +722,15 @@ pub(super) fn drive_owned(
     outputs
         .inventory_output
         .flush(&mut kernel, config.command_capacity);
-    outputs.visibility.flush(&mut kernel, 1);
-    outputs.object_view.flush(&mut kernel, 1);
-    outputs.locomotion.flush(&mut kernel, 1);
+    outputs
+        .visibility
+        .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
+    outputs
+        .object_view
+        .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
+    outputs
+        .locomotion
+        .flush(&mut kernel, PLAYER_RECEIPTS_PER_PASS);
     outputs.physical_resource.flush(&mut kernel, 1);
     outputs.magic_resource.flush(&mut kernel, 1);
     SimulationExit {
@@ -737,6 +785,7 @@ pub(super) fn drive_owned(
         undelivered_pet_events: pending_pet_events.into_iter().collect(),
         undelivered_pet_outcomes: pending_pet_outcomes.into_iter().collect(),
         undelivered_vendor_outcomes: pending_vendor_outcomes.into_iter().collect(),
+        undelivered_housing_outcomes: pending_housing_outcomes.into_iter().collect(),
         undelivered_portal_proposals: pending_portal_proposals.into_iter().collect(),
         undelivered_portal_events: pending_portal_events.into_iter().collect(),
         undelivered_generator_requests: pending_generator_requests.into_iter().collect(),

@@ -243,6 +243,10 @@ fn real_avatar_dat_and_saved_state_admit_without_synthetic_scene() {
             generation: 1,
         },
         binding,
+        identity: bace_types::ObjectIdentity {
+            alias: binding.actor,
+            guid: bace_types::ObjectGuid(0x1_0000_0001),
+        },
         lease: bace_persistence::CharacterLease {
             character_id: binding.actor.0,
             epoch: 1,
@@ -267,6 +271,7 @@ fn real_avatar_dat_and_saved_state_admit_without_synthetic_scene() {
             vitae: false,
             account_15_days: true,
             entitlement: 0,
+            advocate: false,
             quest_allowed: true,
             teleporting: false,
             recently_teleported: false,

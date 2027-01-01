@@ -208,6 +208,89 @@ fn contained_tree_admission_keeps_child_parent_and_only_root_generator_membershi
             .unwrap()
     );
 }
+
+#[test]
+fn contained_tree_ignores_unrelated_rows_and_retries_its_exact_ids_after_slot_conflict() {
+    let mut k = Kernel::new_hosted(bace_world::World::default(), 128, 128).unwrap();
+    k.configure_generators(Arc::new(RandomRoot::new([7; 32], 1).unwrap()), 1000, true)
+        .unwrap();
+    for id in 100..=4196 {
+        let mut unrelated = item(id, 0, false);
+        unrelated.place = ItemPlace::World;
+        k.register_inventory_item(unrelated).unwrap();
+    }
+    let player = EntityId(1);
+    k.register_inventory_container(container(player.0, Some(player.0)))
+        .unwrap();
+    k.register_inventory_container(container(10, None)).unwrap();
+    k.register_inventory_item(item(10, player.0, true)).unwrap();
+    k.register_generator(Arc::new(definition(10, 8))).unwrap();
+    let occupant = item(11, 10, true);
+    k.register_inventory_container(container(11, None)).unwrap();
+    k.register_inventory_item(occupant.clone()).unwrap();
+    assert_eq!(k.actor_inventory_burden(player), Ok(2));
+
+    let req = request(&mut k, 0x80000d01);
+    let root = req.entities[0];
+    let child = EntityId(0x80000d02);
+    k.supply_generator_request_ids(req.intent.key, 1, &[child])
+        .unwrap();
+    let mut bag = item(root.0, 10, true);
+    let nested = item(child.0, root.0, false);
+    let containers = [container(root.0, None)];
+    assert!(matches!(
+        k.admit_generated_item_trees(
+            req.intent.key,
+            &[bag.clone(), nested.clone()],
+            &containers,
+            &[root],
+            None,
+        ),
+        Err(GeneratorServiceError::GeneratedItemForest {
+            stage: "contained inventory registration",
+            entity,
+            slot: Some(0),
+            inventory: Some(InventoryRejection::InvalidPlacement),
+        }) if entity == root
+    ));
+    assert_eq!(k.inventory_item(occupant.id), Some(&occupant));
+    for item in [&bag, &nested] {
+        assert!(k.inventory_item(item.id).is_none());
+        assert_eq!(
+            k.register_inventory_item(item.clone()),
+            Err(InventoryRejection::InvalidState),
+            "the failed placement retains the reserved identity"
+        );
+    }
+    assert!(k.inventory_container(root).is_none());
+    assert_eq!(k.actor_inventory_burden(player), Ok(2));
+
+    bag.place = ItemPlace::Contained {
+        container: EntityId(10),
+        slot: 2,
+        equipped: 0,
+    };
+    let accepted = k
+        .admit_generated_item_trees(
+            req.intent.key,
+            &[bag.clone(), nested.clone()],
+            &containers,
+            &[root],
+            None,
+        )
+        .unwrap();
+    assert_eq!(accepted.roots, [root]);
+    assert_eq!(accepted.entities, [root, child]);
+    assert!(accepted.failed_roots.is_empty());
+    assert_eq!(k.inventory_item(occupant.id), Some(&occupant));
+    assert_eq!(k.inventory_item(root), Some(&bag));
+    assert_eq!(k.inventory_item(child), Some(&nested));
+    assert_eq!(k.actor_inventory_burden(player), Ok(4));
+    assert!(matches!(
+        k.admit_generated_item_trees(req.intent.key, &[bag, nested], &containers, &[root], None),
+        Err(GeneratorServiceError::Stale)
+    ));
+}
 #[test]
 fn chest_profiles_use_refreshed_contained_slots_in_source_order() {
     // The pinned ACE GeneratorProfile.Spawn_Container inserts each generated

@@ -246,3 +246,25 @@ fn cold_zero_mana_cleanup_blocks_entry_until_exact_caster_removal_without_replay
         "restart cleanup must not replay depletion notices"
     );
 }
+
+#[test]
+fn luminance_item_mana_usage_scales_the_burn_before_fractional_accumulation() {
+    // ACE Player_Tick.ManaConsumersTick and Creature_Rating.GetNegativeRatingMod.
+    // Two ranks at five rating each reduce eleven points per beat to ten.
+    let mut k = fixture(100, -2.2);
+    k.equipment_mana
+        .players
+        .get_mut(&EntityId(1))
+        .unwrap()
+        .rating = 10;
+    k.step_equipment_mana(5.).unwrap();
+    assert_eq!(
+        k.equipment_mana.players[&EntityId(1)].items[&EntityId(2)].current,
+        Some(90)
+    );
+    k.step_equipment_mana(10.).unwrap();
+    assert_eq!(
+        k.equipment_mana.players[&EntityId(1)].items[&EntityId(2)].current,
+        Some(80)
+    );
+}

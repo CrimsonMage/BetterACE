@@ -32,6 +32,8 @@ pub(super) fn fixture(source_present: bool) -> (Magic, World) {
     magic.flying.insert(
         EntityId(90),
         Flying {
+            ring: None,
+            guid: world.projectile_identity(EntityId(90)).unwrap().guid,
             proc_parent: None,
             pending_damage: None,
             launch_wand: None,

@@ -1,62 +1,14 @@
 use bace_content_tools::compile;
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_persistence::ContentCandidate;
 use bace_runtime::{PublicationResult, load_catalog, publish_pending_once};
-use std::process::Command;
 struct Cluster(tempfile::TempDir);
 impl Cluster {
     fn start() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("data");
-        let output = Command::new("initdb")
-            .args([
-                "-A",
-                "trust",
-                "-U",
-                "bace_test",
-                "--no-locale",
-                "-E",
-                "UTF8",
-                "-D",
-            ])
-            .arg(&data)
-            .output()
-            .expect("PostgreSQL initdb required for publication integration");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let options = format!("-h '' -k {}", root.path().display());
-        let output = Command::new("pg_ctl")
-            .arg("-D")
-            .arg(data)
-            .arg("-l")
-            .arg(root.path().join("log"))
-            .args(["-o", &options, "-w", "start"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Self(root)
+        Self(tempfile::tempdir().unwrap())
     }
     fn url(&self) -> String {
-        format!(
-            "postgresql:///postgres?host={}&user=bace_test",
-            self.0.path().display()
-        )
-    }
-}
-impl Drop for Cluster {
-    fn drop(&mut self) {
-        let _ = Command::new("pg_ctl")
-            .arg("-D")
-            .arg(self.0.path().join("data"))
-            .args(["-m", "immediate", "-w", "stop"])
-            .output();
+        format!("sqlite://{}/betterace.sqlite3", self.0.path().display())
     }
 }
 fn candidate(id: u32) -> ContentCandidate {
@@ -75,7 +27,7 @@ fn candidate(id: u32) -> ContentCandidate {
 #[tokio::test]
 async fn validates_off_thread_quarantines_then_delivers_whole_generation() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
     store.migrate().await.unwrap();
     let mut catalog = load_catalog(&store).await.unwrap();
     let original = catalog.snapshot();
@@ -128,13 +80,13 @@ async fn validates_off_thread_quarantines_then_delivers_whole_generation() {
 }
 
 #[tokio::test]
-async fn reserved_postgres_save_worker_commits_and_drains() {
+async fn reserved_sqlite_save_worker_commits_and_drains() {
     use bace_persistence::SaveSnapshot;
-    use bace_runtime::saves::{SaveWorkerConfig, WriteOutcome, spawn_postgres_save_worker};
+    use bace_runtime::saves::{SaveWorkerConfig, WriteOutcome, spawn_sqlite_save_worker};
     let cluster = Cluster::start();
-    let admin = PgStore::connect(&cluster.url(), 1).await.unwrap();
+    let admin = SqliteStore::connect(&cluster.url(), 1).await.unwrap();
     admin.migrate().await.unwrap();
-    let worker = spawn_postgres_save_worker(&cluster.url(), SaveWorkerConfig::default())
+    let worker = spawn_sqlite_save_worker(&cluster.url(), SaveWorkerConfig::default())
         .await
         .unwrap();
     let first = SaveSnapshot {

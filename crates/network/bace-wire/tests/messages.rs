@@ -2,6 +2,46 @@ use bace_wire::opcode::{GameActionType, GameEventType, GameMessageOpcode};
 use bace_wire::*;
 
 #[test]
+fn pinned_ace_title_set_and_display_update_have_dword_fields() {
+    // GameActionSetTitle reads one UInt32 and ignores a bounded suffix.
+    let request = [
+        0xb1, 0xf7, 0, 0, 9, 0, 0, 0, 0x2c, 0, 0, 0, 0x7e, 3, 0, 0, 0xde,
+    ];
+    let envelope = GameActionEnvelope::decode(&request, 32).unwrap();
+    assert_eq!(envelope.action, GameActionType::TitleSet);
+    assert_eq!(
+        UiInput::decode(envelope.action, envelope.payload, 32).unwrap(),
+        UiInput {
+            action: UiAction::TitleSet(894),
+            trailing_bytes: 1
+        },
+    );
+    for end in 0..4 {
+        assert_eq!(
+            UiInput::decode(envelope.action, &envelope.payload[..end], 32),
+            Err(WireError::Truncated)
+        );
+    }
+    assert_eq!(
+        SimpleGameEvent::DisplayTitle(894).encode(0x5000_0001, 7),
+        [
+            0xb0, 0xf7, 0, 0, 1, 0, 0, 0x50, 7, 0, 0, 0, 0x2b, 0, 0, 0, 0x7e, 3, 0, 0, 1, 0, 0, 0,
+        ]
+    );
+}
+
+#[test]
+fn new_title_event_keeps_current_display_title() {
+    // Pinned ACE GameEventUpdateTitle writes the title and a u32 display flag.
+    assert_eq!(
+        SimpleGameEvent::UpdateTitle(889).encode(0x5000_0001, 7),
+        [
+            0xb0, 0xf7, 0, 0, 1, 0, 0, 0x50, 7, 0, 0, 0, 0x2b, 0, 0, 0, 0x79, 3, 0, 0, 0, 0, 0, 0,
+        ]
+    );
+}
+
+#[test]
 fn envelopes_bound_borrowed_payloads_and_reject_wrong_family_and_truncated_header() {
     let bytes = GameActionEnvelope {
         sequence: 1,

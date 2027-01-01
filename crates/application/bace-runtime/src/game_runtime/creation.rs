@@ -10,7 +10,6 @@ use bace_types::EntityId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Character,
-    Items,
     Cold,
     Prepared,
     Commit,
@@ -18,28 +17,23 @@ enum Phase {
 }
 struct Work {
     wire: bace_wire::CharacterCreateRequest,
+    slot: Option<u16>,
     account: Arc<bace_auth::AccountRecord>,
     generation: Arc<bace_storage_codec::PackGeneration>,
     unix: u64,
     correlation: u64,
     phase: Phase,
     entity: Option<EntityId>,
-    items: Option<Vec<u32>>,
     cold_pending: bool,
     prepared: Option<PreparedCharacterCreation>,
     response: Option<u32>,
     retry_at: u64,
     failure: Option<String>,
 }
-struct ItemCompletion {
-    key: SessionKey,
-    result: Result<Vec<u32>, String>,
-}
 pub(super) struct CreationRuntime {
     worker: Option<CreationPreparationWorker>,
     profile: Arc<bace_content::CharacterStartProfileV1>,
     work: BTreeMap<SessionKey, Work>,
-    item_job: Option<Job<ItemCompletion>>,
     unexpected: Option<CreationPreparationCompletion>,
     capacity: usize,
     maximum_slots: u16,
@@ -63,7 +57,6 @@ impl CreationRuntime {
             worker: Some(CreationPreparationWorker::start(manifest, capacity)?),
             profile,
             work: BTreeMap::new(),
-            item_job: None,
             unexpected: None,
             capacity,
             maximum_slots,
@@ -71,7 +64,6 @@ impl CreationRuntime {
     }
     pub(super) fn pending(&self) -> bool {
         !self.work.is_empty()
-            || self.item_job.is_some()
             || self.unexpected.is_some()
             || self.worker.as_ref().is_some_and(|w| w.pending() != 0)
     }
@@ -111,7 +103,7 @@ impl GameRuntime {
         }
         if self.creation.work.contains_key(&key)
             || self.creation.work.len() >= self.creation.capacity
-            || self.login_key == Some(key)
+            || self.login_busy_for(key)
             || self.login_queue.iter().any(|(k, _)| *k == key)
         {
             return Ok(CreationIngress::Blocked);
@@ -131,9 +123,13 @@ impl GameRuntime {
                 return self.reject_creation_ingress(key, 5);
             }
         };
-        if wire.character_slot >= u32::from(self.creation.maximum_slots)
-            || crate::character_preparation::creation_request(&wire, &session.account, 0x50000001)
-                .is_err()
+        let slot = match wire.character_slot {
+            bace_wire::CharacterCreateRequest::SERVER_ASSIGNED_SLOT => None,
+            slot if slot < u32::from(self.creation.maximum_slots) => Some(slot as u16),
+            _ => return self.reject_creation_ingress(key, 5),
+        };
+        if crate::character_preparation::creation_request(&wire, &session.account, 0x50000001)
+            .is_err()
         {
             return self.reject_creation_ingress(key, 5);
         }
@@ -163,13 +159,13 @@ impl GameRuntime {
             key,
             Work {
                 wire,
+                slot,
                 account: Arc::new(session.account.clone()),
                 generation: self.bootstrap.pack.generation.clone(),
                 unix,
                 correlation: self.next,
                 phase: Phase::Character,
                 entity: None,
-                items: None,
                 cold_pending: false,
                 prepared: None,
                 response: None,
@@ -229,7 +225,7 @@ impl GameRuntime {
                     return Err("allocated character identity range".into());
                 }
                 work.entity = Some(EntityId(*id));
-                work.phase = Phase::Items;
+                work.phase = Phase::Cold;
             }
             Ok(PlayerIoResult::Created(id)) if work.phase == Phase::Commit => {
                 if work.entity != Some(EntityId(*id)) {
@@ -271,24 +267,6 @@ impl GameRuntime {
         if self.creation.unexpected.is_some() {
             return Err("unrelated creation completion retained".into());
         }
-        if let Some(done) = ready(&mut self.creation.item_job) {
-            let work = self
-                .creation
-                .work
-                .get_mut(&done.key)
-                .ok_or("creation item allocation owner missing")?;
-            match done.result {
-                Ok(ids) => {
-                    work.items = Some(ids);
-                    work.phase = Phase::Cold;
-                    work.failure = None;
-                }
-                Err(error) => {
-                    work.failure = Some(error);
-                    work.retry_at = unix.checked_add(1000).ok_or("creation retry clock")?;
-                }
-            }
-        }
         for _ in 0..self.limits.work_per_poll {
             let Some(done) = self
                 .creation
@@ -305,7 +283,7 @@ impl GameRuntime {
                     && w.correlation == done.correlation
                     && w.account.id == done.account
                     && w.entity == Some(done.entity)
-                    && u32::from(done.slot) == w.wire.character_slot
+                    && done.slot == w.slot
                     && Arc::ptr_eq(&w.generation, &done.generation)
             });
             if !valid {
@@ -339,6 +317,7 @@ impl GameRuntime {
         Ok(())
     }
     fn advance_creation(&mut self, key: SessionKey, unix: u64) -> Result<(), String> {
+        let login_inflight = self.login_busy_for(key);
         let work = self
             .creation
             .work
@@ -347,8 +326,7 @@ impl GameRuntime {
         if unix < work.retry_at {
             return Ok(());
         }
-        let login_pending =
-            self.login_key == Some(key) || self.login_queue.iter().any(|(k, _)| *k == key);
+        let login_pending = login_inflight || self.login_queue.iter().any(|(k, _)| *k == key);
         match work.phase {
             Phase::Character | Phase::Commit => {
                 if !login_pending {
@@ -362,20 +340,6 @@ impl GameRuntime {
                     ));
                 }
             }
-            Phase::Items => {
-                if self.creation.item_job.is_none() {
-                    let store = self.bootstrap.store.clone();
-                    self.creation.item_job = Some(Box::pin(async move {
-                        ItemCompletion {
-                            key,
-                            result: store
-                                .allocate_dynamic_ids(1023)
-                                .await
-                                .map_err(|e| e.to_string()),
-                        }
-                    }));
-                }
-            }
             Phase::Cold => {
                 if !work.cold_pending {
                     let request = CreationPreparationRequest {
@@ -384,48 +348,36 @@ impl GameRuntime {
                         account: work.account.clone(),
                         wire: work.wire.clone(),
                         entity: work.entity.ok_or("creation character ID missing")?,
-                        item_ids: work.items.take().ok_or("creation item IDs missing")?,
-                        slot: work.wire.character_slot as u16,
+                        slot: work.slot,
                         maximum_slots: self.creation.maximum_slots,
                         generation: work.generation.clone(),
                         profile: self.creation.profile.clone(),
                         now_unix_millis: work.unix,
                     };
-                    match self
+                    work.cold_pending = self
                         .creation
                         .worker
                         .as_mut()
                         .ok_or("creation worker stopped")?
                         .try_submit(request)
-                    {
-                        Ok(()) => work.cold_pending = true,
-                        Err(request) => {
-                            work.items = Some(request.item_ids);
-                        }
-                    }
+                        .is_ok();
                 }
             }
             Phase::Prepared => {
                 let prepared = work.prepared.take().ok_or("creation proposal missing")?;
-                let PreparedCharacterCreation {
+                let PreparedCharacterCreation { frozen, geometry } = prepared;
+                match self.players.stage_creation_with_ids(
+                    key,
                     frozen,
-                    geometry,
-                    unused_item_ids,
-                } = prepared;
-                match self
-                    .players
-                    .stage_creation(key, frozen, work.wire.character_slot as u16)
-                {
+                    work.slot,
+                    crate::game_login::StarterIds::Assign,
+                ) {
                     Ok(()) => {
                         work.phase = Phase::Commit;
                         self.login_queue.push_back((key, PlayerIoAction::Create));
                     }
                     Err((error, frozen)) => {
-                        work.prepared = Some(PreparedCharacterCreation {
-                            frozen,
-                            geometry,
-                            unused_item_ids,
-                        });
+                        work.prepared = Some(PreparedCharacterCreation { frozen, geometry });
                         work.failure = Some(error);
                     }
                 }

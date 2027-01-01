@@ -28,6 +28,7 @@ todo = "deny"
 unimplemented = "deny"
 
 [workspace.dependencies]
+socket2 = "0.6"
 bace-random = { path = "crates/foundation/bace-random" }
 hmac = "0.12"
 bace-content-studio = { path = "crates/application/bace-content-studio" }
@@ -74,7 +75,7 @@ bace-world-events = { path = "crates/gameplay/bace-world-events" }
 bace-activities = { path = "crates/gameplay/bace-activities" }
 bace-persistence = { path = "crates/storage/bace-persistence" }
 bace-storage-codec = { path = "crates/storage/bace-storage-codec" }
-bace-db-postgres = { path = "crates/storage/bace-db-postgres" }
+bace-db-sqlite = { path = "crates/storage/bace-db-sqlite" }
 bace-admin = { path = "crates/application/bace-admin" }
 bace-tooling = { path = "crates/application/bace-tooling" }
 bace-runtime = { path = "crates/application/bace-runtime" }
@@ -89,7 +90,7 @@ toml = "0.9"
 postcard = { version = "1.1", features = ["alloc", "use-std"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "process", "io-util"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "migrate", "macros"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

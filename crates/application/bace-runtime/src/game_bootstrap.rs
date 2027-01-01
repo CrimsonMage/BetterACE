@@ -9,7 +9,7 @@ use crate::{
 };
 use bace_config::ServerConfig;
 use bace_dat::{DatArchive, DatStore};
-use bace_db_postgres::{PgStore, WorldOwner};
+use bace_db_sqlite::{SqliteStore, WorldOwner};
 use bace_persistence::StoredAllegiance;
 use bace_storage_codec::{PackLimits, PackManifest};
 use std::{
@@ -57,7 +57,7 @@ impl GameClock {
 
 pub struct GameBootstrap {
     pub config: ServerConfig,
-    pub store: PgStore,
+    pub store: SqliteStore,
     pub world_owner: WorldOwner,
     pub random: BoundGameplayRandom,
     pub world_settings: PreparedWorldSettings,
@@ -91,13 +91,13 @@ impl GameBootstrap {
         });
         let url = config.resolve_database_url().map_err(|e| e.to_string())?;
         let store = {
-            let _step = trace.step("connect to PostgreSQL");
-            PgStore::connect_bounded(&url, config.database_connections, Duration::from_secs(30))
+            let _step = trace.step("connect to SQLite");
+            SqliteStore::connect_bounded(&url, config.database_connections, Duration::from_secs(30))
                 .await
                 .map_err(|e| e.to_string())?
         };
         {
-            let _step = trace.step("apply PostgreSQL migrations");
+            let _step = trace.step("apply SQLite migrations");
             store.migrate().await.map_err(|e| e.to_string())?;
         }
         let _step = trace.step("load gameplay random key");
@@ -165,7 +165,7 @@ impl GameBootstrap {
         let index_id = config.treasure_table_set_id;
         let index_trace = trace.clone();
         let world_index = tokio::task::spawn_blocking(move || {
-            let _step = index_trace.step("load accepted treasure and class indexes");
+            let _step = index_trace.step("load accepted treasure, class and quest indexes");
             crate::region_activation::startup::load_startup_world_index(&index_generation, index_id)
         });
         // DAT hashing/indexing and accepted-pack/database reads have no shared
@@ -219,6 +219,8 @@ impl GameBootstrap {
         kernel: &mut bace_simulation::Kernel,
         clock: GameClock,
         levels: Arc<bace_character::CharacterLevelTable>,
+        quests: Vec<(String, bace_quests::QuestDefinition)>,
+        events: Vec<bace_content::EventRowV1>,
     ) -> Result<(), String> {
         kernel
             .require_prepared_generator_births()
@@ -231,6 +233,18 @@ impl GameBootstrap {
         self.random
             .configure_kernel(kernel, self.world_owner.epoch(), clock.unix_seconds())?;
         kernel
+            .keep_npc_source_inventory_resident()
+            .map_err(|error| format!("NPC source inventory startup: {error:?}"))?;
+        kernel
+            .configure_npc_services_with_catalogs(
+                self.random.root(),
+                u32::try_from(clock.unix_seconds()).map_err(|_| "NPC Unix clock overflow")?,
+                quests,
+                events,
+                self.world_settings.death.pk_server,
+            )
+            .map_err(|e| format!("NPC startup: {e:?}"))?;
+        kernel
             .configure_generators(
                 self.random.root(),
                 i64::try_from(clock.unix_seconds()).map_err(|_| "generator clock overflow")?,
@@ -242,6 +256,10 @@ impl GameBootstrap {
                 i64::try_from(clock.unix_seconds()).map_err(|_| "social clock overflow")?,
             )
             .map_err(|e| format!("social clock: {e:?}"))?;
+        // Pinned ACE PropertyManager defaults for xp_modifier and quest_xp_modifier.
+        kernel
+            .register_npc_experience_table(levels.clone(), 1.0, 1.0)
+            .map_err(|e| format!("NPC experience tables: {e:?}"))?;
         kernel
             .configure_social_experience(levels)
             .map_err(|e| format!("experience tables: {e:?}"))?;

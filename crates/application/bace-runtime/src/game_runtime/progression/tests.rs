@@ -2,6 +2,7 @@ use super::*;
 use bace_gameplay_api::SessionId;
 use bace_types::{AccountId, EntityId};
 use bace_wire::{GameActionEnvelope, opcode::GameActionType};
+mod titles;
 fn context() -> ActionContext {
     ActionContext {
         actor: EntityId(3),
@@ -163,6 +164,50 @@ fn admitted_training_keeps_durable_identity_and_reliable_sequence_on_retry() {
         .unwrap();
     assert!(!runtime.has_pending());
     assert!(runtime.failures.contains_key(&key()));
+}
+#[test]
+fn title_set_waits_for_the_exact_owner_before_display_output() {
+    let mut runtime = ProgressionRuntime::new();
+    for result in [
+        Err(bace_gameplay_api::UiError::Invalid),
+        Err(bace_gameplay_api::UiError::TitleUnchanged),
+        Ok(7),
+    ] {
+        let bytes = packet(GameActionType::TitleSet, &42u32.to_le_bytes());
+        let action = decode_action(context(), &bytes, 4096, false)
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            action.command(context()),
+            Command::Ui {
+                request: UiRequest::TitleSet(42),
+                ..
+            }
+        ));
+        runtime.pending.insert(
+            key(),
+            Pending {
+                context: context(),
+                action,
+                phase: Phase::Submitted,
+            },
+        );
+        runtime
+            .accept_ui(UiOutcome {
+                context: context(),
+                result,
+            })
+            .unwrap();
+        if result.is_ok() {
+            assert!(matches!(
+                runtime.pending[&key()].phase,
+                Phase::DisplayTitle(42)
+            ));
+        } else {
+            assert!(!runtime.has_pending());
+        }
+    }
 }
 #[test]
 fn ui_defers_only_pre_authorization_holds_and_keeps_other_sessions_distinct() {

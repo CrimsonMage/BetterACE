@@ -1,6 +1,24 @@
 use bace_character::ui::apply;
 use bace_gameplay_api::{CharacterUi, UiError, UiRequest, UiShortcut};
 #[test]
+fn title_selection_requires_entry_and_an_earned_id_and_can_be_cleared() {
+    use bace_character::ui::apply_with_titles;
+    let mut ui = CharacterUi::default();
+    let choose = |ui: &mut CharacterUi, title, entered| {
+        apply_with_titles(ui, UiRequest::TitleSet(title), entered, &[], &[], &[1, 894])
+    };
+    assert_eq!(choose(&mut ui, 1, false), Err(UiError::BeforeEntry));
+    assert_eq!(choose(&mut ui, 894, true), Ok(true));
+    assert_eq!(choose(&mut ui, 894, true), Err(UiError::TitleUnchanged));
+    for forged in [2, 895, u32::MAX] {
+        assert_eq!(choose(&mut ui, forged, true), Err(UiError::Invalid));
+        assert_eq!(ui.display_title, 894);
+    }
+    assert_eq!(choose(&mut ui, 0, true), Ok(true));
+    assert_eq!(ui.display_title, 0);
+}
+
+#[test]
 fn malformed_options_are_atomic_and_prelogin_defaults_cannot_erase_settings() {
     let mut state = CharacterUi {
         options1: 42,

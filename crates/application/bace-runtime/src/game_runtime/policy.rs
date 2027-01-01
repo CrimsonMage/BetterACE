@@ -19,6 +19,40 @@ impl Default for PlayerLoginPolicy {
     }
 }
 impl PlayerLoginPolicy {
+    fn staff_privileges(
+        self,
+        access: bace_auth::AccessLevel,
+        flag: impl Fn(u32) -> bool,
+        advocate_level: i32,
+    ) -> bace_gameplay_api::staff::StaffPrivileges {
+        let mut roles = if self.override_character_permissions {
+            // A demoted account must not recover stale staff flags on login.
+            // ACE Player.SetEphemeralValues preserves a quest-earned Advocate.
+            let mut current = bace_auth::CharacterPrivileges::from_account(access);
+            current.advocate |= flag(43) && flag(47);
+            current
+        } else {
+            bace_auth::CharacterPrivileges {
+                advocate: flag(47),
+                sentinel: flag(46),
+                envoy: flag(9005),
+                developer: flag(45),
+                admin: flag(44),
+                psr: flag(97),
+            }
+        };
+        roles.psr |= flag(43) && roles.advocate && advocate_level > 4;
+        bace_gameplay_api::staff::StaffPrivileges {
+            account_access: access as u8,
+            advocate: roles.advocate,
+            sentinel: roles.sentinel,
+            envoy: roles.envoy,
+            developer: roles.developer,
+            admin: roles.admin,
+            psr: roles.psr,
+        }
+    }
+
     pub fn prepare(
         self,
         loaded: &LoadedPlayer,
@@ -37,34 +71,11 @@ impl PlayerLoginPolicy {
                 .map_or(default, |v| v.value)
         };
         let integer = |id| p.ints.iter().find(|v| v.id == id).map(|v| v.value);
-        let access = account.access_level as u8;
-        let mut privileges = bace_gameplay_api::staff::StaffPrivileges {
-            account_access: access,
-            advocate: flag(47, false),
-            sentinel: flag(46, false),
-            envoy: flag(9005, false),
-            developer: flag(45, false),
-            admin: flag(44, false),
-            psr: flag(97, false),
-        };
-        if self.override_character_permissions {
-            match access {
-                5 => privileges.admin = true,
-                4 => privileges.developer = true,
-                3 => {
-                    privileges.envoy = true;
-                    privileges.sentinel = true;
-                }
-                2 => privileges.sentinel = true,
-                1 => privileges.advocate = true,
-                _ => {}
-            }
-            // AdvocateQuest is an independent persisted entitlement. It is not
-            // inferred from a account name or elevated password credential.
-            if access != 1 && !flag(43, false) {
-                privileges.advocate = false;
-            }
-        }
+        let privileges = self.staff_privileges(
+            account.access_level,
+            |id| flag(id, false),
+            integer(112).unwrap_or(0),
+        );
         let level = u32::try_from(integer(25).ok_or("source player level missing")?)
             .map_err(|_| "negative player level")?;
         let pk_status =
@@ -90,9 +101,10 @@ impl PlayerLoginPolicy {
                 olthoi: matches!(integer(188), Some(13 | 14)),
                 vitae: loaded.player.enchantments.iter().any(|e| e.spell_id == 666),
                 account_15_days: flag(127, false) || age,
-                // Legacy account entitlement portal test is disabled at the pin;
-                // quest predicates are checked against each prepared destination.
-                entitlement: 0,
+                // ACE's default_subscription_level is one.
+                entitlement: u32::try_from(integer(26).unwrap_or(1))
+                    .map_err(|_| "negative subscription entitlement")?,
+                advocate: privileges.advocate,
                 quest_allowed: true,
                 teleporting: false,
                 recently_teleported: false,
@@ -100,5 +112,38 @@ impl PlayerLoginPolicy {
                 enforce_maximum_level: self.enforce_portal_maximum_level,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlayerLoginPolicy;
+    use bace_auth::AccessLevel;
+
+    #[test]
+    fn staff_pk_permissions_drop_stale_staff_flags_but_preserve_quest_advocates() {
+        let policy = PlayerLoginPolicy::default();
+        let stale = |id| matches!(id, 44..=47 | 97 | 9005);
+        let player = policy.staff_privileges(AccessLevel::Player, stale, 5);
+        assert_eq!(player, Default::default());
+        assert!(!player.allows(4, false));
+        assert!(!player.allows(4, true));
+        let envoy = policy.staff_privileges(AccessLevel::Envoy, stale, 5);
+        assert!(envoy.envoy && envoy.sentinel);
+        assert!(!envoy.allows(4, false));
+        assert!(!envoy.map_teleport());
+        let dev = policy.staff_privileges(AccessLevel::Developer, stale, 5);
+        assert!(dev.allows(4, false));
+        assert!(!dev.allows(5, false));
+        let quest = policy.staff_privileges(AccessLevel::Player, |id| matches!(id, 43 | 47), 5);
+        assert!(quest.advocate && quest.psr);
+        assert!(!quest.allows(4, false));
+        let configured = PlayerLoginPolicy {
+            override_character_permissions: false,
+            ..policy
+        }
+        .staff_privileges(AccessLevel::Player, stale, 0);
+        assert!(configured.allows(4, false));
+        assert!(!configured.allows(4, true));
     }
 }

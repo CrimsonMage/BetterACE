@@ -5,9 +5,13 @@ mod disconnect;
 mod output;
 mod publications;
 mod summons;
+mod traversal;
 use super::*;
 use crate::portal_service::{PortalCompletion, PortalService, PortalWork};
-use bace_simulation::{PortalResolutionOutcome, PortalServiceEvent, PortalServiceTicket};
+use bace_gameplay_api::CharacterBinding;
+use bace_simulation::{
+    PortalResolution, PortalResolutionOutcome, PortalServiceEvent, PortalServiceTicket,
+};
 use bace_types::EntityId;
 
 const DELIVERY_CAPACITY: usize = 64;
@@ -53,6 +57,7 @@ pub(super) struct PortalRuntime {
     summon_ready: Option<ReadySummon>,
     detaching: BTreeMap<EntityId, disconnect::PortalDisconnectHandoff>,
     controls: BTreeMap<u64, bace_simulation::PortalResolution>,
+    summoned_anchors: std::collections::BTreeSet<EntityId>,
     retry_controls: std::collections::BTreeSet<u64>,
     control_failures: BTreeMap<
         SessionKey,
@@ -86,6 +91,7 @@ impl PortalRuntime {
             summon_ready: None,
             detaching: BTreeMap::new(),
             controls: BTreeMap::new(),
+            summoned_anchors: Default::default(),
             retry_controls: Default::default(),
             control_failures: BTreeMap::new(),
         }
@@ -227,6 +233,19 @@ impl GameRuntime {
             .is_some_and(|l| self.portals.holds(l.loaded.binding.actor))
             && !self.disconnected_portal_handoff(key)
     }
+
+    pub(super) fn initial_login_ready(&self, key: SessionKey, binding: CharacterBinding) -> bool {
+        self.portals.initial_ready.get(&key) == Some(&binding)
+    }
+
+    pub(super) fn initial_login_complete_pending(&self, binding: CharacterBinding) -> bool {
+        self.portals.controls.values().any(|control| {
+            matches!(control, PortalResolution::ClientReady { context, operation: 0, .. }
+                if context.actor == binding.actor && context.account == binding.account
+                    && context.session == binding.session)
+        })
+    }
+
     pub(super) fn retry_portal_session(&mut self, key: SessionKey) -> bool {
         if self.portal_session_pending(key) && self.portals.service.blocked().is_some() {
             self.portals.service.retry();

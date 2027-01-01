@@ -314,3 +314,107 @@ fn inactive_source_skips_all_response_preparation_and_only_projects_use_done() {
     let envelope = bace_wire::GameEventEnvelope::decode(&batch.messages[0].bytes, 4096).unwrap();
     assert_eq!(envelope.event, bace_wire::opcode::GameEventType::UseDone);
 }
+
+#[test]
+fn absent_negative_and_unrecognized_device_properties_cannot_start_a_free_purchase() {
+    let mut w = item(67);
+    w.properties.ints.push(Property { id: 215, value: 17 });
+    assert!(preparation::device(&w).is_err());
+    w.properties.int64s.push(Property { id: 3, value: -1 });
+    assert!(preparation::device(&w).is_err());
+    w.properties.int64s[0].value = 4_000_000_000;
+    assert_eq!(
+        preparation::device(&w).unwrap(),
+        Some(PreparedSkillDevice::Stat {
+            kind: 17,
+            experience_cost: 4_000_000_000
+        })
+    );
+    w.properties.ints[0].value = 41;
+    assert_eq!(preparation::device(&w).unwrap(), None);
+}
+
+#[test]
+#[ignore = "requires pinned v0.9.295 complete BACE_WORLD_MANIFEST"]
+fn complete_augmentation_device_and_luminance_purchase_tables() {
+    use bace_storage_codec::{PackKey, PackLookup};
+    let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = bace_storage_codec::load_manifest(&path, Default::default())
+        .unwrap()
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    let mut cursor = Some(PackKey {
+        namespace: 0,
+        id: u64::MAX,
+    });
+    let mut gems = BTreeMap::new();
+    let mut auras = BTreeMap::new();
+    'scan: loop {
+        let batch = generation.scan(cursor, 256).unwrap();
+        if batch.is_empty() {
+            break;
+        }
+        for (key, lookup) in batch {
+            cursor = Some(key);
+            if key.namespace > 1 {
+                break 'scan;
+            }
+            let PackLookup::Record(record) = lookup else {
+                continue;
+            };
+            let w = bace_content_tools::decode(record.bytes()).unwrap();
+            if w.weenie_type == 67 {
+                let kind = w
+                    .properties
+                    .ints
+                    .iter()
+                    .find(|p| p.id == 215)
+                    .unwrap()
+                    .value;
+                let device = preparation::device(&w).unwrap().unwrap();
+                let cost = match device {
+                    PreparedSkillDevice::Augment {
+                        experience_cost, ..
+                    }
+                    | PreparedSkillDevice::Stat {
+                        experience_cost, ..
+                    } => experience_cost,
+                    _ => panic!("unexpected device"),
+                };
+                assert!(gems.insert(kind, cost).is_none());
+            }
+            for a in w.properties.emotes.iter().flat_map(|e| &e.actions) {
+                if let (54, Some(id @ (333..=345 | 365))) = (a.r#type, a.stat) {
+                    assert_eq!(a.amount, Some(1));
+                    *auras.entry(id).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(gems.len(), 41);
+    for id in (1..=40).chain([42]) {
+        let expected = match id {
+            1..=6 => 500_000_000,
+            12 | 15 | 17 | 33 | 34 | 40 => 4_000_000_000,
+            14 | 19 | 22..=32 | 35..=39 | 42 => 2_000_000_000,
+            _ => 1_000_000_000,
+        };
+        assert_eq!(gems[&id], expected, "AugmentationType {id}");
+    }
+    assert_eq!(
+        auras,
+        BTreeMap::from([
+            (333, 15),
+            (334, 15),
+            (335, 10),
+            (336, 10),
+            (338, 5),
+            (339, 5),
+            (340, 5),
+            (342, 5),
+            (343, 5),
+            (344, 10),
+            (365, 10)
+        ])
+    );
+}

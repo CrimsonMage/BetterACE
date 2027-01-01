@@ -1,6 +1,83 @@
 use super::*;
 pub(in crate::game_runtime) mod entered;
 pub(in crate::game_runtime) mod fixture;
+
+#[tokio::test]
+async fn verified_login_runs_before_queued_lifecycle_work_reborrows_the_owner() {
+    use bace_auth::{
+        AccountName, AccountRepository, CreateAccountOutcome, NewAccount, PasswordService,
+    };
+
+    let (_cluster, _directory, mut runtime) = fixture::fixture().await;
+    let hash = PasswordService::new(1)
+        .unwrap()
+        .hash(b"synthetic-password")
+        .unwrap();
+    let create = |name| NewAccount {
+        name: AccountName::parse(name).unwrap(),
+        password_hash: hash.clone(),
+    };
+    let CreateAccountOutcome::Created(first) = runtime
+        .bootstrap
+        .store
+        .create(create("first-login"))
+        .await
+        .unwrap()
+    else {
+        panic!("first account")
+    };
+    let CreateAccountOutcome::Created(verified) = runtime
+        .bootstrap
+        .store
+        .create(create("verified-login"))
+        .await
+        .unwrap()
+    else {
+        panic!("verified account")
+    };
+    let first_key = SessionKey {
+        id: 3,
+        generation: 10,
+    };
+    let verified_key = SessionKey {
+        id: 4,
+        generation: 11,
+    };
+    runtime.players.authenticated(first_key, &first).unwrap();
+    runtime
+        .login_queue
+        .push_back((first_key, PlayerIoAction::Roster));
+    runtime.pending_auth = Some(crate::authentication_pool::AuthenticationCompletion {
+        key: verified_key,
+        result: Ok(verified),
+    });
+
+    runtime.poll_lifecycle(Duration::ZERO, 0).unwrap();
+    assert!(runtime.sessions.contains_key(&verified_key));
+    assert!(runtime.login_busy_for(first_key));
+    assert!(runtime.pending_auth.is_none());
+
+    let original = runtime.login_job.take().unwrap();
+    let (resume, gated) = tokio::sync::oneshot::channel();
+    runtime.login_job = Some(Box::pin(async move {
+        gated.await.unwrap();
+        original.await
+    }));
+    tokio::select! {
+        biased;
+        result = runtime.wait_for_lifecycle_io() => panic!("gated lifecycle ended: {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(runtime.login_busy_for(first_key));
+    resume.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), runtime.wait_for_lifecycle_io())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!runtime.login_busy_for(first_key));
+    assert!(runtime.login_job.is_none());
+}
+
 #[tokio::test]
 async fn unsupported_input_is_ignored_while_unmatched_owner_outcomes_remain_held() {
     use bace_auth::{
@@ -183,7 +260,7 @@ async fn unsupported_input_is_ignored_while_unmatched_owner_outcomes_remain_held
             .as_ref()
             .and_then(|w| w.pending.as_ref())
             .map(|p| (p.correlation, p.result)),
-        runtime.login_key,
+        runtime.login_owner,
         runtime.login_queue.len(),
         runtime.preparation.pending(),
         runtime.request_regions.len()

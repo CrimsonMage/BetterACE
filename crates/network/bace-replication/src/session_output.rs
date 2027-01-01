@@ -57,6 +57,14 @@ pub enum SessionProjectionError {
     Limit,
     Wire(WireError),
 }
+pub enum NpcPrivateEvent<'a> {
+    Tell {
+        source: bace_types::EntityId,
+        name: &'a str,
+        text: &'a str,
+    },
+    Popup(&'a str),
+}
 impl From<WireError> for SessionProjectionError {
     fn from(value: WireError) -> Self {
         Self::Wire(value)
@@ -69,6 +77,49 @@ pub struct EventSequencer {
     pub(crate) next: u32,
 }
 impl EventSequencer {
+    pub fn project_npc_event(
+        &mut self,
+        binding: CharacterBinding,
+        event: NpcPrivateEvent<'_>,
+        limits: BatchLimits,
+    ) -> Result<ReplicationMessage, SessionProjectionError> {
+        self.check_binding(binding)?;
+        let actor = binding.actor.0;
+        let bytes = match event {
+            NpcPrivateEvent::Tell { source, name, text } => SocialEvent::Tell {
+                text,
+                sender_name: name,
+                sender_id: source.0,
+                target_id: actor,
+                chat_type: bace_wire::ChatMessageType::Tell as u32,
+            }
+            .encode(
+                actor,
+                self.next,
+                SocialCodecLimits {
+                    max_message_bytes: limits.max_message_bytes,
+                    max_entries: 0,
+                    max_filters: 0,
+                    max_string_bytes: limits.max_string_bytes,
+                },
+            )?,
+            NpcPrivateEvent::Popup(message) => {
+                if message.chars().count() > limits.max_string_bytes {
+                    return Err(SessionProjectionError::Limit);
+                }
+                bace_wire::PopupString { message }.encode(actor, self.next)?
+            }
+        };
+        if limits.max_messages == 0
+            || bytes.len() > limits.max_message_bytes
+            || bytes.len() > limits.max_bytes
+        {
+            return Err(SessionProjectionError::Limit);
+        }
+        self.next = self.next.wrapping_add(1);
+        Ok(ReplicationMessage { queue: 9, bytes })
+    }
+
     pub fn project_magic(
         &mut self,
         binding: CharacterBinding,

@@ -26,13 +26,10 @@ pub fn prepare_generator_spell_assets(
     verified_portal: &mut DatArchive,
     templates: &BTreeMap<u32, Arc<WeenieV1>>,
 ) -> Result<PreparedGeneratorSpellAssets, String> {
-    let bytes = verified_portal
-        .read(SpellTable::RECORD_ID)
+    let mut budget = 64 * 1024 * 1024;
+    let table = verified_portal
+        .read_spell_table(&mut budget)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > 64 * 1024 * 1024 {
-        return Err("generator client spell table byte capacity".into());
-    }
-    let table = Arc::new(SpellTable::decode(&bytes).map_err(|e| e.to_string())?);
     prepare_generator_spell_rows(generation, table, templates)
 }
 /// Separate decoded-table entry point permits immutable sharing across regions.

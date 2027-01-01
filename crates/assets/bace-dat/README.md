@@ -4,7 +4,31 @@ Status: foundation with bounded archive, terrain and character-table readers.
 
 `DatArchive` reads DAT headers, B-tree records and checked sector chains. `Landblock` decodes outdoor terrain. Authoritative setup/collision, motion and dungeon geometry decoding remain incomplete; missing collision/motion assets still block world entry.
 
-`DatArchive::open_verified` hashes the file descriptor retained for later reads, then builds its checked record index once. Clones share that descriptor and index; positioned reads allow cold workers to read independently without a shared seek offset. Sector chains use one bounded positioned read per sector, including the link and payload. `DatStore` groups one approved Portal, Cell and Language archive with checked dataset identities. This caches index metadata, not decoded records or world regions; payload pages are managed by the operating system. The server owns its store independently of Vitaeum4. Its existing bounded preparation workers still control concurrent decoding and the simulation owner does no DAT I/O. Capacity for 1,000 players has not been measured.
+`DatArchive::open_verified` hashes the file descriptor retained for later reads.
+During the scan it recognizes contiguous directories in 256- and 1,024-byte
+sectors. The scan stores at most 32,768 candidates and 1,048,576 record
+rows per archive. Only after fingerprint approval does the checked root walk
+select reachable records. Fragmented directories, other sector sizes and
+cache misses use the positioned reader. Opening compacts rows in place and
+drops the hints. Clones share the descriptor and final sorted `DatIndex`.
+The `records()` accessor now returns this read-only index with ID lookup,
+ordered keys, values and inclusive range scans. Large indexes use the top
+12 ID bits to narrow searches. `entry(id)` ties metadata to the source
+descriptor for budget checks and reading with a single lookup.
+
+Cold workers use positioned reads independently. Runs of adjacent sectors
+share a read directly into the output buffer. Reads start at up to eight
+sectors and double on contiguous runs to a maximum of 64 KiB, with
+at most one sector of space for links. Each link is checked before advancing.
+At a gap the reader discards unlinked bytes and resumes at the exact linked
+offset with one sector. Cycle detection uses constant space, and the last link must be zero.
+`DatStore` groups one approved Portal, Cell and Language archive
+with checked dataset identities. Clones of the Portal archive also reuse a single
+decoded spell table. Each preparation still charges its source record size to its
+own byte budget. Payload pages are managed by the operating system. The server
+shares its store across workers. Bounded preparation workers control
+concurrent decoding, and the simulation owner performs no DAT I/O. See the
+[DAT comparison and load measurements](../../../docs/login-performance.md).
 
 Character/progression resources now decode the complete pinned ACE layouts:
 

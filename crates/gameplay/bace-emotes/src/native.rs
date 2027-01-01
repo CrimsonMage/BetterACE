@@ -260,6 +260,12 @@ impl NativeEmoteManager {
     pub fn busy(&self) -> bool {
         !self.work.is_empty() || !self.pending.is_empty()
     }
+    pub fn has_category(&self, category: u32) -> bool {
+        self.program
+            .sets
+            .iter()
+            .any(|set| set.category as u32 == category)
+    }
     pub fn trigger(
         &mut self,
         trigger: &NativeTrigger,

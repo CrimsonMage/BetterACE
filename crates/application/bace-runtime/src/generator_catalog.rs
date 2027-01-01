@@ -108,7 +108,7 @@ pub fn prepare_generator_catalog(
     while let Some((&id, template)) = templates.iter().find(|(id, _)| !inspected.contains(*id)) {
         inspected.insert(id);
         wanted.extend(
-            template
+            crate::world_content::prepared_death_source(generation, template)?
                 .properties
                 .create_list
                 .iter()

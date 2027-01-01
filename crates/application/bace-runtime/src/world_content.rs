@@ -204,6 +204,7 @@ pub(crate) fn prepare(
     let mut checked = std::collections::BTreeSet::new();
     while let Some((&id, value)) = templates.iter().find(|(id, _)| !checked.contains(*id)) {
         checked.insert(id);
+        let value = prepared_death_source(generation, value)?;
         let children: Vec<_> = value
             .properties
             .generators
@@ -227,6 +228,44 @@ pub(crate) fn prepare(
     }
     region.templates = templates;
     Ok(region)
+}
+
+/// ACE Creature_Death.GenerateTreasure selects before calling WorldObjectFactory.
+/// A selected absent trophy produces nothing. Use the selector's existing empty
+/// WCID in the death policy only, preserving weights, ordering and group boundaries.
+/// Keep the pack template and its revision intact for all other consumers.
+pub(crate) fn prepared_death_source(
+    generation: &PackGeneration,
+    source: &Arc<WeenieTemplate>,
+) -> Result<Arc<WeenieTemplate>, String> {
+    let mut prepared = source.clone();
+    if source.weenie_type != 10 {
+        return Ok(prepared);
+    }
+    for (index, row) in source.properties.create_list.iter().enumerate() {
+        // Only probabilistic ContainTreasure rows on creatures. Unconditional
+        // drops, equipment, container contents and generator roots remain strict.
+        if row.destination_type != 9
+            || row.weenie_class_id == 0
+            || !(row.shade > 0.0 && row.shade < 1.0)
+        {
+            continue;
+        }
+        let key = PackKey {
+            namespace: 1,
+            id: u64::from(row.weenie_class_id),
+        };
+        match generation.lookup(key).map_err(|e| e.to_string())? {
+            PackLookup::Record(_) => {}
+            PackLookup::Missing => {
+                Arc::make_mut(&mut prepared).properties.create_list[index].weenie_class_id = 0;
+            }
+            PackLookup::Tombstone => {
+                return Err(format!("removed creature trophy template {}", key.id));
+            }
+        }
+    }
+    Ok(prepared)
 }
 
 fn row(
@@ -272,4 +311,159 @@ fn template(
     let value = Arc::new(value);
     cache.insert(id, value.clone());
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bace_content::CreateListEntry;
+    use bace_loot::{TreasureAssets, TreasureError, TreasureRandom};
+    use std::sync::atomic::AtomicBool;
+
+    #[derive(Clone)]
+    struct Rolls(Vec<f64>);
+    impl TreasureRandom for Rolls {
+        fn unit(&mut self) -> Result<f64, TreasureError> {
+            Ok(self.0.remove(0))
+        }
+        fn inclusive(&mut self, _: i32, _: i32) -> Result<i32, TreasureError> {
+            panic!("unexpected integer draw")
+        }
+    }
+
+    fn row(id: u32, destination_type: i32, shade: f32) -> CreateListEntry {
+        CreateListEntry {
+            database_record_id: id,
+            destination_type,
+            weenie_class_id: id,
+            stack_size: 1,
+            palette: 0,
+            shade,
+            try_to_bond: false,
+        }
+    }
+
+    fn object(id: u32, weenie_type: u32) -> WeenieTemplate {
+        WeenieTemplate {
+            schema_version: 1,
+            weenie_id: id,
+            class_name: format!("test{id}"),
+            weenie_type,
+            last_modified: None,
+            properties: Default::default(),
+        }
+    }
+
+    #[test]
+    fn absent_death_trophy_keeps_ace_probability_groups_and_required_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = bace_content_tools::build_world_pack(
+            &[object(2, 1), object(3, 1)],
+            &[],
+            dir.path(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let generation = bace_storage_codec::load_manifest(&pack.manifest, Default::default())
+            .unwrap()
+            .open(dir.path(), Default::default())
+            .unwrap();
+        let mut creature = object(100, 10);
+        creature.properties.create_list = vec![row(1, 9, 0.4), row(2, 9, 0.6), row(3, 9, 0.5)];
+        let source = Arc::new(creature);
+        let prepared = prepared_death_source(&generation, &source).unwrap();
+        assert_eq!(source.properties.create_list[0].weenie_class_id, 1);
+        let rows = &prepared.properties.create_list;
+        assert_eq!(rows[0].weenie_class_id, 0);
+        assert_eq!(rows[0].shade, 0.4);
+        let catalog = |source: Arc<WeenieTemplate>| {
+            crate::generator_catalog::prepare_generator_catalog(
+                &generation,
+                &BTreeMap::from([(source.weenie_id, source)]),
+                Arc::new(TreasureAssets::default()),
+                1.0,
+            )
+        };
+        let templates = catalog(source.clone()).unwrap().templates;
+        assert!(templates.contains_key(&2) && templates.contains_key(&3));
+        // ACE Creature_Equipment.CreateListSelect groups by cumulative probability.
+        // Creature_Death.GenerateTreasure skips null factory output after selection.
+        let mut rng = Rolls(vec![0.25, 0.35]);
+        let selected = bace_loot::generate_create_list_selection(rows, &mut rng).unwrap();
+        assert_eq!(selected, [0, 2]);
+        assert!(rng.0.is_empty());
+        assert!(
+            bace_loot::materialize_create_list_tree(&rows[0], &templates)
+                .unwrap()
+                .is_empty()
+        );
+        let mut rng = Rolls(vec![0.55, 0.8]);
+        assert_eq!(
+            bace_loot::generate_create_list_selection(rows, &mut rng).unwrap(),
+            [1]
+        );
+        assert!(rng.0.is_empty());
+
+        // A required reference to the same absent WCID must still reject admission.
+        for (kind, destination, shade) in [
+            (10, 9, 0.),
+            (10, 9, 1.),
+            (10, 2, 0.),
+            (10, 10, 0.4),
+            (12, 4, 0.),
+            (20, 9, 0.4),
+        ] {
+            let mut required = (*source).clone();
+            required.weenie_type = kind;
+            required
+                .properties
+                .create_list
+                .push(row(1, destination, shade));
+            assert!(
+                matches!(catalog(Arc::new(required)), Err(e) if e.contains("missing generator dependency template 1"))
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires accepted native world pack"]
+    fn harvest_reaper_encounters_keep_their_source_and_skip_only_absent_trophies() {
+        let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+        let generation = bace_storage_codec::load_manifest(&path, Default::default())
+            .unwrap()
+            .open(path.parent().unwrap(), Default::default())
+            .unwrap();
+        let region = prepare(&generation, 0x0972).unwrap();
+        assert_eq!(region.encounters.len(), 6);
+        let source = &region.templates[&36443];
+        let prepared = prepared_death_source(&generation, source).unwrap();
+        assert_eq!(prepared.properties.create_list.len(), 27);
+        let mut changed = Vec::new();
+        for (old, new) in source
+            .properties
+            .create_list
+            .iter()
+            .zip(&prepared.properties.create_list)
+        {
+            if old != new {
+                changed.push(old.weenie_class_id);
+                let mut expected = old.clone();
+                expected.weenie_class_id = 0;
+                assert_eq!(&expected, new);
+            }
+        }
+        assert_eq!(changed, [39107, 39109, 34198, 34081]);
+        let catalog = crate::generator_catalog::prepare_generator_catalog(
+            &generation,
+            &region.templates,
+            Arc::new(TreasureAssets::default()),
+            1.0,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(source, &catalog.templates[&36443]));
+        assert!(catalog.templates.contains_key(&39108));
+        assert!(
+            matches!(prepare(&generation, 0x00b7), Err(e) if e.contains("missing required template 39896"))
+        );
+    }
 }

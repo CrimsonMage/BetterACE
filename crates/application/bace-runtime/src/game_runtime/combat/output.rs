@@ -50,19 +50,19 @@ impl GameRuntime {
             let Some(event) = self.combat.event else {
                 break;
             };
-            let (actor, current, revision, incarnation) = match event {
+            let (actor, current, revision, incarnation, cancelled) = match event {
                 E::Damage {
                     target,
                     current,
                     revision,
                     target_incarnation,
                     ..
-                } => (target, Some(current), revision, target_incarnation),
+                } => (target, Some(current), revision, target_incarnation, false),
                 E::Finished {
                     actor,
                     actor_incarnation,
-                    ..
-                } => (actor, None, 0, actor_incarnation),
+                    cancelled,
+                } => (actor, None, 0, actor_incarnation, cancelled),
             };
             if self.network_output.len() >= self.limits.messages {
                 break;
@@ -91,11 +91,16 @@ impl GameRuntime {
                     replica.vital_revisions[0] = Some(revision);
                     batch
                 } else {
+                    let error = if cancelled {
+                        bace_wire::WeenieError::ActionCancelled as u32
+                    } else {
+                        0
+                    };
                     replica
                         .events
                         .project_combat(
                             replica.binding,
-                            &[bace_wire::CombatEvent::AttackDone(0)],
+                            &[bace_wire::CombatEvent::AttackDone(error)],
                             limits(self.limits.message_bytes),
                         )
                         .map_err(|e| format!("scalar attack done: {e:?}"))?
@@ -198,6 +203,14 @@ impl GameRuntime {
                 actor,
                 actor_incarnation,
             } => self.private_combat_event(*actor, *actor_incarnation, W::AttackDone(0)),
+            P::AttackCancelled {
+                actor,
+                actor_incarnation,
+            } => self.private_combat_event(
+                *actor,
+                *actor_incarnation,
+                W::AttackDone(bace_wire::WeenieError::ActionCancelled as u32),
+            ),
             P::CommenceAttack {
                 actor,
                 actor_incarnation,
@@ -225,6 +238,7 @@ impl GameRuntime {
                 maximum,
                 ..
             } => {
+                let lethal = *current == 0 && *applied > 0 && !impact.evaded;
                 let damage = |name| bace_wire::DamageNotification {
                     name,
                     damage_type: impact.damage_type,
@@ -250,7 +264,7 @@ impl GameRuntime {
                 }
                 // GDLE's defender hit notification is in the surviving-target
                 // branch; the death owner supplies terminal victim presentation.
-                if *current == 0 && *applied > 0 && !impact.evaded {
+                if lethal {
                     return Ok(true);
                 }
                 let event = if impact.evaded {
@@ -276,6 +290,7 @@ impl GameRuntime {
         };
         if !done.committed {
             let id = EntityId(done.launch.projectile);
+            self.visibility.service.abandon_projectile(id)?;
             self.visibility
                 .service
                 .retire_object(id, 0)

@@ -1,14 +1,29 @@
 //! Idle adapter fixture: missing DATs intentionally cannot admit actors. Real
-//! PostgreSQL, pack mappings, services, network and simulation owners are used.
+//! SQLite, pack mappings, services, network and simulation owners are used.
 use super::*;
 use std::sync::atomic::AtomicBool;
-pub(in crate::game_runtime) async fn fixture() -> (
+type RuntimeFixture = (
     crate::player_service::tests::cluster::Cluster,
     tempfile::TempDir,
     Box<GameRuntime>,
-) {
+);
+
+pub(in crate::game_runtime) async fn fixture() -> RuntimeFixture {
+    fixture_with_limits(GameRuntimeLimits {
+        sessions: 2,
+        loading: 1,
+        messages: 16,
+        message_bytes: 1 << 20,
+        work_per_poll: 16,
+    })
+    .await
+}
+
+pub(in crate::game_runtime) async fn fixture_with_limits(
+    limits: GameRuntimeLimits,
+) -> RuntimeFixture {
     let cluster = crate::player_service::tests::cluster::Cluster::start();
-    let store = bace_db_postgres::PgStore::connect(&cluster.url(), 4)
+    let store = bace_db_sqlite::SqliteStore::connect(&cluster.url(), 4)
         .await
         .unwrap();
     store.migrate().await.unwrap();
@@ -50,7 +65,7 @@ pub(in crate::game_runtime) async fn fixture() -> (
         .unwrap();
     let save_pressure = Arc::new(AtomicBool::new(false));
     let mut config = bace_config::ServerConfig {
-        max_sessions: 2,
+        max_sessions: limits.sessions,
         command_capacity: 16,
         bind_address: "127.0.0.1:0".into(),
         pack_directory: Some(directory.path().to_owned()),
@@ -96,6 +111,9 @@ pub(in crate::game_runtime) async fn fixture() -> (
     )
     .unwrap();
     let assets = GameRuntimeStartupAssets {
+        quests: vec![],
+        events: vec![],
+        contracts: vec![],
         recall_locations: Arc::new(recall_locations),
         runtime: GameRuntimeAssets {
             world_open: true,
@@ -103,6 +121,7 @@ pub(in crate::game_runtime) async fn fixture() -> (
             staff_definitions: Arc::from([]),
             spell_rows: Arc::new(BTreeMap::new()),
             component_templates: Arc::from([]),
+            component_names: Arc::new(BTreeMap::new()),
             projectile_shapes: Arc::new(BTreeMap::new()),
             projectile_visibility: Arc::new(BTreeMap::new()),
             creatures: crate::generator_preparation::CreatureAdmissionPolicy {
@@ -130,19 +149,8 @@ pub(in crate::game_runtime) async fn fixture() -> (
         aetheria_drop_rate: 0.0,
     };
     let clock = GameClock::from_pair(1_800_000_000_000, std::time::Instant::now()).unwrap();
-    let mut startup = GameRuntimeStartup::new(
-        bootstrap,
-        assets,
-        GameRuntimeLimits {
-            sessions: 2,
-            loading: 1,
-            messages: 16,
-            message_bytes: 1 << 20,
-            work_per_poll: 16,
-        },
-        clock,
-    )
-    .unwrap_or_else(|(e, _)| panic!("{e}"));
+    let mut startup = GameRuntimeStartup::new(bootstrap, assets, limits, clock)
+        .unwrap_or_else(|(e, _)| panic!("{e}"));
     // Port zero chooses a fresh client port, but the required adjacent server
     // port can be occupied by another parallel test. Keep the first socket
     // owned by the network worker during each attempt and retry only that

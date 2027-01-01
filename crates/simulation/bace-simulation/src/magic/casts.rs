@@ -34,6 +34,30 @@ impl Magic {
         fellowships: &crate::fellowships::Fellowships,
         observers: Option<(&crate::characters::Characters, u64)>,
     ) -> Result<CastChange, CastRejection> {
+        self.apply_source(
+            origin,
+            request,
+            None,
+            world,
+            now,
+            policy,
+            fellowships,
+            observers,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_source(
+        &mut self,
+        origin: CastOrigin,
+        request: CastRequest,
+        item_cast: Option<ItemCast>,
+        world: &mut World,
+        now: f64,
+        policy: &Combat,
+        fellowships: &crate::fellowships::Fellowships,
+        observers: Option<(&crate::characters::Characters, u64)>,
+    ) -> Result<CastChange, CastRejection> {
         if let Some((_, tick)) = observers {
             self.event_tick = tick;
         }
@@ -87,11 +111,30 @@ impl Magic {
             CastRequest::Untargeted { spell } => (spell, None),
             CastRequest::Cancel => unreachable!(),
         };
-        let prepared = if origin.instant() {
+        if matches!(origin, CastOrigin::Player(_)) {
+            let body = world.body(actor).map_err(|_| CastRejection::MissingActor)?;
+            // ACE Player_Magic rejects both spell requests while jumping.
+            // Player.IsJumping also permits a fresh stationary placement
+            // whose first physics step has yet to report walkable contact.
+            let state = body.accepted();
+            if body.jump_pending() || !state.grounded() && state.velocity() != Vec3::ZERO {
+                return Err(CastRejection::Busy);
+            }
+        }
+        let prepared = if let Some(item) = &item_cast {
+            if item.source.spell != spell || !matches!(origin, CastOrigin::Player(_)) {
+                return Err(CastRejection::InvalidState);
+            }
+            item.program.clone()
+        } else if origin.instant() {
             self.spells
                 .get(&spell)
                 .cloned()
                 .ok_or(CastRejection::UnknownSpell)?
+        } else if let CastOrigin::Monster { event, .. } = origin
+            && let Some(prepared) = self.monster_program(actor, event, spell, world)?
+        {
+            prepared
         } else {
             self.prepared_for_actor(actor, spell)?
         };
@@ -102,27 +145,20 @@ impl Magic {
         {
             target = Some(actor);
         }
+        validate_transfer_target(
+            world,
+            &prepared.spell.effect,
+            actor,
+            target.unwrap_or(actor),
+        )?;
         let item_target = self.item_target_for(actor, target, &prepared.spell, world)?;
         let observed_target = item_target.map(|i| i.owner).or(target);
+        self.validate_spell_location(world, actor, observed_target, spell)?;
         self.validate_damage_preparation(actor, target, &prepared.spell, world)?;
         let independent_instant = origin.instant();
         if independent_instant && self.instant_continuations.len() >= self.capacity {
             return Err(CastRejection::Capacity);
         }
-        let style_chain = if matches!(origin, CastOrigin::Player(_))
-            && policy.has_physical_driver(actor)
-            && world
-                .source_motion_state(actor)
-                .is_some_and(|s| s.style != 0x80000049 || s.substate != 0x41000003)
-        {
-            Some(
-                policy
-                    .physical_style_chain(world, actor, 0x80000049)
-                    .ok_or(CastRejection::MissingAssets)?,
-            )
-        } else {
-            None
-        };
         if self.attempts.contains_key(&actor) && !independent_instant {
             return Err(CastRejection::Busy);
         }
@@ -228,11 +264,17 @@ impl Magic {
             .casters
             .get(&actor)
             .ok_or(CastRejection::MissingAssets)?;
-        if matches!(origin, CastOrigin::Player(_)) && !caster.known_spells.contains(&spell) {
+        if matches!(origin, CastOrigin::Player(_))
+            && item_cast.is_none()
+            && !caster.known_spells.contains(&spell)
+        {
             return Err(CastRejection::UnlearnedSpell);
         }
-        let skill = self.effective_cast_skill(origin, &prepared.spell, world)?;
-        if skill == 0 && matches!(origin, CastOrigin::Player(_)) {
+        let skill = match &item_cast {
+            Some(item) => item.source.spellcraft,
+            None => self.effective_cast_skill(origin, &prepared.spell, world)?,
+        };
+        if item_cast.is_none() && skill == 0 && matches!(origin, CastOrigin::Player(_)) {
             return Err(CastRejection::UntrainedSchool);
         }
         let object = self.object_casters.contains_key(&actor);
@@ -288,12 +330,6 @@ impl Magic {
         if creature_uses_mana && mana_current < prepared.spell.base_mana {
             return Err(CastRejection::InsufficientMana);
         }
-        if !server_casting::creature_origin(origin)
-            && origin.uses_resources()
-            && mana_current < prepared.spell.base_mana
-        {
-            return Err(CastRejection::InsufficientMana);
-        }
         let next = self
             .next_cast
             .checked_add(1)
@@ -328,6 +364,16 @@ impl Magic {
                 )
             })
             .map_err(|_| CastRejection::InvalidState)?;
+        let player_mana_cost = if matches!(origin, CastOrigin::Player(_)) {
+            let cost =
+                self.player_mana_cost(actor, target, &prepared.spell, world, fellowships, &random)?;
+            if item_cast.as_ref().map_or(mana_current, |i| i.current) < cost {
+                return Err(CastRejection::InsufficientMana);
+            }
+            cost
+        } else {
+            0
+        };
         let recovery = self.recovery.get(&actor).copied().unwrap_or_default();
         if !recovery.can_mutate() {
             return Err(CastRejection::InvalidState);
@@ -360,6 +406,31 @@ impl Magic {
         let signal = driver
             .begin(cast_preparation.clone(), now, observation)
             .map_err(rejection)?;
+        // Retail ClientMagicSystem.FreeHandsAndCastSpell calls
+        // MaybeStopCompletely before casting. Clear the drive after spell,
+        // target and resource checks so the transition starts from Ready.
+        if matches!(origin, CastOrigin::Player(_)) {
+            let body = world
+                .body_mut(actor)
+                .map_err(|_| CastRejection::MissingActor)?;
+            if body.has_manual_translation() {
+                body.stop_motion_to_ready();
+            }
+        }
+        let style_chain = if matches!(origin, CastOrigin::Player(_))
+            && policy.has_physical_driver(actor)
+            && world
+                .source_motion_state(actor)
+                .is_some_and(|s| s.style != 0x80000049 || s.substate != 0x41000003)
+        {
+            Some(
+                policy
+                    .physical_style_chain(world, actor, 0x80000049)
+                    .ok_or(CastRejection::MissingAssets)?,
+            )
+        } else {
+            None
+        };
         if style_chain.is_some() {
             driver = CastDriver::default();
             driver
@@ -367,6 +438,7 @@ impl Magic {
                 .map_err(rejection)?;
         }
         let mut attempt = Attempt {
+            player_mana_cost,
             item_target,
             origin,
             initial_cast: {
@@ -399,11 +471,13 @@ impl Magic {
             motion: None,
             style_entry: None,
             motion_sequence_offset: 0,
-            turn_target: None,
+            turn_heading: None,
             turn_control: None,
             cast: next,
-            components_confirmed: !matches!(origin, CastOrigin::Player(_))
-                || !caster.components_required,
+            components_confirmed: item_cast.is_none()
+                && (!matches!(origin, CastOrigin::Player(_))
+                    || (!caster.components_required && caster.safe_components)),
+            item_cast,
             component_request_sent: false,
             component_failure: None,
             mana_applied: false,

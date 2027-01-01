@@ -274,3 +274,90 @@ fn staff_direct_effect_catalog_is_atomic_and_never_claims_player_casting_ids() {
     k.register_magic_spell(prepared.clone()).unwrap();
     assert!(k.register_magic_spell(prepared).is_err());
 }
+
+#[test]
+fn staff_removespell_waits_for_the_exact_forget_receipt() {
+    let mut k = setup(32);
+    let learn = k
+        .prepare_staff_spellbook(context(1), 1, 1644, true, false)
+        .unwrap();
+    k.take_staff_event();
+    k.confirm_staff_spellbook(&learn).unwrap();
+    k.take_staff_event();
+    let forget = k
+        .prepare_staff_spellbook(context(2), 2, 1644, false, false)
+        .unwrap();
+    k.take_staff_event();
+    assert_eq!(forget.before, learn.after);
+    assert_eq!(forget.after, vec![100]);
+    assert_eq!(k.confirm_staff_spellbook(&learn), Err(StaffError::Stale));
+    k.confirm_staff_spellbook(&forget).unwrap();
+    assert!(matches!(
+        k.take_staff_event(),
+        Some(StaffEvent::Spellbook {
+            learn: false,
+            changed: true,
+            ..
+        })
+    ));
+    assert_eq!(k.confirm_staff_spellbook(&forget), Err(StaffError::Stale));
+}
+
+#[test]
+fn staff_self_buff_installs_an_inspectable_timed_enchantment() {
+    let mut k = setup(32);
+    let actor = EntityId(1);
+    k.register_magic_spell(run_spell()).unwrap();
+    k.register_enchantment_metadata(1644, EnchantmentMetadata::default())
+        .unwrap();
+    k.register_staff_buff_plans(vec![StaffBuffPlan {
+        level: 8,
+        self_spells: vec![1644],
+        other_spells: vec![],
+        banes: vec![],
+        effects: vec![(1644, 7)],
+        missing: vec![],
+    }])
+    .unwrap();
+    k.staff_buff(context(1), actor, false, 8, vec![], false)
+        .unwrap();
+    assert!(
+        matches!(k.take_staff_event(), Some(StaffEvent::Scripts {targets,..}) if targets == vec![(actor,7)])
+    );
+    let active = k.magic_registry(actor).unwrap().entries();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].spell, 1644);
+    assert_eq!(active[0].caster, actor.0);
+    assert_eq!(active[0].spec.duration, 30.);
+    k.staff_inspect(context(2), actor, StaffInspection::Enchantments, false)
+        .unwrap();
+    let Some(StaffEvent::Inspection { target, lines, .. }) = k.take_staff_event() else {
+        panic!("enchantment inspection")
+    };
+    assert_eq!(target, actor);
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("1644") && lines[0].contains("30"));
+}
+
+#[test]
+fn staff_castspell_releases_only_at_the_accepted_target() {
+    let mut k = setup(64);
+    let target = EntityId(2);
+    k.register_magic_spell(run_spell()).unwrap();
+    k.register_enchantment_metadata(1644, EnchantmentMetadata::default())
+        .unwrap();
+    assert_eq!(
+        k.staff_cast_spell(context(1), None, 1644, 7, false),
+        Err(StaffError::MissingTarget)
+    );
+    k.staff_cast_spell(context(2), Some(target), 1644, 8, false)
+        .unwrap();
+    for _ in 0..12 {
+        k.step().unwrap();
+    }
+    let active = k.magic_registry(target).unwrap().entries();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].spell, 1644);
+    assert_eq!(active[0].caster, 1);
+    assert!(k.magic_registry(EntityId(1)).unwrap().entries().is_empty());
+}

@@ -252,12 +252,13 @@ impl GameRuntime {
             if let DeathDeliveryWork::Event(PlayerDeathEvent::PkStatus {
                 actor,
                 status,
+                origin,
                 recipient,
             }) = &delivery.work
             {
-                let (sequence, actor, status, recipient) =
-                    (delivery.sequence, *actor, *status, *recipient);
-                if !self.project_death_pk_status(actor, status, recipient)? {
+                let (sequence, actor, status, origin, recipient) =
+                    (delivery.sequence, *actor, *status, *origin, *recipient);
+                if !self.project_death_pk_status(actor, status, origin, recipient)? {
                     break;
                 }
                 self.acknowledge_death_delivery(sequence)?;

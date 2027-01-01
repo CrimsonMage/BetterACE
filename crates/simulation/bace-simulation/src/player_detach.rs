@@ -33,4 +33,5 @@ pub struct PlayerDetachOutcome {
     pub correlation: u64,
     pub binding: CharacterBinding,
     pub result: Result<DetachedPlayer, crate::CharacterRegistrationError>,
+    pub pending_reason: Option<&'static str>,
 }

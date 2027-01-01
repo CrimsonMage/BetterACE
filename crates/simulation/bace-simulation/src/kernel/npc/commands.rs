@@ -117,8 +117,14 @@ impl Kernel {
                     proposal,
                     items,
                     containers,
+                    enlightenment_credits,
                 } => self
-                    .prepare_npc_inventory_batch(&proposal, items, containers)
+                    .prepare_npc_inventory_batch_for(
+                        &proposal,
+                        items,
+                        containers,
+                        enlightenment_credits,
+                    )
                     .map(R::Inventory),
                 A::Use {
                     context,

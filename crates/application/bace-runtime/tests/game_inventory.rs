@@ -389,3 +389,89 @@ fn healing_charge_persists_value_without_a_stack_change() {
     );
     assert_eq!(saved.entity.mutation_revision, 5);
 }
+
+#[test]
+fn eternal_kit_keeps_signed_structure_through_inventory_move_and_reload() {
+    use bace_runtime::generator_items::prepare_inventory_item;
+    let owner = 0x5000_0001;
+    let id = EntityId(0x8000_0001);
+    let mut state = WeenieV1 {
+        schema_version: 1,
+        weenie_id: 30247,
+        class_name: "eternal_health_kit".into(),
+        weenie_type: 28,
+        last_modified: None,
+        properties: Default::default(),
+    };
+    state.properties.ints.push(Property { id: 92, value: -1 });
+    let place = |slot| ItemPlace::Contained {
+        container: EntityId(owner),
+        slot,
+        equipped: 0,
+    };
+    assert!(prepare_inventory_item(&state, id, 4, place(0)).is_err());
+    state.properties.bools.push(Property {
+        id: 63,
+        value: true,
+    });
+    state.properties.ints[0].value = -2;
+    assert!(prepare_inventory_item(&state, id, 4, place(0)).is_err());
+    state.properties.ints[0].value = -1;
+    let (before, _) = prepare_inventory_item(&state, id, 4, place(0)).unwrap();
+    assert_eq!(before.structure, Some(u32::MAX));
+    let mut after = before.clone();
+    after.place = place(1);
+    after.revision = 5;
+    let proposal = InventoryProposal {
+        changes: vec![ItemChange {
+            before: Some(before),
+            after,
+        }],
+        participants: vec![(id, 4)],
+        actor_burden: 0,
+        requires_pickup_motion: false,
+    };
+    let operation = freeze_inventory(InventoryFreezeInput {
+        operation_id: "eternal-kit-move",
+        proposal: &proposal,
+        items: &[FrozenInventoryItem {
+            corpse: None,
+            construction: None,
+            source_destination: Some(0),
+            enchantments: vec![],
+            entity: EntitySaveV1 {
+                object_id: id.0,
+                template_revision: 1,
+                mutation_revision: 4,
+                state,
+            },
+            placement: Some(ItemPlacementV2::Contained {
+                container: owner,
+                slot: 0,
+                pack_slot: false,
+                equipped: 0,
+            }),
+            persisted_version: 2,
+        }],
+        other_snapshots: &[],
+        leases: &[bace_persistence::CharacterLease {
+            character_id: owner,
+            epoch: 1,
+            state: bace_persistence::OwnershipState::Online,
+        }],
+        storage_views: &[],
+        admitted_positions: &BTreeMap::new(),
+    })
+    .unwrap();
+    let item = bace_storage_codec::ItemSaveV5::decode(&operation.snapshots[0].bytes).unwrap();
+    let restored = &item.entity.state;
+    assert!(
+        restored
+            .properties
+            .ints
+            .iter()
+            .any(|p| p.id == 92 && p.value == -1)
+    );
+    let (loaded, _) = prepare_inventory_item(restored, id, 5, place(1)).unwrap();
+    assert_eq!(loaded.structure, Some(u32::MAX));
+}

@@ -34,26 +34,44 @@ impl Kernel {
         self.inventory.generated_changes(operation)
     }
     pub fn generator_inventory_busy(&self, identity: bace_gameplay_api::GeneratorIdentity) -> bool {
+        use bace_gameplay_api::GeneratorLifecycleEffect::{DestroyMember, KillMember};
         if self
             .generators
             .lifecycle_frames
             .contains_key(&identity.entity)
+            || self.generators.effects.iter().any(|effect| {
+                matches!(effect, DestroyMember { generator, .. } | KillMember { generator, .. } if *generator == identity)
+            })
         {
             return true;
         }
-        self.generators.effects.iter().any(|effect| matches!(effect,bace_gameplay_api::GeneratorLifecycleEffect::DestroyMember{generator,..}|bace_gameplay_api::GeneratorLifecycleEffect::KillMember{generator,..} if *generator==identity)) || self.generators.machines.get(&identity.entity).is_some_and(|machine|machine.accepts_identity(identity)
-            && self.inventory.items().any(|item|{
-                if !self.inventory.reserved(item.id){return false;}
-                if machine.owns_member(item.id){return true;}
-                let mut place=item.place;
-                for _ in 0..64 {
-                    let bace_inventory::ItemPlace::Contained{container,..}=place else{break;};
-                    if machine.owns_member(container){return true;}
-                    let Some(parent)=self.inventory.item(container)else{break;};
-                    place=parent.place;
+        let Some(machine) = self
+            .generators
+            .machines
+            .get(&identity.entity)
+            .filter(|machine| machine.accepts_identity(identity))
+        else {
+            return false;
+        };
+        self.inventory.reserved_items().any(|item| {
+            if machine.owns_member(item.id) {
+                return true;
+            }
+            let mut place = item.place;
+            for _ in 0..64 {
+                let bace_inventory::ItemPlace::Contained { container, .. } = place else {
+                    break;
+                };
+                if machine.owns_member(container) {
+                    return true;
                 }
-                false
-            }))
+                let Some(parent) = self.inventory.item(container) else {
+                    break;
+                };
+                place = parent.place;
+            }
+            false
+        })
     }
     pub(super) fn inventory_generator_destruction_pending(&self, operation: u64) -> bool {
         self.inventory

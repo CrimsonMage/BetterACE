@@ -24,6 +24,7 @@ fn program(component: u32, motion: u32) -> PreparedMagicDefinition {
     )
     .unwrap();
     PreparedMagicDefinition {
+        mana_modifier: 0,
         spell: PreparedMagicSpell {
             spell: PreparedSpell {
                 id: 100,
@@ -72,6 +73,9 @@ fn caster() -> MagicCaster {
     }
 }
 fn admitted_world() -> World {
+    actor_world(None)
+}
+fn actor_world(monster: Option<u32>) -> World {
     let mut world = World::default();
     let cell = bace_types::CellId(1);
     world
@@ -113,7 +117,7 @@ fn admitted_world() -> World {
             melee_range: 2.0,
             attack_duration: 1.0,
             strike_offsets: vec![0.5],
-            player: true,
+            player: Some(id) != monster,
         })
         .unwrap()
         .with_resources(
@@ -280,4 +284,197 @@ fn instant_server_origins_use_effect_metadata_without_another_actors_formula() {
         world.vital(EntityId(3), EntityVital::Mana).unwrap().current,
         100
     );
+}
+
+#[test]
+fn mana_mod_uses_authoritative_fellowship_and_target_equipment_before_conversion() {
+    // ACE Creature_Magic.CalculateManaUsage. Base 5, 3 per recipient/item.
+    let actor = EntityId(1);
+    let target = EntityId(2);
+    let world = admitted_world();
+    let mut magic = Magic::new(16);
+    magic.casters.insert(actor, caster());
+    let random = RandomRoot::new([7; 32], 1)
+        .unwrap()
+        .event_stream([1; 16], Domain::Magic)
+        .unwrap();
+    let mut fellowships = crate::fellowships::Fellowships::new(4);
+    let mut definition = program(111, 0x13000132);
+    definition.mana_modifier = 3;
+    definition.flags = 0x2000 | 0x800;
+    magic
+        .register_actor_program(actor, definition.clone(), vec![])
+        .unwrap();
+    let spell = &definition.spell.spell;
+    assert_eq!(
+        magic.player_mana_cost(actor, Some(actor), spell, &world, &fellowships, &random),
+        Ok(8)
+    );
+    let mut group = bace_fellowship::Fellowship::new(1, "test".into(), actor, true).unwrap();
+    group.join(target).unwrap();
+    fellowships.register(group).unwrap();
+    assert_eq!(
+        magic.player_mana_cost(actor, Some(target), spell, &world, &fellowships, &random),
+        Ok(11)
+    );
+    definition.mana_modifier = 4;
+    assert_eq!(
+        magic.register_actor_program(actor, definition.clone(), vec![]),
+        Err(CastRejection::InvalidState)
+    );
+
+    let mut armor = definition.spell.spell;
+    armor.school = bace_magic::MagicSchool::Item;
+    armor.effect = SpellEffect::Enchantment(bace_magic::EnchantmentSpec {
+        category: 160,
+        power: 10,
+        duration: 30.,
+        layer: 1,
+        stat_type: 4,
+        stat_key: 1,
+        value: 1.,
+        beneficial: true,
+        set_id: None,
+    });
+    let mut profile = bace_magic::MagicDamageProfile::neutral(true);
+    profile.enchantable_armor_count = 4;
+    magic.damage_profiles.insert(target, profile);
+    magic.spell_categories.insert(100, 160);
+    magic.damage_spell_flags.insert(100, 0x800);
+    assert_eq!(
+        magic.player_mana_cost(actor, Some(target), &armor, &world, &fellowships, &random),
+        Ok(17)
+    );
+    magic.spell_categories.insert(100, 190);
+    assert_eq!(
+        magic.player_mana_cost(actor, Some(target), &armor, &world, &fellowships, &random),
+        Ok(5)
+    );
+    magic.spell_categories.insert(100, 189);
+    magic.mana_modifiers.insert(100, u32::MAX);
+    assert_eq!(
+        magic.player_mana_cost(actor, Some(target), &armor, &world, &fellowships, &random),
+        Err(CastRejection::InvalidState)
+    );
+}
+
+#[test]
+fn autonomous_cast_uses_its_own_motion_resources_and_cooldown() {
+    // GDLE CreatureBeginCast always uses CastSpell, never another
+    // actor's player formula, even if a player prepared this spell first.
+    let actor = EntityId(2);
+    let mut world = actor_world(Some(actor.0));
+    let mut magic = Magic::new(64);
+    magic
+        .configure_random(RandomRoot::new([7; 32], 1).unwrap())
+        .unwrap();
+    magic.casters.insert(EntityId(1), caster());
+    magic.casters.insert(
+        actor,
+        MagicCaster {
+            player: false,
+            components_required: false,
+            mana_conversion: 1000,
+            ..caster()
+        },
+    );
+    magic
+        .register_actor_program(EntityId(1), program(1234, 0x13000132), vec![])
+        .unwrap();
+    let source = bace_motion::SourceMotionState {
+        style: 0x8000003d,
+        substate: 0x41000003,
+        speed: 1.,
+    };
+    let chain = |motion| {
+        program(1234, motion).spell.gestures[0]
+            .motion_chain
+            .as_deref()
+            .unwrap()
+            .clone()
+            .with_source_transition(bace_motion::SourceMotionTransition {
+                before: source,
+                after: source,
+                continues_cycle: false,
+            })
+            .unwrap()
+    };
+    let ready = Arc::new(chain(0x41000003));
+    world
+        .begin_motion(
+            actor,
+            bace_motion::MotionToken {
+                domain: bace_motion::MotionDomain::Physical,
+                owner: 1,
+                sequence: 1,
+            },
+            ready.clone(),
+        )
+        .unwrap();
+    world.tick().unwrap();
+    let motion = Arc::new(chain(0x400000d3).with_stop_chain(ready).unwrap());
+    let book = bace_ai::MonsterSpellcasting::new(
+        vec![bace_ai::MonsterSpell {
+            spell: 100,
+            likelihood: 1.,
+        }],
+        3.,
+    )
+    .unwrap();
+    magic.replace_monster_book(actor, book.clone(), vec![motion.clone()], BTreeSet::new());
+    let (event, spell) = magic.monster_cast_request(actor, 0.).unwrap().unwrap();
+    let origin = CastOrigin::Monster { actor, event };
+    let policy = Combat::new(8);
+    let fellowships = crate::fellowships::Fellowships::new(4);
+    magic
+        .apply_origin(
+            origin,
+            CastRequest::Targeted {
+                target: actor,
+                spell,
+            },
+            &mut world,
+            0.,
+            &policy,
+            &fellowships,
+            None,
+        )
+        .unwrap();
+    assert_eq!(world.vital(actor, EntityVital::Mana).unwrap().current, 95);
+    let prepared = &magic.attempts[&actor].prepared;
+    assert!(prepared.components.is_empty());
+    assert_eq!(prepared.gestures[0].gesture.motion, 0x400000d3);
+    assert_eq!(prepared.gestures[0].gesture.minimum_seconds, 2.);
+    for tick in 1..=80 {
+        world.tick().unwrap();
+        magic.step(&mut world, tick as f64 / 30., &policy, &fellowships, None);
+    }
+    assert!(!magic.busy(actor));
+    assert_eq!(world.vital(actor, EntityVital::Mana).unwrap().current, 95);
+    assert!(magic.server_outcomes.is_empty());
+    magic.replace_monster_book(actor, book, vec![motion], BTreeSet::new());
+    assert_eq!(magic.monster_cast_request(actor, 2.99), Ok(None));
+    assert_eq!(
+        magic.monster_cast_request(actor, 3.),
+        Ok(Some((event + 1, spell)))
+    );
+    magic.server_mana.insert(actor, false);
+    magic
+        .apply_origin(
+            CastOrigin::Monster {
+                actor,
+                event: event + 1,
+            },
+            CastRequest::Targeted {
+                target: actor,
+                spell,
+            },
+            &mut world,
+            3.,
+            &policy,
+            &fellowships,
+            None,
+        )
+        .unwrap();
+    assert_eq!(world.vital(actor, EntityVital::Mana).unwrap().current, 95);
 }

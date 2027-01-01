@@ -2,12 +2,54 @@
 
 The approved DAT set is opened once. Each region worker retains bounded decoded
 Portal collision setups, motion tables, and animations across region loads;
-the cache is limited to 32 MiB of source record bytes and 2,048 records.
+the cache is limited to 32 MiB of charged bytes and 2,048 records. Each entry
+charges its source record size, or its retained decoded payload for an animation
+when that is larger. The per-region read budget still charges source bytes.
 Skill, vital, and quality tables are retained on that worker as immutable
 startup data. A 7f03 approved-DAT fixture prepares 94 physical templates and
 17 creatures with per-stage timings; live entry must still be measured under
 client traffic. DAT version interrogation uses the already prepared distribution
 catalog and does not iterate the archives for each login.
+Creature loot profiles in a prepared region share one immutable lookup of
+global and regional templates. Regional records take precedence. Archived NPC
+recovery builds its lookup from the selected historical region catalog.
+
+Cold NPC preparation retains an equipped launcher with no equipped ammunition
+and supplies no missile attack specification for it. This follows the admission
+checks in pinned GDLE `Monster.cpp` and ACE `Monster_Missile.cs` at the commits
+in `docs/baselines.toml`. The supplied pack and DATs exercise the affected
+startup region, which previously stopped before simulation admission.
+
+If logout captures a player revision already queued for a routine save, the
+runtime verifies the projection against that queued payload and retains its
+original bytes. The connected character-creation and world-entry test exercises
+this path through a durable offline lease transition.
+
+The host polls retained login, metadata and logout I/O with the executor's
+waker. Each five-millisecond turn allows up to three extra completions and
+four extra network passes. Hosted shards configured for 250 or more sessions
+allow 16 in-progress character loads. Smaller shards keep four. A single
+preparation worker retains at most eight requests and unclaimed results in
+total, and simulation admission remains bounded. One ingress pass counts
+occupied slots once and charges each new selection before considering the next.
+See the [login measurements and storage experiment](../../../docs/login-performance.md).
+
+Character LogOff returns the authenticated connection to the roster after the
+final Offline receipt. The queue 9 sequence consists of CharacterLogOff,
+CharacterList and ServerName in pinned ACE `Session.SendFinalLogOffMessages`
+order. GDLE `CClient::ExitWorld` also refreshes the login screen on that
+connection. A roster refresh uses the session's completed DAT negotiation. The
+approved-DAT UDP regression checks packet order, duplicate LogOff, the Offline
+lease and same-session reselection.
+
+The retail character creator sends `0xffffffff` in the slot word. Pinned ACE
+reads that word in `CharacterCreateInfo.Unpack` and leaves it unused in
+`PlayerFactory.Create`. Pinned GDLE reads it as a signed integer in
+`ACCharGenResult::CG_UnPack`. BetterACE preserves the word on the wire and
+uses the sentinel to request the first unoccupied account slot. SQLite chooses
+the slot in the same transaction that writes the character, starting items and
+creation receipt. The connected entry fixture sends this value and verifies the
+creation reply, stored slot and subsequent durable logout.
 
 Pinned NPC sources in the current accepted generation reuse that generation's
 mapped pack and the region's prepared catalog, spells, physical templates and
@@ -36,14 +78,23 @@ the character and owned items, or for a world object already known to that
 session. Its first live response uses the pinned assessment-property allowlists
 and item primary/proc/known spells. Clothing also carries ACE's eight authored
 base armor modifiers, with source defaults and clamps. An unknown GUID gets
-ACE's empty failure response; GUID zero clears without output. Dynamic
-enchantment, creature assessment chance and wake, shield/weapon/creature
-profiles, and other-player privacy are still unsupported, so live appraisal is a scaffold and
-does not claim complete ACE identification parity.
+ACE's empty failure response. GUID zero clears without output.
+Player-owned weapons use the specific item row and a bounded simulation
+read for live item and equipped wielder enchantments. The response checks
+the owner, session, item revision and visibility again. Pinned ACE
+`WeaponProfile.cs`, `AppraiseInfo.cs` and `WeaponMask.cs` define weapon
+time, maximum damage, variance, attack, Float29 melee defense and the
+highlight and color masks. The byte fixture in `game_runtime/appraisal/weapon.rs`
+checks the display fields, and `kernel/item_mana_query.rs` checks ownership
+and wield state. For shields, the item registry contributes armor enchantments
+to Int 28. The client displays the base and applies the current Shield skill cap
+to the effective level. See [shield tests](../../../docs/shield-and-armor-review.md).
+World items still use source values. Full dynamic armor
+and creature appraisal, wake behavior and full peer profiles remain unsupported.
 The ordered UI event stream starts at stamp 1, matching pinned ACE
-`Session.InitSessionForWorldLogin`; stock-client examination still needs a
-successful observed panel before it can be called working.
-An approved-DAT/PostgreSQL real UDP fixture now receives the self and starter
+`Session.InitSessionForWorldLogin`. Retail inspection covered the shield and
+armor penetration panels documented in the shield review.
+An approved-DAT/SQLite real UDP fixture now receives the self and starter
 item responses on queue 9, with contiguous event stamps 1 through 7. This
 proves server projection and transport delivery to a synthetic peer; it does
 not establish retail panel rendering.
@@ -55,6 +106,13 @@ emits `UseDone` only after source activation or a definite failure. Pinned ACE
 order; the current 450-tick timeout and authoritative swept approach are
 BetterACE bounds. Signed portal-radius sources retain their separate path.
 Synthetic arrival testing passes; retail greeter interaction remains pending.
+
+The Society Greeter could finish a skipped motion row while retaining its
+temporary source inventory reservation. The next row or terminal checkpoint
+then waited on the prior ticket. Committing the skipped motion now releases
+that exact reservation while leaving equipment custody intact. The connected
+simulation regression checks that a subsequent idle checkpoint can capture the
+source after the skipped row completes.
 
 Human NPC faces now follow pinned ACE `Creature.GenerateNewFace` and
 `SexCG` selection at `47edade3bd3f6044b676d4eb877c4965c7eda62b`:
@@ -105,7 +163,7 @@ the simulation cannot reauthorize that stale context. The external Audit feed is
 now retained on a full publication queue before any in-game recipient advances;
 a closed publisher surfaces a degraded error with the accepted event recoverable.
 General and Trade retain their existing visible drop behavior. These
-paths have focused parser, PostgreSQL receipt, simulation Audit and disconnect
+paths have focused parser, SQLite receipt, simulation Audit and disconnect
 tests; stock-client command playback is still unqualified.
 
 Attribute-transfer devices have a separate type-63 Use/Yes route. Accepted
@@ -138,6 +196,14 @@ Summoned portal visibility now cold-loads the accepted `portalgateway` template
 portal in the immutable ticket and simulation policy. A two-template accepted
 pack regression checks this distinction; client appearance is unqualified.
 
+Portal Use routes the authenticated target through the simulation control lane.
+Walking into the accepted portal's contact volume uses the same authority and
+durability checks. The destination, LastPortal data and position commit together
+in SQLite before the accepted teleport is published. A matching ClientReady
+and admitted destination release the portal-space state. Generic quest denial
+uses the pinned wire error. Source-specific portal quest text, portal emotes,
+specialized house portals and stock-client traversal remain unqualified.
+
 Status: foundation.
 
 Thin application composition plus working content publication and fair dedicated save workers. `serve` starts the composed game runtime with accepted content and verified assets; stock-client gameplay/world orchestration remains unqualified.
@@ -147,8 +213,8 @@ Running `bace-server` or `bace-server serve` without `--config` creates a
 runs load that file without changing it. An explicit `--config FILE` must
 already exist. The template names conventional DAT, accepted pack, and private
 RNG key paths; the resources still require provisioning, and the existing
-game-readiness checks still apply. A passwordless local PostgreSQL URL can be
-set in `database_url`; `database_url_env` takes precedence when present.
+game-readiness checks still apply. The generated database URL is `sqlite://.local/betterace.sqlite3`.
+The variable named by `database_url_env` takes precedence when set.
 Direct `serve` reports the retained lifecycle reason while graceful drain is
 in progress, and keeps the world owner until durable shutdown completes.
 The game diagnostic log under `host.log_directory/game` and stderr now record
@@ -179,7 +245,7 @@ the sequential path without expanding the world scan.
 
 `simulation::SimulationWorker` moves the kernel onto one named OS thread; physics and world share that owner. Bounded nonblocking command admission, bounded work per tick, explicit shutdown/join, 30 Hz pacing and fixed-size timing histograms keep adapter work separate. `exercise` uses this worker unpaced. A rejected command is currently counted, not routed to a stock-client correction packet. Worker shutdown does not itself integrate the save coordinator: durable drain composition remains part of the playable milestone.
 
-The content harness uses two asynchronous runtime workers. Saves use a separately reserved PostgreSQL writer connection with bounded operation deadlines; they do not run on the simulation thread.
+The content harness uses two asynchronous runtime workers. Saves use a separately reserved SQLite writer connection with bounded operation deadlines; they do not run on the simulation thread.
 
 Simulation submission acknowledges queue admission only. Closure rejects new submissions. The legacy report field `discarded_commands` counts unapplied adapter inputs; recoverable shutdown returns those inputs with the kernel. Calling `wait` on an unlimited worker returns an error after stopping and joining it, so the stop handle cannot be lost in an endless wait. Tests cover queue-full ownership, continuous input, finite/explicit shutdown accounting and a blocked save adapter while ticks progress.
 
@@ -194,6 +260,11 @@ handle `CommandRejected` and `Terminated`, and retain ownership until drain. Inv
 packets do not refresh liveness. A byte-identical challenge is retained for bounded
 retries with matching credential identity, intentionally differing from ACE's
 remove-on-repeated-login behavior. No reliable traffic is emitted before cookie proof.
+ThwargLauncher probes the login port with the reserved `acservertracker` name
+in an account-only login. The network owner checks the clear packet and the
+existing per-address limit, then sends GDLE's connectless NetError without
+starting authentication. `tests/network.rs` checks the GDLE reply bytes over
+UDP and verifies that the same endpoint can still start a normal login.
 
 `AuthenticationPool` has a fixed worker count, bounded work/completion capacity and
 blocking Argon2 execution. Auto-creation is enabled by default through AccountConfig.
@@ -274,7 +345,7 @@ a database head. Reader-safe automatic reclamation remains uncomposed.
 linked-instance references and shared immutable templates. Missing required content
 fails the whole preparation. This does not admit geometry or spawn live actors.
 
-`serve` inspects PostgreSQL's accepted manifest, reopens mapped indexes and
+`serve` inspects SQLite's accepted manifest, reopens mapped indexes and
 starts the game socket after verified DAT preparation. The separate `check`
 inventory reports local DAT presence; presence alone is not fingerprint or
 collision qualification.
@@ -315,9 +386,42 @@ accepted manifest before resuming; do not reuse an in-flight completion blindly.
 `death_saves::freeze_native_death` combines the frozen native death's generated
 mutations, one shared corpse, spendable-XP proposals and per-character rare-state
 advance into one placement operation with a stable event-derived operation ID.
+Native corpse and loot assets are prepared and admitted before the shared XP
+reservation. Invalid loot stays in the bounded death lane with its exact
+proposal and allocated identities, while killer notifications and session
+traffic continue. Accepted loot and rewards still share one durable placement
+receipt. A contended SQLite writer retains the same death operation and retries
+after a bounded delay. The approved-DAT replay holds a separate writer through
+the first attempt and checks that the corpse appears after the durable retry.
+Persistence scopes the death receipt to the execution epoch, accepted operation
+and victim. The SQLite reopen regression repeats the same generator seed and
+commits the new death with its own receipt while exact retries recover the
+original results.
+Pinned ACE `Creature_Death.CreateCorpse` allocates dynamic GUIDs through
+`WorldObjectFactory.CreateNewWorldObject` for actual corpse and loot objects.
+BetterACE's SQLite journal keys the durable death receipt by the execution
+epoch, accepted death operation and victim. Deaths that write a corpse or
+world drops allocate IDs for those objects. A zero-drop NoCorpse death still
+uses the frozen V1 receipt marker so the world placement writer has a
+snapshot even when the death produces no reward write. Existing marker
+receipts retain their read and replay format.
+An unchanged reward participant, such as a killer of an authored zero-XP
+creature, retains its character lease in the placement transaction. Its
+existing routine checkpoint keeps its revision and remains eligible for
+the routine save lane after the death receipt.
+Pinned GDLE `CContainerWeenie::ApplyQualityOverrides` supplies 120 item
+slots and 10 pack slots for the corpse WCID 21 authored capacity sentinel.
 It preserves the latest UI/enchantment save supplements. This is an atomic save
 adapter, not complete ACE EarnXP level/fellowship/allegiance processing or a
 running stock-client world loop.
+
+The native monster-death replay checks the victim's frozen model and setup,
+server-owned Dead stance, and persisted appearance against pinned ACE
+`Creature_Death.CreateCorpse`, `Corpse.SetEphemeralValues`, and GDLE
+`CMonsterWeenie::CreateCorpse`. The existing corpse save carries the appearance
+through restore, while World keeps the corpse anchored at the accepted death pose.
+Corpse Use waits for the region owner to return and sends its terminal UseDone
+after the contents or denial, matching pinned ACE Player_Use and GDLE UseManager.
 
 
 Character feature adapters now preserve schema3 UI/enchantment supplements while
@@ -366,6 +470,15 @@ committed when a later stage fails. The bounded production NPC coordinator loads
 canonical source heads and participant owners before acknowledging recovery.
 Cold static/generated registration carries the exact admitted program identity;
 script sources remain unavailable for targeting until the correlated Ready reply.
+Player admission restores existing quest rows before an NPC can query the player.
+Successful detach releases the registry after the admitted quest edits have
+committed through the player aggregate.
+Accepted NPC tells, direct text and popups use the recipient's reliable queue.
+Local speech, local broadcasts, sound and particle effects use accepted visibility.
+This bounds the audience by known objects and leaves other scripted audience
+kinds unsupported. Output layouts come from pinned ACE `EmoteManager` and its
+network message classes. GDLE2 `Source/EmoteManager.cpp` corroborates the source
+and target handling for Say and Tell.
 The source journal includes live scalar/MyQuest state, accepted cell/pose, and
 exact held source/gear enchantments and inventory identities. Source aggregates,
 versioned item gear rows, custody and the continuation commit in one transaction.
@@ -374,7 +487,7 @@ registry revisions rebase to zero in a new world incarnation while SQL versions
 and item mutation revisions remain the durable fences. Old in-memory registry
 proposals are not reused. Historical generator-parent membership, persistent generic-NPC gear destruction
 and unsupported named effects remain explicit held work. Focused tests cover snapshots and
-receipt uncertainty; PostgreSQL tests cover atomic source/gear/head writes,
+receipt uncertainty; SQLite tests cover atomic source/gear/head writes,
 replay, CAS, location lookup, later tombstones and world-execution fencing.
 
 ## Generator preparation and durable ownership
@@ -390,6 +503,30 @@ with that child's primary prepared collision sphere, as it does for placed roots
 The Patches v0.9.295 `e74e` link from generator `0x7e74e04d` to child
 `0x7e74e04b` is covered by the approved-pack regression. Region refresh uses
 the same resolved destination.
+Cold door placement and outdoor creature placement can settle a shallow floor
+contact by at most 0.10 m straight up in the resolved cell. The original DAT
+shape must pass the same placement checks at the resolved pose before the
+simulation admits it. The Academy exit destination in landblock `a9b4` covers
+the placed house doors and Royal Guards.
+Cold preparation derives switch and button activation destinations from
+the accepted landblock link records. It admits only a verified same-region
+chain that ends at an admitted door. Pinned GDLE
+`Source/WeenieObject_Generate.cpp::EnsureLink` supplies the parent-to-child
+activation target rule, with authored `ActivationTarget` used for root switches.
+Use of a linked switch drives the existing door and object-motion projectors.
+Switches authored with both `Ethereal` and `IgnoreCollisions` retain their
+verified placement and use surface as anchors. These anchors add no dynamic
+obstacle, matching pinned ACE and GDLE's object-collision checks.
+The approved-pack UDP checks use prison lever `0x70157009` and dungeon button
+`0x701f3031`. Each targets an authored door and checks the private completion
+and the collision hook. Each replay uses a private landblock index containing
+the two unchanged authored placements with their original link and DAT geometry.
+The Academy's `linkmonstergen` and its linked Jonathan share one authored
+position. Pinned ACE `PhysicsObj.FindObjCollisions` and GDLE
+`WeeniePhysics.cpp::FindObjCollisions` skip objects with both `Ethereal` and
+`IgnoreCollisions`. Linked generic generator controllers with those flags are
+admitted as ethereal anchors with their verified DAT placement. The Academy UDP
+fixture checks that the linked Jonathan reaches the player as a visible NPC.
 The same approved-pack regression now admits generated creature WCID 71241 as
 an inert zero-vital event controller and keeps WCID 25722's physical qualities
 for its generated sign inventory. Pinned ACE `Creature.SetEphemeralValues`,
@@ -458,7 +595,7 @@ Allegiance persistence has separate node/metadata CAS versions and a combined
 placement transaction for corpse or NPC rewards. `PendingPlacementSave` and
 `PendingAllegianceSave` retain the exact request and refuse to roll back after
 an uncertain result; successful replies must match all expected acknowledgments.
-Cold forest restoration uses one bounded PostgreSQL snapshot and validates the
+Cold forest restoration uses one bounded SQLite snapshot and validates the
 indexed forest before owner admission. These services still require complete
 production lifecycle qualification; they do not establish stock-client readiness.
 
@@ -471,10 +608,10 @@ a conflicting component leaves the complete base operation unchanged.
 levelable/set objects and transfers it with the drained player owner.
 
 `StaffAccountService` routes the pinned account commands through the auth policy,
-bounded password workers and PostgreSQL operation journal. It rechecks game
+bounded password workers and SQLite operation journal. It rechecks game
 account authority, freezes a CAS request before submission, and retains that same
 request across cancellation and uncertain outcomes. Host credentials remain a
-separate trust boundary. Real PostgreSQL tests cover cancellation, retry and
+separate trust boundary. Real SQLite tests cover cancellation, retry and
 access changes. `ChatApiService` supervises the bounded General/Trade/Audit HTTP
 feed with separate scoped bot credentials. `GameRuntime` starts it after
 authentication setup, passes its publisher to the accepted social output drain,
@@ -498,10 +635,14 @@ player snapshot and wait for a correlated durable receipt; existing spellbook
 probabilities and unrelated fields remain intact. Staff commands without an
 implemented owner keep their authorized request and do not report success.
 
-`region_service` drives bounded region preparation, PostgreSQL world-tree reads,
+`region_service` drives bounded region preparation, SQLite world-tree reads,
 source equipment materialization, reserved GUID allocation, exact stale-generator
 retirement, complete owner admission and durable unload checkpoints. One cold job
-runs at a time on a separate bounded worker. Regional requests and outcomes retain
+runs at a time on a separate bounded worker. Once its assets are ready, an
+undemanded permanent preload may yield once to an authenticated entry's queued
+region. The parked owner retains its exact generation, geometry, epoch and
+correlation and resumes after that region's admission. Shutdown continues a
+parked preload as normal. Regional requests and outcomes retain
 activation epochs; registry inputs and all saved items return intact on rejection.
 The source cache is limited to 4,096 items and 64 MiB of encoded metadata. Its
 configured region capacity must match the simulation residency limit. Generated
@@ -510,7 +651,9 @@ item services must register their exact transient source metadata with
 `poll` takes an explicit Unix/tick pair. Corpse V4 preserves the original source,
 operation and absolute expiry; legacy missing identity holds restoration. Retry
 keeps IDs, random identities, original clock conversion and frozen operation bytes.
-`shutdown` returns the whole live service while preparation or saves remain pending.
+On shutdown, a known region epoch remains pending through its matching
+`Unloaded` notice, including turns with no unload ticket in the host queue.
+The service retains pending preparation and save ownership through that drain.
 The executable startup adapter must retain and poll this service alongside saves;
 these bounded service tests do not constitute stock-client qualification.
 
@@ -538,7 +681,10 @@ character hair metadata, body styles and palette fallback order are compared wit
 20 cases produced by the original C# methods (`oracle/entry_appearance.py`).
 Eight additional original-method cases check object/physics optional-field flags
 (`oracle/entry_object.py`); existing wire object fixtures cover their byte layouts.
-House/hook object descriptions still require their separate live owner context.
+Linked hooks and storage use the durable world inventory and the live
+[house permissions](../../../docs/housing-permissions.md). An occupied hook
+projects the child's model under the anchored hook GUID. See
+[container support](../../../docs/housing-containers.md).
 
 `RewardService` retains one accepted character/item XP event and its exact ordered
 network batches across observer-routing or network backpressure. Projection uses
@@ -548,7 +694,12 @@ sequence allocation. `SocialService` similarly publishes accepted General, Trade
 and Audit messages to the scoped HTTP feed once, while retaining client output.
 
 `OnlinePlayerSaveService` owns bounded admitted player/item baselines and five-second,
-age-ordered captures through the simulation's immutable snapshot lane. Complete
+age-ordered captures through the simulation's immutable snapshot lane. The
+routine capture limit grows from three to nine as the population grows. The
+twelve-result lane reserves capacity for entry and critical work. Each correlation owns one actor
+and its descendants until the result arrives. Routine writes for that hierarchy
+wait for the read, so no receipt advances its baseline during capture. A transient
+durability hold retains the original dirty age and retries after 100 ms. Complete
 owned item registries are frozen with their accepted aggregate revisions; unknown
 properties and container placement remain preserved. Reserved routine capacity
 writes one exact owned hierarchy batch. A valuable operation first waits for any
@@ -558,11 +709,26 @@ items. The controller does not treat a queued save as an acknowledgment. Dirty
 notices arriving after a capture survive its receipt, and shutdown captures use a
 fixed drain boundary. Correlation tokens come from the host's common snapshot
 allocator. An unresolved request remains owned across cancellation; reconciliation
-queries serialize behind the original PostgreSQL hierarchy writer before deciding
+queries serialize behind the original SQLite hierarchy writer before deciding
 whether the complete batch committed. Caller composition must retain the service,
 route its snapshot outcomes, poll its bounded write tickets, and block conflicting
 critical work until this barrier admits it. These server-side mechanisms are not a
 stock-client playability or outage loss-bound claim.
+`TitleSet` can display an earned title or clear the selection. Only the
+server may add to the title book. This tightens pinned ACE
+`Player_Character.HandleActionSetTitle` to reject unearned selections.
+Int261 and the acquisition-ordered book survive reentry. Committed NPC
+grants use `GameEventUpdateTitle` followed by the transient grant notice.
+A visible peer can inspect the current title and, when the player enables
+`DisplayNumberCharacterTitles`, the count. See
+`game_runtime/progression/tests/titles.rs` and `game_runtime/npc/reward_output.rs`.
+In-world Developers can grant themselves one title with `@addtitle <id>` or the
+remaining titles with `@addalltitles`. Pinned ACE DeveloperCommands supplies
+the command rules. BetterACE keeps zero reserved for clearing a display.
+The actor, account, lease, ordered book and revision are checked before
+the critical save. Acknowledged grants preserve the display and emit at
+most 16 update/notice pairs per 50 ms. `game_runtime/staff/tests.rs` exercises
+the SQLite and UDP path with the complete native pack and approved DATs.
 `PreparedPlayerEntry` composes the complete player description/title/friends,
 self-object and possession plan with one canonical `EventSequencer`. It replaces
 stale saved item relationships with accepted placements, requires every item
@@ -596,7 +762,7 @@ Player entry now has a separate trusted completion after the durable Online leas
 and encoded entry batch are accepted. `PlayerService` retains that request and its
 exact binding through simulation input/output pressure; UI requests remain refused
 until the owner acknowledges entry. Duplicate entry calls cannot emit another login
-sequence. The PostgreSQL lifecycle regression joins roster/creation, actual geometry
+sequence. The SQLite lifecycle regression joins roster/creation, actual geometry
 owner admission, Online fencing, ordered entry, a live UI mutation, owned routine
 save, durable reload and ownership-preserving worker shutdown. The ignored
 `player_assets` integration test separately prepares and admits an avatar using the
@@ -611,7 +777,7 @@ BetterACE authority and durability boundary, not a new client opcode or a claim
 about exact client portal-exit timing.
 
 `SocialLookupService` resolves offline friend/squelch identities through one bounded
-read worker and indexed PostgreSQL queries. It owns the exact authenticated action
+read worker and indexed SQLite queries. It owns the exact authenticated action
 until `SocialResolved` is admitted to the simulation queue. Ingress must retain
 subsequent actions for that session behind this barrier. Read failures retain the
 action for explicit retry; shutdown returns all unadmitted actions. Character and
@@ -628,8 +794,11 @@ projected privately and does not become an accepted General/Trade/Audit API even
 `generator_service::GeneratorService` owns bounded host-request composition: one
 cold DAT/materialization worker, up to 64 immutable occurrences, 1,024 identities
 per tree, and a 64 MiB materialized-input budget. It allocates dynamic IDs through
-PostgreSQL, keeps the rolled result through slot refresh and queue pressure, and
-requires exact owner receipts before releasing inputs. RegionService accepts each
+SQLite, keeps the rolled result through slot refresh and queue pressure, and
+requires exact owner receipts before releasing inputs. Typed SQLite writer
+contention defers only the next allocation attempt. Seed refill and keyed work
+share the retry deadline, and ambiguous commit results retain the affected owner
+until its allocation can be resolved. RegionService accepts each
 complete immutable source batch before world admission so later acquisition and
 unload retain the generated properties. Shop trees instead keep their descendant
 sources in the vendor owner. A merged stock root discards the whole incoming tree;
@@ -652,7 +821,7 @@ live buying and selling remain separate interaction work.
 
 The default Shop Buy adapter now has cold source-cloned fresh leaves, a retained
 reservation/capture/save/confirm owner and a source-order private output batch.
-Real PostgreSQL composite receipt, queue pressure and disconnect tests pass.
+Real SQLite composite receipt, queue pressure and disconnect tests pass.
 Authenticated ingress remains Unsupported until a joined end-to-end Buy test
 proves the full route and baseline adoption.
 
@@ -663,7 +832,7 @@ generic save paths. A dedicated durable constructed-creature promotion and cold
 restore path retains exact Creature/Cow identities; recursive Contain source
 selection now prepares nested Creature/Cow loadouts, equipment, spell assets and
 companions under one reserved-ID forest. Focused synthetic runtime, simulation
-and PostgreSQL checks pass. DAT-backed composed nested bind/admission/cold-reload,
+and SQLite checks pass. DAT-backed composed nested bind/admission/cold-reload,
 specialized subtypes and nested generators remain gated. Authenticated live
 Move of a constructed Creature/Cow uses the existing inspected world approach,
 motion and range route, then checks a current open source-container generation.
@@ -687,6 +856,9 @@ the post-construction IgnoreCollisions/ReportCollisions/Hidden override.
 `oracle/entry_state.py` compiles the original methods and property wrappers into
 528 vectors. The helper currently requires accepted grounded NonCombat/Ready
 motion; moving-entry projection needs a complete accepted movement snapshot.
+The simulation worker transfers up to four entered receipts per tick in FIFO
+order. A full runtime receiver leaves the exact next receipt with the simulation
+owner until capacity returns.
 
 `CraftingService` holds a single authoritative tinker/salvage ticket, waits for any
 preceding routine save, captures the exact reserved before-state, and retains one
@@ -720,7 +892,7 @@ under the Loading lease and does not grant account privileges. Logout first wait
 for valuable work, then atomically detaches the complete player/item hierarchy and
 captures its last live state. The detached owner and exact final batch survive
 write uncertainty until every owned row and the Offline lease transition are
-confirmed. The real PostgreSQL lifecycle regression covers a UI mutation after an
+confirmed. The real SQLite lifecycle regression covers a UI mutation after an
 earlier routine save, final detached persistence, reconnect, and exact retry of the
 Offline receipt. Additional tests cover missing descendant/stale detach rejection
 and entry counter binding. Actual DAT preparation/admission/grounded entry is
@@ -736,7 +908,7 @@ the entered region. A geometry-valid authoritative ServerTeleport reaches a
 near-stone accepted pose without moving the stone, and authenticated UDP Use
 reaches binding cold preparation. The bounded player preparation worker reuses
 its verified DAT archives for authored stance/action motion. An approved-DAT,
-PostgreSQL synthetic authenticated Use now completes after revision retries;
+SQLite synthetic authenticated Use now completes after revision retries;
 source sound, motion and chat order, private stamina output, accepted final
 actor and stationary stone views, and exact online/durable sanctuary and
 stamina values are asserted. Stock-client playback remains unqualified.
@@ -763,6 +935,16 @@ the full private Health update from accepted World current after those effects
 in one retained ordered batch; a same-V6 regression checks the raised attribute
 and Health state survive routine save/reload. Other derived vital/run-rate
 effects and stock-client output remain unqualified.
+
+Developer `@teleloc`, `@telexyz`, `@telepoi` and `@teledungeon` use a single
+retained command through region admission and simulation authorization.
+Named destinations resolve against a captured pack generation on a bounded
+blocking worker. Sentinel `@teleto`, `@teletome` and `@telereturn` bind a
+second entered character by full name. The return-region hint comes from
+the durable baseline and the simulation checks the live link. Placement
+writes the target's position and ACE TeleportedCharacter slot 27 in one
+revision-fenced receipt. The slot survives a reload. See `tests/portal_saves.rs`
+and the approved entered-session UDP tests for Holtburg.
 
 The live staff lane first captures the current simulation-owned staff registration;
 login-time role flags do not authorize account or shard operations. One retained
@@ -805,7 +987,7 @@ companions. Database success is followed by the correlated simulation receipt
 before the routine baseline advances. Uncertain operations retry identical bytes;
 source NPC/corpse rewards remain owned by their complete composite transaction.
 The live adapter supplies durable dynamic chat-room IDs and routes capture/control
-results through the same bounded pumps. Real PostgreSQL tests cover owner adoption,
+results through the same bounded pumps. Real SQLite tests cover owner adoption,
 stale lease rollback and subsequent patch revisions; rejected and uncertain saves
 retain their authoritative proposals.
 
@@ -833,15 +1015,31 @@ behavior. An eight-test loopback suite includes the final error bytes.
 material DualDidMapper on cold capacity. Synthetic original C# mapper and
 RecipeManager.GetMaterialName fixtures cover record identity and display names.
 
-The live inventory controller retains one bounded request through cold accepted
-content preparation, exact simulation inspection, authoritative approach and
-pickup animation, critical player capture, epoch-fenced atomic placement,
-uncertain-commit resolution, owner receipt, and canonical replication. Inspection
-and cancellation do not consume the action sequence. New split stacks use a fresh
+The live inventory controller admits moves between carried, unequipped
+containers in arrival order. Each session
+keeps one ordered action through an exact simulation proposal, critical player
+capture, epoch-fenced atomic placement, uncertain-commit resolution, owner
+receipt, and canonical replication.
+Carried and equipment queues each admit four active sessions per 100 connected
+sessions, with a ceiling of 16 active owners per queue. Both keep their
+arrival order and carry admitted work through completion when connections leave.
+World pickup and drop retain one physical request with cold content preparation,
+authoritative approach and pickup animation. A following combat stance can
+append to the return animation. The pickup owner consumes its exact return
+callback before retirement. Inspection and cancellation do not
+consume the action sequence. New split stacks use a fresh
 accepted template and complete DAT-derived object description. World drops retain
 the accepted swept pose and register their committed metadata with region
 recovery; acquisition removes that metadata only after owner adoption. Output
 pressure retains the exact batch and stops unattended approach movement.
+Ordinary pickup proposals use the player's carried graph and the inspected source
+tree. A missing or changed source row triggers a rejection before any durable
+placement. Ground drops need only the actor's graph after physical pose preflight.
+The approved-DAT UDP fixtures check concurrent bag moves, moves back to main
+inventory, and recovery after a rejected move. They exercise the existing event
+layouts from pinned ACE `GameEventItemServerSaysContainId` and
+`GameEventInventoryServerSaveFailed`, also emitted by pinned GDLE
+`InventoryMove` and `NotifyInventoryFailedEvent`.
 
 Equipment preparation shares the ACE requirement/slot policies and login
 physical/stat/magic profile builders. Noncombat equip/dequip holds the character,
@@ -851,11 +1049,14 @@ vitals together. The visibility owner accepts the committed model/child graph
 before the canonical private and retained observer batches are released. In-combat
 equipment uses the authored stance transition under that same hold, and fresh
 split-to-wield carries complete initialized stack state through the exact receipt.
+Equipment recaptures the actor revision after initial asset preparation. Reuse
+requires exact matching gear including persisted mana, item XP, avatar assets,
+and stance inputs. A change to those inputs triggers bounded preparation retry.
 Its committed output uses the fresh equipped identity and verifies the source
 and created proposal rows before publication and visibility handoff.
 This is server-side validation, not stock-client qualification; client testing
 remains deferred.
-An approved-DAT, PostgreSQL and real-UDP entry regression now wields the ACE
+An approved-DAT, SQLite and real-UDP entry regression now wields the ACE
 starter wand and requires the committed `WieldObject` response. The source avatar
 needs 75 prepared motion chains, so equipment ingress and combat replacement
 admit up to 128. Invalid physical companions surface a retained lifecycle error
@@ -867,14 +1068,29 @@ command and blocking subsequent inventory actions. It now restores the original
 phase unless the pending operation is a ban; the target query receipt and wield
 response complete in that sequence. Retail examination remains unqualified.
 
-The composed `GameRuntime` now routes authenticated tinkering `UseWithTarget` and
+The composed `GameRuntime` now routes authenticated tinkering and ammunition `UseWithTarget` and
 craft confirmations through bounded cold recipe preparation, a fresh accepted
 player/item capture, the single simulation owner and `CraftingService`. The cold
 catalog reads only cookbook/recipe namespaces with explicit row/byte limits and
 pins the accepted pack generation. It joins actual native requirement/mod rows,
-uses the source fallback selector, and admits only reviewed tinkering/imbue
-recipes. Verified DAT material names and item appearance are loaded off the event
+uses the source fallback selector, and admits reviewed tinkering, imbue and
+Fletching ammunition recipes. Verified DAT material names and item appearance are loaded off the event
 pump. A second capture after cold preparation avoids using stale actor revisions.
+
+At the ACE pin in `docs/baselines.toml`, `WorldDatabaseWithEntityCache.GetAllCookbooks`
+retains the first mapping and `RecipeManager.GetRecipe` looks up the ordered pair.
+The worker uses cookbook primary-key order, accepts recipe zero and indexes all
+13 modifier and requirement families once per accepted generation. A missing
+parent rejects the candidate. The v0.9.295 SQL test in `bace-import/tests/complete_world.rs`
+checks the raw counts. With `BACE_WORLD_MANIFEST` set to that release,
+`game_runtime::crafting::catalog::tests::complete_recipe_tables` checks 7,272
+recipes, 44,745 pairs from 44,755 rows, 102 tinker/imbue preparations, 315 ammunition
+recipes and the wield requirements of nine Prismatic outputs. For recipes
+4470 and 4472, ACE `RecipeManager.CreateItem` sets 1,000 pieces on a template
+with a maximum stack of 250. BetterACE requires four free slots after
+consumption and creates four legal stacks in one placement operation.
+`tests/crafting_saves.rs` checks template identity, count, burden and value.
+Generic result creation remains unsupported.
 
 Confirmed and no-dialog operations retain one durable identity across pressure;
 only exact committed owner results produce consumed-stack/remove/update packets.
@@ -919,7 +1135,7 @@ bounded accepted social batch (Magic text then Sound.ItemManaDepleted), using th
 existing session owner and preserving output pressure.
 
 The live skill-device route handles authenticated inventory `Use` for source
-SkillAlterationDevice (62) and the five skill AugmentationDevice (67) variants.
+SkillAlterationDevice (62) and all 41 authored AugmentationDevice (67) variants.
 It captures current owned items, prepares all four authored wield requirements,
 and supplies bounded revision-fenced profiles to the simulation before requesting
 an official type-2/type-6 confirmation. The simulation resolves retired weapon
@@ -934,9 +1150,14 @@ Source provenance is pinned ACE `SkillAlterationDevice.ActOnUse/VerifyRequiremen
 CheckWieldRequirement/AlterSkill` and `AugmentationDevice.ActOnUse/DoAugmentation`.
 Character transition oracles, original-source output traces, source-codec goldens,
 owner revision/receipt tests, and retained adapter confirmation tests cover this
-route. Missing/stale evidence fails closed. Non-skill augmentations and attribute
-transfer devices are outside this adapter; they are not reinterpreted as skill
-changes. Client testing remains deferred.
+route. Missing or stale evidence fails closed, including a missing Int64 #3
+experience cost. Non-skill devices use a separate typed change that joins the
+rank, XP debit, any shared counter or starting attribute and consumed gem in
+one placement operation. The approved-pack test in
+`game_runtime/skill_devices/tests.rs` checks the source prices and 95 authored
+luminance increments over eleven properties. This checks data and dispatch,
+without claiming every NPC dialogue or stock-client interaction was played.
+Attribute transfer devices retain a separate adapter.
 
 Recall startup resolves the eleven marketplace/PK/PKL destination classes through
 the bounded accepted class-name index. Only absent classes or absent Destination
@@ -948,7 +1169,8 @@ motion preparation shares the fingerprint-admitted avatar action closure with
 crafting. Its source timer uses default-stance GetAnimationLength semantics,
 including f32 accumulation, reverse rates and high-frame clipping; 288 original
 C# timing vectors cover those rules. Marketplace retains its fixed 14-second
-wait. Authenticated command recalls now retain one action per actor (64 maximum),
+wait. The [recall inventory](../../../docs/player-recalls.md) covers retail
+aliases, authored coordinates, house access and Academy exit policy. Authenticated command recalls now retain one action per actor (64 maximum),
 with one bounded cold preparation job, correlated geometry requests, revision
 recapture before authorization, and atomic authored stance/action admission.
 Movement remains admitted during the recall wait. The source timer begins with
@@ -990,7 +1212,19 @@ not an extra General/Trade/Audit feed event. Missing or replaced sessions cannot
 receive stale audience messages.
 
 The visibility delivery service joins cold complete public descriptions to
-simulation-owned PVS/object-view snapshots. Player equipment exports only actual
+simulation-owned PVS/object-view snapshots. The worker transfers each PVS query
+result and its candidate buffer by value, retaining both on channel backpressure.
+The runtime caps outstanding observer reads at one simulation turn per kind to
+bound read work ahead of gameplay on the shared command queue.
+An authenticated door Use completes on its private `UseDone` lane even when the
+public door animation is waiting for observer capacity. Door timeouts use
+`YouHaveMovedTooFar` from the pinned ACE `WeenieError` enum, following GDLE's
+`CUseEventData::CheckTimeout` and `UseManager::OnUseCancelled`.
+The top-level `ForceObjectDescSend` request returns the current appearance on
+SmartboxQueue for self or a currently visible object. Pinned ACE
+`ControlHandler.ControlResponse` and `SerializeUpdateModelData` supply the
+layout and sequence rule. GDLE's `FindWithinPVS` supplies the visibility gate.
+Player equipment exports only actual
 public attachment children. Per-observer knowledge commits after every exact
 reliable chunk receives admission; byte/count pressure, stale generations and
 negative receipts preserve the prior knowledge state. Observer reset queues
@@ -999,11 +1233,24 @@ source revisions remain alive while pending publications reference them; the
 service bounds live encoded source descriptions to 64 MiB, source versions to 65,536,
 and retained reliable bytes separately. Actual equipment receipts replace the
 public model/child graph, including explicit old-child removal/new-child creation.
+An ordered actor event fences its committed and staged audience. A new
+observer can receive current views and self-position updates while the pending
+event delays that actor's creation. Portal, recall and visibility-reset output
+retain their global ordering fence.
 
 Raw locomotion uses authenticated action sequencing, the current Body teleport
 epoch, current admitted style assets, and live run/jump skill, strength, burden and
 stamina. Jump preflights both the physical action and stamina mutation, so a replay,
 airborne request or reserved vital cannot spend a prefix or reuse client velocity.
+Indexed retail da50a013 `JumpPack::Pack` includes velocity and pose.
+`AutonomousPositionPack::Pack` also carries a contact claim. Both are
+observations. Only physics supplies launch velocity, gravity and landing.
+A correction uses the accepted pose. See `game_runtime/tests/entered/flight.rs`
+and simulation `tests/player_admission/{flight,attack_locomotion,magic_locomotion}.rs`.
+A manual run or strafe interrupts a pending physical attack. A committed cast
+blocks new manual translation and jump while a server approach or facing
+adjustment can still finish.
+
 The worker recovery tests preserve every PVS/object-view correlation under output
 pressure; Loading players stay invisible until their entered fence. These source
 and boundary tests do not constitute a stock-client trajectory qualification.
@@ -1179,23 +1426,50 @@ used. Owner and runtime regressions cover disappearance before publication,
 pressure, exact audience and ordered retirement. Stock-client timing remains an
 end-to-end acceptance requirement.
 
+### Projectile ID retirement
+
+Pinned ACE `Source/ACE.Server/Managers/GuidManager.cs` uses a six-hour
+recycle queue ahead of database gaps and new IDs. BetterACE uses a
+three-hour minimum after the exact physical or spell removal reaches
+visibility. Pending launches and earlier observer effects hold removal.
+Every staged Create records its session generation, including ordinary PVS
+entry during flight. A Delete receipt, leaving PVS, teleporting and returning
+to the roster all preserve that history. Refill waits for prior visibility
+reads to pass their retirement in FIFO order and for all exposed generations
+to leave the session owner, retained ingress, output and receipt queues.
+Client requests such as IdentifyObject carry an unqualified UInt32.
+A blocked request left after final disconnect is discarded on retry.
+
+Only the SQLite projectile pool can supply these aliases. The world assigns a
+fresh 64-bit incarnation and the lease supplies a fresh client instance.
+See `bace-db-sqlite/README.md` for storage and restart ownership.
+The Create and Delete assertions in `visibility_service/tests/projectile_reuse.rs`
+use pinned ACE `WorldObjects/WorldObject_Networking.cs:410–421` and
+`Network/GameMessages/Messages/GameMessageDeleteObject.cs:10–12` under
+`Source/ACE.Server/`. A synthetic 128-flight regression exercises one alias
+across session churn. The combat adapter test covers delayed effects and
+queued input. Stock-client playback and whole-shard exhaustion remain unverified.
+
+The runtime inspects at most 256 candidates per refill, rotating blocked
+entries separately. It retains up to 2,097,152 retirements and 4,194,304
+explicit multi-observer links on demand. A single observer fits inline.
+At the link limit an affected shot waits for all generations through the
+latest exposure. At the retirement limit extra aliases stay exclusive until
+a later world epoch. Runtime status counts queued, reissued and pinned
+retirements. Quarantine requires no per-tick scan or shutdown drain.
+
 Shop creature Use prepares source-ordered `DestinationType.Shop` stock from
-the admitted vendor's pinned generation. A durable V5 world vendor, immutable
-authored source hash, exact marker and contained-item transaction, simulation
-reservation, and confirmed private `ApproachVendor` publication gate first Use.
-The marker and item forest can be adopted after restart or viewed again without
-rerolling identities. Empty authored stock still commits a loaded marker. Buy,
-Sell, alternate currency, transient vendor promotion and later stock revisions
-remain unsupported as live actions. Default Buy now has an exact freezer for
-player V6 CoinValue and burden, selected coin V5 debits, fresh source-cloned
-grant V5 rows, vendor Int77/79 counters and marker revision. Vendor stock writes
-enter the bounded critical save lane; a full lane retains the exact operation.
-The canonical inventory sequencer can order a private pickup sound, refreshed
-ApproachVendor and UseDone. Buy ingress still needs fresh grant asset preparation,
-joined snapshot and critical lease, exact submission and baseline adoption, and
-one retained committed output batch before it can report success.
-The focused runtime fixture lacks DAT geometry, so its preparation and output
-tests do not establish a complete authenticated live Use transcript.
+the admitted vendor's pinned generation. Resident stock retains its identity
+until the vendor unloads. The simulation authenticates Use and checks range
+before publishing the listing and accepted alternate-currency balance.
+Default leaf purchases debit Pyreals or the vendor's authored currency.
+Packed leaf sales pay Pyreals, following ACE's Player_Commerce. The same
+world-epoch SQLite placement operation saves the player, debits, grants and
+slot changes. Only its exact receipt releases gameplay reservations or sends
+the inventory changes and refreshed listing. Uncertain writes retain the
+original operation ID and bytes. The supported sale path consumes sold items.
+Unique buybacks, service or container purchases, equipped sales and persistent
+vendor counter mutations remain unsupported in this resident route.
 
 Skill-device `ActivationResponse.Use|Talk` (Int83 `0x12`) prepares bounded
 `ActivationTalk` String17 and emits the pinned Broadcast system chat after the
@@ -1216,26 +1490,61 @@ accepted-revision inactive Use rule and projects only UseDone. Stale or replayed
 actions return cannot-use without a quote or consumption. Generic activation
 effects for active attribute devices remain held.
 
-Healing-kit `UseWithTarget` (0x35) now has a retained self-target route. The
+Healing-kit `UseWithTarget` (0x35) accepts self or another visible player. The
 accepted owned item and player revision are captured before the immutable
 template and DAT heal motion are prepared on a blocking worker. The simulation
 checks trained Healing, source ownership and charge, selected vital capacity,
-and motion eligibility. It holds the action until `SkillHealSelf` completes;
-cancelled or disrupted motion does not spend a charge. A completed attempt
-spends one Structure even when the skill check fails. The changed kit Value,
-player vital/stamina, and exact item revisions commit in one durable placement
-operation before the simulation adopts the result and the ordered client output
-is queued. A rejected or uncertain save retains the operation for review/retry.
+and motion eligibility. It holds the action through `SkillHealSelf` or
+`SkillHealOther`. Cancelled or disrupted motion spends no charge. A completed attempt
+spends one Structure on a finite kit even when the skill check fails.
+Eternal kits preserve signed Structure -1 across inventory moves and saves.
+The changed kit Value, player vital and stamina, eligible Healing proficiency
+and exact item revisions commit in one durable operation before the simulation adopts the result and the ordered client output
+is queued. For another player, the recipient's session, version, character
+revision and inventory changes share the placement with the healer. Each
+client gets only its own vital changes. A definite rejection releases both
+players. An uncertain save retains the exact operation for retry.
 This follows pinned ACE `WorldObjects/Healer.cs` (`HandleActionUseOnTarget`,
 `DoHealMotion`, `DoHealing`) and `WorldObjects/Player_Use.cs` at the revision in
 `docs/baselines.toml`. Full-vital feedback uses ACE's health error-with-string
 and stamina/mana transient text. A pending motion blocks another healer action.
-ACE assigns `NextUseTime` to the healing animation's end, but does not check it
-to admit another healer use; `Player_Combat.HandleActionChangeCombatMode` reads
-that clock and delays the mode change by `UseTimeEpsilon`. BetterACE does not
-yet model this shared combat-mode delay. ACE does not call generic
-`CheckUseRequirements` or shared cooldown for this 0x35 action. Other-player
-healing and proficiency gain remain unsupported live actions.
+Pinned `Player_Combat.HandleActionChangeCombatMode` adds `UseTimeEpsilon`
+to the end of the animation. BetterACE retains a healer's or scroll reader's reliable
+mode-change request until both the durable result and the 50 ms grace
+period allow it. A patient can still change modes during healing. See
+`game_runtime/tests/entered/healing/other.rs`.
+
+Scroll (WeenieType 34) `Use` resolves the owned item's DID28 against the
+verified spell table. Appraisal adds the usage hint and inscribed spell
+description without mutating saved item data. The approved-pack test
+`accepted_scrolls_resolve_their_own_ace_school_and_power` checks 2,513
+templates and 2,413 distinct spell IDs. Reading uses a prepared motion and
+one revision-checked item and character commit. Only the matching receipt
+unlocks the spellbook update, SkillUpPurple and learning message. Pinned ACE
+sources include `Scroll.ActOnUse` and `Player_Spells.LearnSpellWithNetworking`.
+See `game_runtime/tests/entered/healing/scroll.rs` for the new and known spell
+UDP cases, including reentry. NPC TeachSpell also updates the learner's UI
+after adoption. See `game_runtime/npc/reward_output.rs`. Learning a spell
+does not imply that all its effects are executable.
+
+ACE `Healer.DoHealing` and `Food.BoostVital` select the affected pool through
+Int89. The authored 2, 4 and 6 select health, stamina and mana. Signed food
+boosts and self enchantments share the item reservation and receipt. The
+appraisal tests check the fields read by indexed retail `ItemExamineUI.cpp`
+against the accepted pack. See `game_runtime/appraisal/consumables.rs` and
+`tests/game_inventory.rs` for coverage of the three Eternal kits' sentinel.
+Items lacking both a boost and a spell remain unsupported.
+
+Caster (WeenieType 35) `UseWithTarget` joins the authenticated magic lane.
+The client supplies the source and target IDs. The server binds the actor
+and item revision, selects SpellDID and prepares a single motion on the
+bounded native spell worker. A private per-attempt program keeps that spell
+out of the learned book. The resource operation writes the item mana change,
+unchanged personal mana and pre-effect recovery together. The reliable item
+property update uses Int107 after receipt. See `tests/magic_saves.rs`,
+`tests/item_activation.rs` and `game_runtime/magic/output/tests.rs`. Pinned
+ACE sources are `Player_Use.HandleActionUseWithTarget` and
+`Player_Magic.DoCastSpell_Inner`.
 
 ManaStone (WeenieType 37) `UseWithTarget` now has a retained owned-item target
 route. Accepted source Int107/108, Float87/137, Bool63, player Int340,
@@ -1248,6 +1557,39 @@ rejection do not refill a wand; the runtime property parser and domain arithmeti
 have source-derived tests. Empty stones extract from unequipped owned items;
 charged stones pour into one owned item. Self-target distribution across equipped
 items, extraction that consumes equipped gear, observer UiEffects publication,
-and a retail/PostgreSQL UseWithTarget transcript remain unverified or unsupported.
+and a retail/SQLite UseWithTarget transcript remain unverified or unsupported.
 Source: pinned ACE `Player_Use.HandleActionUseWithTarget` and
 `ManaStone.HandleActionUseOnTarget` at the revision in `docs/baselines.toml`.
+
+The shared death checkpoint includes kill luminance in the exact player
+revision used by earned XP, item XP, Vitae and rare decisions. A maximum
+without a balance reloads at zero and preserves the original absent field
+until the first grant. `tests/progression_saves.rs` verifies V6 reload,
+the maximum-level case and mismatched before-state rejection.
+
+NPC rewards follow pinned ACE `Player_Luminance.AddLuminance` and
+`SpendLuminance`. A capped quest grant announces the requested amount
+and updates the actual private balance. `EmoteManager.SetInt64Stat` uses
+the public Int64 layout for the owner. The extra observer broadcast of
+balance and entitlement edits remains unsupported. The helper test in
+`game_runtime/npc/rewards.rs` checks the grant and spend steps. These
+tests cover committed projections and have no stock-client dependency.
+
+The direct Developer grants use the existing allegiance save transaction
+with sharing disabled. Pinned `DeveloperCommands.HandleGrantLuminance` calls
+`Player_Luminance.GrantLuminance(Admin, None)`. The owner receives the capped
+Int64(6) balance alone. Advancement and Audit report the requested amount
+after the exact durable receipt. BetterACE rejects full, locked and Olthoi
+luminance targets without announcing an ineffective grant. Missing players
+and malformed grant requests end the request without blocking command
+ingress. Source-specific error chat remains unsupported. See
+`game_runtime/staff/ingress.rs` reward tests and the simulation's
+`kernel/allegiances/tests/rewards.rs`.
+
+Pinned ACE `Entity/Spell.GetConsumeString` and
+`Player_Magic.TryBurnComponents` supply private Magic-channel burn feedback.
+Startup reads the verified SpellComponents record once and joins component
+names to WCIDs using DualDidMapper. The pending resource operation keeps the
+sampled order and repeats. Only a committed burn projects the stack updates
+and message. See `game_runtime/magic/resources.rs` and
+`game_runtime/magic/output.rs`. Missing display names suppress only the text.

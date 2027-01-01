@@ -159,8 +159,8 @@ fn attribute_transfer_outcome_survives_worker_output_disconnect() {
     let (progression, _) = mpsc::sync_channel(1);
     let (combat, _) = mpsc::sync_channel(1);
     let (events, _) = mpsc::sync_channel(1);
-    let exit = drive_owned(
-        bace_simulation::synthetic_scenario(1, 0).unwrap(),
+    let mut exit = drive_owned(
+        Kernel::new(bace_world::World::default(), 1).unwrap(),
         inbox,
         Arc::new(AtomicBool::new(false)),
         SimulationConfig {
@@ -172,6 +172,11 @@ fn attribute_transfer_outcome_survives_worker_output_disconnect() {
     );
     assert_eq!(exit.undelivered_attribute_transfer_outcomes.len(), 1);
     assert!(exit.requires_recovery());
+    assert_eq!(
+        exit.prepare_durable_shutdown().unwrap_err(),
+        "simulation shutdown has unresolved owners (undelivered attribute transfer outcomes)"
+    );
+    assert_eq!(exit.undelivered_attribute_transfer_outcomes.len(), 1);
 }
 
 #[test]
@@ -283,6 +288,7 @@ fn test_outputs(
         pet_events: mpsc::sync_channel(1).0,
         pet_outcomes: mpsc::sync_channel(1).0,
         vendor_outcomes: mpsc::sync_channel(1).0,
+        housing_outcomes: mpsc::sync_channel(1).0,
         portal_events: mpsc::sync_channel(1).0,
         portal_proposals: mpsc::sync_channel(1).0,
         physical_launches: mpsc::sync_channel(1).0,

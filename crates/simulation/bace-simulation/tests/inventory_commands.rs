@@ -1,5 +1,7 @@
 #[allow(dead_code, unused_imports)]
 mod magic_common;
+#[path = "inventory_commands/stacks.rs"]
+mod stacks;
 use bace_inventory::{
     InventoryAuthority, InventoryContainer, InventoryItem, ItemPlace, StackSplitPreparation,
 };

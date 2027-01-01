@@ -10,7 +10,8 @@ pub struct SelectedPhysicalAttack {
     pub speed: f32,
 }
 pub fn validate_physical_profile(p: &PhysicalCombatProfile) -> Result<(), PhysicalError> {
-    if p.equipment.len() > 64
+    if p.innate_armor_cleaving.is_some_and(|level| level > 8)
+        || p.equipment.len() > 64
         || p.equipment.iter().any(|e| e.entity == 0 || e.location == 0)
         || p.equipment.windows(2).any(|e| e[0].entity >= e[1].entity)
     {
@@ -95,6 +96,7 @@ pub fn validate_physical_profile(p: &PhysicalCombatProfile) -> Result<(), Physic
             || !w.variance.is_finite()
             || !(0.0..=1.0).contains(&w.variance)
             || w.cleave_targets > 32
+            || w.armor_cleaving.is_some_and(|level| level > 8)
             || w.biting > 1.0
             || w.proc_chance > 1.0
             || w.damage > i32::MAX as f64
@@ -121,7 +123,7 @@ pub fn validate_physical_profile(p: &PhysicalCombatProfile) -> Result<(), Physic
         || p.skills.windows(2).any(|v| v[0].0 >= v[1].0)
         || p.skills
             .iter()
-            .any(|(_, s)| s.current > i32::MAX as u32 || s.advancement > 3)
+            .any(|(_, s)| s.base.max(s.current) > i32::MAX as u32 || s.advancement > 3)
     {
         return Err(PhysicalError::InvalidInput);
     }
@@ -150,6 +152,7 @@ pub(super) fn skill(p: &PhysicalCombatProfile, id: u32) -> PhysicalSkill {
         .map(|v| v.1)
         .unwrap_or(PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         })
 }
@@ -190,8 +193,10 @@ pub fn select_melee(
     } else {
         weapon.map_or(1.0, |w| w.offense)
     };
-    let effective = f64::from(level) * offense;
-    if effective > f64::from(i32::MAX) {
+    // GDLE MeleeAttackEventData and DualWieldAttackEventData multiply in
+    // single precision before truncating to the effective weapon skill.
+    let effective = level as f32 * offense as f32;
+    if !(0.0..=f64::from(i32::MAX)).contains(&f64::from(effective)) {
         return Err(PhysicalError::Overflow);
     }
     level = effective as u32;

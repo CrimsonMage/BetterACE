@@ -238,6 +238,11 @@ impl Npcs {
             || !p.detached
             || p.adopted
             || !matches!(p.proposal.effect, NpcEffect::EarnedExperience { .. })
+            || self
+                .sources
+                .get(&expected.context.source)
+                .and_then(|source| source.journal_hold.map(|(ticket, _)| ticket))
+                != Some(expected.ticket)
         {
             return Err(NpcFailure::Conflict);
         }
@@ -246,8 +251,12 @@ impl Npcs {
     pub(crate) fn mark_shared_experience_adopted(
         &mut self,
         expected: &NpcProposal,
+        tick: u64,
     ) -> Result<(), NpcFailure> {
         self.validate_shared_experience(expected)?;
+        // The joined receipt commits the exact previewed source checkpoint.
+        // Let the NPC step retire the detached award without replaying it.
+        self.release_journal_hold(expected, tick)?;
         self.pending
             .get_mut(&expected.ticket)
             .expect("validated")

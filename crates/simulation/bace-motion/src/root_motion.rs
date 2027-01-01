@@ -86,6 +86,21 @@ impl RootCycle {
         }
         Ok(Self { segments })
     }
+    fn repeating_horizontal_speed(&self) -> f32 {
+        let segment = self.segments.last().expect("validated cyclic segment");
+        let mut root = RootFrame::default();
+        if segment.framerate >= 0.0 {
+            for frame in segment.low..=segment.high {
+                root.combine(position(segment, frame));
+            }
+        } else {
+            for frame in (segment.low..=segment.high).rev() {
+                root.subtract(position(segment, frame));
+            }
+        }
+        let frames = (segment.high - segment.low + 1) as f32;
+        root.translation.x.hypot(root.translation.y) * segment.framerate.abs() / frames
+    }
     /// Atomic cursor advancement. Unlike a guessed average velocity, the actual
     /// authored position frame contributes only when the source frame advances.
     pub fn advance(
@@ -210,15 +225,31 @@ fn apply_physics(frame: &mut RootFrame, drive: MotionDrive, quantum: f32, sign: 
 pub struct AnimatedLocomotion {
     pub profile: LocomotionProfile,
     pub ready: RootCycle,
+    /// Optional, stationary NonCombat cycles, keyed by retained forward command.
+    pub rest: std::collections::BTreeMap<u32, RootCycle>,
     pub walk: RootCycle,
     pub run: RootCycle,
 }
 impl AnimatedLocomotion {
+    /// Server-owned move-to uses a scalar speed along its swept goal direction.
+    /// Some retail cycles author their entire displacement in position frames.
+    /// Compute this during asset preparation rather than stepping a second body.
+    pub fn server_run_speed(&self) -> f32 {
+        let velocity = self.profile.run.velocity;
+        let speed = velocity.x.hypot(velocity.y);
+        if speed == 0.0 {
+            self.run.repeating_horizontal_speed()
+        } else {
+            speed
+        }
+    }
+
     pub fn cycle(&self, motion: u32) -> &RootCycle {
         match motion {
             0x44000007 => &self.run,
             0x45000005 => &self.walk,
-            _ => &self.ready,
+            0x41000003 => &self.ready,
+            _ => self.rest.get(&motion).unwrap_or(&self.ready),
         }
     }
 }

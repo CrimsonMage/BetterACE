@@ -201,7 +201,12 @@ impl FrozenNpcSourceInventory {
                 .ints;
             for (id, value) in [(12, Some(root.item.stack)), (92, root.item.structure)] {
                 if let Some(value) = value {
-                    let value = i32::try_from(value).map_err(|_| invalid())?;
+                    let value = if id == 92 {
+                        crate::game_inventory::stored_structure(value)
+                    } else {
+                        i32::try_from(value)
+                    }
+                    .map_err(|_| invalid())?;
                     if let Some(row) = ints.iter_mut().find(|p| p.id == id) {
                         row.value = value;
                     } else {
@@ -391,16 +396,7 @@ pub(crate) fn freeze_source_inventory(
             .map_err(|e| e.to_string())?;
         let mut before = captured.item.clone();
         before.revision = saved.entity.mutation_revision;
-        before.structure = saved
-            .entity
-            .state
-            .properties
-            .ints
-            .iter()
-            .find(|p| p.id == 92)
-            .map(|p| u32::try_from(p.value))
-            .transpose()
-            .map_err(|_| "NPC saved structure")?;
+        before.structure = crate::game_inventory::structure(&saved.entity.state)?;
         before.stack = saved
             .entity
             .state

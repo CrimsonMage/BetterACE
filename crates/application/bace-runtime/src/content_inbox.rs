@@ -5,7 +5,7 @@ use bace_admin::{
     ContentStatus,
 };
 use bace_config::ServerConfig;
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_persistence::{ContentCandidate, MappedContentCandidate, NativeContentCandidate};
 use bace_storage_codec::{PackGeneration, PackKey, PackLimits, PackLookup, PackManifest};
 use serde::Deserialize;
@@ -33,7 +33,7 @@ struct Snapshot {
 /// inbox and accepted generation before committing the exact reviewed batch.
 pub(crate) async fn run(config: ServerConfig, mut requests: mpsc::Receiver<ContentRequest>) {
     let mut previews = VecDeque::<String>::new();
-    let mut store: Option<PgStore> = None;
+    let mut store: Option<SqliteStore> = None;
     while let Some(request) = requests.recv().await {
         if store.is_none() {
             match connect(&config).await {
@@ -88,7 +88,7 @@ pub(crate) async fn run(config: ServerConfig, mut requests: mpsc::Receiver<Conte
     }
 }
 
-async fn status(store: &PgStore) -> Result<ContentStatus, String> {
+async fn status(store: &SqliteStore) -> Result<ContentStatus, String> {
     let journal = store.content_status().await.map_err(|e| e.to_string())?;
     let active = store.active_generation().await.map_err(|e| e.to_string())?;
     let pack_generation = active
@@ -106,7 +106,7 @@ async fn status(store: &PgStore) -> Result<ContentStatus, String> {
     })
 }
 
-async fn revision_status(store: &PgStore, revision: i64) -> Result<ContentRevision, String> {
+async fn revision_status(store: &SqliteStore, revision: i64) -> Result<ContentRevision, String> {
     let decision = store
         .publication_status(revision)
         .await
@@ -119,7 +119,7 @@ async fn revision_status(store: &PgStore, revision: i64) -> Result<ContentRevisi
     })
 }
 
-async fn queue(store: &PgStore, snapshot: Snapshot) -> Result<ContentReply, String> {
+async fn queue(store: &SqliteStore, snapshot: Snapshot) -> Result<ContentReply, String> {
     let revision = store
         .insert_mapped_batch(
             &snapshot.weenies,
@@ -134,7 +134,7 @@ async fn queue(store: &PgStore, snapshot: Snapshot) -> Result<ContentReply, Stri
 
 async fn stage_removal(
     config: &ServerConfig,
-    store: &PgStore,
+    store: &SqliteStore,
     kind: String,
     id: u64,
 ) -> Result<String, String> {
@@ -234,7 +234,7 @@ fn write_removal_file(inbox: &Path, kind: &str, id: u64) -> Result<String, Strin
     Ok(format!("removals/{file_name}"))
 }
 
-async fn scan_async(config: &ServerConfig, store: &PgStore) -> Result<Snapshot, String> {
+async fn scan_async(config: &ServerConfig, store: &SqliteStore) -> Result<Snapshot, String> {
     let active = store
         .active_generation()
         .await
@@ -266,9 +266,9 @@ async fn scan_async(config: &ServerConfig, store: &PgStore) -> Result<Snapshot, 
     .map_err(|e| e.to_string())?
 }
 
-async fn connect(config: &ServerConfig) -> Result<PgStore, String> {
+async fn connect(config: &ServerConfig) -> Result<SqliteStore, String> {
     let url = config.resolve_database_url().map_err(|e| e.to_string())?;
-    let store = PgStore::connect_bounded(&url, 1, std::time::Duration::from_secs(5))
+    let store = SqliteStore::connect_bounded(&url, 1, std::time::Duration::from_secs(5))
         .await
         .map_err(|e| e.to_string())?;
     store.migrate().await.map_err(|e| e.to_string())?;

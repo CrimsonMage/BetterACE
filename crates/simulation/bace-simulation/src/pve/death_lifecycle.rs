@@ -1,7 +1,6 @@
 //! One Population death owner: durable corpse/reward preparation and trusted
 //! animation-gated completion. Source entities stay owned until the exact receipt.
 use super::*;
-use std::collections::BTreeSet;
 impl Population {
     pub(crate) fn submitted_death(&self, operation: u64) -> Option<&DeathProposal> {
         self.pending
@@ -23,7 +22,48 @@ impl Population {
             .filter(|pending| pending.submitted && pending.prepared.is_none())
             .ok_or(PveError::InvalidReceipt)?;
         pending.prepared = Some(prepared);
+        if pending.proposal.awaiting_loot_stage {
+            pending.proposal.awaiting_loot_stage = false;
+            pending.submitted = false;
+        }
         Ok(())
+    }
+    pub(crate) fn queue_killer_notice(&mut self, event: CombatEvent, world: &World) -> bool {
+        let CombatEvent::Damage {
+            attacker: Some(killer),
+            death_blow: Some(blow),
+            target,
+            killed: true,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        if self.native.enabled()
+            && self.npcs.contains_key(&target)
+            && !self.announced_deaths.contains(&target)
+            && let Some(state) = world
+                .combatant(killer)
+                .filter(|state| state.profile().player)
+            && let Some(bace_entity::PropertyValue::String(name)) = world
+                .properties(target)
+                .and_then(|properties| properties.get(bace_entity::PropertyFamily::String, 1))
+            && !name.is_empty()
+            && name.len() <= 128
+        {
+            if self.killer_notices.len() >= self.capacity {
+                return false;
+            }
+            self.killer_notices.push_back(PveEvent::KillerNotice {
+                killer,
+                killer_incarnation: state.incarnation(),
+                victim: target,
+                victim_name: name.clone(),
+                blow,
+            });
+            self.announced_deaths.insert(target);
+        }
+        true
     }
     /// Called before draining a death event. Failure retains that event and all
     /// its world state; no random input or durable operation ID is consumed.
@@ -36,6 +76,7 @@ impl Population {
         reward_policy: (bool, bool),
         is_olthoi: impl Fn(EntityId) -> bool,
     ) -> bool {
+        self.ingest_retaliation(event, world, tick);
         let (shared_rewards, suppress_experience) = reward_policy;
         let CombatEvent::Damage {
             target,
@@ -82,12 +123,33 @@ impl Population {
                 actor: actor.0,
                 damage: *damage,
                 eligible: characters.get(*actor).is_some()
+                    && (shared_rewards || !is_olthoi(*actor))
                     && world.combatant(*actor).is_some_and(|s| s.profile().player),
             })
             .collect();
         let mut rewards = Vec::with_capacity(shares.len());
         if kill_rewards(&shares, npc.blueprint.xp_override, &mut rewards).is_err() {
             return false;
+        }
+        // Creature_Death.OnDeath_GrantXP uses the very same contributor
+        // fractions for Int332, independently rounded even on zero-XP kills.
+        let mut luminance = Vec::new();
+        if shared_rewards
+            && !suppress_experience
+            && let Some(bace_entity::PropertyValue::Int(award)) = world
+                .properties(target)
+                .and_then(|p| p.get(bace_entity::PropertyFamily::Int, 332))
+        {
+            let mut amounts = Vec::with_capacity(shares.len());
+            if kill_rewards(&shares, Some(*award), &mut amounts).is_err() {
+                self.native_error = Some(PveError::InvalidProfile);
+                return false;
+            }
+            luminance = amounts
+                .into_iter()
+                .filter(|(id, _)| !is_olthoi(EntityId(*id)))
+                .map(|(id, amount)| (EntityId(id), amount))
+                .collect();
         }
         let mut owner = None;
         let mut largest = -1.0_f32;
@@ -189,6 +251,7 @@ impl Population {
             experience_state
         };
         let proposal = DeathProposal {
+            awaiting_loot_stage: shared_rewards && native.is_some(),
             operation,
             native,
             victim: target,
@@ -205,11 +268,13 @@ impl Population {
         };
         self.random.drain(..consumed);
         self.operation = operation;
+        self.announced_deaths.remove(&target);
         self.pending.insert(
             operation,
             PendingDeath {
                 death_motion: None,
                 shared_waiting: shared_rewards,
+                luminance,
                 origin: npc.origin,
                 proposal,
                 blueprint: npc.blueprint.clone(),
@@ -484,7 +549,7 @@ impl Population {
                     continue;
                 }
             }
-            if !pending.shared_waiting
+            if (pending.proposal.awaiting_loot_stage || !pending.shared_waiting)
                 && !pending.submitted
                 && (pending.death_motion.is_some() || tick >= pending.ready)
             {

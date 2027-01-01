@@ -184,6 +184,7 @@ fn full_output_preserves_each_tick_and_orders_final_damage_before_expiry() {
     let mut m = magic(1, vec![entry(5939, 685, 318, 0x9004, 10.0, 10.0)]);
     let mut w = world(true, 100);
     m.events.push_back(MagicEvent::ProjectileRemoved {
+        guid: bace_types::ObjectGuid(1_u64 << 63 | 1),
         tick: 0,
         actor: EntityId(90),
     });

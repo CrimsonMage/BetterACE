@@ -1,8 +1,10 @@
 mod bindings;
 mod motion;
+mod pk;
 use super::*;
 use crate::recalls::{
-    PendingRecall, PreparedRecallHouse, PreparedRecallLocations, RecallCommand, RecallEvent,
+    PendingRecall, PreparedDwellingRecall, PreparedRecallHouse, PreparedRecallLocations,
+    RecallCommand, RecallEvent,
 };
 use bace_interactions::{PortalPosition, RecallAccess, RecallError, RecallKind};
 use std::sync::Arc;
@@ -19,6 +21,7 @@ impl Kernel {
         };
         let location = |kind| self.resolve_recall_destination(context, kind, 0);
         crate::RecallDestinationSnapshot {
+            monarch: self.allegiance_relation(binding.actor).map(|r| r.monarch),
             lifestone: location(RecallKind::Lifestone),
             house: location(RecallKind::House),
             marketplace: location(RecallKind::Marketplace),
@@ -52,6 +55,57 @@ impl Kernel {
             rotation: position.rotation,
         })
     }
+    fn dwelling_destination(
+        &self,
+        context: ActionContext,
+        kind: RecallKind,
+        dwelling: PreparedDwellingRecall,
+    ) -> Result<PortalPosition, RecallError> {
+        let anchor = dwelling.anchor;
+        if anchor.house.0 == 0
+            || anchor.slumlord.0 == 0
+            || !(1..=4).contains(&anchor.house_type)
+            || dwelling.owner.0 == 0
+            || dwelling.access_generation == 0
+            || dwelling.owner_account == 0
+        {
+            return Err(RecallError::Invalid);
+        }
+        match kind {
+            RecallKind::House if context.account.0 != dwelling.owner_account => {
+                return Err(RecallError::NoHouse);
+            }
+            RecallKind::House => {}
+            RecallKind::AllegianceHousing => {
+                let monarch = self
+                    .allegiance_relation(context.actor)
+                    .ok_or(RecallError::NoAllegiance)?
+                    .monarch;
+                if monarch != dwelling.owner {
+                    return Err(RecallError::NoMansion);
+                }
+                if !matches!(anchor.house_type, 2 | 3) {
+                    return Err(RecallError::WrongHouseType);
+                }
+                if dwelling.allegiance_monarch != Some(monarch) {
+                    return Err(RecallError::MansionClosed);
+                }
+            }
+            _ => return Err(RecallError::Invalid),
+        }
+        // ACE Player_Location recalls to SlumLord.Location. Ethereal
+        // Slumlords are nonblocking anchors. A real obstacle still rejects
+        // the exact pose through the normal teleport preflight.
+        let destination = anchor.destination;
+        let movement = self
+            .portal_teleport(context.actor, destination)
+            .map_err(|_| RecallError::NoLanding)?;
+        self.world
+            .validate_teleport_batch(&[movement])
+            .map_err(|_| RecallError::NoLanding)?;
+        Ok(destination)
+    }
+
     fn recall_allegiance_house(&self, actor: EntityId) -> Result<PortalPosition, RecallError> {
         let relation = self
             .allegiance_relation(actor)
@@ -139,6 +193,7 @@ impl Kernel {
         }
         match command {
             RecallCommand::StartPrepared {
+                dwelling,
                 context,
                 kind,
                 before_revision,
@@ -172,8 +227,31 @@ impl Kernel {
                     .authorize(context, self.world.body(context.actor).is_ok())
                     .map_err(|_| RecallError::Stale)
                     .and_then(|()| {
-                        self.start_recall(context, kind, animation_seconds, Some((style, motion)))
+                        self.start_recall(
+                            context,
+                            kind,
+                            animation_seconds,
+                            Some((style, motion)),
+                            dwelling,
+                        )
                     });
+                if let Err(error) = result {
+                    self.recalls
+                        .events
+                        .push_back(RecallEvent::Rejected { context, error });
+                }
+                Ok(())
+            }
+            RecallCommand::UseAltar { context, object } => {
+                let result = if self
+                    .characters
+                    .authorize(context, self.world.body(context.actor).is_ok())
+                    .is_err()
+                {
+                    Err(RecallError::Stale)
+                } else {
+                    self.start_binding(context, object, 0., None, None)
+                };
                 if let Err(error) = result {
                     self.recalls
                         .events
@@ -222,7 +300,7 @@ impl Kernel {
                     return Ok(());
                 }
                 if let Err(error) =
-                    self.start_binding(context, object, animation_seconds, style, motion)
+                    self.start_binding(context, object, animation_seconds, style, Some(motion))
                 {
                     self.recalls
                         .events
@@ -231,6 +309,11 @@ impl Kernel {
                 Ok(())
             }
             RecallCommand::Cancel { actor } => {
+                if let Some(binding) = self.recalls.pending_bindings.get(&actor)
+                    && !self.stop_binding_motion(actor, binding.motion_owner)
+                {
+                    return Err(RecallError::Busy);
+                }
                 if !self.stop_recall_motion(actor) {
                     return Err(RecallError::Busy);
                 }
@@ -260,7 +343,7 @@ impl Kernel {
                 self.characters
                     .authorize(context, self.world.body(context.actor).is_ok())
                     .map_err(|_| RecallError::Stale)?;
-                match self.start_recall(context, kind, animation_seconds, None) {
+                match self.start_recall(context, kind, animation_seconds, None, None) {
                     Ok(()) => Ok(()),
                     Err(error) => {
                         self.recalls
@@ -320,6 +403,7 @@ impl Kernel {
         kind: RecallKind,
         animation_seconds: f64,
         motion: Option<crate::recalls::PreparedRecallChains>,
+        dwelling: Option<PreparedDwellingRecall>,
     ) -> Result<(), RecallError> {
         if self.recalls.pending.len() >= self.recalls.capacity {
             return Err(RecallError::Capacity);
@@ -343,7 +427,10 @@ impl Kernel {
             .next
             .checked_add(1)
             .ok_or(RecallError::Capacity)?;
-        let destination = self.resolve_recall_destination(context, kind, ordinal)?;
+        let destination = match dwelling {
+            Some(house) => self.dwelling_destination(context, kind, house)?,
+            None => self.resolve_recall_destination(context, kind, ordinal)?,
+        };
         // Geometry must already be prepared; content/asset failure consumes no mana or RNG ordinal.
         let movement = self
             .portal_teleport(context.actor, destination)
@@ -400,6 +487,7 @@ impl Kernel {
         self.recalls.pending.insert(
             context.actor,
             PendingRecall {
+                dwelling,
                 context,
                 kind,
                 start,
@@ -512,15 +600,17 @@ impl Kernel {
                     Ok(())
                 }
             });
-            let result = result.and_then(|()| match p.kind {
-                RecallKind::AllegianceHometown => self.recall_allegiance_hometown(actor),
-                RecallKind::AllegianceHousing => self.recall_allegiance_house(actor),
+            let dwelling = p.dwelling;
+            let result = result.and_then(|()| match (p.kind, dwelling) {
+                (kind, Some(d)) => self.dwelling_destination(p.context, kind, d),
+                (RecallKind::AllegianceHometown, None) => self.recall_allegiance_hometown(actor),
+                (RecallKind::AllegianceHousing, None) => self.recall_allegiance_house(actor),
                 _ => Ok(p.destination),
             });
             let context = p.context;
             let kind = p.kind;
             let result = result.and_then(|destination| {
-                self.stage_command_recall(actor, kind, destination)
+                self.stage_command_recall(actor, kind, destination, dwelling)
                     .map_err(|e| match e {
                         bace_interactions::PortalError::Capacity
                         | bace_interactions::PortalError::Conflict => RecallError::Capacity,

@@ -20,10 +20,19 @@ impl Combat {
             if self.physical_events.len() >= self.capacity.max(2) {
                 return false;
             }
+            let Some(guid) = self.missiles[&operation].guid else {
+                return false;
+            };
+            if world
+                .retire_projectile(bace_types::ObjectIdentity { alias: id, guid })
+                .is_none()
+            {
+                return false;
+            }
             self.missiles.remove(&operation);
-            world.remove_projectile(id);
             self.physical_events
                 .push_back(PhysicalCombatEvent::ProjectileRemoved {
+                    guid,
                     actor: id,
                     tick: self.simulation_tick,
                 });

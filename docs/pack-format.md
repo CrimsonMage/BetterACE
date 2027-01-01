@@ -42,7 +42,7 @@ kind-1/schema-1 `ACERBIN` WeenieV1 envelopes; no evolving gameplay layouts are
 introduced. The builder decodes one TOML source at a time, spools binary payloads
 to disk and sorts compact ID/offset/length entries. Its reopened mmap lookup test
 is in `crates/content/bace-content-tools/tests/packs.rs`. This authoring pipeline
-does not replace the runtime's existing in-memory catalog or accept a PostgreSQL
+does not replace the runtime's existing in-memory catalog or accept a SQLite
 generation head. Pack activation and bounded gameplay caches remain required.
 
 Root entry (80 bytes): `first_key[16] | last_key[16] | page_offset:u64 | record_count:u32 | reserved:u32=0 | page_sha256[32]`. Pages hold 1..32 entries, with ordered disjoint key ranges and contiguous page bytes immediately before the root directory. Startup verifies only the bounded root directory, counts, bounds and header digest. It does not scan index pages or payloads or request mmap prefaulting.

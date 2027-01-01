@@ -11,6 +11,7 @@ use bace_storage_codec::{
     EntitySaveV1, ItemPlacementV2, ItemSaveV2, ItemSaveV4, ItemSaveV5, PlayerSaveV6,
     SaveCodecError, validate_item_source_destination_transition,
 };
+pub(crate) use proficiency::freeze_skill_use;
 pub use proficiency::join_proficiency;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,6 +25,7 @@ pub struct CraftingSavedPlayer {
 }
 pub struct CraftFreezeInput<'a> {
     pub proposal: &'a CraftProposal,
+    pub ammunition: &'a [EntitySaveV1],
     pub player: &'a CraftingSavedPlayer,
     pub source: &'a CraftingSavedItem,
     pub target: &'a CraftingSavedItem,
@@ -231,7 +233,56 @@ pub fn freeze_craft(input: CraftFreezeInput<'_>) -> Result<PlacementOperation, S
             });
         }
     }
-    if snapshots.is_empty() {
+    if p.ammunition.len() != input.ammunition.len() || (!p.success && !p.ammunition.is_empty()) {
+        return Err(invalid());
+    }
+    for (slot, (stack, entity)) in p.ammunition.iter().zip(input.ammunition).enumerate() {
+        let item = input
+            .inventory
+            .changes
+            .iter()
+            .find(|c| c.after.id.0 == stack.id && c.before.is_none())
+            .map(|c| &c.after)
+            .ok_or_else(invalid)?;
+        if entity.object_id != stack.id
+            || entity.template_revision == 0
+            || entity.mutation_revision != 0
+            || !matches!(
+                (entity.state.weenie_type, stack.structure),
+                (5, None) | (22, Some(1))
+            )
+            || item.structure != stack.structure
+            || entity.state.weenie_id != stack.template
+            || item.revision != 1
+            || item.template != stack.template
+            || item.stack != stack.amount
+            || item.maximum_stack != stack.maximum
+            || item.stack_key != stack.stack_key
+            || item.unit_value != stack.unit_value
+            || item.unit_burden != stack.unit_burden
+            || item.valid_wield != stack.valid_wield
+            || item.attuned != stack.attuned
+            || !matches!(item.place,bace_inventory::ItemPlace::Contained{container,slot:at,equipped:0} if container.0==p.actor && at==slot as u32)
+        {
+            return Err(invalid());
+        }
+        let mut fresh = crate::stack_factory::prepare_craft_output(
+            &entity.state,
+            entity.template_revision,
+            item.id,
+            item.stack,
+            item.place,
+        )
+        .map_err(|_| invalid())?;
+        fresh.item.revision = 1;
+        if fresh.item != *item
+            || fresh.frozen.entity != *entity
+            || !participants.contains(&stack.id)
+        {
+            return Err(invalid());
+        }
+    }
+    if snapshots.is_empty() && input.ammunition.is_empty() {
         return Err(SaveCodecError::Invalid(
             "crafting operation has no durable mutation",
         ));
@@ -249,7 +300,7 @@ pub fn freeze_craft(input: CraftFreezeInput<'_>) -> Result<PlacementOperation, S
         input.inventory,
         &[input.source, input.target],
         input.other_items,
-        &[],
+        input.ammunition.iter(),
     )
 }
 
@@ -422,16 +473,16 @@ pub fn freeze_salvage(input: SalvageFreezeInput<'_>) -> Result<PlacementOperatio
         input.inventory,
         &originals,
         input.other_items,
-        input.generated,
+        input.generated.iter().map(|bag| &bag.entity),
     )
 }
 
-fn merge_inventory(
+fn merge_inventory<'a>(
     staged: PlacementOperation,
     inventory: &bace_inventory::InventoryProposal,
     originals: &[&CraftingSavedItem],
     others: &[CraftingSavedItem],
-    generated: &[SalvageBagTemplate],
+    generated: impl Iterator<Item = &'a EntitySaveV1> + Clone,
 ) -> Result<PlacementOperation, SaveCodecError> {
     use crate::game_inventory::{FrozenInventoryItem, InventoryFreezeInput, freeze_inventory};
     let mut frozen = Vec::new();
@@ -471,18 +522,19 @@ fn merge_inventory(
             }
         } else {
             let template = generated
-                .iter()
-                .find(|t| t.entity.object_id == id)
+                .clone()
+                .find(|t| t.object_id == id)
                 .ok_or_else(invalid)?;
-            if change.before.is_some() || template.entity.state.weenie_id != change.after.template {
+            if change.before.is_some() || template.state.weenie_id != change.after.template {
                 return Err(invalid());
             }
-            let next = staged_item.ok_or_else(invalid)?;
+            // Salvage stages a modified bag. Fletching starts with an
+            // initialized fresh stack. The common freezer assigns placement.
             FrozenInventoryItem {
                 corpse: None,
-                construction: next.construction.clone(),
-                entity: next.entity.clone(),
-                enchantments: next.enchantments.clone(),
+                construction: None,
+                entity: staged_item.as_ref().map_or(template, |s| &s.entity).clone(),
+                enchantments: Vec::new(),
                 placement: None,
                 source_destination: None,
                 persisted_version: 0,

@@ -1,6 +1,41 @@
 use super::*;
+use bace_gameplay_api::staff::StaffBookTicket;
 use bace_replication::{BatchLimits, SessionBatch};
 impl GameRuntime {
+    // Only called for completed actions. A relog must never receive the
+    // previous session's private confirmation.
+    fn staff_confirmation(
+        &mut self,
+        context: ActionContext,
+        text: &str,
+        limits: BatchLimits,
+    ) -> Result<(), String> {
+        let Some(r) = self.players.replication(context.actor) else {
+            return Ok(());
+        };
+        if r.binding.account != context.account || r.binding.session != context.session {
+            return Ok(());
+        }
+        let batch = bace_replication::project_staff_response(r.binding, text, 0, limits)
+            .map_err(|e| format!("staff confirmation: {e:?}"))?;
+        self.staff.output.push_back(
+            crate::game_messages::session_batch_command(r.key, batch).map_err(|e| e.to_string())?,
+        );
+        Ok(())
+    }
+    fn retain_staff_book(&mut self, ticket: StaffBookTicket) -> Result<(), String> {
+        if self.staff.book.is_some()
+            || self
+                .staff
+                .pending
+                .as_ref()
+                .is_none_or(|p| p.token != ticket.operation() || p.context != ticket.context())
+        {
+            return Err("staff book proposal correlation".into());
+        }
+        self.staff.book = Some(spell::BookPending::new(ticket));
+        Ok(())
+    }
     pub(in crate::game_runtime::staff) fn poll_staff_output(&mut self) -> Result<(), String> {
         let limits = BatchLimits {
             max_messages: 4096,
@@ -18,6 +53,9 @@ impl GameRuntime {
                     });
                     break;
                 }
+                continue;
+            }
+            if self.poll_staff_titles()? {
                 continue;
             }
             if self.poll_staff_broadcast()? {
@@ -81,14 +119,15 @@ impl GameRuntime {
                         .ok_or("staff outcome without retained request")?;
                     if *token != pending.token
                         || *actor != Some(pending.context.actor)
-                        || !matches!(pending.phase, Phase::Awaiting)
+                        || !matches!(pending.phase, Phase::Awaiting | Phase::AwaitingTeleport)
                     {
                         return Err("staff outcome correlation".into());
                     }
                     let key = pending.key;
                     let sequence = pending.context.sequence;
+                    let teleport = matches!(pending.phase, Phase::AwaitingTeleport);
                     let gag_receipt = self.staff.gag.is_some();
-                    if !self.finish_staff_spell(*token, *result)?
+                    if !self.finish_staff_book(*token, *result)?
                         || !self.finish_staff_gag(*token, *result)?
                     {
                         self.staff.event = None;
@@ -98,11 +137,25 @@ impl GameRuntime {
                             .clone()
                             .expect("retained staff receipt failure"));
                     }
+                    if teleport
+                        && let Err(error) = result
+                        && *error != bace_gameplay_api::staff::StaffError::NotAuthorized
+                    {
+                        self.staff.pending.as_mut().expect("matched teleport").phase =
+                            Phase::Notice(format!("Teleport rejected ({error:?})."));
+                        self.staff.event = None;
+                        continue;
+                    }
                     self.staff.pending = None;
                     if let Err(error) = result
                         && !gag_receipt
                     {
-                        if *error == bace_gameplay_api::staff::StaffError::Stale {
+                        if *error == bace_gameplay_api::staff::StaffError::NotAuthorized {
+                            // Privileges may have changed after snapshot capture.
+                            // GameActionTalk sends no private success or error.
+                            self.staff.event = None;
+                            continue;
+                        } else if *error == bace_gameplay_api::staff::StaffError::Stale {
                             self.diagnostic(
                                 "warn",
                                 "game.staff_action_stale",
@@ -117,14 +170,10 @@ impl GameRuntime {
                     }
                 }
                 StaffEvent::SpellProposal(ticket) => {
-                    if self.staff.spell.is_some()
-                        || self.staff.pending.as_ref().is_none_or(|p| {
-                            p.token != ticket.operation || p.context != ticket.context
-                        })
-                    {
-                        return Err("staff spell proposal correlation".into());
-                    }
-                    self.staff.spell = Some(spell::SpellPending::new(ticket.clone()));
+                    self.retain_staff_book(StaffBookTicket::Spell(ticket.clone()))?
+                }
+                StaffEvent::TitleProposal(ticket) => {
+                    self.retain_staff_book(StaffBookTicket::Titles(ticket.clone()))?
                 }
                 StaffEvent::Inspection { context, .. } => {
                     let r = self
@@ -140,7 +189,9 @@ impl GameRuntime {
                         );
                     }
                 }
-                StaffEvent::Healed { target, .. } => {
+                StaffEvent::Healed {
+                    context, target, ..
+                } => {
                     let r = self
                         .players
                         .replication(*target)
@@ -156,6 +207,11 @@ impl GameRuntime {
                         crate::game_messages::session_batch_command(r.key, batch)
                             .map_err(|e| e.to_string())?,
                     );
+                    self.staff_confirmation(
+                        *context,
+                        &format!("Restored health, stamina and mana for 0x{:08X}.", target.0),
+                        limits,
+                    )?;
                 }
                 StaffEvent::Spellbook { context, .. } => {
                     let r = self
@@ -171,7 +227,7 @@ impl GameRuntime {
                             .map_err(|e| e.to_string())?,
                     );
                 }
-                StaffEvent::Scripts { targets, .. } => {
+                StaffEvent::Scripts { context, targets } => {
                     let messages =
                         bace_replication::staff_magic::project_staff_scripts(&event, limits)
                             .map_err(|e| format!("staff script projection: {e:?}"))?;
@@ -200,8 +256,10 @@ impl GameRuntime {
                     }
                     self.retain_observer_messages(batches)?;
                     self.staff.output.extend(owners);
+                    self.staff_confirmation(*context, "Buff command completed.", limits)?;
                 }
                 StaffEvent::Teleported {
+                    context,
                     target,
                     after,
                     epoch,
@@ -252,10 +310,58 @@ impl GameRuntime {
                     self.retain_observer_messages(vec![(*target, batch.observers)])?;
                     self.mark_last_observer_visibility_reset();
                     self.staff.output.push_back(owner);
+                    let [x, y, z] = after.origin;
+                    self.staff_confirmation(
+                        *context,
+                        &format!(
+                            "Teleported to 0x{:08X} [{x:.2}, {y:.2}, {z:.2}].",
+                            after.cell
+                        ),
+                        limits,
+                    )?;
                 }
             }
             self.staff.event = None;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pk_privilege_revocation_between_capture_and_execution_releases_the_command() {
+        let (_cluster, _directory, mut runtime) =
+            Box::pin(crate::game_runtime::tests::fixture::fixture()).await;
+        let context = ActionContext {
+            actor: bace_types::EntityId(1),
+            account: bace_types::AccountId(1),
+            session: bace_gameplay_api::SessionId(7),
+            sequence: 41,
+        };
+        runtime.staff.pending = Some(Pending {
+            key: SessionKey {
+                id: 1,
+                generation: 7,
+            },
+            context,
+            token: 91,
+            phase: Phase::Awaiting,
+        });
+        runtime.staff.event = Some(StaffEvent::Outcome {
+            token: 91,
+            actor: Some(context.actor),
+            result: Err(bace_gameplay_api::staff::StaffError::NotAuthorized),
+        });
+        runtime.poll_staff_output().unwrap();
+        assert!(runtime.staff.pending.is_none());
+        assert!(runtime.staff.event.is_none());
+        assert!(runtime.staff.output.is_empty());
+        assert!(runtime.staff.failure.is_none());
+        runtime.poll_staff().unwrap();
+        runtime.shutdown_staff_workers().unwrap();
+        runtime.quiesce(std::time::Duration::ZERO).unwrap();
     }
 }

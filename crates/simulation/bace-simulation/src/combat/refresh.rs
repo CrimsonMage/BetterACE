@@ -177,6 +177,14 @@ impl Combat {
             .transpose()
             .map_err(|_| SkillRefreshError::InvalidInput)?;
         let profile = Arc::new(profile);
+        if let Some(shield) = &profile.shield
+            && let Some(prepared) = self
+                .skills
+                .get_mut(&actor)
+                .and_then(|state| state.prepared.shield.as_mut())
+        {
+            prepared.effective_armor = bace_combat::physical::enchanted(shield.armor) as f32;
+        }
         self.physical_ratings.insert(actor, ratings);
         self.physical.insert(actor, profile.clone());
         if let Some(attack) = self.physical_attacks.get_mut(&actor) {

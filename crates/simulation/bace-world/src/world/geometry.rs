@@ -6,7 +6,12 @@ impl World {
         self.combatants
             .get(&id)
             .filter(|c| c.profile().player)
-            .map(|_| {
+            .map(|combatant| {
+                // Combat, portals and collision must see the same live player
+                // status after a death, respite expiry or staff change.
+                if let Some(status) = combatant.death_pk_status() {
+                    return status;
+                }
                 match self
                     .properties
                     .get(&id)
@@ -46,37 +51,23 @@ impl World {
         }
         if let Some(shape) = actor.body.collision_shape() {
             let region = region.ok_or(WorldError::MissingGeometry)?;
-            if actor.body.is_authored_static() {
-                region
-                    .validate_authored_static_placement(
-                        actor.cell.0,
-                        actor.body.accepted().position(),
-                        shape,
-                    )
-                    .map_err(PhysicsError::from)?;
-            } else {
-                region
-                    .validate_placement(
-                        actor.cell.0,
-                        actor.body.accepted().position(),
-                        shape,
-                        &[],
-                        actor.id.0,
-                    )
-                    .map_err(PhysicsError::from)?;
+            validate_body_placement(region, actor, shape)?;
+            if !check_dynamic_overlap || shape.is_ethereal() {
+                return Ok(());
             }
-            for other in self.actors.values().chain(staged).filter(|o| {
-                check_dynamic_overlap
-                    && !(actor.body.is_authored_stationary() && o.body.is_authored_stationary())
-                    && o.cell == actor.cell
-                    && !self.anchors.contains(&o.id)
-                    && !self.is_in_portal_transit(o.id)
-            }) {
+            for other in self.actors.values().chain(staged) {
+                if other.cell != actor.cell
+                    || self.anchors.contains(&other.id)
+                    || self.is_in_portal_transit(other.id)
+                    || actor.body.is_authored_stationary() && other.body.is_authored_stationary()
+                {
+                    continue;
+                }
                 let Some(other_shape) = other.body.collision_shape() else {
                     continue;
                 };
                 for sphere in shape.spheres() {
-                    for (other_sphere, cylinder_height) in other_shape.obstacles() {
+                    for (other_sphere, cylinder_height) in other_shape.movement_obstacles() {
                         let obstacle = DynamicSphere {
                             player_status: self.actor_player_status(other.id),
                             object: other.id.0,
@@ -108,11 +99,12 @@ impl World {
         region: std::sync::Arc<GeometryRegion>,
         actors: Vec<Actor>,
     ) -> Result<(), WorldError> {
-        self.install_geometry_with_world_items(region, actors, Vec::new())
+        self.install_geometry_with_anchors(region, actors, Vec::new())
     }
-    /// Restored world roots are ethereal anchors in the same actor registry.
+    /// Authored ethereal generators and restored world items are anchors in
+    /// the same actor registry.
     /// All geometry, identities and corpse metadata validate before adoption.
-    pub fn install_geometry_with_world_items(
+    pub fn install_geometry_with_anchors(
         &mut self,
         mut region: std::sync::Arc<GeometryRegion>,
         actors: Vec<Actor>,
@@ -151,15 +143,7 @@ impl World {
                 .body
                 .collision_shape()
                 .ok_or(WorldError::MissingGeometry)?;
-            region
-                .validate_placement(
-                    actor.cell.0,
-                    actor.body.accepted().position(),
-                    shape,
-                    &[],
-                    actor.id.0,
-                )
-                .map_err(PhysicsError::from)?;
+            validate_body_placement(&region, actor, shape)?;
         }
         self.install_geometry(region)?;
         for (actor, corpse) in roots {
@@ -211,25 +195,7 @@ impl World {
         }
         for actor in self.actors.values() {
             if let Some(shape) = actor.body.collision_shape() {
-                if actor.body.is_authored_static() {
-                    region
-                        .validate_authored_static_placement(
-                            actor.cell.0,
-                            actor.body.accepted().position(),
-                            shape,
-                        )
-                        .map_err(PhysicsError::from)?;
-                } else {
-                    region
-                        .validate_placement(
-                            actor.cell.0,
-                            actor.body.accepted().position(),
-                            shape,
-                            &[],
-                            actor.id.0,
-                        )
-                        .map_err(PhysicsError::from)?;
-                }
+                validate_body_placement(&region, actor, shape)?;
             }
         }
         self.geometry = Some(region);
@@ -265,15 +231,11 @@ impl World {
                     && self.doors.get(&a.id).is_none_or(|door| door.solid)
             })
             .filter_map(|a| a.body.collision_shape())
-            .map(|s| s.obstacles().count())
+            .map(|s| s.movement_obstacles().count())
             .sum::<usize>();
-        if count > 65536 {
-            return Err(PhysicsError::Geometry(bace_physics::GeometryError::Budget).into());
-        }
-        self.geometry_dynamic.clear();
-        if self.geometry_dynamic.capacity() < count {
-            self.geometry_dynamic.reserve(count);
-        }
+        self.geometry_dynamic
+            .prepare_rebuild(count)
+            .map_err(PhysicsError::from)?;
         for actor in self.actors.values() {
             if self.anchors.contains(&actor.id)
                 || self.is_in_portal_transit(actor.id)
@@ -283,20 +245,25 @@ impl World {
                 continue;
             }
             if let Some(shape) = actor.body.collision_shape() {
-                for (sphere, cylinder_height) in shape.obstacles() {
-                    self.geometry_dynamic.push(DynamicSphere {
-                        player_status: self.actor_player_status(actor.id),
-                        cylinder_height,
-                        object: actor.id.0,
-                        cell: actor.cell.0,
-                        sphere: CollisionSphere {
-                            center: actor.body.accepted().position() + sphere.center,
-                            radius: sphere.radius,
-                        },
-                    });
+                let player_status = self.actor_player_status(actor.id);
+                let position = actor.body.accepted().position();
+                for (sphere, cylinder_height) in shape.movement_obstacles() {
+                    self.geometry_dynamic
+                        .push(DynamicSphere {
+                            player_status,
+                            cylinder_height,
+                            object: actor.id.0,
+                            cell: actor.cell.0,
+                            sphere: CollisionSphere {
+                                center: position + sphere.center,
+                                radius: sphere.radius,
+                            },
+                        })
+                        .map_err(PhysicsError::from)?;
                 }
             }
         }
+        self.geometry_dynamic.finish_rebuild();
         Ok(())
     }
     /// Bound region admission before adding actors that an attached door may
@@ -313,8 +280,25 @@ impl World {
                     && self.doors.get(&a.id).is_none_or(|door| door.solid)
             })
             .filter_map(|a| a.body.collision_shape())
-            .map(|shape| shape.obstacles().count())
+            .map(|shape| shape.movement_obstacles().count())
             .sum::<usize>();
         additional <= 65536usize.saturating_sub(existing)
     }
+}
+
+// Authored static bodies cannot move. Portals and wall/floor hooks may
+// intersect their support. Ordinary dropped items, corpses and mobile
+// actors continue to require clearance on admission and replacement.
+fn validate_body_placement(
+    region: &GeometryRegion,
+    actor: &Actor,
+    shape: &bace_physics::CollisionShape,
+) -> Result<(), PhysicsError> {
+    let position = actor.body.accepted().position();
+    if actor.body.is_authored_static() {
+        region.validate_authored_static_placement(actor.cell.0, position, shape)
+    } else {
+        region.validate_placement(actor.cell.0, position, shape, &[], actor.id.0)
+    }
+    .map_err(PhysicsError::from)
 }

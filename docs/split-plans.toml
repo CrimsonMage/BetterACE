@@ -17,8 +17,8 @@ rationale = "Keep retained Completed dispatch and exact delivery state in the pa
 [[plans]]
 path = "crates/application/bace-runtime/src/game_runtime/tests/entered.rs"
 owner = "bace-runtime"
-destinations = ["crates/application/bace-runtime/src/game_runtime/tests/entered/fixture.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/lifecycle.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/multiplayer.rs"]
-rationale = "Keep the real UDP test entry and shared test-client module in entered.rs; move accepted pack, DAT, database and session fixture construction into fixture.rs, one-character creation and entry assertions into lifecycle.rs, and two-client visibility, save and reconnect scenarios into multiplayer.rs. Preserve the single fixture and split before further test growth."
+destinations = ["crates/application/bace-runtime/src/game_runtime/tests/entered/fixture.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/lifecycle.rs"]
+rationale = "Keep the real UDP test entry and shared test-client module in entered.rs. Move accepted pack, DAT, database and session fixture construction into fixture.rs, and move one-character creation, entry and disconnect assertions into lifecycle.rs. The two-client visibility, equipment and reconnect scenario now lives with the inventory tests and continues using the shared fixture."
 [[plans]]
 path = "crates/application/bace-content-studio/src/offline_workspace_ui.rs"
 owner = "bace-content-studio"
@@ -65,7 +65,7 @@ destinations = ["crates/simulation/bace-simulation/src/kernel/player_death/tests
 rationale = "Keep deterministic death world, character, inventory, and enchantment fixtures in tests.rs. Move source announcement and vitae metadata cases to metadata.rs, exact coin/item selection and durable receipt cases to selection.rs, and corpse access, spill, and expiry cases to corpse_expiry.rs. Preserve one fixture and split before further test growth."
 
 [[plans]]
-path = "crates/storage/bace-db-postgres/tests/postgres/placements.rs"
-owner = "bace-db-postgres"
-destinations = ["crates/storage/bace-db-postgres/tests/postgres/placements/world.rs", "crates/storage/bace-db-postgres/tests/postgres/placements/contained.rs", "crates/storage/bace-db-postgres/tests/postgres/placements/death_receipts.rs"]
+path = "crates/storage/bace-db-sqlite/tests/sqlite/placements.rs"
+owner = "bace-db-sqlite"
+destinations = ["crates/storage/bace-db-sqlite/tests/sqlite/placements/world.rs", "crates/storage/bace-db-sqlite/tests/sqlite/placements/contained.rs", "crates/storage/bace-db-sqlite/tests/sqlite/placements/death_receipts.rs"]
 rationale = "Keep only shared PostgreSQL fixture constructors in placements.rs; move epoch-fenced world placement and generated acquisition cases to world.rs, contained/equipment CAS races to contained.rs, and corpse/NoCorpse marker durability regressions to death_receipts.rs. Preserve independent temporary clusters and operation IDs. Split before further test growth."

@@ -210,6 +210,45 @@ fn committed_corpse_open_consumes_transient_grant_and_keeps_corpse_right() {
         .unwrap();
     let corpse = EntityId(3);
     kernel
+        .inventory
+        .register_item(bace_inventory::InventoryItem {
+            id: corpse,
+            revision: 1,
+            template: 1,
+            structure: None,
+            stack_key: 1,
+            place: bace_inventory::ItemPlace::World,
+            stack: 1,
+            maximum_stack: 1,
+            unit_burden: 0,
+            unit_value: 0,
+            pack_slot: false,
+            is_container: true,
+            attuned: false,
+            trade_reserved: false,
+            active_pet: false,
+            unique: false,
+            quest_allowed: true,
+            valid_wield: 0,
+            incompatible_wield: 0,
+            wield_requirements_met: false,
+        })
+        .unwrap();
+    kernel
+        .inventory
+        .register_container(bace_inventory::InventoryContainer {
+            id: corpse,
+            revision: 1,
+            root_owner: None,
+            slots: 120,
+            pack_slots: 10,
+            burden_limit: u64::MAX,
+            accessible: true,
+            open: false,
+            generation: 1,
+        })
+        .unwrap();
+    kernel
         .world
         .create_corpse(
             EntityId(1),
@@ -248,7 +287,7 @@ fn committed_corpse_open_consumes_transient_grant_and_keeps_corpse_right() {
         }
     );
     kernel
-        .adopt_corpse_access(corpse, EntityId(2), true, false, decision)
+        .adopt_corpse_access(corpse, EntityId(2), true, false, decision, Some(2))
         .unwrap();
     assert!(
         !kernel
@@ -259,6 +298,11 @@ fn committed_corpse_open_consumes_transient_grant_and_keeps_corpse_right() {
     let access = &kernel.player_deaths.corpse_access[&corpse];
     assert_eq!(access.profile.permittees, vec![EntityId(2)]);
     assert_eq!(access.viewer, Some(EntityId(2)));
+    let container = kernel.inventory.container(corpse).unwrap();
+    assert!(container.open);
+    assert_eq!(container.generation, 2);
+    assert_eq!(container.revision, 2);
+    assert_eq!(kernel.inventory.item(corpse).unwrap().revision, 2);
 
     // Container.ActOnUse may close the prior viewer's corpse from elsewhere,
     // but an Adopt receipt still belongs to that viewer's exact session.
@@ -274,6 +318,7 @@ fn committed_corpse_open_consumes_transient_grant_and_keeps_corpse_right() {
         corpse,
         has_loot_permit: false,
         decision: close,
+        checkpoint_revision: Some(3),
     };
     kernel.apply_corpse_access_command(stale);
     assert!(matches!(
@@ -289,6 +334,11 @@ fn committed_corpse_open_consumes_transient_grant_and_keeps_corpse_right() {
         Some(EntityId(2))
     );
     assert!(!kernel.player_deaths.corpse_access[&corpse].profile.looted);
+    assert_eq!(
+        kernel.adopt_corpse_access(corpse, EntityId(2), false, false, close, Some(2)),
+        Err(crate::CorpseAccessError::Stale)
+    );
+    assert!(kernel.inventory.container(corpse).unwrap().open);
 
     kernel.apply_corpse_access_command(crate::CorpseAccessCommand::Adopt {
         correlation: 82,
@@ -301,6 +351,7 @@ fn committed_corpse_open_consumes_transient_grant_and_keeps_corpse_right() {
         corpse,
         has_loot_permit: false,
         decision: close,
+        checkpoint_revision: Some(3),
     });
     assert!(matches!(
         kernel.take_corpse_access_outcome(),
@@ -312,4 +363,9 @@ fn committed_corpse_open_consumes_transient_grant_and_keeps_corpse_right() {
     ));
     assert_eq!(kernel.player_deaths.corpse_access[&corpse].viewer, None);
     assert!(kernel.player_deaths.corpse_access[&corpse].profile.looted);
+    let container = kernel.inventory.container(corpse).unwrap();
+    assert!(!container.open);
+    assert_eq!(container.generation, 3);
+    assert_eq!(container.revision, 3);
+    assert_eq!(kernel.inventory.item(corpse).unwrap().revision, 3);
 }

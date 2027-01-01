@@ -115,10 +115,54 @@ pub fn propose_vendor_purchase(
     prepared: &[InventoryItem],
     view: InventoryView<'_>,
 ) -> Result<InventoryProposal, Error> {
+    if currency_template == 0 || exact_cost == 0 {
+        return Err(Error::InvalidCount);
+    }
+    propose_exchange(
+        actor,
+        Some((currency_template, exact_cost)),
+        debits,
+        prepared,
+        view,
+    )
+}
+
+/// Exchange owned, unequipped sale items for an exact prepared payout.
+pub fn propose_vendor_sale(
+    actor: EntityId,
+    sales: &[(EntityId, u32)],
+    payout: &[InventoryItem],
+    view: InventoryView<'_>,
+) -> Result<InventoryProposal, Error> {
+    propose_exchange(actor, None, sales, payout, view)
+}
+
+/// Consume the exact accepted housing payment and place the deed and change in
+/// the same proposal. The housing owner validates denominated grant quantities.
+pub fn propose_housing_checkout(
+    actor: EntityId,
+    payments: &[(EntityId, u32)],
+    grants: &[InventoryItem],
+    view: InventoryView<'_>,
+) -> Result<InventoryProposal, Error> {
+    if payments.is_empty() {
+        crate::propose_npc_grants(actor, grants, view)
+    } else if grants.is_empty() {
+        crate::propose_take_items(actor, payments, view)
+    } else {
+        propose_exchange(actor, None, payments, grants, view)
+    }
+}
+
+fn propose_exchange(
+    actor: EntityId,
+    currency: Option<(u32, u32)>,
+    debits: &[(EntityId, u32)],
+    prepared: &[InventoryItem],
+    view: InventoryView<'_>,
+) -> Result<InventoryProposal, Error> {
     view.validate()?;
-    if currency_template == 0
-        || exact_cost == 0
-        || debits.is_empty()
+    if debits.is_empty()
         || prepared.is_empty()
         || debits
             .len()
@@ -151,7 +195,7 @@ pub fn propose_vendor_purchase(
             return Err(Error::InvalidCount);
         }
         let before = view.item(id)?;
-        if before.template != currency_template
+        if currency.is_some_and(|(template, _)| before.template != template)
             || !matches!(before.place, ItemPlace::Contained { equipped: 0, .. })
             || view.owner(before)? != Some(actor)
         {
@@ -161,6 +205,9 @@ pub fn propose_vendor_purchase(
             return Err(Error::Busy);
         }
         if count > before.stack {
+            return Err(Error::Requirements);
+        }
+        if currency.is_none() && !before.quest_allowed {
             return Err(Error::Requirements);
         }
         paid = paid.checked_add(count).ok_or(Error::Overflow)?;
@@ -176,7 +223,7 @@ pub fn propose_vendor_purchase(
             after,
         });
     }
-    if paid != exact_cost {
+    if currency.is_some_and(|(_, exact_cost)| paid != exact_cost) {
         return Err(Error::Requirements);
     }
 
@@ -202,6 +249,7 @@ pub fn propose_vendor_purchase(
                 slot,
                 equipped: 0,
             } if container == actor
+                && !removed.contains(&item.id)
                 && item.is_container
                 && view
                     .containers

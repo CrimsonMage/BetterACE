@@ -3,13 +3,47 @@
 //! find_visible_child_cell tries the authored cell then its visible-cell list.
 use super::*;
 impl GeometryRegion {
+    pub(super) fn movement_cell(
+        &self,
+        cell: u32,
+        start: Vec3,
+        end: Vec3,
+        shape: &CollisionShape,
+        budget: &mut Budget,
+    ) -> Result<(u32, Vec3), GeometryError> {
+        let source = self.cell(cell).ok_or(GeometryError::MissingCell)?;
+        // Cell claims and portal crossing use the same primary sphere center.
+        // A feet-origin test can miss a raised opening the sphere traveled through.
+        let offset = shape.spheres.first().ok_or(GeometryError::Invalid)?.center;
+        let center = start + offset;
+        let motion = end - start;
+        for portal in &source.portals {
+            budget.spend()?;
+            let plane = portal.polygon.plane();
+            let from = plane.normal.dot(center) + plane.distance;
+            let to = plane.normal.dot(end + offset) + plane.distance;
+            if from * to < 0.0 || from == 0.0 && to != 0.0 {
+                let point = center + motion * (from / (from - to));
+                let destination = end + portal.translation;
+                if portal.polygon.contains_projection(point, 0.0002)
+                    && self
+                        .validate_cell_center(portal.destination, destination, shape)
+                        .is_ok()
+                {
+                    return Ok((portal.destination, destination));
+                }
+            }
+        }
+        Ok((cell, end))
+    }
+
     pub(super) fn validate_cell_center(
         &self,
         cell: u32,
         position: Vec3,
         shape: &CollisionShape,
     ) -> Result<(), GeometryError> {
-        let geometry = self.cells.get(&cell).ok_or(GeometryError::MissingCell)?;
+        let geometry = self.cell(cell).ok_or(GeometryError::MissingCell)?;
         let primary = shape.spheres.first().ok_or(GeometryError::Invalid)?;
         let center = position + primary.center;
         if !center.is_finite() {
@@ -36,11 +70,11 @@ impl GeometryRegion {
         if !position.is_finite() || visible.len() > 4096 {
             return Err(GeometryError::Invalid);
         }
-        if !self.cells.contains_key(&authored) {
+        if self.cell(authored).is_none() {
             return Err(GeometryError::MissingCell);
         }
         for &cell in visible {
-            if cell >> 16 != authored >> 16 || !self.cells.contains_key(&cell) {
+            if cell >> 16 != authored >> 16 || self.cell(cell).is_none() {
                 return Err(GeometryError::MissingCell);
             }
         }

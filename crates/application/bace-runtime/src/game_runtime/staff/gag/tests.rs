@@ -4,7 +4,7 @@ use bace_auth::{
 };
 use bace_persistence::{CharacterLease, OfflineStaffPlayer, StoredAggregate};
 use bace_storage_codec::{EntitySaveV1, PlayerSaveV1};
-async fn player(store: &bace_db_postgres::PgStore) -> (PlayerSaveV6, CharacterLease) {
+async fn player(store: &bace_db_sqlite::SqliteStore) -> (PlayerSaveV6, CharacterLease) {
     let CreateAccountOutcome::Created(account) = store
         .create(NewAccount {
             name: AccountName::parse("gagcontroller").unwrap(),
@@ -138,7 +138,7 @@ async fn lost_gag_receipt_retries_same_snapshot_after_login_and_keeps_uncertaint
         phase: GagPhase::Writing {
             operation: Box::new(request.clone()),
             uncertain: true,
-            job: Box::pin(async { Err(bace_db_postgres::StoreError::OwnershipConflict) }),
+            job: Box::pin(async { Err(bace_db_sqlite::StoreError::OwnershipConflict) }),
         },
     });
     assert!(runtime.poll_staff_gag().is_err());
@@ -311,5 +311,48 @@ async fn online_gag_baseline_changes_only_after_correlated_owner_receipt() {
         .forget_clean(p.target.character.0)
         .unwrap();
     assert!(runtime.staff.gag.is_none());
+    runtime.quiesce(Duration::ZERO).unwrap();
+}
+
+#[tokio::test]
+async fn offline_ungag_clears_the_saved_player_on_the_next_exact_revision() {
+    let (_cluster, _directory, mut runtime) =
+        Box::pin(crate::game_runtime::tests::fixture::fixture()).await;
+    let (saved, lease) = player(&runtime.bootstrap.store).await;
+    for (operation, enabled, version) in [(42, true, 2), (43, false, 3)] {
+        let mut p = proposal(&saved);
+        p.operation = operation;
+        p.enabled = enabled;
+        runtime.staff.gag = Some(GagPending::new(p));
+        wait_owner(&mut runtime).await;
+        let Some(GagPending {
+            phase:
+                GagPhase::Owner {
+                    row: Some(row),
+                    queued: false,
+                },
+            ..
+        }) = runtime.staff.gag.take()
+        else {
+            panic!("durable offline gag receipt")
+        };
+        let stored = runtime
+            .bootstrap
+            .store
+            .load_offline_staff_player(lease.character_id)
+            .await
+            .unwrap();
+        assert_eq!(stored.snapshot.persisted_version, version);
+        assert_eq!(row.expected_version, version);
+        assert_eq!(row.bytes, stored.snapshot.bytes);
+        let player = PlayerSaveV6::decode_or_migrate(&stored.snapshot.bytes).unwrap();
+        assert_eq!(
+            crate::staff_gags::restore_gag(&player.player.entity.state)
+                .unwrap()
+                .state
+                .active,
+            enabled
+        );
+    }
     runtime.quiesce(Duration::ZERO).unwrap();
 }

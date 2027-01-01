@@ -19,3 +19,30 @@ at the required 30 Hz). Simulation uses GDLE's next-attack delay of 2 seconds pl
 selected power. Target immunity/faction/tolerance modes, full navigation and
 motion/attack animation selection remain unimplemented; current nearest-player
 selection is an explicit synthetic integration policy, not full GDLE AI parity.
+
+## Native monster spell selection
+
+Pinned GDLE `353cbab52ef7da2b7063bc3e3f008461d8531693` supplies the combat
+baseline in `Source/PhatSDK/Qualities.cpp`, `Source/MonsterAI.cpp` and
+`Source/SpellcastingManager.cpp`. The native book stores likelihood plus two.
+Each eligible entry gets an independent inclusive roll in the accepted book
+order. The first match starts Float80's delay even when CreatureBeginCast
+rejects the request. Refreshing equipment preserves the running cooldown.
+`tests/pets_magic.rs` checks the source vectors and storage boundaries.
+
+The shared static and generated NPC loader resolves spell rows, projectile
+shapes and the current style's CastSpell motion before admission. Autonomous
+casts use that motion and Bool6's base mana policy. Player formula and
+component ownership stay separate. Native admission supports up to 64 combined
+spell and proc dependencies and requires verified motion links. Authoritative
+book order within BetterACE is preserved. Iteration order across different
+upstream container implementations and retail-client visuals are unverified.
+
+The ACE-World v0.9.295 audit in `bace-runtime/tests/monster_magic.rs`
+prepares 1,136 of 1,140 eligible creature spell IDs. Avalanche (1836),
+Dark Vortex (3931) and Flame Chain (4096) declare contradictory projectile
+counts and dimensions. Incantation of Nether Streak (5370) declares a
+projectile enchantment without its duration or stat payload. The cold loader
+retains these unsupported entries and reasons without granting another spell
+their probability. Missing mandatory pack rows or required equipment procs
+still reject admission.

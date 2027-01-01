@@ -10,11 +10,12 @@ impl Kernel {
         owner: u64,
         style: Option<Arc<PreparedMotionChain>>,
         chain: Arc<PreparedMotionChain>,
+        expected: u32,
     ) -> Result<(), RecallError> {
         let source = chain
             .source_transition()
             .ok_or(RecallError::MissingAssets)?;
-        if chain.motion != 0x1000_0057
+        if chain.motion != expected
             || chain.speed != 1.
             || source.before.style != 0x8000_003d
             || source.after.style != 0x8000_003d

@@ -31,7 +31,14 @@ pub fn freeze_inventory_stage(
         || input.inventory.proposal != &input.ticket.inventory.proposal
         || !matches!(
             npc.effect,
-            NpcEffect::Service(NpcOperation::Give { .. } | NpcOperation::Take { .. })
+            NpcEffect::Service(
+                NpcOperation::Give { .. }
+                    | NpcOperation::Take { .. }
+                    | NpcOperation::Reward {
+                        kind: bace_gameplay_api::NpcRewardKind::Enlightenment,
+                        ..
+                    }
+            )
         )
         || !input.inventory.leases.iter().any(|l| {
             l.character_id == input.ticket.inventory.actor.0

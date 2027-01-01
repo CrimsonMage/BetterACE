@@ -124,13 +124,16 @@ fn loading_player_is_invisible_until_exact_entered_fence() {
 fn real_worker_pressure_and_recovery_preserve_every_query_correlation() {
     let mut kernel = kernel();
     kernel.character_entered(binding(2)).unwrap();
+    let mut buffers = std::collections::BTreeMap::new();
     for id in 1..=4 {
+        let candidates = Vec::with_capacity(16);
+        buffers.insert(id, candidates.as_ptr() as usize);
         kernel
             .enqueue(Command::Visibility(Box::new(VisibilityRequest {
                 correlation: id,
                 binding: binding(1),
                 limit: 16,
-                candidates: Vec::with_capacity(16),
+                candidates,
             })))
             .unwrap();
         kernel
@@ -156,7 +159,11 @@ fn real_worker_pressure_and_recovery_preserve_every_query_correlation() {
     let mut pvs = std::collections::BTreeSet::new();
     let mut views = std::collections::BTreeSet::new();
     for output in exit.visibility.outcomes.drain(..) {
-        assert!(output.result.is_ok());
+        let snapshot = output.result.unwrap();
+        assert_eq!(
+            snapshot.candidates.as_ptr() as usize,
+            buffers[&output.correlation]
+        );
         assert!(pvs.insert(output.correlation));
     }
     for output in exit.object_view.outcomes.drain(..) {
@@ -165,7 +172,11 @@ fn real_worker_pressure_and_recovery_preserve_every_query_correlation() {
     }
     for _ in 0..12 {
         while let Some(output) = exit.kernel.take_visibility_outcome() {
-            assert!(output.result.is_ok());
+            let snapshot = output.result.unwrap();
+            assert_eq!(
+                snapshot.candidates.as_ptr() as usize,
+                buffers[&output.correlation]
+            );
             assert!(pvs.insert(output.correlation));
         }
         while let Some(output) = exit.kernel.take_object_view_outcome() {

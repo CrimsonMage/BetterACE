@@ -34,7 +34,7 @@ pub struct ServerMagicResult {
 }
 pub struct ServerMagicAssets {
     portal: DatArchive,
-    spells: SpellTable,
+    spells: Arc<SpellTable>,
     motions: Option<(u32, MotionTable, BTreeMap<u32, Animation>)>,
 }
 impl ServerMagicAssets {
@@ -44,7 +44,8 @@ impl ServerMagicAssets {
             return Err("server magic DAT dataset".into());
         }
         let mut budget: usize = 64 * 1024 * 1024;
-        let spells = SpellTable::decode(&read(&mut portal, SpellTable::RECORD_ID, &mut budget)?)
+        let spells = portal
+            .read_spell_table(&mut budget)
             .map_err(|e| e.to_string())?;
         Ok(Self {
             portal,
@@ -56,7 +57,6 @@ impl ServerMagicAssets {
         if work.token == 0
             || work.actor.0 == 0
             || work.spell == 0
-            || work.generation.revision() == 0
             || !work.instant && work.motion.is_none()
         {
             return Err("server magic source identity/bounds".into());
@@ -127,6 +127,13 @@ impl ServerMagicAssets {
             &row,
             projectile.as_ref().map(|(w, s)| (w, s.clone())),
         )?;
+        if work.instant
+            && work.source.weenie_type == 18
+            && let bace_magic::SpellEffect::Dispel(spec) = &mut spell.definition.spell.spell.effect
+        {
+            spec.apply_food_dispel_count(&row)
+                .map_err(|e| format!("food dispel {e:?}"))?;
+        }
         if !work.instant {
             let motion_id = did(&work.source, 2)?;
             if self

@@ -1,5 +1,5 @@
-//! Authenticated movement controls. Client physical observations never enter the
-//! command as an accepted pose, velocity, contact or authoritative clock.
+//! Authenticated movement controls and manual facing. Client origin, velocity,
+//! ground contact and time remain observations.
 use crate::ActionContext;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RawLocomotionState {
@@ -21,6 +21,7 @@ pub struct LocomotionCommand {
     pub context: ActionContext,
     pub teleport: u16,
     pub request: LocomotionRequest,
+    pub manual_heading: Option<f32>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocomotionRejection {
@@ -30,6 +31,7 @@ pub enum LocomotionRejection {
     Invalid,
     MissingAssets,
     TooTired,
+    TooEncumbered,
     Capacity,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +51,7 @@ impl LocomotionCommand {
     pub fn valid_bounds(&self) -> bool {
         self.correlation != 0
             && self.context.actor.0 != 0
+            && self.manual_heading.is_none_or(f32::is_finite)
             && match self.request {
                 LocomotionRequest::State(raw) => [raw.forward.2, raw.sidestep.2, raw.turn.2]
                     .into_iter()

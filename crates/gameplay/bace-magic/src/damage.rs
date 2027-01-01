@@ -30,11 +30,17 @@ pub struct MagicDamageResult {
     pub ignore_magic_resistance: bool,
 }
 pub fn validate_magic_damage_profile(p: &MagicDamageProfile) -> Result<(), E> {
-    if p.spellcraft.is_some_and(|v| v > i32::MAX as u32)
+    if !p.weapon_magic_defense.is_finite()
+        || p.weapon_magic_defense < 0.
+        || p.magic_defense_imbues
+            .saturating_add(p.weapon_magic_defense_imbues)
+            > 64
+        || p.spellcraft.is_some_and(|v| v > i32::MAX as u32)
         || p.mana_conversion_weapon
             .is_some_and(|weapon| weapon.entity == 0 || !weapon.base_modifier.is_finite())
         || p.wand_spell_cost
             .is_some_and(|(spell, cost)| spell == 0 || cost > i32::MAX as u32)
+        || p.enchantable_armor_count > 64
         || p.proc_items.len() > 64
         || p.boost_resistances
             .iter()
@@ -82,7 +88,7 @@ pub fn validate_magic_damage_profile(p: &MagicDamageProfile) -> Result<(), E> {
         }
     }
     for skill in [p.magic_defense, p.sneak, p.deception, p.assess_person] {
-        if skill.advancement > 3 || skill.current > i32::MAX as u32 {
+        if skill.advancement > 3 || skill.base.max(skill.current) > i32::MAX as u32 {
             return Err(E::InvalidState);
         }
     }
@@ -106,7 +112,7 @@ pub fn validate_magic_damage_profile(p: &MagicDamageProfile) -> Result<(), E> {
     }
     if let Some((skill, cap)) = p.shield
         && (skill.advancement > 3
-            || skill.current > i32::MAX as u32
+            || skill.base.max(skill.current) > i32::MAX as u32
             || !cap.is_finite()
             || !(0.0..=1.0).contains(&cap))
     {
@@ -188,6 +194,11 @@ pub fn magic_damage_before_mitigation(i: &MagicDamageInput<'_>) -> Result<MagicD
         if w.imbues & 2 != 0 {
             multiplier = imbue(skill, 125., 360., multiplier, 5.0);
         }
+    }
+    // ACE WorldObject_Weapon.GetWeaponMagicCritFrequency returns the default
+    // early for an unarmed caster. The rating is applied after imbues.
+    if w.is_some() && a.ratings.critical_chance != 0 {
+        chance = f64::from(chance as f32 + a.ratings.critical_chance as f32 * 0.01);
     }
     let critical = i.rolls.critical < chance;
     let defended = i.projectile
@@ -398,7 +409,7 @@ pub fn magic_damage_after_mitigation(
             damage *= f64::from(regular);
         }
     }
-    if i.projectile {
+    if i.projectile && i.target_in_combat {
         if d.missile_absorption {
             let mut reduction = (0.25 * f64::from(d.magic_defense.current) * 0.003) - 0.25 * 0.3;
             if reduction > 0.0 {
@@ -409,13 +420,13 @@ pub fn magic_damage_after_mitigation(
                 damage *= 1.0 - reduction;
             }
         }
-        if i.target_in_combat
-            && let Some((skill, cap)) = d.shield
+        if let Some((skill, cap)) = d.shield
+            && skill.advancement >= 2
             && cap > 0.0
-            && skill.current >= 100
+            && skill.base >= 100
         {
             let st = if skill.advancement != 3 { 0.8_f32 } else { 1.0 };
-            let reduction = ((f64::from(cap * st * skill.current as f32) * 0.003
+            let reduction = ((f64::from(cap * st * skill.base as f32) * 0.003
                 - f64::from(cap * st) * 0.3) as f32)
                 .min(cap * st)
                 .max(0.0);

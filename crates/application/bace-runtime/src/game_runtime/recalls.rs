@@ -2,6 +2,7 @@
 //! evidence; each actor retains its action independently through owner output.
 mod admission;
 mod bindings;
+mod dwelling;
 mod output;
 use super::*;
 use bace_gameplay_api::{ActionContext, CharacterBinding};
@@ -31,6 +32,7 @@ struct Pending {
     prepared: Option<Prepared>,
 }
 struct Prepared {
+    dwelling: Option<bace_simulation::PreparedDwellingRecall>,
     motion: crate::region_activation::PreparedRecallMotion,
     revision: u64,
     blocks: Vec<u16>,
@@ -96,6 +98,9 @@ impl RecallRuntime {
         p.phase = match outcome.result {
             Ok(snapshot) if snapshot.binding() == p.binding => Phase::Captured(snapshot, unix),
             Ok(_) => Phase::Failed("recall snapshot binding mismatch".into()),
+            // An overlapping valuable operation owns the actor until its receipt.
+            // Retry the bounded read before preparing or mutating any recall state.
+            Err(bace_simulation::CharacterRegistrationError::DurabilityPending) => Phase::Capture,
             Err(e) => Phase::Failed(format!("recall capture: {e:?}")),
         };
         Ok(())
@@ -233,7 +238,21 @@ impl GameRuntime {
                 }
                 let kind = p.kind;
                 let manifest = self.bootstrap.assets.clone();
+                let house = dwelling::lookup(
+                    self.bootstrap.store.clone(),
+                    self.bootstrap.pack.generation.clone(),
+                    p.context,
+                    kind,
+                    snapshot.recall_destinations().monarch,
+                );
                 self.recalls.cold = Some(Box::pin(async move {
+                    let dwelling = match house.await {
+                        Ok(value) => value,
+                        Err(error) => return (key, Err(error)),
+                    };
+                    if let Some(house) = dwelling {
+                        blocks.push((house.anchor.destination.cell >> 16) as u16);
+                    }
                     let result = tokio::task::spawn_blocking(move || {
                         let mut assets =
                             crate::region_activation::VerifiedRegionAssets::open(&manifest)?;
@@ -243,6 +262,7 @@ impl GameRuntime {
                             kind,
                         )?;
                         Ok(Prepared {
+                            dwelling,
                             motion,
                             revision,
                             blocks,
@@ -300,6 +320,7 @@ impl GameRuntime {
                     .as_ref()
                     .ok_or("recall prepared evidence missing")?;
                 let command = Command::Recall(RecallCommand::StartPrepared {
+                    dwelling: prepared.dwelling,
                     context: p.context,
                     kind: p.kind,
                     before_revision: prepared.revision,

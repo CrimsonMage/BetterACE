@@ -21,7 +21,8 @@ pub(super) struct GrantPlan {
 
 pub(super) struct Prepared {
     pub source: VendorBuySource,
-    pub state: StoredVendorState,
+    pub state: Option<StoredVendorState>,
+    pub resident: Option<bace_simulation::ResidentVendorOrder>,
     pub listing: VendorListing,
     pub inventory: Vec<InventoryItem>,
     pub fresh: Vec<FrozenInventoryItem>,
@@ -157,7 +158,8 @@ pub(super) fn materialize(
     let appearance = assets.prepare_entry_appearance(&sources)?;
     Ok(Prepared {
         source,
-        state,
+        state: Some(state),
+        resident: None,
         listing,
         inventory,
         fresh,

@@ -25,7 +25,38 @@ pub enum VisibilityError {
     #[error("accepted visibility position is invalid")]
     InvalidPosition,
 }
+// Share only the sorted union of cell buckets between nearby observers.
+// Keep at most 128 KiB of IDs, preserving storage across invalidations.
+const CACHE_KEYS: usize = 16;
+const CACHE_IDS: usize = 32768;
+#[derive(Default)]
+struct MembershipCache {
+    keys: Vec<(CellId, std::ops::Range<usize>)>,
+    ids: Vec<EntityId>,
+}
+impl MembershipCache {
+    fn clear(&mut self) {
+        self.keys.clear();
+        self.ids.clear();
+    }
+    fn remember(&mut self, key: CellId, ids: &[EntityId]) {
+        if ids.len() > CACHE_IDS {
+            return;
+        }
+        if self.keys.len() == CACHE_KEYS || self.ids.len() + ids.len() > CACHE_IDS {
+            self.clear();
+        }
+        let start = self.ids.len();
+        if start + ids.len() > self.ids.capacity() {
+            let capacity = (start + ids.len()).next_power_of_two();
+            self.ids.reserve_exact(capacity - start);
+        }
+        self.ids.extend_from_slice(ids);
+        self.keys.push((key, start..self.ids.len()));
+    }
+}
 pub(super) struct VisibilityState {
+    membership: MembershipCache,
     cells: BTreeMap<CellId, PreparedCellVisibility>,
     by_cell: BTreeMap<CellId, BTreeSet<EntityId>>,
     by_entity: BTreeMap<EntityId, CellId>,
@@ -35,6 +66,7 @@ pub(super) struct VisibilityState {
 impl Default for VisibilityState {
     fn default() -> Self {
         Self {
+            membership: MembershipCache::default(),
             cells: BTreeMap::new(),
             by_cell: BTreeMap::new(),
             by_entity: BTreeMap::new(),
@@ -45,12 +77,14 @@ impl Default for VisibilityState {
 }
 impl VisibilityState {
     pub(super) fn invalidate(&mut self) {
+        self.membership.clear();
         self.dirty = true;
     }
     pub(super) fn track(&mut self, id: EntityId, cell: CellId) {
         if self.by_entity.get(&id) == Some(&cell) {
             return;
         }
+        self.membership.clear();
         if let Some(old) = self.by_entity.insert(id, cell)
             && let Some(bucket) = self.by_cell.get_mut(&old)
         {
@@ -62,6 +96,7 @@ impl VisibilityState {
         self.by_cell.entry(cell).or_default().insert(id);
     }
     pub(super) fn untrack(&mut self, id: EntityId) {
+        self.membership.clear();
         if let Some(old) = self.by_entity.remove(&id)
             && let Some(bucket) = self.by_cell.get_mut(&old)
         {
@@ -99,6 +134,52 @@ impl VisibilityState {
             self.track(id, projectile.cell);
         }
         self.dirty = false;
+        Ok(())
+    }
+    fn collect_members(
+        &self,
+        cell: CellId,
+        scratch: &mut Vec<EntityId>,
+    ) -> Result<(), VisibilityError> {
+        let mut append = |ids: &BTreeSet<EntityId>| -> Result<(), VisibilityError> {
+            if scratch.len().saturating_add(ids.len()) > MAX_ENTITIES * 2 {
+                return Err(VisibilityError::Capacity);
+            }
+            scratch.extend(ids.iter().copied());
+            Ok(())
+        };
+        if let Some(metadata) = self.cells.get(&cell) {
+            if let Some(ids) = self.by_cell.get(&cell) {
+                append(ids)?;
+            }
+            for visible in metadata.visible_cells.iter().filter(|c| **c != cell) {
+                if !self.cells.contains_key(visible) {
+                    return Err(VisibilityError::MissingCell);
+                }
+                if let Some(ids) = self.by_cell.get(visible) {
+                    append(ids)?;
+                }
+            }
+        }
+        if self.outside(cell)? {
+            // BTree ranges skip all non-neighbor landblocks; membership
+            // retains only IDs, and accepted positions are read below.
+            let x = (cell.0 >> 24) as i32;
+            let y = ((cell.0 >> 16) & 255) as i32;
+            for nx in (x - 1).max(0)..=(x + 1).min(255) {
+                for ny in (y - 1).max(0)..=(y + 1).min(255) {
+                    let start = CellId(((nx as u32) << 24) | ((ny as u32) << 16));
+                    let end = CellId(start.0 | 0xffff);
+                    for (target_cell, ids) in self.by_cell.range(start..=end) {
+                        if self.outside(*target_cell)? {
+                            append(ids)?;
+                        }
+                    }
+                }
+            }
+        }
+        scratch.sort_unstable();
+        scratch.dedup();
         Ok(())
     }
     fn outside(&self, cell: CellId) -> Result<bool, VisibilityError> {
@@ -252,46 +333,23 @@ impl World {
             if self.is_in_portal_transit(observer) {
                 return Ok(());
             }
-            let mut append = |ids: &BTreeSet<EntityId>| -> Result<(), VisibilityError> {
-                if scratch.len().saturating_add(ids.len()) > MAX_ENTITIES * 2 {
-                    return Err(VisibilityError::Capacity);
-                }
-                scratch.extend(ids.iter().copied());
-                Ok(())
+            // Outdoor PVS depends on the landblock alone. Indoor PVS
+            // depends on exact cell metadata, including seen_outside.
+            let key = if outdoor(cell) {
+                CellId((cell.0 & 0xffff0000) | 1)
+            } else {
+                cell
             };
-            if let Some(metadata) = self.visibility.cells.get(&cell) {
-                if let Some(ids) = self.visibility.by_cell.get(&cell) {
-                    append(ids)?;
-                }
-                for visible in metadata.visible_cells.iter().filter(|c| **c != cell) {
-                    if !self.visibility.cells.contains_key(visible) {
-                        return Err(VisibilityError::MissingCell);
-                    }
-                    if let Some(ids) = self.visibility.by_cell.get(visible) {
-                        append(ids)?;
-                    }
-                }
-            }
-            if self.visibility.outside(cell)? {
-                // BTree ranges skip all non-neighbor landblocks; membership
-                // retains only IDs, and accepted positions are read below.
-                let x = (cell.0 >> 24) as i32;
-                let y = ((cell.0 >> 16) & 255) as i32;
-                for nx in (x - 1).max(0)..=(x + 1).min(255) {
-                    for ny in (y - 1).max(0)..=(y + 1).min(255) {
-                        let start = CellId(((nx as u32) << 24) | ((ny as u32) << 16));
-                        let end = CellId(start.0 | 0xffff);
-                        for (target_cell, ids) in self.visibility.by_cell.range(start..=end) {
-                            if self.visibility.outside(*target_cell)? {
-                                append(ids)?;
-                            }
-                        }
-                    }
-                }
-            }
-            scratch.sort_unstable();
-            scratch.dedup();
-            for &id in &scratch {
+            let membership = &self.visibility.membership;
+            let members = if let Some((_, range)) = membership.keys.iter().find(|(k, _)| *k == key)
+            {
+                &membership.ids[range.clone()]
+            } else {
+                self.visibility.collect_members(cell, &mut scratch)?;
+                self.visibility.membership.remember(key, &scratch);
+                scratch.as_slice()
+            };
+            for &id in members {
                 if id == observer || self.is_in_portal_transit(id) {
                     continue;
                 }

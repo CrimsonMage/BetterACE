@@ -26,13 +26,27 @@ pub struct NoCorpseFreezeInput<'a> {
 pub fn freeze_native_no_corpse_death(
     input: NoCorpseFreezeInput<'_>,
 ) -> Result<PlacementOperation, SaveCodecError> {
+    freeze_native_no_corpse_death_inner(input, false)
+}
+pub(crate) fn freeze_native_no_corpse_for_staging(
+    input: NoCorpseFreezeInput<'_>,
+) -> Result<PlacementOperation, SaveCodecError> {
+    freeze_native_no_corpse_death_inner(input, true)
+}
+fn freeze_native_no_corpse_death_inner(
+    input: NoCorpseFreezeInput<'_>,
+    staging: bool,
+) -> Result<PlacementOperation, SaveCodecError> {
     let invalid = || SaveCodecError::Invalid("native NoCorpse death proposal");
     let proposal = input.proposal;
     let native = proposal.native.as_ref().ok_or_else(invalid)?;
     let no_drops = native.generated.is_empty()
         && native.source_items.as_ref().is_none_or(Vec::is_empty)
         && native.source_parents.as_ref().is_none_or(Vec::is_empty);
-    if native.event_id == [0; 16]
+    if proposal.awaiting_loot_stage != staging
+        || staging
+            && (!input.players.is_empty() || !input.leases.is_empty() || proposal.social.is_some())
+        || native.event_id == [0; 16]
         || !proposal.no_corpse
         || proposal.position.as_ref() != Some(&input.position)
         || proposal.olthoi_killer != input.olthoi_killer
@@ -285,12 +299,14 @@ pub fn freeze_native_no_corpse_death(
             bytes: next.encode()?,
         });
     }
-    if native.rare.as_ref().is_some_and(|r| {
-        !proposal
-            .experience_state
-            .iter()
-            .any(|(id, _)| id.0 == r.character)
-    }) {
+    if !staging
+        && native.rare.as_ref().is_some_and(|r| {
+            !proposal
+                .experience_state
+                .iter()
+                .any(|(id, _)| id.0 == r.character)
+        })
+    {
         return Err(invalid());
     }
     Ok(PlacementOperation {

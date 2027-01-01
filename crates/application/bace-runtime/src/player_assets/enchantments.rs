@@ -16,18 +16,19 @@ pub fn prepare_player_physical_qualities(
     }
     let mut result = Vec::new();
     let mut seen = std::collections::BTreeSet::from([actor]);
-    append(actor, source, player_registry, filter, &mut result)?;
+    append(actor, source, false, player_registry, filter, &mut result)?;
     for &(item, source, registry) in equipment {
         if item.0 == 0 || !seen.insert(item) {
             return Err("duplicate physical enchantment identity".into());
         }
-        append(item, source, registry, filter, &mut result)?;
+        append(item, source, true, registry, filter, &mut result)?;
     }
     Ok(result)
 }
 fn append(
     actor: EntityId,
     source: &WeenieV1,
+    equipment: bool,
     registry: &EnchantmentRegistry,
     filter: &QualityFilter,
     result: &mut Vec<PhysicalQualityProjection>,
@@ -38,14 +39,20 @@ fn append(
     ]);
     ints.extend(source.properties.ints.iter().map(|p| p.id));
     let mut floats = std::collections::BTreeSet::from([
-        13, 14, 15, 16, 17, 18, 19, 62, 64, 65, 66, 67, 68, 69, 70, 136, 138, 147, 151, 165, 166,
-        168,
+        13, 14, 15, 16, 17, 18, 19, 29, 62, 64, 65, 66, 67, 68, 69, 70, 136, 138, 147, 151, 165,
+        166, 168, 169,
     ]);
     floats.extend(source.properties.floats.iter().map(|p| p.id));
     if ints.len() + floats.len() > 2048 || source.properties.body_parts.len() > 256 {
         return Err("physical enchantment property capacity".into());
     }
+    let shield = equipment && bace_combat::preparation::is_shield(source);
     for key in ints.into_iter().filter(|key| filter.allows_int(*key)) {
+        // Retail QualityFilter permits ArmorLevel, but omits ShieldValue.
+        // Preserve the DAT admission check and project exactly one shield stat.
+        if shield && key == 56 {
+            continue;
+        }
         let raw = f64::from(
             source
                 .properties
@@ -54,6 +61,11 @@ fn append(
                 .find(|p| p.id == key)
                 .map_or(0, |p| p.value),
         );
+        let (key, raw) = if shield && key == 28 {
+            (56, f64::from(bace_combat::preparation::shield_base(source)))
+        } else {
+            (key, raw)
+        };
         let (details, value) = enchant_physical_quality(registry, 4, key, raw, true)
             .map_err(|e| format!("physical integer enchantment: {e:?}"))?;
         result.push(PhysicalQualityProjection {
@@ -70,6 +82,7 @@ fn append(
             13, 14, 15, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 165, 166,
         ]
         .contains(&key)
+            || (equipment && matches!(key, 29 | 62))
         {
             1.
         } else {

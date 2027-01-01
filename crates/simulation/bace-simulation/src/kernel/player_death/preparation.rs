@@ -42,6 +42,33 @@ impl Kernel {
         {
             return Err(E::Busy);
         }
+        let killer = self
+            .world
+            .combatant(actor)
+            .and_then(|c| {
+                c.contributors()
+                    .iter()
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|v| v.0)
+            })
+            .or(last_damager);
+        // ACE Player_Death.HandlePKDeathBroadcast records the top player,
+        // independent of the PK attack timer and the corpse transaction.
+        let pk_killer = killer
+            .filter(|id| self.player_deaths.states.contains_key(id))
+            .filter(|_| self.death_kind(actor, killer) == Ok(PlayerDeathKind::Pk));
+        if pk_killer.is_some_and(|id| {
+            self.characters.reserved(id)
+                || self
+                    .characters
+                    .get(id)
+                    .is_none_or(|c| c.revision() == u64::MAX)
+        }) || ((self.recalls.pending_bindings.contains_key(&actor)
+            || self.recalls.pending.contains_key(&actor))
+            && self.recalls.events.len() >= self.recalls.capacity)
+        {
+            return Err(E::Busy);
+        }
         self.magic
             .cancel_for_player_death(actor, &mut self.world)
             .map_err(|_| E::Busy)?;
@@ -71,16 +98,6 @@ impl Kernel {
             .get(actor)
             .ok_or(E::MissingAssets)?
             .revision();
-        let killer = self
-            .world
-            .combatant(actor)
-            .and_then(|c| {
-                c.contributors()
-                    .iter()
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|v| v.0)
-            })
-            .or(last_damager);
         let olthoi = self.olthoi_death_kind(actor, killer);
         let killer_is_olthoi =
             killer.is_some_and(|id| self.social_presence(id).is_some_and(|p| p.olthoi));
@@ -111,8 +128,33 @@ impl Kernel {
             .combatant_mut(actor)
             .expect("validated dead player")
             .clear_pk_activity();
-        self.recalls.pending.remove(&actor);
-        self.recalls.pending_bindings.remove(&actor);
+        if let Some(killer) = pk_killer {
+            self.characters
+                .touch_auxiliary(killer)
+                .expect("preflighted PK killer revision");
+            self.player_deaths
+                .states
+                .get_mut(&killer)
+                .expect("accepted killer")
+                .last_pk_kill = Some(self.social.epoch as f64 + self.tick as f64 / 30.);
+        }
+        // Release the correlated runtime owner even if death interrupted an altar.
+        if let Some(context) = self
+            .recalls
+            .pending
+            .remove(&actor)
+            .map(|p| p.context)
+            .or_else(|| {
+                self.recalls
+                    .pending_bindings
+                    .remove(&actor)
+                    .map(|p| p.context)
+            })
+        {
+            self.recalls
+                .events
+                .push_back(crate::RecallEvent::Cancelled { context });
+        }
         self.player_deaths.next = operation;
         self.player_deaths.pending.insert(
             actor,

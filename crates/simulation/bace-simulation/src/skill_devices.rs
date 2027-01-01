@@ -11,6 +11,7 @@ pub enum PreparedSkillDevice {
     Specialize(u32),
     Lower(u32),
     Augment { skill: u32, experience_cost: u64 },
+    Stat { kind: u32, experience_cost: u64 },
 }
 impl PreparedSkillDevice {
     /// Trusted content properties Int185 and Int186, never client fields.
@@ -26,6 +27,15 @@ impl PreparedSkillDevice {
     }
     /// Trusted content Int215 (AugmentationStat), Int64#3 (AugmentationCost).
     pub fn augmentation(kind: i32, cost: i64) -> Result<Self, SkillDeviceError> {
+        let experience_cost = u64::try_from(cost).map_err(|_| SkillDeviceError::Content)?;
+        if let Ok(kind) = u32::try_from(kind)
+            && bace_character::AugmentationRule::for_kind(kind).is_some()
+        {
+            return Ok(Self::Stat {
+                kind,
+                experience_cost,
+            });
+        }
         let skill = match kind {
             7 => 40,
             8 => 18,
@@ -36,7 +46,7 @@ impl PreparedSkillDevice {
         };
         Ok(Self::Augment {
             skill,
-            experience_cost: u64::try_from(cost).map_err(|_| SkillDeviceError::Content)?,
+            experience_cost,
         })
     }
 }
@@ -50,7 +60,7 @@ pub struct SkillDeviceConfirmation {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkillDeviceTicket {
-    pub skill: crate::SkillTicket,
+    pub skill: crate::SkillTicket<bace_character::DeviceChange>,
     pub inventory: crate::InventoryTicket,
     pub cooldown: Option<SkillDeviceCooldown>,
 }

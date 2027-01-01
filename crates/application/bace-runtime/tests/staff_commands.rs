@@ -1,71 +1,28 @@
-use std::process::Command;
 struct Cluster {
     directory: tempfile::TempDir,
 }
 impl Cluster {
     fn start() -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let data = directory.path().join("data");
-        let output = Command::new("initdb")
-            .args([
-                "-A",
-                "trust",
-                "-U",
-                "bace_test",
-                "--no-locale",
-                "-E",
-                "UTF8",
-                "-D",
-            ])
-            .arg(&data)
-            .output()
-            .expect("PostgreSQL initdb must be installed for database tests");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let options = format!("-h '' -k {}", directory.path().display());
-        let output = Command::new("pg_ctl")
-            .arg("-D")
-            .arg(&data)
-            .arg("-l")
-            .arg(directory.path().join("log"))
-            .args(["-o", &options, "-w", "start"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Self { directory }
+        Self {
+            directory: tempfile::tempdir().unwrap(),
+        }
     }
     fn url(&self) -> String {
         format!(
-            "postgresql:///postgres?host={}&user=bace_test",
+            "sqlite://{}/betterace.sqlite3",
             self.directory.path().display()
         )
-    }
-}
-impl Drop for Cluster {
-    fn drop(&mut self) {
-        let _ = Command::new("pg_ctl")
-            .arg("-D")
-            .arg(self.directory.path().join("data"))
-            .args(["-m", "immediate", "-w", "stop"])
-            .output();
     }
 }
 use bace_auth::{
     AccessLevel, AccountAdminRepository, AccountName, CharacterPrivileges, StaffPrincipal,
 };
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_runtime::{authentication::PasswordExecutor, staff_commands::*};
 #[tokio::test]
 async fn account_commands_preserve_exact_pending_write_through_cancel_and_recheck_authority() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
     store.migrate().await.unwrap();
     let service = StaffAccountService::new(
         store.clone(),
@@ -116,13 +73,8 @@ async fn account_commands_preserve_exact_pending_write_through_cancel_and_rechec
     else {
         panic!("write required")
     };
-    let pool = sqlx::PgPool::connect(&cluster.url()).await.unwrap();
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
-        .bind(account.account.0 as i64)
-        .execute(&mut *lock)
-        .await
-        .unwrap();
+    let pool = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
+    let lock = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(20), password.commit())
             .await
@@ -137,6 +89,30 @@ async fn account_commands_preserve_exact_pending_write_through_cancel_and_rechec
     let changed = password.commit().await.unwrap();
     assert_eq!(changed.revision, 2);
     assert!(!password.uncertain());
+    let PreparedStaffAccount::Write(mut reset) = service
+        .prepare(&identity, "set-accountpassword Rune reset-secret", [5; 16])
+        .await
+        .unwrap()
+    else {
+        panic!("staff password write required")
+    };
+    let receipt = reset.commit().await.unwrap();
+    assert_eq!(receipt.revision, 3);
+    assert_eq!(reset.commit().await.unwrap(), receipt);
+    assert!(matches!(
+        service
+            .prepare(&identity, "passwd new-secret next-secret", [6; 16])
+            .await,
+        Err(StaffCommandError::Credentials)
+    ));
+    let PreparedStaffAccount::Write(mut verified) = service
+        .prepare(&identity, "passwd reset-secret next-secret", [6; 16])
+        .await
+        .unwrap()
+    else {
+        panic!("new credentials were not accepted")
+    };
+    assert_eq!(verified.commit().await.unwrap().revision, 4);
     let PreparedStaffAccount::Write(mut demote) = service
         .prepare(&identity, "set-accountaccess Rune Player", [3; 16])
         .await

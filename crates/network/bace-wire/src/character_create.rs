@@ -84,6 +84,9 @@ pub struct CharacterCreateRequest {
     pub trailing_bytes: usize,
 }
 impl CharacterCreateRequest {
+    /// The retail client sends this value when the server should assign a slot.
+    pub const SERVER_ASSIGNED_SLOT: u32 = u32::MAX;
+
     pub fn decode(
         bytes: &[u8],
         max_payload_bytes: usize,

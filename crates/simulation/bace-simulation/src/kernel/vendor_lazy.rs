@@ -33,6 +33,7 @@ impl Kernel {
         if !command.valid_bounds() {
             let error = match command.action {
                 VendorAction::ReserveDefaultBuy { .. }
+                | VendorAction::ReserveResidentTrade { .. }
                 | VendorAction::RejectBuy(_)
                 | VendorAction::ConfirmBuy { .. } => {
                     VendorCommandError::Buy(crate::VendorBuyError::Invalid)
@@ -45,6 +46,35 @@ impl Kernel {
             };
         }
         let result = match command.action {
+            VendorAction::OpenResident {
+                context,
+                vendor,
+                batch,
+                marker,
+                currency,
+            } => self
+                .open_resident_shop(context, vendor, batch.map(|b| *b), marker, currency)
+                .map_err(VendorCommandError::Lazy),
+            VendorAction::ReserveResidentTrade {
+                context,
+                vendor,
+                source,
+                requests,
+                prepared,
+                operation_id,
+                trade,
+            } => self
+                .reserve_vendor_trade(
+                    context,
+                    vendor,
+                    source,
+                    &requests,
+                    &prepared,
+                    operation_id,
+                    Some(trade),
+                )
+                .map(|ticket| VendorDecision::BuyReserved(Box::new(ticket)))
+                .map_err(VendorCommandError::Buy),
             VendorAction::Reserve { context, batch } => self
                 .authorize_vendor_use(context, batch.vendor)
                 .and_then(|()| self.reserve_vendor_lazy_stock(*batch))
@@ -94,6 +124,44 @@ impl Kernel {
             correlation: command.correlation,
             result,
         }
+    }
+
+    fn open_resident_shop(
+        &mut self,
+        context: bace_gameplay_api::ActionContext,
+        vendor: EntityId,
+        batch: Option<PreparedVendorLazyStock>,
+        marker: EntityId,
+        currency: Option<u32>,
+    ) -> Result<VendorDecision, G> {
+        self.authorize_vendor_use(context, vendor)?;
+        let balance = if let Some(currency) = currency {
+            self.inventory
+                .items()
+                .filter(|item| {
+                    item.template == currency && self.inventory.owned(context.actor, item.id)
+                })
+                .try_fold(0u32, |total, item| total.checked_add(item.stack))
+                .ok_or(G::Capacity)?
+        } else {
+            0
+        };
+        if let Some(batch) = batch {
+            let ticket = self.reserve_vendor_lazy_stock(batch)?;
+            let owner = self.generated_vendors.get_mut(&vendor).ok_or(G::Missing)?;
+            Self::adopt_pending_shop(owner, 1);
+            return Ok(VendorDecision::Opened(ticket, balance));
+        }
+        let owner = self.generated_vendors.get(&vendor).ok_or(G::Missing)?;
+        let ticket = owner
+            .committed_lazy
+            .as_ref()
+            .filter(|t| t.marker == marker)
+            .ok_or(G::Stale)?;
+        if owner.pending_buy.is_some() || !owner.lazy_loaded {
+            return Err(G::Busy);
+        }
+        Ok(VendorDecision::Opened(ticket.clone(), balance))
     }
 
     fn adopt_vendor_loaded_stock(
@@ -187,6 +255,31 @@ impl Kernel {
         context: bace_gameplay_api::ActionContext,
         vendor: EntityId,
     ) -> Result<(), G> {
+        let radius = match self
+            .world
+            .properties(vendor)
+            .and_then(|properties| properties.get(bace_entity::PropertyFamily::Float, 54))
+        {
+            Some(bace_entity::PropertyValue::Float(value))
+                if value.is_finite() && *value > 0. && *value <= 20. =>
+            {
+                *value
+            }
+            Some(_) => return Err(G::Invalid),
+            None => 0.6,
+        };
+        self.authorize_world_use(context, vendor, radius)
+    }
+
+    pub(super) fn authorize_world_use(
+        &mut self,
+        context: bace_gameplay_api::ActionContext,
+        vendor: EntityId,
+        radius: f64,
+    ) -> Result<(), G> {
+        if !(0.0..=50.0).contains(&radius) {
+            return Err(G::Invalid);
+        }
         self.characters
             .authorize(context, self.world.body(context.actor).is_ok())
             .map_err(|_| G::Invalid)?;
@@ -236,19 +329,6 @@ impl Kernel {
             cylinder(target_position, vendor_shape),
         )
         .ok_or(G::Invalid)?;
-        let radius = match self
-            .world
-            .properties(vendor)
-            .and_then(|properties| properties.get(bace_entity::PropertyFamily::Float, 54))
-        {
-            Some(bace_entity::PropertyValue::Float(value))
-                if value.is_finite() && *value > 0. && *value <= 20. =>
-            {
-                *value
-            }
-            Some(_) => return Err(G::Invalid),
-            None => 0.6,
-        };
         if distance > radius {
             return Err(G::Placement);
         }
@@ -418,8 +498,13 @@ impl Kernel {
         {
             return Err(G::Stale);
         }
+        Self::adopt_pending_shop(owner, receipt.marker_version);
+        Ok(())
+    }
+
+    fn adopt_pending_shop(owner: &mut super::vendor_generators::GeneratedVendor, version: i64) {
         let Some(pending) = owner.pending_lazy.take() else {
-            return Ok(()); // Exact repeated receipt after adoption.
+            return;
         };
         owner.stock = pending.stock;
         owner.items = pending.items;
@@ -427,9 +512,8 @@ impl Kernel {
         owner.display_quantities = pending.display_quantities;
         owner.lazy_loaded = true;
         owner.committed_lazy = Some(pending.ticket);
-        owner.marker_version = receipt.marker_version;
+        owner.marker_version = version;
         owner.marker_stock_revision = owner.stock.revision();
-        Ok(())
     }
 }
 

@@ -1,6 +1,8 @@
 //! Immutable visibility evidence. Packet knowledge remains in bace-replication.
 use super::*;
-use bace_gameplay_api::visibility::{VisibilityCandidate, VisibilityRejection, VisibilitySnapshot};
+use bace_gameplay_api::visibility::{
+    VisibilityCandidate, VisibilityOutcome, VisibilityRejection, VisibilitySnapshot,
+};
 impl Kernel {
     pub(super) fn handle_visibility_request(
         &mut self,
@@ -11,22 +13,31 @@ impl Kernel {
             request.limit,
             request.candidates,
         );
-        self.visibility_outcomes.push_back(std::sync::Arc::new(
-            bace_gameplay_api::visibility::VisibilityOutcome {
-                correlation: request.correlation,
-                result,
-            },
-        ));
+        self.visibility_outcomes.push_back(VisibilityOutcome {
+            correlation: request.correlation,
+            result,
+        });
     }
-    pub fn peek_visibility_outcome(
-        &self,
-    ) -> Option<&std::sync::Arc<bace_gameplay_api::visibility::VisibilityOutcome>> {
+    pub fn peek_visibility_outcome(&self) -> Option<&VisibilityOutcome> {
         self.visibility_outcomes.front()
     }
-    pub fn take_visibility_outcome(
-        &mut self,
-    ) -> Option<std::sync::Arc<bace_gameplay_api::visibility::VisibilityOutcome>> {
+    pub fn take_visibility_outcome(&mut self) -> Option<VisibilityOutcome> {
         self.visibility_outcomes.pop_front()
+    }
+    /// Transfer the result and its reusable buffer together. Backpressure or
+    /// disconnect returns the same result to the front of the owner queue.
+    pub fn deliver_visibility_outcome(
+        &mut self,
+        deliver: impl FnOnce(VisibilityOutcome) -> Result<(), VisibilityOutcome>,
+    ) -> bool {
+        let Some(outcome) = self.take_visibility_outcome() else {
+            return false;
+        };
+        if let Err(outcome) = deliver(outcome) {
+            self.visibility_outcomes.push_front(outcome);
+            return false;
+        }
+        true
     }
     pub fn has_visibility_work(&self) -> bool {
         !self.visibility_outcomes.is_empty()

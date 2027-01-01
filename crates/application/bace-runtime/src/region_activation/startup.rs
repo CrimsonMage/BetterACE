@@ -2,13 +2,19 @@
 //! never all world templates. Run exclusively on bounded cold preparation capacity.
 use super::*;
 use bace_storage_codec::{PackKey, PackLookup};
+#[cfg(test)]
+mod events;
+#[cfg(test)]
+mod quests;
 
 pub(crate) struct StartupWorldIndex {
     pub classes: bace_content::TemplateClassIndexV1,
     pub corpse_template: u32,
+    pub quests: Vec<(String, bace_quests::QuestDefinition)>,
+    pub events: Vec<bace_content::EventRowV1>,
 }
 
-/// Two hot accepted-pack records; all region templates stay mapped and lazy.
+/// Global accepted indexes. Region templates stay mapped and lazy.
 pub(crate) fn load_startup_world_index(
     generation: &PackGeneration,
     treasure_table_set_id: u32,
@@ -49,7 +55,69 @@ pub(crate) fn load_startup_world_index(
     Ok(StartupWorldIndex {
         classes,
         corpse_template,
+        quests: load_quest_definitions(generation)?,
+        events: load_event_definitions(generation)?,
     })
+}
+
+fn load_quest_definitions(
+    generation: &PackGeneration,
+) -> Result<Vec<(String, bace_quests::QuestDefinition)>, String> {
+    load_catalog(generation, 23, |record| {
+        let bace_content::WorldRecordV1::Quest(row) = record else {
+            return Err("startup quest namespace mismatch".into());
+        };
+        let definition =
+            bace_quests::QuestDefinition::new(&row.name, row.min_delta, row.max_solves);
+        Ok((row.id, (row.name, definition)))
+    })
+}
+
+fn load_event_definitions(
+    generation: &PackGeneration,
+) -> Result<Vec<bace_content::EventRowV1>, String> {
+    load_catalog(generation, 18, |record| {
+        let bace_content::WorldRecordV1::Event(row) = record else {
+            return Err("startup event namespace mismatch".into());
+        };
+        Ok((row.id, row))
+    })
+}
+
+fn load_catalog<T>(
+    generation: &PackGeneration,
+    namespace: u16,
+    adapt: impl Fn(bace_content::WorldRecordV1) -> Result<(u32, T), String>,
+) -> Result<Vec<T>, String> {
+    let mut cursor = Some(PackKey {
+        namespace: namespace - 1,
+        id: u64::MAX,
+    });
+    let mut remaining_bytes = 2 * 1024 * 1024usize;
+    let mut entries = Vec::new();
+    loop {
+        let rows = generation.scan(cursor, 128).map_err(|e| e.to_string())?;
+        if rows.is_empty() {
+            return Ok(entries);
+        }
+        for (key, value) in rows {
+            cursor = Some(key);
+            if key.namespace != namespace {
+                return Ok(entries);
+            }
+            let PackLookup::Record(record) = value else {
+                continue;
+            };
+            remaining_bytes = remaining_bytes
+                .checked_sub(record.bytes().len())
+                .ok_or_else(|| format!("startup namespace {namespace} byte capacity"))?;
+            let (id, entry) = adapt(bace_content_tools::decode_world_record(record.bytes())?)?;
+            if record.schema() != 1 || u64::from(id) != key.id || entries.len() >= 65_536 {
+                return Err(format!("startup namespace {namespace} identity/capacity"));
+            }
+            entries.push(entry);
+        }
+    }
 }
 impl VerifiedRegionAssets {
     pub fn prepare_runtime_startup_assets(
@@ -82,10 +150,13 @@ impl VerifiedRegionAssets {
         let StartupWorldIndex {
             classes,
             corpse_template,
+            quests,
+            events,
         } = if let Some(index) = preloaded_world_index {
             index
         } else {
-            let _step = trace.map(|trace| trace.step("load accepted treasure and class indexes"));
+            let _step = trace
+                .map(|trace| trace.step("load accepted treasure, class, event and quest indexes"));
             load_startup_world_index(generation, policy.treasure_table_set_id)?
         };
         let _step = trace.map(|trace| trace.step("load startup spell rows"));
@@ -124,12 +195,10 @@ impl VerifiedRegionAssets {
         }
         drop(_step);
         let _step = trace.map(|trace| trace.step("decode startup portal DAT tables"));
-        let spells = bace_dat::SpellTable::decode(&read(
-            &mut self.portal,
-            bace_dat::SpellTable::RECORD_ID,
-            &mut budget,
-        )?)
-        .map_err(|e| e.to_string())?;
+        let spells = self
+            .portal
+            .read_spell_table(&mut budget)
+            .map_err(|e| e.to_string())?;
         let staff_magic = Arc::new(crate::staff_magic_assets::prepare_staff_magic_assets(
             &spells, &rows,
         )?);
@@ -146,12 +215,36 @@ impl VerifiedRegionAssets {
             )
             .map_err(|e| format!("startup level table: {e:?}"))?,
         );
+        // Pinned ACE PortalDatDatabase loads ContractTable from 0x0e00001d.
+        let contracts =
+            bace_dat::ContractTable::decode(&read(&mut self.portal, 0x0e00_001d, &mut budget)?)
+                .map_err(|e| format!("startup contract table: {e}"))?
+                .contracts
+                .into_iter()
+                .map(|(id, contract)| (id, contract.name))
+                .collect();
         let mapper = bace_dat::DualDidMapper::decode(&read(
             &mut self.portal,
             bace_dat::DualDidMapper::COMPONENT_RECORD_ID,
             &mut budget,
         )?)
         .map_err(|e| e.to_string())?;
+        let components = bace_dat::SpellComponents::decode(&read(
+            &mut self.portal,
+            bace_dat::SpellComponents::RECORD_ID,
+            &mut budget,
+        )?)
+        .map_err(|e| e.to_string())?;
+        let mut component_names = BTreeMap::new();
+        for (id, component) in components.components {
+            if let Some(&template) = mapper.client_ids.get(&id)
+                && template != 0
+                && !component.name.is_empty()
+                && component.name.len() <= 128
+            {
+                component_names.entry(template).or_insert(component.name);
+            }
+        }
         let component_templates: BTreeSet<_> = mapper
             .client_ids
             .values()
@@ -234,6 +327,7 @@ impl VerifiedRegionAssets {
                 staff_definitions: staff_magic.definitions.clone().into(),
                 spell_rows: Arc::new(rows),
                 component_templates: component_templates.into_iter().collect::<Vec<_>>().into(),
+                component_names: Arc::new(component_names),
                 projectile_shapes: Arc::new(projectile_shapes),
                 projectile_visibility: Arc::new(projectile_visibility),
                 creatures,
@@ -242,6 +336,9 @@ impl VerifiedRegionAssets {
             recall_locations,
             staff_magic,
             levels,
+            quests,
+            events,
+            contracts,
             treasure,
             creatures,
             generators: Default::default(),

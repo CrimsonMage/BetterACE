@@ -284,6 +284,16 @@ pub(super) fn accept(
         }
     }
     if finished {
+        let reward = if work.committed == Some(true)
+            && matches!(work.owner, Owner::Player | Owner::Book(_))
+        {
+            match super::reward_output::Delivery::prepare(work) {
+                Ok(delivery) => delivery,
+                Err(error) => return Err((error, event)),
+            }
+        } else {
+            None
+        };
         if work.committed == Some(true)
             && matches!(work.owner, Owner::Inventory(_))
             && npc.inventory_output.len() == 64
@@ -340,6 +350,7 @@ pub(super) fn accept(
                 *work = Work::new(proposal);
             }
         } else {
+            npc.reward_output = reward;
             npc.work.remove(&source);
         }
     }
@@ -381,10 +392,8 @@ impl GameRuntime {
                     return Ok(());
                 }
                 if self.npc.work.get(&source).is_some_and(|w| {
-                    matches!(
-                        w.proposal.effect,
-                        NpcEffect::Service(NpcOperation::Give { .. })
-                    ) && matches!(w.owner, Owner::Player)
+                    super::giving::gift_terms(&w.proposal.effect).is_some()
+                        && matches!(w.owner, Owner::Player)
                         && !matches!(w.phase, Phase::Saving | Phase::Delivering)
                 }) {
                     self.poll_npc_give(source)?;

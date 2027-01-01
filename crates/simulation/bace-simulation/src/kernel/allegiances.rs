@@ -1,8 +1,21 @@
 //! Allegiance authority and receipt-gated metadata transitions.
 use super::Kernel;
 use bace_allegiance::{AllegianceManagement, AllegianceRegistry};
-use bace_gameplay_api::social::{AllegianceRelation, AllegianceSanctuary, SocialError};
+use bace_gameplay_api::social::{
+    AllegianceRelation, AllegianceSanctuary, SocialError, SocialEvent,
+};
 use bace_types::EntityId;
+#[cfg(test)]
+mod tests;
+
+fn sworn_vassal(ticket: &crate::AllegianceTicket) -> Option<&bace_allegiance::AllegianceNode> {
+    ticket.patch.nodes.iter().find_map(|(before, after)| {
+        after.as_ref().filter(|after| {
+            after.patron == Some(ticket.actor)
+                && before.as_ref().is_none_or(|before| before.patron.is_none())
+        })
+    })
+}
 impl Kernel {
     pub fn allegiance_relation(&self, actor: EntityId) -> Option<AllegianceRelation> {
         let registry = &self.allegiances.registry;
@@ -91,7 +104,7 @@ impl Kernel {
                 .as_ref()
                 .ok_or(SocialError::Missing)?;
             self.characters
-                .validate_social_rewards(ticket.operation, &ticket.player_changes, table)
+                .validate_social_rewards(ticket, table)
                 .map_err(|_| SocialError::Stale)?;
         }
         if let Some(rare) = &ticket.rare {
@@ -130,7 +143,8 @@ impl Kernel {
             .collect::<Vec<_>>();
         self.validate_player_vitae_recoveries_after_item_xp(&ticket.vitae, &patches)
             .map_err(|_| SocialError::Capacity)?;
-        if self.social.events.len().saturating_add(1) > self.social.capacity
+        let social_events = if sworn_vassal(ticket).is_some() { 4 } else { 1 };
+        if self.social.events.len().saturating_add(social_events) > self.social.capacity
             || self.social.outcomes.len() >= self.social.capacity
         {
             return Err(SocialError::Capacity);
@@ -148,7 +162,7 @@ impl Kernel {
                 .as_ref()
                 .ok_or(SocialError::Missing)?;
             self.characters
-                .adopt_social_rewards(ticket.operation, &ticket.player_changes, table)
+                .adopt_social_rewards(ticket, table)
                 .map_err(|_| SocialError::Stale)?;
         }
         if let Some(rare) = &ticket.rare {
@@ -205,10 +219,10 @@ impl Kernel {
                 .map_err(|_| SocialError::Stale)?;
         }
         if let Some(npc) = &ticket.npc {
-            self.npcs
-                .mark_shared_experience_adopted(npc)
-                .map_err(|_| SocialError::Stale)?;
             self.commit_npc_source_inventory(npc)
+                .map_err(|_| SocialError::Stale)?;
+            self.npcs
+                .mark_shared_experience_adopted(npc, self.tick)
                 .map_err(|_| SocialError::Stale)?;
         }
         self.allegiances.adopt(ticket)?;
@@ -231,7 +245,48 @@ impl Kernel {
         {
             self.emit_allegiance(ticket.actor)?;
         }
+        if let Some(vassal) = sworn_vassal(ticket) {
+            self.emit_committed_oath(ticket.actor, vassal)?;
+        }
         self.complete_staff_reward(ticket, true);
+        Ok(())
+    }
+    fn emit_committed_oath(
+        &mut self,
+        patron: EntityId,
+        vassal: &bace_allegiance::AllegianceNode,
+    ) -> Result<(), SocialError> {
+        if self
+            .social
+            .directory
+            .presence(patron)
+            .is_some_and(|p| p.online)
+        {
+            self.social.events.push_back(SocialEvent::System {
+                recipient: patron,
+                text: format!("{} has sworn Allegiance to you.", vassal.name),
+                chat_type: 0,
+            });
+        }
+        if self
+            .social
+            .directory
+            .presence(vassal.character)
+            .is_some_and(|p| p.online)
+        {
+            let patron_name = &self
+                .allegiances
+                .registry
+                .node(patron)
+                .ok_or(SocialError::Missing)?
+                .name;
+            self.social.events.push_back(SocialEvent::System {
+                recipient: vassal.character,
+                text: format!("{patron_name} has accepted your oath of Allegiance!"),
+                chat_type: 0,
+            });
+            self.emit_allegiance(vassal.character)?;
+        }
         Ok(())
     }
     pub fn reject_allegiance_proposal(

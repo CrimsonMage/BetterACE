@@ -114,7 +114,7 @@ async fn lost_postcommit_delivery_reloads_durable_authority_before_retry() {
 }
 
 #[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn occupied_client_observes_published_static_weenie_add_and_remove() {
     use bace_content::WorldRecordV1;
     use bace_persistence::{ContentCandidate, MappedContentCandidate};

@@ -7,6 +7,8 @@ pub enum SimpleGameEvent {
     UseDone(u32),
     PingResponse,
     FellowshipFellowUpdateDone,
+    UpdateTitle(u32),
+    DisplayTitle(u32),
 }
 impl SimpleGameEvent {
     pub fn encode(self, object_id: u32, sequence: u32) -> Vec<u8> {
@@ -15,6 +17,9 @@ impl SimpleGameEvent {
             Self::UseDone(value) => (GameEventType::UseDone, Some(value)),
             Self::PingResponse => (GameEventType::PingResponse, None),
             Self::FellowshipFellowUpdateDone => (GameEventType::FellowshipFellowUpdateDone, None),
+            Self::UpdateTitle(title) | Self::DisplayTitle(title) => {
+                (GameEventType::UpdateTitle, Some(title))
+            }
         };
         let payload = value.map(u32::to_le_bytes);
         // The payload is a fixed four-byte word or empty, always within this limit.
@@ -25,6 +30,10 @@ impl SimpleGameEvent {
         writer.u32(event.0);
         if let Some(payload) = payload {
             writer.bytes(&payload);
+        }
+        if matches!(self, Self::UpdateTitle(_) | Self::DisplayTitle(_)) {
+            // GameEventUpdateTitle writes setAsDisplayTitle as a full DWORD.
+            writer.u32(u32::from(matches!(self, Self::DisplayTitle(_))));
         }
         writer.into_bytes()
     }

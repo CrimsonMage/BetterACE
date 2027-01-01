@@ -108,6 +108,7 @@ impl Kernel {
         actor: EntityId,
         kind: bace_interactions::RecallKind,
         destination: PortalPosition,
+        dwelling: Option<crate::PreparedDwellingRecall>,
     ) -> Result<u64, PortalError> {
         let epoch = self
             .world
@@ -120,7 +121,14 @@ impl Kernel {
             actor,
             epoch,
             0,
-            PortalServiceOrigin::Recall(kind),
+            dwelling.map_or(PortalServiceOrigin::Recall(kind), |d| {
+                PortalServiceOrigin::DwellingRecall {
+                    house: d.anchor.house,
+                    generation: d.access_generation,
+                    monarch: (kind == bace_interactions::RecallKind::AllegianceHousing)
+                        .then_some(d.owner),
+                }
+            }),
             0,
             PortalServiceEffect::Teleport(vec![movement]),
             None,
@@ -146,6 +154,7 @@ impl Kernel {
             PortalCompletion {
                 operation,
                 epoch,
+                from_portal: false,
                 client_ready: false,
                 destination_ready: false,
             },

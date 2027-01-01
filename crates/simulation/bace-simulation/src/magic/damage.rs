@@ -36,7 +36,7 @@ impl Magic {
     ) -> Result<(), CastRejection> {
         if skills
             .iter()
-            .any(|s| s.advancement > 3 || s.current > i32::MAX as u32)
+            .any(|s| s.advancement > 3 || s.base.max(s.current) > i32::MAX as u32)
         {
             return Err(CastRejection::InvalidState);
         }
@@ -235,6 +235,7 @@ impl Magic {
                     bace_gameplay_api::SkillAdvancement::Trained => 2,
                     bace_gameplay_api::SkillAdvancement::Specialized => 3,
                 },
+                base: defense.magic_defense.base,
                 current: defense.magic_defense.current,
             };
         }
@@ -306,12 +307,26 @@ impl Magic {
         }
         Ok(profile)
     }
+    pub(super) fn effective_magic_defense(&self, world: &World, actor: EntityId) -> u32 {
+        let current = self.casters.get(&actor).map_or(0, |c| c.magic_defense);
+        self.damage_profiles.get(&actor).map_or(current, |profile| {
+            profile.effective_magic_defense(
+                current,
+                world.combatant(actor).is_some_and(|c| c.mode() != 1),
+            )
+        })
+    }
     pub(super) fn compose_damage_wand(
         &self,
-        _actor: EntityId,
+        world: &World,
+        actor: EntityId,
         source: &mut bace_magic::MagicDamageProfile,
         inherit: bool,
     ) -> Result<(), CastRejection> {
+        if world.combatant(actor).is_none_or(|c| c.mode() == 1) {
+            source.wand = None;
+            return Ok(());
+        }
         if !inherit
             && let Some(wand) = source.wand.as_mut()
             && !wand.elemental_present
@@ -357,7 +372,8 @@ impl Magic {
                 let wielder = self
                     .damage_wands
                     .get(&wand.entity)
-                    .and_then(|(_, owner)| *owner);
+                    .and_then(|(_, owner)| *owner)
+                    .filter(|owner| world.combatant(*owner).is_some_and(|c| c.mode() != 1));
                 let owner_profile = wielder.and_then(|owner| self.damage_profiles.get(&owner));
                 let mut elemental = owner_profile.map_or(0., |p| p.elemental_modifier);
                 if let Some(owner) = wielder
@@ -417,12 +433,21 @@ impl Magic {
                 .get(&wand.entity)
                 .map(|(current, _)| current.clone())
         });
-        self.compose_damage_wand(flying.source, &mut source, true)?;
-        let defender = self.live_damage_profile(target)?;
-        let (_, target_state) = world
-            .actor_state(target)
-            .map_err(|_| CastRejection::InvalidTarget)?;
-        let (cell, _) = world
+        self.compose_damage_wand(world, flying.source, &mut source, true)?;
+        let mut defender = self.live_damage_profile(target)?;
+        let mode = world
+            .combatant(target)
+            .ok_or(CastRejection::InvalidTarget)?
+            .mode();
+        // ACE SpellProjectile.GetAbsorbMod selects only the active defense.
+        // Keep the separate caster bearing below for Sneak Attack.
+        defender.missile_absorption &= mode == 4;
+        if defender.shield.is_some()
+            && (mode != 2 || specializations::shield_angle(world, target, projectile)?.abs() > 90.)
+        {
+            defender.shield = None;
+        }
+        let (cell, target_state) = world
             .actor_state(target)
             .map_err(|_| CastRejection::InvalidTarget)?;
         let (source_position, _) = world
@@ -446,7 +471,7 @@ impl Magic {
             maximum: spec.maximum_damage,
             life_damage: flying.life_damage.map(f64::from),
             projectile: true,
-            target_in_combat: !accepted_peace_style(world, target),
+            target_in_combat: mode != 1,
             target_angle_degrees: f64::from(angle),
             rolls: bace_magic::MagicDamageRolls {
                 variance: f64::from(unit(random)?),

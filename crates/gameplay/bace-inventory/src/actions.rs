@@ -1,5 +1,6 @@
 //! Pinned ACE Player_Inventory action validation and atomic proposals. Geometry,
 //! use-chain completion and access generations come only from the world owner.
+mod quantities;
 use crate::model::*;
 use bace_gameplay_api::{InventoryRejection as Error, InventoryRequest};
 use bace_types::EntityId;
@@ -162,37 +163,18 @@ fn propose_inventory_policy(
     if !authority.clear_path {
         return Err(Error::Obstructed);
     }
-    let (id, destination, split, merge) = match request {
+    let fresh_id = fresh.as_ref().map(|item| item.id);
+    let (id, destination, merge) = match request {
         InventoryRequest::Move {
             item,
             container,
             placement,
-        } => (
-            item,
-            Some(ItemPlace::Contained {
-                container,
-                slot: placement.try_into().map_err(|_| Error::InvalidPlacement)?,
-                equipped: 0,
-            }),
-            None,
-            None,
-        ),
-        InventoryRequest::Drop { item } => (item, Some(ItemPlace::World), None, None),
-        InventoryRequest::Equip { item, location } => (
-            item,
-            Some(ItemPlace::Contained {
-                container: authority.actor,
-                slot: location,
-                equipped: location,
-            }),
-            None,
-            None,
-        ),
-        InventoryRequest::SplitToContainer {
+        }
+        | InventoryRequest::SplitToContainer {
             item,
             container,
             placement,
-            amount,
+            ..
         } => (
             item,
             Some(ItemPlace::Contained {
@@ -200,31 +182,22 @@ fn propose_inventory_policy(
                 slot: placement.try_into().map_err(|_| Error::InvalidPlacement)?,
                 equipped: 0,
             }),
-            Some(amount),
             None,
         ),
-        InventoryRequest::SplitToWorld { item, amount } => {
-            (item, Some(ItemPlace::World), Some(amount), None)
+        InventoryRequest::Drop { item } | InventoryRequest::SplitToWorld { item, .. } => {
+            (item, Some(ItemPlace::World), None)
         }
-        InventoryRequest::SplitToWield {
-            item,
-            location,
-            amount,
-        } => (
+        InventoryRequest::Equip { item, location }
+        | InventoryRequest::SplitToWield { item, location, .. } => (
             item,
             Some(ItemPlace::Contained {
                 container: authority.actor,
                 slot: location,
                 equipped: location,
             }),
-            Some(amount),
             None,
         ),
-        InventoryRequest::Merge {
-            source,
-            target,
-            amount,
-        } => (source, None, Some(amount), Some(target)),
+        InventoryRequest::Merge { source, target, .. } => (source, None, Some(target)),
     };
     let original = view.item(id)?.clone();
     if original.place == ItemPlace::Removed {
@@ -247,12 +220,11 @@ fn propose_inventory_policy(
     let mut moved = original.clone();
     let source_owner = view.owner(&original)?;
     let mut motion = original.place == ItemPlace::World;
+    let quantity = original.transfer_amount(request)?;
     if let Some(target_id) = merge {
-        if target_id == id || original.is_container {
-            return Err(Error::InvalidCount);
-        }
         let target = view.item(target_id)?.clone();
         if target.place == ItemPlace::Removed
+            || target.is_container
             || target.template != original.template
             || target.stack_key != original.stack_key
             || target.maximum_stack != original.maximum_stack
@@ -264,11 +236,7 @@ fn propose_inventory_policy(
             return Err(Error::InvalidPlacement);
         };
         view.check_access(container, authority.actor, authority.destination_view)?;
-        let amount =
-            u32::try_from(split.ok_or(Error::InvalidCount)?).map_err(|_| Error::InvalidCount)?;
-        if amount == 0 || amount > original.stack {
-            return Err(Error::InvalidCount);
-        }
+        let amount = quantity.ok_or(Error::InvalidCount)?;
         let total = target
             .stack
             .checked_add(amount)
@@ -293,13 +261,11 @@ fn propose_inventory_policy(
         }
     } else {
         let destination = destination.ok_or(Error::InvalidPlacement)?;
-        if let Some(amount) = split {
-            let amount = u32::try_from(amount).map_err(|_| Error::InvalidCount)?;
-            if amount == 0 || amount >= original.stack || original.is_container {
-                return Err(Error::InvalidCount);
-            }
+        if let Some(amount) = quantity {
             let new = authority.new_item.ok_or(Error::Capacity)?;
-            if !(0x80000000..=0xfffffffe).contains(&new.0) || view.items.iter().any(|i| i.id == new)
+            if !(0x80000000..=0xfffffffe).contains(&new.0)
+                || view.items.iter().any(|i| i.id == new)
+                || view.containers.iter().any(|c| c.id == new)
             {
                 return Err(Error::InvalidState);
             }
@@ -444,7 +410,9 @@ fn propose_inventory_policy(
         before,
         after: moved,
     });
-    finish_proposal(&view, authority.actor, changes, motion)
+    let proposal = finish_proposal(&view, authority.actor, changes, motion)?;
+    proposal.validate_transfer_quantities(request, fresh_id)?;
+    Ok(proposal)
 }
 pub(crate) fn finish_proposal(
     view: &InventoryView<'_>,

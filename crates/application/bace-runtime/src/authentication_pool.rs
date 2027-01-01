@@ -33,7 +33,7 @@ pub trait BanRepository: AccountRepository {
     ) -> impl std::future::Future<Output = Result<AccountBanReceipt, Self::Error>> + Send;
 }
 
-impl BanRepository for bace_db_postgres::PgStore {
+impl BanRepository for bace_db_sqlite::SqliteStore {
     async fn ban_verdict(
         &self,
         account_id: AccountId,

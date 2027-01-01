@@ -67,7 +67,9 @@ impl GameRuntime {
         ) {
             return Ok(I::Unsupported);
         }
-        if self.combat.pending.contains_key(&key) {
+        if self.combat.pending.contains_key(&key)
+            || (envelope.action == A::ChangeCombatMode && self.healing_delays_combat_mode(key))
+        {
             return Ok(I::Blocked);
         }
         let Some(binding) = self.players.binding_for(key) else {

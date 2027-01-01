@@ -228,6 +228,9 @@ pub(super) fn load_templates(
         .filter(|row| row.destination_type == 4)
         .map(|row| (row.weenie_class_id, 0))
         .collect();
+    if let Some(currency) = currency_template(vendor) {
+        queue.push((currency, 0));
+    }
     while let Some((id, depth)) = queue.pop() {
         if depth > 32 || queue.len() > 4096 || templates.len() > 4096 {
             return Err("vendor Shop template closure capacity".into());
@@ -294,13 +297,15 @@ pub(super) fn required_ids(
             })
         })
         .collect::<Result<_, String>>()?;
-    listing(source, EntityId(1), &preflight)?
+    let mut preview = listing(source, EntityId(1), &preflight)?;
+    preview.alternate_currency = currency(source, templates)?;
+    preview
         .encode(0, 0, 1024, listing_limits(max_message_bytes))
         .map_err(|error| format!("vendor Shop listing preflight: {error:?}"))?;
     trees
         .iter()
         .try_fold(1_usize, |total, tree| total.checked_add(tree.items.len()))
-        .filter(|total| *total <= 1025)
+        .filter(|total| *total <= 1024)
         .ok_or("vendor Shop identity capacity".into())
 }
 
@@ -308,12 +313,6 @@ pub(super) fn prepare(input: Input) -> Result<Prepared, String> {
     if input.vendor.0 == 0
         || input.vendor_expected_version <= 0
         || input.source.weenie_type != 12
-        || input
-            .source
-            .properties
-            .data_ids
-            .iter()
-            .any(|property| property.id == 57)
         || input.source_revision == 0
         || input.source_hash == [0; 32]
         || input.world_epoch == 0
@@ -332,8 +331,7 @@ pub(super) fn prepare(input: Input) -> Result<Prepared, String> {
     {
         return Err("vendor Shop source or identity".into());
     }
-    // Listing publication is required for Use completion. Hold unsupported
-    // alternate currency and incomplete authored pricing before reserving IDs.
+    // Validate authored prices before constructing any entries.
     for property in [74, 75, 76] {
         if input
             .source
@@ -363,7 +361,7 @@ pub(super) fn prepare(input: Input) -> Result<Prepared, String> {
     let needed = raw
         .iter()
         .try_fold(1_usize, |total, tree| total.checked_add(tree.items.len()))
-        .filter(|total| *total <= 1025)
+        .filter(|total| *total <= 1024)
         .ok_or("vendor Shop identity capacity")?;
     if input.ids.len() != needed {
         return Err("vendor Shop allocated identity count".into());
@@ -471,7 +469,8 @@ pub(super) fn prepare(input: Input) -> Result<Prepared, String> {
             source_destinations,
         });
     }
-    let listing = listing(&input.source, input.vendor, &entries)?;
+    let mut listing = listing(&input.source, input.vendor, &entries)?;
+    listing.alternate_currency = currency(&input.source, &input.templates)?;
     listing
         .encode(0, 0, 1024, listing_limits(input.max_message_bytes))
         .map_err(|error| format!("vendor ApproachVendor preflight: {error:?}"))?;
@@ -523,14 +522,6 @@ pub(super) fn listing(
             Err("vendor listing price invalid".into())
         }
     };
-    if source
-        .properties
-        .data_ids
-        .iter()
-        .any(|property| property.id == 57)
-    {
-        return Err("alternate-currency vendor listing needs player balance".into());
-    }
     let mut items = Vec::with_capacity(entries.len());
     for entry in entries {
         items.push(VendorListingItem {
@@ -555,6 +546,45 @@ pub(super) fn listing(
         alternate_currency: None,
         items,
     })
+}
+
+pub(super) fn currency_template(source: &WeenieV1) -> Option<u32> {
+    source
+        .properties
+        .data_ids
+        .iter()
+        .find(|p| p.id == 57)
+        .map(|p| p.value)
+}
+
+fn currency(
+    source: &WeenieV1,
+    templates: &BTreeMap<u32, Arc<WeenieV1>>,
+) -> Result<Option<bace_wire::VendorCurrency>, String> {
+    currency_template(source)
+        .map(|class_id| {
+            let template = templates
+                .get(&class_id)
+                .ok_or("vendor currency template missing")?;
+            let name = |id| {
+                template
+                    .properties
+                    .strings
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.value.as_str())
+                    .filter(|name| !name.is_empty())
+            };
+            let plural_name = name(20)
+                .or_else(|| name(1))
+                .ok_or("vendor currency name missing")?;
+            Ok(bace_wire::VendorCurrency {
+                class_id,
+                amount: 0,
+                plural_name: plural_name.to_owned(),
+            })
+        })
+        .transpose()
 }
 
 pub(super) fn listing_limits(max_message_bytes: usize) -> ObjectCodecLimits {

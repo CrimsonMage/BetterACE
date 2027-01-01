@@ -12,6 +12,7 @@ fn gdle_native_periodic_aggregates_categories_and_preserves_absent_source() {
     let mut profile = bace_magic::MagicDamageProfile::neutral(true);
     profile.magic_defense = bace_gameplay_api::weapon_combat::PhysicalSkill {
         advancement: 3,
+        base: 600,
         current: 600,
     };
     m.register_damage_profile(EntityId(1), profile).unwrap();

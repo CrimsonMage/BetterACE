@@ -1,6 +1,6 @@
 //! Database-to-catalog publication. Invoke on an asynchronous worker, never the world thread.
 use bace_content::{Catalog, CatalogSnapshot, ContentError, ContentLimits, WeenieTemplate};
-use bace_db_postgres::{PgStore, StoreError};
+use bace_db_sqlite::{SqliteStore, StoreError};
 use bace_persistence::ContentCandidate;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -31,7 +31,7 @@ pub enum PublicationResult {
 
 /// Startup/recovery loads one consistent persisted last-known-good generation.
 /// Invalid accepted data fails readiness; startup never falls back to empty content.
-pub async fn load_catalog(store: &PgStore) -> Result<Catalog, PublicationError> {
+pub async fn load_catalog(store: &SqliteStore) -> Result<Catalog, PublicationError> {
     let (revision, candidates) = store.active_catalog().await?;
     tokio::task::spawn_blocking(move || {
         let mut catalog = Catalog::default();
@@ -54,7 +54,7 @@ pub async fn load_catalog(store: &PgStore) -> Result<Catalog, PublicationError> 
 /// The bounded channel is consumed by the world owner only at a tick boundary.
 /// On uncertain commit error the worker MUST reload_catalog before resuming publication.
 pub async fn publish_pending_once(
-    store: &PgStore,
+    store: &SqliteStore,
     catalog: &mut Catalog,
     delivery: &mpsc::Sender<Arc<CatalogSnapshot>>,
 ) -> Result<PublicationResult, PublicationError> {

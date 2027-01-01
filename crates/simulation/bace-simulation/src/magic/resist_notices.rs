@@ -1,6 +1,15 @@
 //! GDLE resistance text freezes accepted names and exact private recipients at
 //! the effect decision, before later renames, retirement or session replacement.
 use super::*;
+use bace_types::ObjectGuid;
+
+/// An accepted direct creature resistance. It records body lifetimes when
+/// the roll and mana charge are finalized, independently of packet output.
+pub(crate) struct DirectSpellResistance {
+    pub(crate) caster: (EntityId, ObjectGuid),
+    pub(crate) defender: (EntityId, ObjectGuid),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MagicResistNotice {
     pub source: Option<bace_gameplay_api::CharacterBinding>,
@@ -32,6 +41,45 @@ pub(super) fn capture(
     }))
 }
 impl Magic {
+    pub(super) fn record_direct_spell_resist(
+        &mut self,
+        world: &World,
+        origin: CastOrigin,
+        defender: EntityId,
+    ) {
+        // ACE WorldObject_Magic.TryResistSpell calls the target creature's
+        // OnResistSpell when the direct caster is itself a creature.
+        if !matches!(
+            origin,
+            CastOrigin::Player(_) | CastOrigin::Monster { .. } | CastOrigin::Emote { .. }
+        ) {
+            return;
+        }
+        let caster = origin.actor();
+        let Some((source, target)) = world.combatant(caster).zip(world.combatant(defender)) else {
+            return;
+        };
+        if target.profile().player {
+            return;
+        }
+        if self.direct_spell_resists.len() >= self.capacity {
+            self.direct_spell_resist_overflow = self.direct_spell_resist_overflow.saturating_add(1);
+            return;
+        }
+        self.direct_spell_resists.push_back(DirectSpellResistance {
+            caster: (caster, source.body_guid()),
+            defender: (defender, target.body_guid()),
+        });
+    }
+
+    pub(crate) fn take_direct_spell_resist(&mut self) -> Option<DirectSpellResistance> {
+        self.direct_spell_resists.pop_front()
+    }
+
+    pub(crate) fn take_direct_spell_resist_overflow(&mut self) -> usize {
+        std::mem::take(&mut self.direct_spell_resist_overflow)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn target_rejected(
         &mut self,

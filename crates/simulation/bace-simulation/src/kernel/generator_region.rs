@@ -18,6 +18,7 @@ impl Kernel {
         refresh: bool,
     ) -> Result<(), GeneratorServiceError> {
         self.validate_world_region_items(region.landblock, restored)?;
+        self.preflight_authored_portals(region)?;
         if region.epoch == 0
             || region.revision == 0
             || self.generators.root.is_none()
@@ -42,6 +43,9 @@ impl Kernel {
             || region.creatures.len() > 4096
         {
             return Err(GeneratorServiceError::Capacity);
+        }
+        if !self.chests.validate(region) {
+            return Err(GeneratorServiceError::Invalid);
         }
         let mut machines = std::collections::BTreeMap::new();
         for definition in &region.definitions {
@@ -317,7 +321,13 @@ impl Kernel {
         };
         let npcs = self
             .population
-            .prepare_region_npcs(&region.roots, region.epoch, region.revision, self.tick)
+            .prepare_region_npcs(
+                &region.roots,
+                region.epoch,
+                region.revision,
+                self.tick,
+                &mut self.world,
+            )
             .map_err(|_| GeneratorServiceError::Invalid)?;
         let profiles: Vec<_> = region
             .roots
@@ -348,6 +358,7 @@ impl Kernel {
             })
             .collect();
         let mut actors = Vec::with_capacity(region.roots.len());
+        let mut anchors = Vec::with_capacity(restored.roots.len());
         for root in &region.roots {
             if self.inventory.item(root.entity).is_some()
                 || self.population.reserves_identity(root.entity)
@@ -355,6 +366,9 @@ impl Kernel {
                 || self.generators.reserves(root.entity)
             {
                 return Err(GeneratorServiceError::Stale);
+            }
+            if root.authored_ethereal && root.creature.is_some() {
+                return Err(GeneratorServiceError::Invalid);
             }
             let q = root.location.rotation;
             if q[0].abs() > 0.0002
@@ -401,41 +415,46 @@ impl Kernel {
                 )
                 .map_err(|_| GeneratorServiceError::Geometry)?;
             }
-            actors.push(bace_entity::Actor {
+            let actor = bace_entity::Actor {
                 id: root.entity,
                 cell: bace_types::CellId(root.location.cell),
                 body,
-            });
+            };
+            if root.authored_ethereal {
+                anchors.push((actor, None));
+            } else {
+                actors.push(actor);
+            }
         }
-        let mut world_roots = Vec::with_capacity(restored.roots.len());
         for root in &restored.roots {
             let q = root.location.rotation;
-            if q[0].abs() > 0.0002
-                || q[1].abs() > 0.0002
+            if (!root.dwelling && (q[0].abs() > 0.0002 || q[1].abs() > 0.0002))
                 || !(0.999..=1.001).contains(&q.iter().map(|v| v * v).sum::<f32>())
             {
                 return Err(GeneratorServiceError::Geometry);
             }
-            let body = bace_physics::Body::spawn_geometry(
-                &geometry,
-                bace_physics::GeometrySpawn {
-                    cell: root.location.cell,
-                    position: bace_geometry::Vec3::new(
-                        root.location.origin[0],
-                        root.location.origin[1],
-                        root.location.origin[2],
-                    ),
-                    shape: root.shape.clone(),
-                    capabilities: bace_motion::Capabilities {
-                        speed: 0.0,
-                        jump_impulse: 0.0,
-                    },
-                    heading: 2.0 * q[2].atan2(q[3]),
-                    maximum_turn_rate: 0.0,
+            let spawn = bace_physics::GeometrySpawn {
+                cell: root.location.cell,
+                position: bace_geometry::Vec3::new(
+                    root.location.origin[0],
+                    root.location.origin[1],
+                    root.location.origin[2],
+                ),
+                shape: root.shape.clone(),
+                capabilities: bace_motion::Capabilities {
+                    speed: 0.0,
+                    jump_impulse: 0.0,
                 },
-            )
+                heading: 2.0 * q[2].atan2(q[3]),
+                maximum_turn_rate: 0.0,
+            };
+            let body = if root.dwelling {
+                bace_physics::Body::spawn_authored_static_geometry(&geometry, spawn)
+            } else {
+                bace_physics::Body::spawn_geometry(&geometry, spawn)
+            }
             .map_err(|_| GeneratorServiceError::Geometry)?;
-            world_roots.push((
+            anchors.push((
                 bace_entity::Actor {
                     id: root.entity,
                     cell: bace_types::CellId(root.location.cell),
@@ -445,8 +464,14 @@ impl Kernel {
             ));
         }
         self.world
-            .install_geometry_with_world_items(geometry, actors, world_roots)
+            .install_geometry_with_anchors(geometry, actors, anchors)
             .map_err(|_| GeneratorServiceError::Geometry)?;
+        for root in &region.roots {
+            if let Some(anchor) = &root.portal {
+                self.world.mark_authored_portal(root.entity);
+                self.portals.adopt_trigger(anchor.clone());
+            }
+        }
         self.population.adopt_region_npcs(npcs, &mut self.world);
         self.combat.adopt_physical_admission(profiles);
         for (actor, assets) in combat_assets {
@@ -470,6 +495,7 @@ impl Kernel {
             }
         }
         self.inventory.adopt_region_admission(inventory);
+        self.chests.adopt(region);
         for root in &region.roots {
             if let Some(script) = root.script.as_ref().or_else(|| {
                 root.creature

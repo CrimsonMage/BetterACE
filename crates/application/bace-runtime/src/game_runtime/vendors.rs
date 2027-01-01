@@ -1,14 +1,13 @@
-//! Retained first-Use Shop owner. Buy/Sell stay closed until their complete
-//! player currency and stock transaction has an exact durable receipt.
-#[allow(dead_code)] // Live Buy waits for a joined authenticated PostgreSQL runtime transcript.
+//! Retained shop listing and receipt-gated player commerce.
 mod buy;
 #[allow(dead_code)] // Joined default Buy remains held until its output obligation is connected.
 mod buy_freezing;
 #[allow(dead_code)] // Cold Buy preparation is admitted only with the full retained route.
 mod buy_preparation;
 mod preparation;
+mod resident_trade;
 #[cfg(test)]
-mod tests;
+pub(in crate::game_runtime) mod tests;
 use super::*;
 use crate::saves::{SaveHandle, SaveSubmitError, WriteOutcome};
 use bace_gameplay_api::ActionContext;
@@ -30,6 +29,14 @@ pub(super) struct VendorRuntime {
     unexpected: Option<VendorOutcome>,
     publication: Option<(u64, SessionKey, Vec<u8>)>,
     next_publication: u64,
+    shops: BTreeMap<EntityId, Arc<ResidentStock>>,
+    open: BTreeMap<SessionKey, EntityId>,
+}
+
+pub(super) struct ResidentStock {
+    batch: bace_simulation::PreparedVendorLazyStock,
+    listing: VendorListing,
+    epoch: u64,
 }
 
 pub(super) struct VendorCompletion {
@@ -44,9 +51,12 @@ struct VendorSourceFence {
     template: u32,
     revision: u64,
     hash: [u8; 32],
-    landblock: u16,
     epoch: u64,
 }
+
+// Visibility owns 0x56, so private shop listings need a distinct receipt lane.
+const LISTING_PREFIX: u64 = 0x5800_0000_0000_0000;
+const RECEIPT_MASK: u64 = 0xff00_0000_0000_0000;
 
 struct Begin {
     key: SessionKey,
@@ -56,7 +66,7 @@ struct Begin {
     epoch: u64,
     fence: VendorSourceFence,
     max_message_bytes: usize,
-    store: bace_db_postgres::PgStore,
+    store: bace_db_sqlite::SqliteStore,
     generation: Arc<bace_storage_codec::PackGeneration>,
     source: bace_content::WeenieV1,
 }
@@ -73,6 +83,8 @@ struct Pending {
     listing: Option<VendorListing>,
     save_failures: u32,
     phase: Phase,
+    stock: Option<Arc<ResidentStock>>,
+    resident_epoch: u64,
 }
 
 enum Phase {
@@ -109,6 +121,8 @@ impl VendorRuntime {
             unexpected: None,
             publication: None,
             next_publication: 0,
+            shops: BTreeMap::new(),
+            open: BTreeMap::new(),
         }
     }
 
@@ -170,47 +184,60 @@ impl VendorRuntime {
         {
             return Err("vendor first-Use owner busy or invalid".into());
         }
-        let phase = Phase::Cold(Box::pin(async move {
-            if source.weenie_type != 12 || source.weenie_id != fence.template {
-                return Err("vendor authored source subtype".into());
-            }
-            let source_hash = fence.hash;
-            let source_revision = fence.revision;
-            let templates = tokio::task::spawn_blocking({
-                let generation = generation.clone();
-                let source = source.clone();
-                move || preparation::load_templates(&generation, &source)
+        let stock = self
+            .shops
+            .get(&vendor)
+            .filter(|stock| {
+                stock.epoch == fence.epoch
+                    && stock.batch.source_hash == fence.hash
+                    && stock.batch.source_revision == fence.revision
             })
-            .await
-            .map_err(|error| error.to_string())??;
-            let count = preparation::required_ids(&source, &templates, max_message_bytes)?;
-            let count = u16::try_from(count).map_err(|_| "vendor identity count")?;
-            let ids = store
-                .allocate_dynamic_ids(count)
-                .await
-                .map_err(|error| error.to_string())?;
-            let ids: Vec<_> = ids.into_iter().map(EntityId).collect();
-            if ids.len() != usize::from(count) {
-                return Err("vendor identity allocation count".into());
-            }
-            tokio::task::spawn_blocking(move || {
-                preparation::prepare(preparation::Input {
-                    vendor,
-                    vendor_expected_version: 1,
-                    source,
-                    source_revision,
-                    source_hash,
-                    world_epoch: epoch,
-                    max_message_bytes,
-                    operation_id: format!("vendor-load-{}-{}", vendor.0, ids[0].0),
-                    ids,
-                    templates,
+            .cloned();
+        let phase = if stock.is_some() {
+            Phase::SubmitReserve
+        } else {
+            Phase::Cold(Box::pin(async move {
+                if source.weenie_type != 12 || source.weenie_id != fence.template {
+                    return Err("vendor authored source subtype".into());
+                }
+                let source_hash = fence.hash;
+                let source_revision = fence.revision;
+                let templates = tokio::task::spawn_blocking({
+                    let generation = generation.clone();
+                    let source = source.clone();
+                    move || preparation::load_templates(&generation, &source)
                 })
-            })
-            .await
-            .map_err(|error| error.to_string())?
-            .map(ColdPrepared::Fresh)
-        }));
+                .await
+                .map_err(|error| error.to_string())??;
+                let count = preparation::required_ids(&source, &templates, max_message_bytes)?;
+                let count = u16::try_from(count).map_err(|_| "vendor identity count")?;
+                let ids = store
+                    .allocate_dynamic_ids(count)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let ids: Vec<_> = ids.into_iter().map(EntityId).collect();
+                if ids.len() != usize::from(count) {
+                    return Err("vendor identity allocation count".into());
+                }
+                tokio::task::spawn_blocking(move || {
+                    preparation::prepare(preparation::Input {
+                        vendor,
+                        vendor_expected_version: 1,
+                        source,
+                        source_revision,
+                        source_hash,
+                        world_epoch: epoch,
+                        max_message_bytes,
+                        operation_id: format!("vendor-load-{}-{}", vendor.0, ids[0].0),
+                        ids,
+                        templates,
+                    })
+                })
+                .await
+                .map_err(|error| error.to_string())?
+                .map(ColdPrepared::Fresh)
+            }))
+        };
         self.pending = Some(Pending {
             key,
             context,
@@ -223,6 +250,8 @@ impl VendorRuntime {
             listing: None,
             save_failures: 0,
             phase,
+            stock,
+            resident_epoch: fence.epoch,
         });
         Ok(())
     }
@@ -245,6 +274,31 @@ impl VendorRuntime {
             return Err(Box::new(outcome));
         }
         match (&pending.phase, outcome.result) {
+            (Phase::AwaitReserve, Ok(VendorDecision::Opened(ticket, balance)))
+                if ticket.vendor == pending.vendor =>
+            {
+                let finished = self.pending.take().expect("matched resident shop");
+                let stock = finished.stock.ok_or_else(|| {
+                    Box::new(VendorOutcome {
+                        correlation: outcome.correlation,
+                        result: Err(bace_simulation::VendorCommandError::Lazy(
+                            bace_simulation::GeneratorServiceError::Invalid,
+                        )),
+                    })
+                })?;
+                let mut listing = stock.listing.clone();
+                if let Some(currency) = &mut listing.alternate_currency {
+                    currency.amount = balance;
+                }
+                self.shops.insert(ticket.vendor, stock);
+                self.completion = Some(VendorCompletion {
+                    key: finished.key,
+                    context: finished.context,
+                    ticket,
+                    listing,
+                });
+                Ok(())
+            }
             (Phase::AwaitReserve, Ok(VendorDecision::Reserved(ticket)))
                 if ticket.vendor == pending.vendor && pending.prepared.is_some() =>
             {
@@ -327,17 +381,36 @@ impl VendorRuntime {
                 Some(Err(error)) => Phase::Rejected(error),
             },
             Phase::SubmitReserve => {
-                let batch = pending
-                    .prepared
+                let fresh = pending.prepared.take();
+                let load = fresh.is_some();
+                if let Some(fresh) = fresh {
+                    pending.stock = Some(Arc::new(ResidentStock {
+                        batch: fresh.batch,
+                        listing: fresh.listing,
+                        epoch: pending.resident_epoch,
+                    }));
+                }
+                let stock = pending
+                    .stock
                     .as_ref()
-                    .ok_or("vendor prepared work missing")?
-                    .batch
-                    .clone();
+                    .ok_or("vendor prepared work missing")?;
                 let command = Command::Vendor(Box::new(VendorCommand {
                     correlation: pending.correlation,
-                    action: VendorAction::Reserve {
+                    action: VendorAction::OpenResident {
                         context: pending.context,
-                        batch: Box::new(batch),
+                        vendor: pending.vendor,
+                        batch: (load
+                            || self
+                                .shops
+                                .get(&pending.vendor)
+                                .is_none_or(|old| old.batch.marker != stock.batch.marker))
+                        .then(|| Box::new(stock.batch.clone())),
+                        marker: stock.batch.marker,
+                        currency: stock
+                            .listing
+                            .alternate_currency
+                            .as_ref()
+                            .map(|currency| currency.class_id),
                     },
                 }));
                 match input.try_submit(command) {
@@ -484,17 +557,10 @@ impl GameRuntime {
             template: registration.source.template,
             revision: registration.generation.revision(),
             hash: registration.source.program_hash,
-            landblock: registration.landblock,
             epoch: registration.epoch,
         };
         let generation = registration.generation.clone();
         let source = registration.source.authored.as_ref().clone();
-        if !matches!(request.action, InventoryAction::Use(_)) {
-            // The joined Buy freezer and retained output are prepared, but a
-            // connected authenticated ingress-to-receipt transcript is still
-            // required before this route can publish success.
-            return Ok(I::Unsupported);
-        }
         if self.vendors.has_pending() {
             return Ok(I::Blocked);
         }
@@ -531,6 +597,49 @@ impl GameRuntime {
             sequence: message.sequence,
         };
         let correlation = self.token()?;
+        self.vendors.open.retain(|key, _| {
+            self.sessions
+                .get(key)
+                .is_some_and(|session| !session.disconnected && !session.terminated)
+        });
+        self.vendors.shops.retain(|id, stock| {
+            self.npc.vendor_registration(*id).is_some_and(|r| {
+                r.epoch == stock.epoch
+                    && r.generation.revision() == stock.batch.source_revision
+                    && r.source.program_hash == stock.batch.source_hash
+            })
+        });
+        if let InventoryAction::Buy { items, .. } | InventoryAction::Sell { items, .. } =
+            request.action
+        {
+            let selling = matches!(envelope.action, bace_wire::opcode::GameActionType::Sell);
+            let stock = self
+                .vendors
+                .shops
+                .get(&vendor)
+                .filter(|_| self.vendors.open.get(&key) == Some(&vendor))
+                .cloned();
+            let requests = items
+                .into_iter()
+                .map(|item| bace_simulation::VendorBuyRequest {
+                    stock_id: item.object_id,
+                    amount: item.amount,
+                })
+                .collect();
+            self.begin_resident_trade(buy::ResidentBegin {
+                key,
+                context,
+                vendor,
+                correlation,
+                epoch: self.bootstrap.world_owner.epoch(),
+                stock,
+                generation,
+                source,
+                requests,
+                selling,
+            });
+            return Ok(I::Accepted);
+        }
         self.vendors.begin(Begin {
             key,
             context,
@@ -567,9 +676,6 @@ impl GameRuntime {
     }
 
     fn project_vendor_output(&mut self) -> Result<(), String> {
-        // Visibility owns 0x56; vendor listings need a distinct receipt lane.
-        const PREFIX: u64 = 0x5800_0000_0000_0000;
-        const MASK: u64 = 0xff00_0000_0000_0000;
         if self
             .vendors
             .pending
@@ -584,19 +690,33 @@ impl GameRuntime {
                 .pending
                 .take()
                 .expect("matched rejected vendor Use");
-            if let Phase::Rejected(reason) = rejected.phase
-                && let Some(session) = self.sessions.get_mut(&rejected.key)
-            {
-                session.failure = Some(reason);
+            if let Phase::Rejected(reason) = rejected.phase {
+                self.diagnostic("info", "game.vendor_open_rejected", &reason);
             }
-            self.network_output
-                .push_back(NetworkCommand::Terminate { key: rejected.key });
+            if self
+                .sessions
+                .get(&rejected.key)
+                .is_some_and(|session| !session.disconnected && !session.terminated)
+            {
+                let message = self.sequenced_vendor_output(
+                    rejected.key,
+                    rejected.context,
+                    bace_replication::InventoryProjection::Simple(
+                        bace_wire::SimpleGameEvent::UseDone(0x0036),
+                    ),
+                )?;
+                self.network_output
+                    .push_back(NetworkCommand::SendOrderedBatch {
+                        key: rejected.key,
+                        messages: vec![message],
+                    });
+            }
             return Ok(());
         }
         if let Some(index) = self
             .reliable_admissions
             .iter()
-            .position(|(_, id, _)| id & MASK == PREFIX)
+            .position(|(_, id, _)| id & RECEIPT_MASK == LISTING_PREFIX)
         {
             let (key, correlation, accepted) = self.reliable_admissions[index];
             if self
@@ -609,7 +729,11 @@ impl GameRuntime {
             }
             self.reliable_admissions.remove(index);
             self.vendors.publication = None;
-            self.vendors.completion = None;
+            if let Some(completion) = self.vendors.completion.take()
+                && accepted
+            {
+                self.vendors.open.insert(key, completion.ticket.vendor);
+            }
             if !accepted && let Some(session) = self.sessions.get_mut(&key) {
                 session.terminated = true;
             }
@@ -632,30 +756,70 @@ impl GameRuntime {
             return Ok(());
         }
         if self.network_output.len() >= self.limits.messages
-            || self.vendors.next_publication == !MASK
+            || self.vendors.next_publication == !RECEIPT_MASK
         {
             return Ok(());
         }
-        let bytes = completion
-            .listing
-            .encode(
-                completion.context.actor.0,
-                completion.context.sequence,
-                1024,
-                preparation::listing_limits(self.limits.message_bytes),
-            )
-            .map_err(|error| format!("vendor ApproachVendor output: {error:?}"))?;
-        self.vendors.next_publication += 1;
-        let correlation = PREFIX | self.vendors.next_publication;
         let key = completion.key;
-        self.vendors.publication = Some((correlation, key, bytes.clone()));
+        let listing = completion.listing.clone();
+        let message = self.sequenced_vendor_output(
+            key,
+            completion.context,
+            bace_replication::InventoryProjection::VendorListing(&listing),
+        )?;
+        self.queue_vendor_listing(key, message);
+        Ok(())
+    }
+
+    fn queue_vendor_listing(&mut self, key: SessionKey, message: (u16, Vec<u8>)) {
+        self.vendors.next_publication += 1;
+        let correlation = LISTING_PREFIX | self.vendors.next_publication;
+        self.vendors.publication = Some((correlation, key, message.1.clone()));
         self.network_output
             .push_back(NetworkCommand::SendReliableBatch {
                 key,
                 correlation,
-                messages: vec![(9, bytes)],
+                messages: vec![message],
             });
-        Ok(())
+    }
+
+    fn sequenced_vendor_output(
+        &mut self,
+        key: SessionKey,
+        context: ActionContext,
+        projection: bace_replication::InventoryProjection<'_>,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let binding = bace_gameplay_api::CharacterBinding {
+            actor: context.actor,
+            account: context.account,
+            session: context.session,
+        };
+        let replica = self
+            .players
+            .replication(context.actor)
+            .filter(|replica| replica.key == key && replica.binding == binding)
+            .ok_or("vendor listing replication owner missing")?;
+        let batch = replica
+            .events
+            .project_inventory(
+                binding,
+                &[projection],
+                &mut replica.item_properties,
+                preparation::listing_limits(self.limits.message_bytes),
+                bace_replication::BatchLimits {
+                    max_messages: 1,
+                    max_bytes: self.limits.message_bytes,
+                    max_message_bytes: self.limits.message_bytes,
+                    max_string_bytes: 4096,
+                },
+            )
+            .map_err(|error| format!("vendor listing output: {error:?}"))?;
+        batch
+            .messages
+            .into_iter()
+            .next()
+            .map(|message| (message.queue, message.bytes))
+            .ok_or_else(|| "vendor listing output missing".to_owned())
     }
 }
 

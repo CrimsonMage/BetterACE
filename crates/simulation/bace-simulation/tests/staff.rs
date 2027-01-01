@@ -1,6 +1,12 @@
 #[allow(dead_code, unused_imports)]
 #[path = "magic_common/mod.rs"]
 mod common;
+#[path = "staff/fellowbuff.rs"]
+mod fellowbuff;
+#[path = "staff/regen.rs"]
+mod regen;
+#[path = "staff/teleports.rs"]
+mod teleports;
 use bace_gameplay_api::staff::{
     MapTeleportRequest, PreparedMapTeleport, StaffDestination, StaffError, StaffEvent,
     StaffPrivileges, StaffRegistration,

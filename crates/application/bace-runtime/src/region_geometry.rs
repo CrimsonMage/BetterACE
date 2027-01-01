@@ -452,6 +452,13 @@ pub fn outdoor_block(
         return Err("landblock info identity mismatch".into());
     }
     for (cell, restriction) in &info.restrictions {
+        // ACE Landblock.cs:508 and LandDefs.gid_to_lcoord skip the zero
+        // sentinel and environment cells. Indoor locks are joined separately.
+        if *cell == 0
+            || (cell >> 16 == block.id >> 16 && (0x100..=0xfffd).contains(&(cell & 0xffff)))
+        {
+            continue;
+        }
         let target = cells
             .iter_mut()
             .find(|c| c.id == *cell)

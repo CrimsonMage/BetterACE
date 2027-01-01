@@ -8,10 +8,10 @@ use bace_simulation::{
 use bace_storage_codec::PlayerSaveV6;
 pub(in crate::game_runtime) struct GagLookup {
     name: String,
-    resolved: Option<Option<bace_db_postgres::PlayerIdentity>>,
+    resolved: Option<Option<bace_db_sqlite::PlayerIdentity>>,
     sudo: bool,
     enabled: bool,
-    job: Job<Result<Option<bace_db_postgres::PlayerIdentity>, bace_db_postgres::StoreError>>,
+    job: Job<Result<Option<bace_db_sqlite::PlayerIdentity>, bace_db_sqlite::StoreError>>,
 }
 pub(super) struct GagPending {
     pub proposal: StaffGagProposal,
@@ -22,7 +22,7 @@ enum GagPhase {
     CaptureReady,
     Capturing(u64),
     Captured(Arc<bace_simulation::PlayerReadSnapshot>, u64),
-    Offline(Job<Result<bace_persistence::OfflineStaffPlayer, bace_db_postgres::StoreError>>),
+    Offline(Job<Result<bace_persistence::OfflineStaffPlayer, bace_db_sqlite::StoreError>>),
     Loaded(bace_persistence::OfflineStaffPlayer),
     Write {
         operation: Box<StaffGagOperation>,
@@ -31,7 +31,7 @@ enum GagPhase {
     Writing {
         operation: Box<StaffGagOperation>,
         uncertain: bool,
-        job: Job<Result<StaffGagReceipt, bace_db_postgres::StoreError>>,
+        job: Job<Result<StaffGagReceipt, bace_db_sqlite::StoreError>>,
     },
     Owner {
         row: Option<SaveSnapshot>,
@@ -75,7 +75,7 @@ impl GameRuntime {
                 enabled: seconds.is_some(),
                 job: Box::pin(async move {
                     store
-                        .lookup_player_identity(&bace_db_postgres::PlayerIdentityQuery::Name(name))
+                        .lookup_player_identity(&bace_db_sqlite::PlayerIdentityQuery::Name(name))
                         .await
                 }),
             });
@@ -93,7 +93,7 @@ impl GameRuntime {
                     let store = self.bootstrap.store.clone();
                     lookup.job = Box::pin(async move {
                         store
-                            .lookup_player_identity(&bace_db_postgres::PlayerIdentityQuery::Name(
+                            .lookup_player_identity(&bace_db_sqlite::PlayerIdentityQuery::Name(
                                 name,
                             ))
                             .await
@@ -306,7 +306,7 @@ impl GameRuntime {
                             if !*uncertain
                                 && !matches!(
                                     error,
-                                    bace_db_postgres::StoreError::CommitUncertain(_)
+                                    bace_db_sqlite::StoreError::CommitUncertain(_)
                                 ) =>
                         {
                             p.phase = GagPhase::Owner {

@@ -10,6 +10,9 @@ impl OnlinePlayerSaveService {
         online_lease: CharacterLease,
         now: Duration,
     ) -> Result<(), String> {
+        if !loaded.matches_binding(loaded.key, loaded.binding) {
+            return Err("online save canonical identity mismatch".into());
+        }
         self.register(
             loaded.binding,
             online_lease,
@@ -24,6 +27,10 @@ impl OnlinePlayerSaveService {
             self.players.remove(&loaded.binding.actor.0);
             return Err(error);
         }
+        self.players
+            .get_mut(&loaded.binding.actor.0)
+            .expect("registered player")
+            .identity = Some(loaded.identity);
         Ok(())
     }
     /// Exact current-before views for a valuable operation's authenticated hold.
@@ -36,11 +43,42 @@ impl OnlinePlayerSaveService {
         let player = self.players.get(&actor).ok_or("unknown operation player")?;
         if !player.reserved
             || snapshot.binding() != player.binding
+            || (player.identity.is_some() && snapshot.identity() != player.identity)
             || snapshot.operation().is_none()
         {
             return Err("operation inventory snapshot without matching hold".into());
         }
         freeze_items(actor, &self.items, snapshot)
+    }
+    /// Inventory-only operations can retain the player row under the lease.
+    /// Persist a player capture only when it advances the reserved revision.
+    pub(crate) fn inventory_operation_player_row(
+        &self,
+        captured: &PlayerSaveV6,
+    ) -> Result<Option<SaveSnapshot>, String> {
+        let entity = &captured.player.entity;
+        let actor = entity.object_id;
+        let player = self
+            .players
+            .get(&actor)
+            .filter(|p| p.reserved && p.binding.account.0 == captured.player.account_id)
+            .ok_or("inventory operation player row without matching hold")?;
+        let current_revision = self
+            .dirty
+            .pending_snapshot(actor)
+            .map_or(player.saved.player.entity.mutation_revision, |pending| {
+                pending.mutation_revision
+            });
+        match entity.mutation_revision.cmp(&current_revision) {
+            std::cmp::Ordering::Less => Err("stale inventory operation player revision".into()),
+            std::cmp::Ordering::Equal => Ok(None),
+            std::cmp::Ordering::Greater => Ok(Some(SaveSnapshot {
+                object_id: actor,
+                mutation_revision: entity.mutation_revision,
+                expected_version: player.version,
+                bytes: captured.encode().map_err(|e| e.to_string())?,
+            })),
+        }
     }
     pub fn operation_inventory_baselines(
         &self,
@@ -175,8 +213,8 @@ impl OnlinePlayerSaveService {
     ) -> Result<(), String> {
         if self.players.get(&actor).is_none_or(|p| p.reserved)
             || self.items.values().any(|i| i.owner == actor)
-            || self.capture.is_some()
-            || self.writes.contains_key(&actor)
+            // An in-flight capture owns only its character and descendants.
+            || self.routine_work_pending(actor)
             || items.len() > 1023
         {
             return Err("inventory baseline registration state".into());
@@ -207,6 +245,7 @@ impl OnlinePlayerSaveService {
                 },
                 Item {
                     owner: actor,
+                    identity: None,
                     saved,
                     source_destination,
                     version,
@@ -247,6 +286,11 @@ impl OnlinePlayerSaveService {
         &mut self,
         loaded: &crate::game_login::LoadedPlayer,
     ) -> Result<(), String> {
+        if loaded.inventory.iter().any(|item| {
+            item.identity.alias.0 != item.entity.object_id || !item.identity.guid.is_durable()
+        }) {
+            return Err("inventory save canonical identity mismatch".into());
+        }
         self.register_inventory_with_origins(
             loaded.binding.actor.0,
             loaded
@@ -269,7 +313,14 @@ impl OnlinePlayerSaveService {
                     )
                 })
                 .collect(),
-        )
+        )?;
+        for item in &loaded.inventory {
+            self.items
+                .get_mut(&item.entity.object_id)
+                .expect("registered item")
+                .identity = Some(item.identity);
+        }
+        Ok(())
     }
     pub(super) fn finish_critical_rows(
         &mut self,
@@ -386,9 +437,18 @@ impl OnlinePlayerSaveService {
             })
             .cloned()
             .collect();
+        let serial = self
+            .acquisitions
+            .serial
+            .checked_add(u64::from(!acquired.is_empty()))
+            .ok_or("item acquisition serial exhausted")?;
         self.dirty
             .finish_reserved_hierarchy(&reserved, &changed, &acquired, &retired)
             .map_err(|e| e.to_string())?;
+        self.acquisitions.serial = serial;
+        for row in &acquired {
+            self.acquisitions.pending.insert(row.object_id, serial);
+        }
         for actor in &actors {
             self.players
                 .get_mut(actor)
@@ -410,6 +470,7 @@ impl OnlinePlayerSaveService {
         }
         for id in retired {
             self.items.remove(&id);
+            self.acquisitions.pending.remove(&id);
         }
         for (id, owner) in owners {
             if let Some(next) = decoded.remove(&id) {
@@ -417,10 +478,12 @@ impl OnlinePlayerSaveService {
                     .iter()
                     .find(|s| s.object_id == id)
                     .expect("decoded item");
+                let identity = self.items.get(&id).and_then(|item| item.identity);
                 self.items.insert(
                     id,
                     Item {
                         owner,
+                        identity,
                         saved: next.previous,
                         source_destination: next.source_destination,
                         version: s.expected_version,
@@ -579,7 +642,7 @@ pub(super) fn freeze_item_views_with_mana(
             92,
             current
                 .structure
-                .map(i32::try_from)
+                .map(crate::game_inventory::stored_structure)
                 .transpose()
                 .map_err(|_| "item structure overflow")?,
         );

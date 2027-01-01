@@ -489,6 +489,29 @@ fn awarding_a_title_appends_without_sorting_the_existing_frozen_book() {
     .unwrap();
     assert_eq!(after.player.metadata.titles, vec![99, 3, 5]);
     assert_eq!(saved.player.metadata.titles, vec![99, 3]);
+    let restored = PlayerSaveV6::decode(&after.encode().unwrap()).unwrap();
+    assert_eq!(
+        restored
+            .player
+            .entity
+            .state
+            .properties
+            .ints
+            .iter()
+            .find(|p| p.id == 262)
+            .unwrap()
+            .value,
+        3
+    );
+    let titles = bace_runtime::player_entry::prepare_titles(&restored).unwrap();
+    assert_eq!(titles.current, 0);
+    assert_eq!(titles.titles, vec![99, 3, 5]);
+    let state = bace_runtime::native_player::restore_services(&restored).unwrap();
+    for duplicate_or_unknown in [0, 5, 895, u32::MAX] {
+        let unchanged = state.propose_title(5, duplicate_or_unknown).unwrap();
+        assert_eq!(unchanged.after_revision, 5);
+        assert_eq!(unchanged.after, state);
+    }
 }
 
 #[test]

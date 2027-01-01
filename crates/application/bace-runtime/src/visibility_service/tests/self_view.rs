@@ -75,6 +75,44 @@ fn motion_packet(messages: &[Vec<u8>]) -> &[u8] {
         .unwrap()
 }
 #[test]
+fn manual_owner_keeps_prediction_and_gets_immediate_forced_position() {
+    let mut service = VisibilityService::new(limits()).unwrap();
+    let key = key(1);
+    service.bind(key, binding(1)).unwrap();
+    service
+        .register_object(1, 1, 0, description(1), vec![])
+        .unwrap();
+    self_stage(&mut service, 0, 0, ready());
+    acknowledge(&mut service, key);
+
+    let mut running = ready();
+    running.autonomous = true;
+    running.forward_motion = 0x44000007;
+    running.turn_rate = -1.5;
+    self_stage(&mut service, 1, 0, running.clone());
+    assert!(acknowledge(&mut service, key).is_empty());
+    running.turn_rate = 0.;
+    self_stage(&mut service, 29, 0, running.clone());
+    assert!(acknowledge(&mut service, key).is_empty());
+    self_stage(&mut service, 30, 0, running.clone());
+    let periodic = acknowledge(&mut service, key);
+    assert_eq!(periodic.len(), 1);
+    let position = PositionUpdate::decode(&periodic[0]).unwrap();
+    assert_eq!(position.pack.position.origin, [30., 0., 0.]);
+    assert_eq!(position.pack.force_position_sequence, 0);
+
+    service.request_self_correction(key).unwrap();
+    self_stage(&mut service, 31, 0, running.clone());
+    let corrected = acknowledge(&mut service, key);
+    assert_eq!(corrected.len(), 1);
+    let position = PositionUpdate::decode(&corrected[0]).unwrap();
+    assert_eq!(position.pack.position.origin, [31., 0., 0.]);
+    assert_eq!(position.pack.force_position_sequence, 1);
+    self_stage(&mut service, 32, 0, running);
+    assert!(acknowledge(&mut service, key).is_empty());
+}
+
+#[test]
 fn lone_player_gets_server_cast_move_death_and_epoch_without_self_create() {
     let mut service = VisibilityService::new(limits()).unwrap();
     service.bind(key(1), binding(1)).unwrap();

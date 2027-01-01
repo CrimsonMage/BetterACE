@@ -41,6 +41,10 @@ pub struct MagicDamageProfile {
     pub ratings: PhysicalRatings,
     pub rating_properties: Vec<(u32, i32)>,
     pub magic_defense: PhysicalSkill,
+    pub weapon_magic_defense: f32,
+    /// One point per item, separating worn gear from combat-only weapons.
+    pub magic_defense_imbues: u32,
+    pub weapon_magic_defense_imbues: u32,
     pub sneak: PhysicalSkill,
     pub deception: PhysicalSkill,
     pub assess_person: PhysicalSkill,
@@ -54,6 +58,7 @@ pub struct MagicDamageProfile {
     pub mana_conversion_weapon: Option<ManaConversionWeapon>,
     /// Equipped Held item's SpellDID and ItemManaCost, if SpellDID exists.
     pub wand_spell_cost: Option<(u32, u32)>,
+    pub enchantable_armor_count: u32,
     pub cloak: Option<crate::MagicCloak>,
     pub sigils: Vec<crate::MagicSigil>,
     pub proc_items: Vec<MagicProcItem>,
@@ -67,11 +72,31 @@ pub struct MagicDamageProfile {
     pub shield_entity: Option<u32>,
 }
 impl MagicDamageProfile {
+    /// ACE Creature_Magic.GetEffectiveMagicDefense and WorldObject_Weapon.
+    /// Only player weapons supply the multiplier. Equipped defense imbues
+    /// are additive and the combined skill rounds once, ties to even.
+    pub fn effective_magic_defense(&self, current: u32, combat: bool) -> u32 {
+        let multiplier = if combat && self.player {
+            self.weapon_magic_defense
+        } else {
+            1.
+        };
+        let combat_bonus = if combat {
+            self.weapon_magic_defense_imbues
+        } else {
+            0
+        };
+        (current as f32 * multiplier
+            + self.magic_defense_imbues.saturating_add(combat_bonus) as f32)
+            .round_ties_even() as u32
+    }
+
     /// Neutral values for an explicitly prepared actor; never an authentic-data
     /// fallback. Adapters must populate the source's actual qualities/equipment.
     pub fn neutral(player: bool) -> Self {
         let skill = PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         };
         Self {
@@ -85,6 +110,9 @@ impl MagicDamageProfile {
             ratings: PhysicalRatings::default(),
             rating_properties: Vec::new(),
             magic_defense: skill,
+            weapon_magic_defense: 1.,
+            magic_defense_imbues: 0,
+            weapon_magic_defense_imbues: 0,
             sneak: skill,
             deception: skill,
             assess_person: skill,
@@ -104,6 +132,7 @@ impl MagicDamageProfile {
             wand: None,
             mana_conversion_weapon: None,
             wand_spell_cost: None,
+            enchantable_armor_count: 0,
             cloak: None,
             sigils: Vec::new(),
             proc_items: Vec::new(),

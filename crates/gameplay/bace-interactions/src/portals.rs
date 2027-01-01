@@ -1,6 +1,7 @@
 //! ACE Portal.CheckUseRequirements and WorldObject_Magic portal links, with
 //! GDLE metadata indices. Positions are owned values, never aliased mutable poses.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PortalPosition {
     pub cell: u32,
@@ -48,11 +49,16 @@ pub enum PortalError {
     TooHigh,
     PkRecent,
     PkRestricted,
+    PkLiteRestricted,
+    NonPkRestricted,
     OlthoiRestricted,
+    OnlyOlthoi,
     Vitae,
     NewAccount,
     Entitlement,
+    Advocate,
     Quest,
+    OutOfRange,
     Teleporting,
     RecentTeleport,
     Protected,
@@ -75,7 +81,11 @@ pub struct PortalAnchor {
     pub restrictions: u32,
     pub no_tie: bool,
     pub ignore_pk_timer: bool,
+    pub clears_recall_restriction: bool,
     pub account_requirement: u32,
+    pub advocate_only: bool,
+    pub quest_restriction: Option<Arc<str>>,
+    pub use_radius: f32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PortalAccess {
@@ -86,6 +96,7 @@ pub struct PortalAccess {
     pub vitae: bool,
     pub account_15_days: bool,
     pub entitlement: u32,
+    pub advocate: bool,
     pub quest_allowed: bool,
     pub teleporting: bool,
     pub recently_teleported: bool,
@@ -105,7 +116,7 @@ impl PortalAnchor {
         {
             return Err(PortalError::Invalid);
         }
-        Ok(())
+        self.definition().validate()
     }
     pub fn definition(&self) -> crate::PortalTemplate {
         crate::PortalTemplate {
@@ -118,7 +129,11 @@ impl PortalAnchor {
             restrictions: self.restrictions,
             no_tie: self.no_tie,
             ignore_pk_timer: self.ignore_pk_timer,
+            clears_recall_restriction: self.clears_recall_restriction,
             account_requirement: self.account_requirement,
+            advocate_only: self.advocate_only,
+            quest_restriction: self.quest_restriction.clone(),
+            use_radius: self.use_radius,
         }
     }
     pub fn check(&self, access: PortalAccess) -> Result<(), PortalError> {
@@ -149,7 +164,7 @@ impl PortalLinks {
         positions: &[(u16, PortalPosition)],
         templates: &[(u16, u32)],
     ) -> Result<Self, PortalError> {
-        if positions.len() > 5 || templates.len() > 3 {
+        if positions.len() > 6 || templates.len() > 3 {
             return Err(PortalError::Capacity);
         }
         let mut result = Self {
@@ -160,7 +175,7 @@ impl PortalLinks {
             summoned_presence: BTreeSet::new(),
         };
         for &(slot, value) in positions {
-            if !matches!(slot, 4 | 8 | 9 | 15 | 16)
+            if !matches!(slot, 4 | 8 | 9 | 15 | 16 | 27)
                 || result.positions.insert(slot, value).is_some()
             {
                 return Err(PortalError::Invalid);
@@ -195,6 +210,23 @@ impl PortalLinks {
         self.summoned_presence
             .contains(&slot)
             .then(|| self.summoned.contains(&slot))
+    }
+    /// ACE PositionType.TeleportedCharacter belongs to Sentinel return only.
+    pub fn set_staff_return(
+        &mut self,
+        position: Option<PortalPosition>,
+    ) -> Result<(), PortalError> {
+        if let Some(value) = position {
+            value.validate()?;
+        }
+        let revision = self.revision.checked_add(1).ok_or(PortalError::Capacity)?;
+        if let Some(value) = position {
+            self.positions.insert(27, value);
+        } else {
+            self.positions.remove(&27).ok_or(PortalError::NoLink)?;
+        }
+        self.revision = revision;
+        Ok(())
     }
     pub fn synchronize_sanctuary(
         &mut self,
@@ -319,5 +351,20 @@ impl PortalLinks {
             _ => return Err(PortalError::Invalid),
         };
         self.position(slot).ok_or(PortalError::NoLink)
+    }
+
+    pub fn remember_last_portal(
+        &mut self,
+        template: u32,
+        position: PortalPosition,
+    ) -> Result<(), PortalError> {
+        position.validate()?;
+        if template == 0 {
+            return Err(PortalError::Invalid);
+        }
+        self.revision = self.revision.checked_add(1).ok_or(PortalError::Capacity)?;
+        self.positions.insert(9, position);
+        self.templates.insert(47, template);
+        Ok(())
     }
 }

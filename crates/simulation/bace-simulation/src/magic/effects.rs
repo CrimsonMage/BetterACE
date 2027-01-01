@@ -1,6 +1,48 @@
 use super::*;
 
 impl Magic {
+    /// ACE EnchantmentManager.Add and BuildEntry. Adjust a per-cast copy,
+    /// never the shared spell definition. Weapon/equipment casts and DoTs
+    /// (ProjectileEnchantment) do not receive longer durations.
+    pub(super) fn cast_enchantment(
+        &self,
+        world: &World,
+        origin: CastOrigin,
+        spell: &bace_magic::PreparedSpell,
+        spec: &bace_magic::EnchantmentSpec,
+        weapon_spell: bool,
+    ) -> Result<EnchantmentEntry, CastRejection> {
+        let actor = origin.actor();
+        let metadata = self.metadata_for(spell.id, spec);
+        let mut spec = spec.clone();
+        if matches!(origin, CastOrigin::Player(_))
+            && !weapon_spell
+            && metadata.enchantment_category != 15
+            && spec.duration > 0.0
+            && let Some(bace_entity::PropertyValue::Int(rank)) = world
+                .properties(actor)
+                .and_then(|props| props.get(bace_entity::PropertyFamily::Int, 238))
+        {
+            if !(0..=5).contains(rank) {
+                return Err(CastRejection::InvalidState);
+            }
+            spec.duration *= f64::from(1.0f32 + *rank as f32 * 0.2f32);
+            if !spec.duration.is_finite() {
+                return Err(CastRejection::InvalidState);
+            }
+        }
+        Ok(EnchantmentEntry {
+            spell: spell.id,
+            caster: actor.0,
+            school: spell.school,
+            start_time: 0.0,
+            is_set_spell: spec.set_id.is_some(),
+            is_level8_aura: false,
+            metadata,
+            spec,
+        })
+    }
+
     pub(super) fn release(
         &mut self,
         attempt: &mut Attempt,
@@ -10,6 +52,14 @@ impl Magic {
         fellowships: &crate::fellowships::Fellowships,
         observers: Option<(&crate::characters::Characters, u64)>,
     ) -> Result<bool, CastRejection> {
+        if let Some(item) = &attempt.item_cast
+            && attempt
+                .target
+                .and_then(|id| world.combatant(id))
+                .is_none_or(|target| target.incarnation() != item.target_incarnation)
+        {
+            return Err(CastRejection::InvalidTarget);
+        }
         if !self.health_output_ready(attempt, world, fellowships) {
             return Ok(false);
         }
@@ -26,7 +76,32 @@ impl Magic {
             let mut random = resources.random.clone();
             return self.release_direct_boost(attempt, world, cost, &mut random);
         }
+        if let CastOrigin::Player(context) = attempt.origin {
+            let body = world
+                .body_mut(context.actor)
+                .map_err(|_| CastRejection::MissingActor)?;
+            // Recheck at the final motion callback, including a jump queued
+            // before the next physics step. A paid operation waits for contact.
+            if body.jump_pending() || !body.accepted().grounded() {
+                return if attempt.mana_applied {
+                    Ok(false)
+                } else {
+                    Err(CastRejection::Busy)
+                };
+            }
+            // No active run or strafe may carry through release. Preserve
+            // already swept slide distance for the normal displacement check.
+            if body.has_manual_translation() {
+                body.stop_motion();
+            }
+        }
         let observed_target = self.observed_target(attempt, world)?;
+        self.validate_spell_location(
+            world,
+            attempt.origin.actor(),
+            observed_target,
+            attempt.prepared.spell.id,
+        )?;
         let mut release_displaced = false;
         if !attempt.origin.instant() {
             let skill = attempt.cast_skill;
@@ -55,6 +130,7 @@ impl Magic {
             .map_or_else(|| helpful_spell(spell), |flags| flags & 4 != 0);
         let actor = attempt.origin.actor();
         let target = attempt_target(attempt).unwrap_or(actor);
+        validate_transfer_target(world, &spell.effect, actor, target)?;
         if !matches!(
             spell.effect,
             SpellEffect::Portal(bace_magic::PortalEffect::Link { .. })
@@ -109,6 +185,7 @@ impl Magic {
                     .school_locked(spell.school, now, f64::from(unit(&mut random)?))
                     .map_err(rejection)?;
             let fizzled = uses_resources
+                && attempt.item_cast.is_none()
                 && f64::from(unit(&mut random)?)
                     > bace_magic::cast_chance(skill, spell.power)
                         .map_err(|_| CastRejection::InvalidState)?;
@@ -127,35 +204,7 @@ impl Magic {
             } else if fizzled || school_locked {
                 5
             } else {
-                // ACE Creature.CalculateManaUsage returns base cost when the
-                // spell carries IgnoresManaConversion (SpellFlags 0x800).
-                // The caster's skill is already zero for an untrained owner.
-                let (base_mana, conversion) =
-                    self.mana_conversion_inputs(actor, spell.id, spell.base_mana, world)?;
-                if conversion == 0 {
-                    base_mana
-                } else {
-                    // The pinned ACE GetManaCost draws roll/luck, then draws a
-                    // second roll only when the first pass left cost above 1.
-                    let first = unit(&mut random)?;
-                    let luck = unit(&mut random)?;
-                    match bace_magic::mana_cost(spell.power, base_mana, conversion, &[first, luck])
-                    {
-                        Ok((cost, _)) => cost,
-                        Err(bace_magic::MagicFormulaError::MissingDraw) => {
-                            let second = unit(&mut random)?;
-                            bace_magic::mana_cost(
-                                spell.power,
-                                base_mana,
-                                conversion,
-                                &[first, luck, second],
-                            )
-                            .map_err(|_| CastRejection::InvalidState)?
-                            .0
-                        }
-                        Err(_) => return Err(CastRejection::InvalidState),
-                    }
-                }
+                attempt.player_mana_cost
             };
             let mut consumed = Vec::new();
             if matches!(attempt.origin, CastOrigin::Player(_))
@@ -179,7 +228,7 @@ impl Magic {
                     .map_err(|_| CastRejection::InvalidState)?;
                     let mut burn = 0;
                     for _ in 0..*amount {
-                        if unit(&mut components)? < rate {
+                        if probability_draw(&mut components, rate < 0.005)? < rate {
                             burn += 1;
                         }
                     }
@@ -197,7 +246,7 @@ impl Magic {
             });
         }
         let resources = attempt.resources.as_ref().expect("prepared above");
-        let cost = if attempt.mana_applied {
+        let cost = if attempt.mana_applied || attempt.item_cast.is_some() {
             0
         } else {
             resources.cost
@@ -216,16 +265,12 @@ impl Magic {
         world
             .validate_vital_batch(&mana_preview, Some(actor))
             .map_err(|_| CastRejection::InvalidState)?;
-        if !attempt.components_confirmed && !attempt.prepared.components.is_empty() {
-            if !attempt.component_request_sent {
-                self.events.push_back(MagicEvent::ComponentsRequired {
-                    cast: attempt.cast,
-                    actor,
-                    requirements: attempt.prepared.components.clone(),
-                    consumed: resources.consumed.clone(),
-                });
-                attempt.component_request_sent = true;
-            }
+        if !attempt.components_confirmed
+            && (attempt.item_cast.is_some() || !attempt.prepared.components.is_empty())
+        {
+            // Announce only an actual reserved debit. A rejected or local
+            // no-burn check has no durable ticket for the adapter to inspect.
+            attempt.component_request_sent = true;
             return Ok(false);
         }
 
@@ -263,18 +308,17 @@ impl Magic {
                     | SpellEffect::FellowshipDispel(_)
             )
         {
-            let defense = self
-                .casters
-                .get(&observed_target.unwrap_or(target))
-                .map_or(0, |c| c.magic_defense);
-            if bace_magic::resisted(skill, defense, unit(&mut random)?)
-                .map_err(|_| CastRejection::InvalidState)?
-                .0
+            let defense = self.effective_magic_defense(world, observed_target.unwrap_or(target));
+            let resisted = spell_resisted(skill, defense, &mut random)?;
+            if resisted
                 || world
                     .combatant(target)
                     .is_some_and(|c| c.lifestone_protected())
             {
                 self.apply_mana(world, actor, cost)?;
+                if resisted && attempt.item_target.is_none() {
+                    self.record_direct_spell_resist(world, attempt.origin, target);
+                }
                 self.target_rejected(
                     actor,
                     observed_target.unwrap_or(target),
@@ -301,9 +345,8 @@ impl Magic {
             if immune
                 || resistance >= 9999
                 || resistance > 0
-                    && bace_magic::resisted(skill, resistance, unit(&mut random)?)
+                    && bace_magic::item_resisted(skill, resistance, unit(&mut random)?)
                         .map_err(|_| CastRejection::InvalidState)?
-                        .0
             {
                 self.apply_mana(world, actor, cost)?;
                 self.target_rejected(
@@ -432,16 +475,13 @@ impl Magic {
                     .ok_or(CastRejection::MissingAssets)?;
                 let proposed = registry
                     .propose_add(
-                        EnchantmentEntry {
-                            spell: spell.id,
-                            caster: actor.0,
-                            school: spell.school,
-                            spec: spec.clone(),
-                            start_time: 0.0,
-                            is_set_spell: spec.set_id.is_some(),
-                            is_level8_aura: false,
-                            metadata: self.metadata_for(spell.id, spec),
-                        },
+                        self.cast_enchantment(
+                            world,
+                            attempt.origin,
+                            spell,
+                            spec,
+                            attempt.item_cast.is_some(),
+                        )?,
                         now,
                         false,
                     )
@@ -658,6 +698,23 @@ impl Magic {
         mutations.retain(|m| m.before != m.after);
         Ok(mutations)
     }
+    pub(super) fn dispel_count(
+        spec: &DispelSpec,
+        random: &RandomStream,
+    ) -> Result<usize, CastRejection> {
+        if spec.minimum_count == spec.maximum_count {
+            return Ok(spec.minimum_count as usize);
+        }
+        let width = spec
+            .maximum_count
+            .checked_sub(spec.minimum_count)
+            .ok_or(CastRejection::InvalidState)?;
+        let draw = random
+            .fork(b"dispel_count", 0)
+            .and_then(|mut stream| stream.below(u64::from(width) + 1))
+            .map_err(|_| CastRejection::InvalidState)?;
+        Ok(spec.minimum_count as usize + draw as usize)
+    }
     pub(super) fn dispel(
         &mut self,
         target: EntityId,
@@ -668,6 +725,18 @@ impl Magic {
             .registries
             .get_mut(&target)
             .ok_or(CastRejection::MissingAssets)?;
+        let eligible = Self::apply_dispel(registry, spec, random)?;
+        self.events.push_back(MagicEvent::EnchantmentsRemoved {
+            actor: target,
+            entries: eligible,
+        });
+        Ok(())
+    }
+    pub(crate) fn apply_dispel(
+        registry: &mut EnchantmentRegistry,
+        spec: &DispelSpec,
+        random: &mut RandomStream,
+    ) -> Result<Vec<(u32, u16)>, CastRejection> {
         let mut eligible = Vec::with_capacity(512);
         registry
             .dispel_candidates(spec, &mut eligible)
@@ -678,22 +747,18 @@ impl Magic {
                 .map_err(|_| CastRejection::InvalidState)? as usize;
             eligible.swap(i, j);
         }
-        eligible.truncate(spec.count as usize);
+        eligible.truncate(Self::dispel_count(spec, random)?);
         registry
             .remove(&eligible)
             .map_err(|_| CastRejection::InvalidState)?;
-        self.events.push_back(MagicEvent::EnchantmentsRemoved {
-            actor: target,
-            entries: eligible,
-        });
-        Ok(())
+        Ok(eligible)
     }
 }
 
 impl Magic {
     /// ACE Creature.CalculateManaUsage: Held wand's built-in spell cost, then
     /// trained skill, spell flag and the current weapon/owner enchantment mods.
-    fn mana_conversion_inputs(
+    pub(super) fn mana_conversion_inputs(
         &self,
         actor: EntityId,
         spell: u32,

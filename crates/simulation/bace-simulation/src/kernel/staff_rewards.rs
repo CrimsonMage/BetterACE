@@ -1,4 +1,4 @@
-//! Pinned DeveloperCommands.HandleGrantXp, receipt-gated through the existing XP owner.
+//! Pinned DeveloperCommands.HandleGrantXp and HandleGrantLuminance, receipt-gated through the existing XP owner.
 use super::*;
 use bace_gameplay_api::{
     social::{
@@ -15,6 +15,27 @@ impl Kernel {
         amount: u64,
         token: u64,
         sudo: bool,
+    ) -> Result<(), E> {
+        self.staff_grant(context, target, amount, token, sudo, false)
+    }
+    pub fn staff_grant_luminance(
+        &mut self,
+        context: ActionContext,
+        target: EntityId,
+        amount: u64,
+        token: u64,
+        sudo: bool,
+    ) -> Result<(), E> {
+        self.staff_grant(context, target, amount, token, sudo, true)
+    }
+    fn staff_grant(
+        &mut self,
+        context: ActionContext,
+        target: EntityId,
+        amount: u64,
+        token: u64,
+        sudo: bool,
+        luminance: bool,
     ) -> Result<(), E> {
         if amount == 0 || amount > i64::MAX as u64 || token == 0 {
             return Err(E::Invalid);
@@ -44,8 +65,10 @@ impl Kernel {
         if self.staff.rewards.len() >= self.staff.capacity() {
             return Err(E::Capacity);
         }
-        let ticket = self
-            .prepare_shared_experience(EarnedExperience {
+        let ticket = if luminance {
+            self.prepare_staff_luminance(target, amount as i64)
+        } else {
+            self.prepare_shared_experience(EarnedExperience {
                 source: target,
                 amount,
                 kind: RewardXpKind::Admin,
@@ -54,11 +77,12 @@ impl Kernel {
                     allegiance: false,
                 },
             })
-            .map_err(|e| match e {
-                SocialError::Busy => E::Busy,
-                SocialError::Capacity => E::Capacity,
-                _ => E::Invalid,
-            })?;
+        }
+        .map_err(|e| match e {
+            SocialError::Busy => E::Busy,
+            SocialError::Capacity => E::Capacity,
+            _ => E::Invalid,
+        })?;
         self.staff.rewards.insert(
             ticket.operation,
             crate::staff::PendingStaffReward {
@@ -107,21 +131,21 @@ impl Kernel {
         };
         if success {
             let amount = grouped(pending.amount);
+            let unit = if ticket.luminance.is_empty() {
+                "experience"
+            } else {
+                "luminance"
+            };
             self.social.events.push_back(SocialEvent::System {
                 recipient: pending.context.actor,
-                text: format!("{amount} experience granted."),
+                text: format!("{amount} {unit} granted."),
                 chat_type: 13,
             });
             let recipients = self
                 .social
                 .directory
                 .online()
-                .filter(|actor| {
-                    self.social
-                        .directory
-                        .preferences(*actor)
-                        .is_some_and(|p| p.channels.contains(&4))
-                })
+                .filter(|id| self.social.directory.receives_audit(*id))
                 .collect();
             self.social.sequence += 1;
             let accepted = AcceptedChat {
@@ -131,7 +155,7 @@ impl Kernel {
                 sender_name: pending.issuer_name.clone(),
                 channel: ChatChannel::Audit,
                 text: format!(
-                    "{} granted {amount} experience to {}.",
+                    "{} granted {amount} {unit} to {}.",
                     pending.issuer_name, pending.target_name
                 ),
             };

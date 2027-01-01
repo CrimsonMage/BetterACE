@@ -12,6 +12,7 @@ pub use progression::{
     RankEffectPackets, project_rank_effect,
 };
 mod session_output;
+pub use session_output::NpcPrivateEvent;
 pub use session_output::{
     BatchLimits, EventSequencer, LoginPossession, LoginProjection, LoginProjectionLimits,
     ReplicationMessage, SessionBatch, SessionProjectionError,

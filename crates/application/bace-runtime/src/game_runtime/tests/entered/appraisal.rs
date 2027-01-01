@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn identify_and_wield_cross_real_udp() {
     let mut fixture = Box::pin(fixture()).await;
     let actor = fixture.binding.actor.0;
@@ -285,7 +285,7 @@ async fn identify_and_wield_cross_real_udp() {
 }
 
 #[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn training_spadone_wields_across_real_udp_and_durable_inventory() {
     let mut fixture = Box::pin(fixture_with_twohanded()).await;
     let weapon = fixture.runtime.sessions[&fixture.key]

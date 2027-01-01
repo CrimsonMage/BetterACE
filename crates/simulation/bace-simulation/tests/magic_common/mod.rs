@@ -51,7 +51,7 @@ pub(crate) fn kernel_fixture_heading(
     synthetic_timing: bool,
     heading: f32,
 ) -> Kernel {
-    kernel_fixture_schools(
+    kernel_fixture_schools::<2>(
         capacity,
         required,
         geometry,
@@ -63,16 +63,20 @@ pub(crate) fn kernel_fixture_heading(
 }
 #[allow(dead_code, reason = "shared optional distinct-school fixture")]
 pub(crate) fn kernel_with_school_values(capacity: usize, schools: [u32; 5]) -> Kernel {
-    kernel_fixture_schools(capacity, false, false, true, 0.0, Some(schools), 8)
+    kernel_fixture_schools::<2>(capacity, false, false, true, 0.0, Some(schools), 8)
 }
 #[allow(
     dead_code,
     reason = "shared fixture also qualifies noncombat recall actions"
 )]
 pub(crate) fn kernel_in_mode(capacity: usize, mode: u32) -> Kernel {
-    kernel_fixture_schools(capacity, false, false, true, 0.0, None, mode)
+    kernel_fixture_schools::<2>(capacity, false, false, true, 0.0, None, mode)
 }
-fn kernel_fixture_schools(
+#[allow(dead_code, reason = "drain fixtures need a second creature target")]
+pub(crate) fn kernel_with_two_monsters() -> Kernel {
+    kernel_fixture_schools::<3>(64, false, false, true, 0.0, None, 8)
+}
+fn kernel_fixture_schools<const ACTORS: u32>(
     capacity: usize,
     required: bool,
     geometry: bool,
@@ -80,6 +84,25 @@ fn kernel_fixture_schools(
     heading: f32,
     schools: Option<[u32; 5]>,
     mode: u32,
+) -> Kernel {
+    kernel_scene::<ACTORS>(
+        capacity,
+        required,
+        geometry,
+        synthetic_timing,
+        heading,
+        schools,
+        (mode, 5., vec![]),
+    )
+}
+pub(crate) fn kernel_scene<const ACTORS: u32>(
+    capacity: usize,
+    required: bool,
+    geometry: bool,
+    synthetic_timing: bool,
+    heading: f32,
+    schools: Option<[u32; 5]>,
+    (mode, spacing, walls): (u32, f32, Vec<Aabb>),
 ) -> Kernel {
     let mut world = World::default();
     if geometry {
@@ -139,15 +162,15 @@ fn kernel_fixture_schools(
                     Vec3::new(100.0, 100.0, 100.0),
                 )
                 .unwrap(),
-                vec![],
+                walls,
             )
             .unwrap(),
         )
         .unwrap();
-    for id in 1..=2 {
+    for id in 1..=ACTORS {
         let body = Body::spawn_oriented(
             world.scene(CellId(1)).unwrap(),
-            Vec3::new(0.0, if id == 1 { 0.0 } else { 5.0 }, 0.5),
+            Vec3::new(0.0, (id - 1) as f32 * spacing, 0.5),
             0.5,
             Capabilities {
                 speed: 5.0,
@@ -253,7 +276,7 @@ fn kernel_fixture_schools(
     kernel
         .configure_magic_random(bace_random::RandomRoot::new([7; 32], 1).unwrap())
         .unwrap();
-    for actor in [EntityId(1), EntityId(2)] {
+    for actor in (1..=ACTORS).map(EntityId) {
         kernel
             .register_magic_caster(
                 actor,

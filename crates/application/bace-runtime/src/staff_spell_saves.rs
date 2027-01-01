@@ -1,35 +1,31 @@
-//! Valuable spellbook command snapshots and exact private-reply correlation.
+//! Valuable spellbook and title command snapshots and exact private-reply correlation.
 use crate::saves::{SaveFailure, SaveHandle, SaveSubmitError, SaveTicket, WriteOutcome};
-use bace_gameplay_api::staff::StaffSpellTicket;
+use bace_gameplay_api::staff::{StaffBookTicket, StaffSpellTicket};
 use bace_persistence::{
     CharacterLease, OperationOutcome, OwnershipState, PlacementOperation, SaveAck, SaveSnapshot,
 };
 use bace_storage_codec::{PlayerSaveV6, SaveCodecError};
 #[derive(Debug)]
-pub enum StaffSpellResolution {
-    Committed {
-        ticket: StaffSpellTicket,
-        ack: SaveAck,
-    },
-    Rejected {
-        ticket: StaffSpellTicket,
-        failure: SaveFailure,
-    },
+pub enum StaffBookResolution<T> {
+    Committed { ticket: T, ack: SaveAck },
+    Rejected { ticket: T, failure: SaveFailure },
     Uncertain(String),
 }
-pub struct PendingStaffSpellSave {
+pub type StaffSpellResolution = StaffBookResolution<StaffSpellTicket>;
+pub type PendingStaffSpellSave = PendingStaffBookSave<StaffSpellTicket>;
+pub struct PendingStaffBookSave<T> {
     operation: PlacementOperation,
-    ticket: StaffSpellTicket,
+    ticket: T,
     receiver: Option<SaveTicket>,
     uncertain: bool,
     terminal: bool,
 }
-impl PendingStaffSpellSave {
+impl<T: Clone> PendingStaffBookSave<T> {
     pub(crate) fn join_captured_inventory(
         &mut self,
         rows: Vec<SaveSnapshot>,
     ) -> Result<(), SaveCodecError> {
-        let invalid = || SaveCodecError::Invalid("staff spell captured inventory identity");
+        let invalid = || SaveCodecError::Invalid("staff book captured inventory identity");
         if self.receiver.is_some() || self.terminal || self.uncertain {
             return Err(invalid());
         }
@@ -71,15 +67,15 @@ impl PendingStaffSpellSave {
         self.receiver = Some(saves.try_placement(&self.operation)?);
         Ok(())
     }
-    pub fn poll(&mut self) -> Option<StaffSpellResolution> {
+    pub fn poll(&mut self) -> Option<StaffBookResolution<T>> {
         let report = match self.receiver.as_mut()?.try_recv() {
             Ok(report) => report,
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return None,
             Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
                 self.receiver = None;
                 self.uncertain = true;
-                return Some(StaffSpellResolution::Uncertain(
-                    "staff spell save reply closed".into(),
+                return Some(StaffBookResolution::Uncertain(
+                    "staff book save reply closed".into(),
                 ));
             }
         };
@@ -103,7 +99,7 @@ impl PendingStaffSpellSave {
         expected_all.sort_by_key(|s| s.object_id);
         let result = match report.result {
             Ok(WriteOutcome::Valuable(OperationOutcome::AlreadyCommitted)) => {
-                StaffSpellResolution::Committed {
+                StaffBookResolution::Committed {
                     ticket: self.ticket.clone(),
                     ack: expected,
                 }
@@ -115,7 +111,7 @@ impl PendingStaffSpellSave {
                     actual == expected_all
                 } =>
             {
-                StaffSpellResolution::Committed {
+                StaffBookResolution::Committed {
                     ticket: self.ticket.clone(),
                     ack: expected,
                 }
@@ -124,14 +120,14 @@ impl PendingStaffSpellSave {
                 failure @ SaveFailure::Storage {
                     uncertain: false, ..
                 },
-            ) if !self.uncertain => StaffSpellResolution::Rejected {
+            ) if !self.uncertain => StaffBookResolution::Rejected {
                 ticket: self.ticket.clone(),
                 failure,
             },
-            Err(failure) => StaffSpellResolution::Uncertain(failure.to_string()),
-            Ok(_) => StaffSpellResolution::Uncertain("staff spell receipt mismatch".into()),
+            Err(failure) => StaffBookResolution::Uncertain(failure.to_string()),
+            Ok(_) => StaffBookResolution::Uncertain("staff book receipt mismatch".into()),
         };
-        if matches!(result, StaffSpellResolution::Uncertain(_)) {
+        if matches!(result, StaffBookResolution::Uncertain(_)) {
             self.uncertain = true;
         } else {
             self.terminal = true;
@@ -146,21 +142,31 @@ pub fn freeze_staff_spell(
     persisted_version: i64,
     lease: CharacterLease,
 ) -> Result<PendingStaffSpellSave, SaveCodecError> {
+    let save = freeze_staff_book(
+        operation_id,
+        &StaffBookTicket::Spell(ticket.clone()),
+        saved,
+        persisted_version,
+        lease,
+    )?;
+    Ok(PendingStaffBookSave {
+        operation: save.operation,
+        ticket: ticket.clone(),
+        receiver: None,
+        uncertain: false,
+        terminal: false,
+    })
+}
+
+fn patch_spell(
+    ticket: &StaffSpellTicket,
+    saved: &PlayerSaveV6,
+) -> Result<PlayerSaveV6, SaveCodecError> {
     let invalid = || SaveCodecError::Invalid("staff spell snapshot identity/revision");
-    if operation_id == [0; 16]
-        || ticket.operation == 0
-        || ticket.spell == 0
+    if ticket.spell == 0
         || ticket.spell > 65535
         || ticket.before.len() > 4096
         || ticket.after.len() > 4096
-        || persisted_version < 1
-        || persisted_version == i64::MAX
-        || lease.state != OwnershipState::Online
-        || lease.epoch <= 0
-        || lease.character_id != ticket.context.actor.0
-        || saved.player.entity.object_id != lease.character_id
-        || saved.player.account_id != ticket.context.account.0
-        || saved.player.entity.mutation_revision != ticket.before_revision
     {
         return Err(invalid());
     }
@@ -213,8 +219,53 @@ pub fn freeze_staff_spell(
                 value: 1.,
             });
     }
+    Ok(next)
+}
+
+pub fn freeze_staff_book(
+    operation_id: [u8; 16],
+    ticket: &StaffBookTicket,
+    saved: &PlayerSaveV6,
+    persisted_version: i64,
+    lease: CharacterLease,
+) -> Result<PendingStaffBookSave<StaffBookTicket>, SaveCodecError> {
+    let invalid = || SaveCodecError::Invalid("staff book snapshot identity/revision");
+    if operation_id == [0; 16]
+        || ticket.operation() == 0
+        || persisted_version < 1
+        || persisted_version == i64::MAX
+        || lease.state != OwnershipState::Online
+        || lease.epoch <= 0
+        || lease.character_id != ticket.context().actor.0
+        || saved.player.entity.object_id != lease.character_id
+        || saved.player.account_id != ticket.context().account.0
+        || saved.player.entity.mutation_revision != ticket.before_revision()
+    {
+        return Err(invalid());
+    }
+    let (kind, next) = match ticket {
+        StaffBookTicket::Spell(t) => ("spell", patch_spell(t, saved)?),
+        StaffBookTicket::Titles(t) => {
+            let state = crate::native_player::restore_services(saved)?;
+            let change = state
+                .propose_titles(t.before_revision, t.title)
+                .map_err(|_| invalid())?;
+            if change.before.titles != t.before
+                || change.after.titles != t.after
+                || change.before_revision == change.after_revision
+                || change.after_revision != t.after_revision
+            {
+                return Err(invalid());
+            }
+            let mut next = saved.clone();
+            next.player.entity.mutation_revision = t.after_revision;
+            let contracts = crate::native_player::restore_contracts(saved)?;
+            crate::native_player::freeze_services(&mut next, &change.after, &contracts)?;
+            ("titles", next)
+        }
+    };
     let id = format!(
-        "staff-spell:{}",
+        "staff-{kind}:{}",
         operation_id
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -224,7 +275,7 @@ pub fn freeze_staff_spell(
         operation_id: id,
         snapshots: vec![SaveSnapshot {
             object_id: lease.character_id,
-            mutation_revision: ticket.after_revision,
+            mutation_revision: next.player.entity.mutation_revision,
             expected_version: persisted_version,
             bytes: next.encode()?,
         }],
@@ -233,7 +284,7 @@ pub fn freeze_staff_spell(
         changes: vec![],
         storage_views: vec![],
     };
-    Ok(PendingStaffSpellSave {
+    Ok(PendingStaffBookSave {
         operation,
         ticket: ticket.clone(),
         receiver: None,

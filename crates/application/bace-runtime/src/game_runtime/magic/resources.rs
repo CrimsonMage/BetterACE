@@ -11,7 +11,7 @@ use bace_simulation::{
 };
 use rand_core::{OsRng, RngCore};
 pub(super) struct Resources {
-    queue: VecDeque<(SessionKey, CharacterBinding, u64)>,
+    queue: VecDeque<(SessionKey, CharacterBinding, u64, Option<String>)>,
     pending: Option<PendingResource>,
     unexpected: Option<Arc<MagicResourceOutcome>>,
     pub(super) completion: Option<Completion>,
@@ -21,6 +21,7 @@ struct PendingResource {
     binding: CharacterBinding,
     cast: u64,
     id: MagicOperationId,
+    notice: Option<String>,
     token: u64,
     phase: Phase,
     ticket: Option<Arc<PreparedMagicResources>>,
@@ -45,6 +46,7 @@ pub(super) struct Completion {
     pub(super) binding: CharacterBinding,
     pub(super) ticket: Arc<PreparedMagicResources>,
     pub(super) committed: bool,
+    pub(super) notice: Option<String>,
 }
 impl Resources {
     pub(super) fn new() -> Self {
@@ -72,6 +74,7 @@ impl GameRuntime {
         &mut self,
         actor: bace_types::EntityId,
         cast: u64,
+        consumed: &[(u32, u32)],
     ) -> Result<bool, String> {
         if self
             .magic
@@ -101,7 +104,11 @@ impl GameRuntime {
                     .map(|l| (*key, l.loaded.binding))
             })
             .ok_or("component request has no admitted player owner")?;
-        self.magic.resources.queue.push_back((key, binding, cast));
+        let notice = consumption_notice(&self.assets.component_names, consumed);
+        self.magic
+            .resources
+            .queue
+            .push_back((key, binding, cast, notice));
         Ok(true)
     }
     pub(super) fn poll_magic_resources(&mut self, unix: u64) -> Result<(), String> {
@@ -110,7 +117,7 @@ impl GameRuntime {
         }
         if self.magic.resources.pending.is_none()
             && self.magic.resources.completion.is_none()
-            && let Some(&(key, binding, cast)) = self.magic.resources.queue.front()
+            && let Some(&(key, binding, cast, _)) = self.magic.resources.queue.front()
         {
             let mut bytes = [0; 16];
             OsRng
@@ -124,11 +131,11 @@ impl GameRuntime {
                 cast,
                 id,
                 token,
+                notice: self.magic.resources.queue.pop_front().and_then(|q| q.3),
                 phase: Phase::Barrier,
                 ticket: None,
                 committed: None,
             });
-            self.magic.resources.queue.pop_front();
         }
         for _ in 0..self.limits.work_per_poll {
             let Ok(done) = self.simulation.magic_resource_outcomes().try_recv() else {
@@ -318,6 +325,7 @@ impl GameRuntime {
                     key: p.key,
                     binding: p.binding,
                     ticket: p.ticket.expect("prepared receipt"),
+                    notice: p.notice,
                     committed: p.committed.is_some(),
                 });
             }
@@ -362,17 +370,25 @@ fn freeze(
             .iter_mut()
             .find(|i| i.entity.object_id == before.id.0)
             .ok_or("component source missing")?;
+        if resources.item_mana.is_some() {
+            if source.entity.mutation_revision != before.revision
+                || source.entity.state.weenie_id != before.template
+            {
+                return Err("item activation before image changed".into());
+            }
+            continue;
+        }
         if source.entity.mutation_revision > before.revision
             || source.entity.state.weenie_id != before.template
         {
             return Err("component before image changed".into());
         }
+        // The accepted inventory snapshot already includes the live count.
+        // Do not replace it with a proposal's claimed before-image.
+        if !stack_matches(&source.entity.state.properties.ints, before.stack) {
+            return Err("component stack baseline mismatch".into());
+        }
         source.entity.mutation_revision = before.revision;
-        crate::game_inventory::set(
-            &mut source.entity.state.properties.ints,
-            12,
-            i32::try_from(before.stack).map_err(|_| "component count")?,
-        );
     }
     let mut rows = online.operation_inventory_changes(snapshot)?;
     rows.retain(|r| {
@@ -385,7 +401,7 @@ fn freeze(
     });
     // Capture's explicit server UTC pairs with snapshot.tick. Resource recovery
     // began earlier; subtract that authoritative simulation interval, never the
-    // variable wall time spent waiting for PostgreSQL.
+    // variable wall time spent waiting for SQLite.
     let age = snapshot.tick() as f64 / 30. - resources.prepared_at;
     if !age.is_finite() || age < 0. || age * 1000. > u64::MAX as f64 {
         return Err("magic resource capture clock".into());
@@ -412,4 +428,68 @@ fn freeze(
         },
     })
     .map_err(|e| e.to_string())
+}
+
+fn stack_matches(properties: &[bace_content::Property<i32>], expected: u32) -> bool {
+    let units = properties
+        .iter()
+        .find(|p| p.id == 12)
+        .map_or(1, |p| p.value);
+    units > 0 && u32::try_from(units) == Ok(expected)
+}
+
+// ACE Entity/Spell.GetConsumeString preserves repeated formula components.
+// A missing cosmetic name must never block settling an inventory receipt.
+fn consumption_notice(names: &BTreeMap<u32, String>, consumed: &[(u32, u32)]) -> Option<String> {
+    if consumed.is_empty() || consumed.len() > 64 {
+        return None;
+    }
+    let mut message = String::from("The spell consumed the following components: ");
+    let mut count = 0;
+    for &(wcid, amount) in consumed {
+        let name = names.get(&wcid)?;
+        if amount == 0 || amount > 1024 || name.is_empty() || name.len() > 128 {
+            return None;
+        }
+        for _ in 0..amount {
+            if count != 0 {
+                message.push_str(", ");
+            }
+            message.push_str(name);
+            if message.len() > 1024 {
+                return None;
+            }
+            count += 1;
+        }
+    }
+    Some(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stale_component_debit_cannot_recreate_spent_units() {
+        let count = |value| [bace_content::Property { id: 12, value }];
+        assert!(stack_matches(&count(2), 2));
+        assert!(!stack_matches(&count(2), 10));
+        assert!(!stack_matches(&count(0), 0));
+        assert!(!stack_matches(&count(-1), u32::MAX));
+        assert!(stack_matches(&[], 1));
+        assert!(!stack_matches(&[], 2));
+    }
+
+    #[test]
+    fn ace_consumption_notice_keeps_formula_order_and_duplicate_components() {
+        let names = BTreeMap::from([(1, "Lead Scarab".into()), (2, "Prismatic Taper".into())]);
+        assert_eq!(
+            consumption_notice(&names, &[(2, 1), (1, 1), (2, 2)]).as_deref(),
+            Some(
+                "The spell consumed the following components: Prismatic Taper, Lead Scarab, Prismatic Taper, Prismatic Taper"
+            )
+        );
+        assert_eq!(consumption_notice(&names, &[]), None);
+        assert_eq!(consumption_notice(&names, &[(3, 1)]), None);
+        assert_eq!(consumption_notice(&names, &[(1, u32::MAX)]), None);
+    }
 }

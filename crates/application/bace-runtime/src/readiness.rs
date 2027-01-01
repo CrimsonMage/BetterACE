@@ -1,6 +1,6 @@
 //! Startup inventory. Passing data checks never substitutes for gameplay readiness.
 use bace_config::ServerConfig;
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_storage_codec::{PackLimits, PackManifest};
 
 pub struct ReadinessReport {
@@ -49,7 +49,7 @@ pub async fn inspect(config: &ServerConfig) -> ReadinessReport {
 
 async fn inspect_world(config: &ServerConfig) -> Result<(u64, usize), String> {
     let url = config.resolve_database_url().map_err(|e| e.to_string())?;
-    let store = PgStore::connect_bounded(&url, 1, std::time::Duration::from_secs(5))
+    let store = SqliteStore::connect_bounded(&url, 1, std::time::Duration::from_secs(5))
         .await
         .map_err(|e| e.to_string())?;
     let random_path = config.random_key_file.as_deref().ok_or(
@@ -95,7 +95,7 @@ impl std::fmt::Display for ReadinessReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(
             f,
-            "PostgreSQL and accepted world: {}; {} base records in {} active .bace files; DAT files present: {}",
+            "SQLite and accepted world: {}; {} base records in {} active .bace files; DAT files present: {}",
             self.database, self.world_records, self.active_packs, self.dat_files_present
         )?;
         for blocker in &self.blockers {

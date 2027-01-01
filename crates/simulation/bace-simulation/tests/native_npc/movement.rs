@@ -46,6 +46,7 @@ fn later_locomotion_does_not_stale_earlier_npc_use() {
         correlation: 56,
         context: context(56),
         teleport: 0,
+        manual_heading: None,
         request: bace_gameplay_api::locomotion::LocomotionRequest::ObservePosition,
     });
     assert_eq!(
@@ -356,6 +357,7 @@ fn animation_completion_comes_from_the_exact_world_callback() {
 
 #[test]
 fn source_motion_skip_requires_exact_preview_and_advances_only_on_commit() {
+    use bace_simulation::{NpcServiceAction as A, NpcServiceCommand, NpcServiceResult as R};
     // ACE EmoteManager Motion can skip a moving source. The runtime bounds
     // retries before taking this durable source-row path.
     let mut k = kernel(16);
@@ -381,18 +383,45 @@ fn source_motion_skip_requires_exact_preview_and_advances_only_on_commit() {
     );
     k.step().unwrap();
     let proposal = k.take_npc_proposal().unwrap();
-    let preview = k.preview_skipped_npc_motion(&proposal).unwrap();
+    let preview = k.dispatch_npc_service(NpcServiceCommand {
+        correlation: 1,
+        action: A::PreviewSkippedMotion {
+            proposal: proposal.clone(),
+        },
+    });
+    let Ok(R::Checkpoint(preview)) = preview.result else {
+        panic!("skipped motion checkpoint: {:?}", preview.result);
+    };
+    assert!(preview.inventory.is_some());
     assert!(preview.pending.iter().any(|pending| {
         pending.proposal == proposal
             && pending.adopted
             && pending.completion == bace_gameplay_api::NpcCompletion::Applied { post_delay: 0.0 }
     }));
     assert_eq!(k.npc_pending_service(proposal.ticket), Some(&proposal));
-    k.commit_skipped_npc_motion(&proposal).unwrap();
+    let committed = k.dispatch_npc_service(NpcServiceCommand {
+        correlation: 2,
+        action: A::CommitSkippedMotion {
+            proposal: proposal.clone(),
+        },
+    });
+    assert!(matches!(committed.result, Ok(R::Applied)));
     assert!(k.npc_pending_service(proposal.ticket).is_none());
     assert!(k.preview_skipped_npc_motion(&proposal).is_err());
     k.step().unwrap();
     assert!(k.take_npc_notification().is_some());
+    let idle = k.dispatch_npc_service(NpcServiceCommand {
+        correlation: 3,
+        action: A::FreezeIdle {
+            source: proposal.context.source,
+            operation: 55,
+        },
+    });
+    assert!(
+        matches!(idle.result, Ok(R::Checkpoint(_))),
+        "{:?}",
+        idle.result
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@ use bace_admin::StaffOperation;
 use bace_auth::{
     AccessLevel, AccountAdminRepository, AccountName, StaffPrincipal, VersionedAccount,
 };
-use bace_db_postgres::StoreError;
+use bace_db_sqlite::StoreError;
 use bace_gameplay_api::staff::StaffAction;
 use bace_persistence::{
     AccountBanChange, AccountBanListEntry, AccountBanOperation, AccountBanReceipt,
@@ -619,7 +619,7 @@ fn poll<T>(job: &mut Job<T>) -> Option<T> {
 }
 
 fn list_job(
-    store: bace_db_postgres::PgStore,
+    store: bace_db_sqlite::SqliteStore,
     now: i64,
     cursor: Option<String>,
 ) -> Job<Result<Vec<AccountBanListEntry>, StoreError>> {

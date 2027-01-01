@@ -59,18 +59,22 @@ pub fn spell_projectile_intensity(formula_level: u32) -> f32 {
 /// recomposed using live registry modifiers at an authoritative impact boundary.
 pub fn magic_rating_ids() -> &'static [u32] {
     &[
-        307, 370, 309, 333, 329, 314, 374, 299, 335, 381, 383, 308, 371, 310, 334, 316, 375, 336,
-        382, 384, 357, 356, 323, 376, 342, 317, 351,
+        298, 313, 372, 307, 370, 309, 333, 329, 314, 374, 299, 335, 381, 383, 308, 371, 310, 334,
+        316, 375, 336, 382, 384, 357, 356, 323, 376, 342, 317, 351,
     ]
 }
 pub fn magic_ratings(properties: &[(u32, i32)]) -> Result<PhysicalRatings, E> {
     let sum = |ids: &[u32]| -> Result<i32, E> {
         ids.iter().try_fold(0i32, |v, id| {
-            v.checked_add(properties.iter().find(|p| p.0 == *id).map_or(0, |p| p.1))
+            let value = properties.iter().find(|p| p.0 == *id).map_or(0, |p| p.1);
+            // ACE Creature_Rating: these ranks grant three rating points each.
+            let scale = if matches!(*id, 299 | 309 | 310) { 3 } else { 1 };
+            v.checked_add(value.checked_mul(scale).ok_or(E::Overflow)?)
                 .ok_or(E::Overflow)
         })
     };
     Ok(PhysicalRatings {
+        critical_chance: sum(&[313, 372, 298])?,
         damage: sum(&[307, 370, 309, 333])?,
         weakness: sum(&[329])?,
         critical_damage: sum(&[314, 374, 299, 335])?,
@@ -103,6 +107,7 @@ pub fn prepare_magic_damage_profile(
         input.skills.iter().find(|v| v.0 == id).map_or(
             PhysicalSkill {
                 advancement: 0,
+                base: 0,
                 current: 0,
             },
             |v| v.1,
@@ -165,6 +170,13 @@ pub fn prepare_magic_damage_profile(
     p.boost_resistances = [float(w, 71, 1.), float(w, 73, 1.), float(w, 75, 1.)];
     p.dot_ratings = [nonnegative(int(w, 310))?, nonnegative(int(w, 350))?];
     for (index, e) in input.equipment.iter().enumerate() {
+        if imbues(e.weenie) & 0x1000 != 0 {
+            if e.location & 0x03700000 != 0 {
+                p.weapon_magic_defense_imbues += 1;
+            } else {
+                p.magic_defense_imbues += 1;
+            }
+        }
         if e.entity == 0
             || e.location == 0
             || input.equipment[..index]
@@ -260,8 +272,8 @@ pub fn prepare_magic_damage_profile(
             p.shield_entity = Some(e.entity);
             p.shield = Some((
                 PhysicalSkill {
-                    advancement: skill(48).advancement,
-                    current: input.base_shield_skill,
+                    base: input.base_shield_skill,
+                    ..skill(48)
                 },
                 float(e.weenie, 159, 0.) as f32,
             ));
@@ -274,12 +286,28 @@ pub fn prepare_magic_damage_profile(
         .into_iter()
         .find_map(|slot| input.equipment.iter().find(|e| e.location == slot));
     if let Some(weapon) = weapon {
+        // ACE WorldObject_Weapon.GetWeaponMagicDefenseModifier restores
+        // the missing 1.0 on tinkered weapons with ImbueStackingBits bit 0.
+        let defense = float(weapon.weenie, 150, 1.);
+        p.weapon_magic_defense = defense as f32;
+        if defense > 0. && defense < 1. && int(weapon.weenie, 311) & 1 != 0 {
+            p.weapon_magic_defense += 1.;
+        }
         p.mana_conversion_weapon = Some(ManaConversionWeapon {
             entity: weapon.entity,
             base_modifier: float(weapon.weenie, 144, 0.) as f32,
             enchantable: int(weapon.weenie, 36) < 9999,
         });
     }
+    // ACE Creature.CalculateManaUsage counts equipped Clothing or CombatUse.Shield once.
+    p.enchantable_armor_count = input
+        .equipment
+        .iter()
+        .filter(|item| {
+            (item.weenie.weenie_type == 2 || int(item.weenie, 51) == 4)
+                && int(item.weenie, 36) < 9999
+        })
+        .count() as u32;
     p.wand_spell_cost = input
         .equipment
         .iter()

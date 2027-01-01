@@ -44,7 +44,13 @@ impl Kernel {
         self.npcs.validate_service(expected)?;
         if !matches!(
             expected.effect,
-            NpcEffect::Service(NpcOperation::Give { .. })
+            NpcEffect::Service(
+                NpcOperation::Give { .. }
+                    | NpcOperation::Reward {
+                        kind: bace_gameplay_api::NpcRewardKind::Enlightenment,
+                        ..
+                    }
+            )
         ) {
             return Err(E::Unsupported);
         }

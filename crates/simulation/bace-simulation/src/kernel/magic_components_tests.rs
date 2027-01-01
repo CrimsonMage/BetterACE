@@ -5,8 +5,7 @@ use bace_gameplay_api::CastRequest;
 use bace_magic::{MagicSchool, SpellEffect};
 use bace_types::EntityId;
 use fixture::{component_kernel, context, register_component_caster, spell};
-#[test]
-fn component_fence_captures_registry_heartbeat_before_prepared_revision() {
+fn stock() -> crate::Kernel {
     let mut k = component_kernel(64);
     k.register_inventory_container(bace_inventory::InventoryContainer {
         id: EntityId(1),
@@ -47,6 +46,12 @@ fn component_fence_captures_registry_heartbeat_before_prepared_revision() {
         structure: None,
     })
     .unwrap();
+    k
+}
+
+#[test]
+fn component_fence_captures_registry_heartbeat_before_prepared_revision() {
+    let mut k = stock();
     assert!(k.magic.registry(EntityId(1)).is_none());
     k.register_magic_registry(
         EntityId(1),
@@ -197,4 +202,165 @@ fn component_fence_captures_registry_heartbeat_before_prepared_revision() {
             .current,
         90
     );
+}
+
+fn sampled(required: bool, safe: bool) -> crate::Kernel {
+    let mut k = stock();
+    k.register_magic_caster(
+        EntityId(1),
+        crate::MagicCaster {
+            player: true,
+            known_spells: std::collections::BTreeSet::from([100]),
+            school_skills: [1000; 5],
+            magic_defense: 0,
+            mana_conversion: 0,
+            components_required: required,
+            safe_components: safe,
+        },
+    )
+    .unwrap();
+    let mut s = spell(
+        100,
+        SpellEffect::Boost {
+            vital: bace_magic::Vital::Health,
+            minimum: 10,
+            maximum: 10,
+        },
+    );
+    // Guaranteed burns. Eleven copies over two formula entries, ten owned,
+    // plus a missing component. ACE consumes in reverse formula order.
+    s.spell.power = 1;
+    s.component_loss = 10000.;
+    s.components = vec![(500, 5), (501, 1), (500, 6)];
+    s.component_modifiers = vec![(500, 1.), (501, 1.), (500, 1.)];
+    k.register_magic_spell(s).unwrap();
+    k.magic
+        .apply(
+            context(1),
+            CastRequest::Targeted {
+                target: EntityId(1),
+                spell: 100,
+            },
+            &mut k.world,
+            0.,
+            &k.combat,
+            &k.fellowships,
+            None,
+        )
+        .unwrap();
+    for i in 1..=10 {
+        k.magic.step(
+            &mut k.world,
+            f64::from(i) / 30.,
+            &k.combat,
+            &k.fellowships,
+            None,
+        );
+    }
+    while let Some(event) = k.magic.take_event() {
+        assert!(
+            !matches!(event, crate::MagicEvent::ComponentsRequired { .. }),
+            "no unreserved ticket"
+        );
+    }
+    k.tick = 10;
+    k.service_magic_components();
+    k
+}
+
+#[test]
+fn optional_components_burn_existing_units_once_after_matching_receipt() {
+    let mut k = sampled(false, false);
+    let Some(crate::MagicEvent::ComponentsRequired {
+        cast,
+        consumed,
+        item_mana: false,
+        ..
+    }) = k.magic.take_event()
+    else {
+        panic!("missing reserved burn")
+    };
+    assert_eq!(consumed, [(500, 4), (500, 6)]);
+    k.service_magic_components();
+    assert!(k.magic.take_event().is_none());
+    let operation = k.magic.component_operation(EntityId(1), cast).unwrap();
+    assert_eq!(k.inventory.item(EntityId(20)).unwrap().stack, 10);
+    let receipt = crate::InventoryReceipt {
+        operation,
+        revisions: vec![(EntityId(20), 2)],
+    };
+    k.confirm_inventory_committed_inner(&receipt).unwrap();
+    assert!(k.inventory.item(EntityId(20)).is_none());
+    assert!(k.confirm_inventory_committed_inner(&receipt).is_err());
+    assert_eq!(
+        k.world
+            .vital(EntityId(1), EntityVital::Mana)
+            .unwrap()
+            .current,
+        90
+    );
+}
+
+#[test]
+fn missing_and_protected_components_never_start_an_unresolvable_debit() {
+    for (required, safe) in [(true, false), (true, true), (false, true)] {
+        let mut k = sampled(required, safe);
+        for i in 11..=20 {
+            k.magic.step(
+                &mut k.world,
+                f64::from(i) / 30.,
+                &k.combat,
+                &k.fellowships,
+                None,
+            );
+        }
+        while let Some(event) = k.magic.take_event() {
+            assert!(!matches!(
+                event,
+                crate::MagicEvent::ComponentsRequired { .. }
+            ));
+        }
+        let outcome = k.magic.take_outcome().unwrap();
+        if required {
+            assert_eq!(
+                outcome.result,
+                Err(bace_gameplay_api::CastRejection::MissingComponents)
+            );
+        } else {
+            assert!(outcome.result.is_ok());
+        }
+        assert_eq!(k.inventory.item(EntityId(20)).unwrap().stack, 10);
+        assert_eq!(
+            k.world
+                .vital(EntityId(1), EntityVital::Mana)
+                .unwrap()
+                .current,
+            if required { 100 } else { 90 }
+        );
+    }
+}
+
+#[test]
+fn unavailable_stacks_do_not_mask_another_eligible_component_stack() {
+    let mut k = stock();
+    let mut item = k.inventory.item(EntityId(20)).unwrap().clone();
+    item.id = EntityId(19);
+    item.place = bace_inventory::ItemPlace::Contained {
+        container: EntityId(1),
+        slot: 1,
+        equipped: 0,
+    };
+    item.trade_reserved = true;
+    k.register_inventory_item(item).unwrap();
+    let mut sampled = vec![(500, 11)];
+    k.inventory.limit_optional_burns(EntityId(1), &mut sampled);
+    assert_eq!(sampled, [(500, 10)]);
+    assert!(!k.has_spell_components(EntityId(1), &[(500, 11)]).unwrap());
+    let operation = k
+        .propose_component_use(EntityId(1), &[(500, 2)], &[(500, 1)])
+        .unwrap();
+    let ticket = k.inventory.pending_ticket(operation).unwrap();
+    assert_eq!(ticket.proposal.changes.len(), 1);
+    assert_eq!(ticket.proposal.changes[0].after.id, EntityId(20));
+    assert_eq!(ticket.proposal.changes[0].after.stack, 9);
 }

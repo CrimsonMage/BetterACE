@@ -141,3 +141,19 @@ fn direct_spell_range_uses_cylinders_and_checks_real_connected_cell_geometry() {
         );
     }
 }
+
+#[test]
+fn ace_spell_location_flags_use_the_cell_word_on_both_sides_of_the_boundary() {
+    // Avalanche uses 0xa3, including SpellFlags.NotIndoor.
+    for (cell, inside) in [
+        (0x45670001, false),
+        (0x456700ff, false),
+        (0x45670100, true),
+        (0x45670101, true),
+    ] {
+        assert_eq!(location_allowed(0xa3, CellId(cell)), !inside);
+        assert_eq!(location_allowed(0x40, CellId(cell)), inside);
+        assert!(location_allowed(0x8003, CellId(cell)));
+        assert!(!location_allowed(0x60, CellId(cell)));
+    }
+}

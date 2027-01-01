@@ -3,6 +3,8 @@
 use super::*;
 pub(crate) trait NpcServiceView {
     fn reserved(&self, actor: EntityId) -> bool;
+    fn main_pack_space(&self, actor: EntityId) -> Result<u32, NpcFailure>;
+    fn has_equipment(&self, actor: EntityId) -> bool;
     fn experience_admission_supported(&self, actor: EntityId) -> Result<(), NpcFailure>;
     fn experience_recipient_supported(&self, actor: EntityId) -> Result<(), NpcFailure>;
     fn experience_modifier(&self, actor: EntityId) -> Result<f32, NpcFailure>;
@@ -24,6 +26,7 @@ impl Npcs {
         }
         self.next_ticket = epoch.checked_shl(32).ok_or(NpcFailure::Capacity)?;
         self.ticket_limit = self.next_ticket | u64::from(u32::MAX);
+        self.monster_emote_ids.epoch = epoch as u32;
         Ok(())
     }
 

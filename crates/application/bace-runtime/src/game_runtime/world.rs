@@ -88,6 +88,7 @@ impl GameRuntime {
             }
         }
         if self.draining {
+            world.regions.begin_drain();
             world.generators.quiesce();
         }
         // Once the simulation confirms region quiescence and both host owners
@@ -105,6 +106,19 @@ impl GameRuntime {
             return Ok(());
         }
         // Give lifecycle preparation its immutable region view between I/O turns.
+        let entry_regions = if !self.draining && world.regions.can_yield_preload() {
+            self.sessions
+                .values()
+                .filter(|session| !session.terminated)
+                .filter_map(|session| session.loading.as_ref())
+                .filter(|loading| {
+                    loading.phase == lifecycle::Phase::Region && loading.region_requested
+                })
+                .filter_map(|loading| lifecycle::landblock(&loading.loaded).ok())
+                .collect()
+        } else {
+            std::collections::BTreeSet::new()
+        };
         let worker = self.simulation.clone();
         let saves = self.saves.handle.clone();
         self.world_job = Some(Box::pin(async move {
@@ -134,7 +148,10 @@ impl GameRuntime {
                         break;
                     }
                 }
-                world.regions.poll(&worker, &saves, clock).await?;
+                world
+                    .regions
+                    .poll_for_entries(&worker, &saves, clock, &entry_regions)
+                    .await?;
                 world
                     .generators
                     .poll(&worker, &mut world.regions, &saves)

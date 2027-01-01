@@ -1,6 +1,8 @@
-//! Small read projection for an owned item's current mana. The simulation
-//! thread owns this state; callers must not infer it from a saved item row.
+//! Small read projection of current item mana and weapon enchantments for
+//! IdentifyObject. The simulation owns both live registries and the wield slot.
 use super::*;
+mod weapon;
+pub use weapon::WeaponAppraisalModifiers;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemManaValues {
@@ -17,10 +19,14 @@ pub struct ItemManaQueryRequest {
 }
 
 /// The correlation is an application-owned token, never a client action ID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemManaQueryOutcome {
     pub correlation: u64,
     pub result: Result<Option<ItemManaValues>, CharacterRegistrationError>,
+    pub item_revision: u64,
+    pub shield: Option<bace_gameplay_api::weapon_combat::PhysicalQuality>,
+    pub item: WeaponAppraisalModifiers,
+    pub wielder: WeaponAppraisalModifiers,
 }
 
 impl Kernel {
@@ -51,10 +57,36 @@ impl Kernel {
         } else {
             self.current_item_mana(request.binding, request.target)
         };
-        ItemManaQueryOutcome {
+        let mut outcome = ItemManaQueryOutcome {
             correlation: request.correlation,
             result,
+            item_revision: 0,
+            shield: None,
+            item: Default::default(),
+            wielder: Default::default(),
+        };
+        if outcome.result.is_ok()
+            && let Some(item) = self.inventory.item(request.target)
+        {
+            outcome.item_revision = item.revision;
+            let registry = self.magic.registry(request.target);
+            outcome.item = WeaponAppraisalModifiers::read(registry);
+            if let Some(registry) = registry.filter(|r| !r.entries().is_empty()) {
+                match bace_magic::enchant_physical_quality(registry, 4, 56, 0., true) {
+                    Ok((details, _)) => outcome.shield = Some(details),
+                    Err(_) => {
+                        outcome.result = Err(CharacterRegistrationError::CompleteStateRequired)
+                    }
+                }
+            }
+            if matches!(item.place, bace_inventory::ItemPlace::Contained {container, equipped, ..}
+                if container == request.binding.actor && equipped != 0)
+            {
+                outcome.wielder =
+                    WeaponAppraisalModifiers::read(self.magic.registry(request.binding.actor));
+            }
         }
+        outcome
     }
 
     /// Return a live value only for an exact bound owner and owned item.
@@ -100,8 +132,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn current_item_mana_is_exact_owned_read_without_full_snapshot() {
+    fn with_item(equipped: u32) -> Kernel {
         let mut kernel = crate::synthetic_scenario(1, 0).unwrap();
         let ranks = RankTable::new(&[0, 10]).unwrap();
         kernel
@@ -144,7 +175,7 @@ mod tests {
                 place: ItemPlace::Contained {
                     container: EntityId(1),
                     slot: 0,
-                    equipped: 1,
+                    equipped,
                 },
                 stack: 1,
                 maximum_stack: 1,
@@ -162,6 +193,82 @@ mod tests {
                 wield_requirements_met: true,
             })
             .unwrap();
+        kernel
+    }
+
+    #[test]
+    fn live_weapon_appraisal_reads_item_and_equipped_aura_only_after_ownership_check() {
+        use bace_magic::{EnchantmentEntry, EnchantmentRegistry, EnchantmentSpec, MagicSchool};
+        let mut kernel = with_item(1);
+        let registry = |stat_type, stat_key, value| {
+            EnchantmentRegistry::restore(
+                8,
+                20,
+                vec![EnchantmentEntry {
+                    spell: 123,
+                    caster: 100,
+                    school: MagicSchool::Creature,
+                    spec: EnchantmentSpec {
+                        category: 23,
+                        power: 100,
+                        duration: -1.0,
+                        layer: 3,
+                        stat_type,
+                        stat_key,
+                        value,
+                        beneficial: true,
+                        set_id: None,
+                    },
+                    start_time: 0.0,
+                    is_set_spell: false,
+                    is_level8_aura: false,
+                    metadata: Default::default(),
+                }],
+            )
+            .unwrap()
+        };
+        assert!(
+            kernel
+                .register_magic_registry(EntityId(2), registry(0x9004, 44, 12.), true)
+                .is_ok()
+        );
+        assert!(
+            kernel
+                .register_magic_registry(EntityId(1), registry(0x9008, 169, 0.125), true)
+                .is_ok()
+        );
+        let mut request = ItemManaQueryRequest {
+            correlation: 77,
+            binding: binding(),
+            target: EntityId(2),
+        };
+        let result = kernel.answer_item_mana_query(request);
+        assert_eq!(result.result, Ok(None));
+        assert_eq!(result.item.damage, 12);
+        assert_eq!(result.item.defense, 0.);
+        assert_eq!(result.wielder.damage, 0);
+        assert_eq!(result.wielder.defense, 0.125);
+        let mut pack = with_item(0);
+        assert!(
+            pack.register_magic_registry(EntityId(1), registry(0x9008, 169, 0.125), true)
+                .is_ok()
+        );
+        let unwielded = pack.answer_item_mana_query(request);
+        assert_eq!(unwielded.result, Ok(None));
+        assert_eq!(unwielded.wielder, Default::default());
+        request.binding.session = SessionId(8);
+        let rejected = kernel.answer_item_mana_query(request);
+        assert_eq!(
+            rejected.result,
+            Err(CharacterRegistrationError::OwnershipMismatch)
+        );
+        assert_eq!(rejected.item, Default::default());
+        assert_eq!(rejected.wielder, Default::default());
+    }
+
+    #[test]
+    fn current_item_mana_is_exact_owned_read_without_full_snapshot() {
+        let mut kernel = with_item(1);
         assert_eq!(kernel.current_item_mana(binding(), EntityId(2)), Ok(None));
         kernel
             .register_equipment_mana(
@@ -210,6 +317,10 @@ mod tests {
             }),
             ItemManaQueryOutcome {
                 correlation: 77,
+                item_revision: 1,
+                shield: None,
+                item: Default::default(),
+                wielder: Default::default(),
                 result: Ok(Some(ItemManaValues {
                     current: Some(39),
                     maximum: Some(100),

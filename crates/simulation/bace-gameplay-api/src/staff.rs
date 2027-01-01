@@ -82,6 +82,7 @@ pub enum StaffEvent {
         targets: Vec<(EntityId, u32)>,
     },
     SpellProposal(StaffSpellTicket),
+    TitleProposal(StaffTitleTicket),
     Spellbook {
         context: ActionContext,
         spell: u32,
@@ -138,6 +139,11 @@ pub struct StaffCommand {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum StaffAction {
+    PlayerKiller {
+        context: ActionContext,
+        mode: StaffPkMode,
+        sudo: bool,
+    },
     QueryTarget {
         context: ActionContext,
         kind: crate::selection::TargetQueryKind,
@@ -179,6 +185,12 @@ pub enum StaffAction {
         amount: u64,
         sudo: bool,
     },
+    GrantLuminance {
+        context: ActionContext,
+        target: EntityId,
+        amount: u64,
+        sudo: bool,
+    },
     Buff {
         context: ActionContext,
         target: EntityId,
@@ -193,6 +205,16 @@ pub enum StaffAction {
         learn: bool,
         sudo: bool,
     },
+    /// Pinned DeveloperCommands.HandleAddTitle / HandleAddAllTitles.
+    AddTitles {
+        context: ActionContext,
+        title: Option<u32>,
+        sudo: bool,
+    },
+    TitlesResolved {
+        ticket: StaffTitleTicket,
+        committed: bool,
+    },
     SpellCommitted(StaffSpellTicket),
     SpellRejected(StaffSpellTicket),
     Register(StaffRegistration),
@@ -202,6 +224,13 @@ pub enum StaffAction {
         context: ActionContext,
         request: MapTeleportRequest,
         prepared: PreparedMapTeleport,
+    },
+    PlayerTeleport {
+        context: ActionContext,
+        other: CharacterBinding,
+        expected_epoch: u16,
+        kind: StaffTeleportKind,
+        sudo: bool,
     },
     Teleport {
         context: ActionContext,
@@ -243,6 +272,16 @@ pub enum StaffTeleportKind {
     BringPlayer,
     ReturnPlayer,
     Location,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaffPkMode {
+    Inspect,
+    UpdateTimer,
+    Npk,
+    Pk,
+    PkLite,
+    Free,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,4 +327,43 @@ pub struct StaffBaneItem {
     pub revision: u64,
     pub template: u32,
     pub eligible: bool,
+}
+
+/// Sorted ownership lists. Saved acquisition order and display choice are separate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffTitleTicket {
+    pub operation: u64,
+    pub context: ActionContext,
+    pub title: Option<u32>,
+    pub before_revision: u64,
+    pub after_revision: u64,
+    pub before: Vec<u32>,
+    pub after: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StaffBookTicket {
+    Spell(StaffSpellTicket),
+    Titles(StaffTitleTicket),
+}
+
+impl StaffBookTicket {
+    pub fn context(&self) -> ActionContext {
+        match self {
+            Self::Spell(t) => t.context,
+            Self::Titles(t) => t.context,
+        }
+    }
+    pub fn operation(&self) -> u64 {
+        match self {
+            Self::Spell(t) => t.operation,
+            Self::Titles(t) => t.operation,
+        }
+    }
+    pub fn before_revision(&self) -> u64 {
+        match self {
+            Self::Spell(t) => t.before_revision,
+            Self::Titles(t) => t.before_revision,
+        }
+    }
 }

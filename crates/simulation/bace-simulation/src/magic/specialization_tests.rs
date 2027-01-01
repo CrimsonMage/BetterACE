@@ -186,6 +186,7 @@ fn high_proc_requires_both_prepared_spells_and_preserves_state_on_refusal() {
     assert_eq!(apply(&mut magic), Err(CastRejection::Busy));
     magic.reserve_registry(EntityId(1), false, 0.0).unwrap();
     magic.events.push_back(MagicEvent::ProjectileRemoved {
+        guid: bace_types::ObjectGuid(1_u64 << 63 | 1),
         tick: 0,
         actor: EntityId(90),
     });

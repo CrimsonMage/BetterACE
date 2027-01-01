@@ -51,7 +51,8 @@ pub(crate) struct Inventory {
     region_holds: BTreeMap<EntityId, u64>,
     npc_holds: BTreeMap<EntityId, (EntityId, u64)>,
     outbox: VecDeque<u64>,
-    capacity: usize,
+    row_capacity: usize,
+    operation_capacity: usize,
     next: u64,
 }
 impl Inventory {
@@ -95,6 +96,10 @@ impl Inventory {
         Ok(true)
     }
     pub(crate) fn new(capacity: usize) -> Self {
+        Self::with_row_capacity(capacity, capacity.min(4096))
+    }
+    pub(crate) fn with_row_capacity(capacity: usize, row_capacity: usize) -> Self {
+        let operation_capacity = capacity.min(4096);
         Self {
             constructed: Default::default(),
             transient: Default::default(),
@@ -108,13 +113,14 @@ impl Inventory {
             death_holds: BTreeMap::new(),
             region_holds: BTreeMap::new(),
             npc_holds: BTreeMap::new(),
-            outbox: VecDeque::with_capacity(capacity.min(4096)),
-            capacity: capacity.min(4096),
+            outbox: VecDeque::with_capacity(operation_capacity),
+            row_capacity,
+            operation_capacity,
             next: 0,
         }
     }
     pub(crate) fn register_item(&mut self, item: InventoryItem) -> Result<(), Error> {
-        if self.items.len() >= self.capacity
+        if self.items.len() >= self.row_capacity
             || self.items.contains_key(&item.id)
             || self.reserved(item.id)
             || self.death_held_ancestor(&item)
@@ -137,7 +143,7 @@ impl Inventory {
         &mut self,
         container: InventoryContainer,
     ) -> Result<(), Error> {
-        if self.containers.len() >= self.capacity
+        if self.containers.len() >= self.row_capacity
             || self.containers.contains_key(&container.id)
             || self.reserved(container.id)
         {
@@ -155,17 +161,153 @@ impl Inventory {
     pub(crate) fn container(&self, id: EntityId) -> Option<&InventoryContainer> {
         self.containers.get(&id)
     }
+    /// Closing must revoke authority even when the generation counter is exhausted.
+    pub(crate) fn close_house_container(&mut self, id: EntityId) {
+        if let Some(c) = self.containers.get_mut(&id) {
+            c.open = false;
+            c.generation = c.generation.saturating_add(1);
+        }
+    }
+    pub(crate) fn set_world_container_open(
+        &mut self,
+        id: EntityId,
+        was_open: bool,
+        open: bool,
+        checkpoint_revision: Option<u64>,
+    ) -> Result<(), Error> {
+        let container = self
+            .containers
+            .get_mut(&id)
+            .ok_or(Error::MissingContainer)?;
+        if container.root_owner.is_some() || !container.accessible || container.open != was_open {
+            return Err(Error::AccessDenied);
+        }
+        let item = self.items.get_mut(&id).ok_or(Error::MissingItem)?;
+        if !item.is_container
+            || item.place != ItemPlace::World
+            || item.revision != container.revision
+        {
+            return Err(Error::InvalidState);
+        }
+        let generation = container.generation.checked_add(1).ok_or(Error::Capacity)?;
+        if let Some(revision) = checkpoint_revision {
+            if item.revision.checked_add(1) != Some(revision) {
+                return Err(Error::StaleView);
+            }
+            item.revision = revision;
+            container.revision = revision;
+        }
+        container.generation = generation;
+        container.open = open;
+        Ok(())
+    }
     pub(crate) fn reserved(&self, id: EntityId) -> bool {
         self.reserved.contains_key(&id)
             || self.death_holds.contains_key(&id)
             || self.region_holds.contains_key(&id)
             || self.npc_holds.contains_key(&id)
     }
+    pub(crate) fn reserved_items(&self) -> impl Iterator<Item = &InventoryItem> {
+        // Some holds fence a participant, such as a player or an NPC source,
+        // without an inventory item at that identity.
+        self.reserved
+            .keys()
+            .chain(self.death_holds.keys())
+            .chain(self.region_holds.keys())
+            .chain(self.npc_holds.keys())
+            .filter_map(|id| self.items.get(id))
+    }
     pub(crate) fn has_state(&self) -> bool {
         !self.items.is_empty() || !self.containers.is_empty() || !self.pending.is_empty()
     }
     pub(crate) fn can_accept(&self) -> bool {
-        self.pending.len() < self.capacity && self.outbox.len() < self.capacity
+        self.pending.len() < self.operation_capacity && self.outbox.len() < self.operation_capacity
+    }
+    fn carried_graph(
+        &self,
+        actor: EntityId,
+    ) -> Result<(Vec<InventoryItem>, Vec<InventoryContainer>), Error> {
+        let mut items = Vec::new();
+        let mut containers = vec![*self.container(actor).ok_or(Error::MissingContainer)?];
+        for item in self
+            .items
+            .values()
+            .filter(|item| self.owned(actor, item.id))
+        {
+            if items.len() == 1023 {
+                return Err(Error::Capacity);
+            }
+            if item.is_container {
+                containers.push(*self.container(item.id).ok_or(Error::MissingContainer)?);
+            }
+            items.push(item.clone());
+        }
+        Ok((items, containers))
+    }
+    pub(crate) fn apply_owned(
+        &mut self,
+        request: InventoryRequest,
+        authority: InventoryAuthority,
+        split: Option<bace_inventory::StackSplitPreparation>,
+    ) -> Result<u64, Error> {
+        let (items, containers) = self.carried_graph(authority.actor)?;
+        self.apply_scoped(
+            request,
+            authority,
+            split,
+            InventoryView {
+                items: &items,
+                containers: &containers,
+            },
+        )
+    }
+    pub(crate) fn apply_live_pickup(
+        &mut self,
+        request: InventoryRequest,
+        authority: InventoryAuthority,
+        split: Option<bace_inventory::StackSplitPreparation>,
+        root: EntityId,
+        inspected: &[InventoryItem],
+    ) -> Result<u64, Error> {
+        let (mut items, mut containers) = self.carried_graph(authority.actor)?;
+        for id in self.world_tree(root)? {
+            let current = self.item(id).ok_or(Error::MissingItem)?;
+            let index = inspected
+                .binary_search_by_key(&id, |row| row.id)
+                .map_err(|_| Error::StaleSnapshot)?;
+            if &inspected[index] != current {
+                return Err(Error::StaleSnapshot);
+            }
+            if current.is_container {
+                containers.push(*self.container(id).ok_or(Error::MissingContainer)?);
+            }
+            items.push(current.clone());
+        }
+        items.sort_unstable_by_key(|item| item.id);
+        containers.sort_unstable_by_key(|container| container.id);
+        self.apply_scoped(
+            request,
+            authority,
+            split,
+            InventoryView {
+                items: &items,
+                containers: &containers,
+            },
+        )
+    }
+    fn apply_scoped(
+        &mut self,
+        request: InventoryRequest,
+        authority: InventoryAuthority,
+        split: Option<bace_inventory::StackSplitPreparation>,
+        view: InventoryView<'_>,
+    ) -> Result<u64, Error> {
+        let proposal = if let Some(split) = split {
+            bace_inventory::propose_stack_split(request, authority, split, view)?
+        } else {
+            propose_inventory(request, authority, view)?
+        };
+        self.reserve(authority.actor, proposal)
     }
     pub(crate) fn apply(
         &mut self,
@@ -219,7 +361,7 @@ impl Inventory {
                 .containers
                 .len()
                 .checked_add(containers.len())
-                .is_none_or(|n| n > self.capacity)
+                .is_none_or(|n| n > self.row_capacity)
         {
             return Err(Error::Capacity);
         }
@@ -342,13 +484,40 @@ impl Inventory {
         )?;
         self.reserve(actor, proposal)
     }
+    pub(crate) fn limit_optional_burns(&self, actor: EntityId, burns: &mut Vec<(u32, u32)>) {
+        if burns.is_empty() {
+            return;
+        }
+        let mut remaining = BTreeMap::<u32, u32>::new();
+        for &(template, _) in burns.iter() {
+            remaining.insert(template, 0);
+        }
+        for item in self.items.values() {
+            if let Some(left) = remaining.get_mut(&item.template)
+                && !item.trade_reserved
+                && !item.active_pet
+                && !item.is_container
+                && matches!(item.place, ItemPlace::Contained { equipped: 0, .. })
+                && self.owned_by(item, actor)
+            {
+                *left = left.saturating_add(item.stack);
+            }
+        }
+        for (template, count) in burns.iter_mut().rev() {
+            let left = remaining.get_mut(template).expect("sampled template");
+            *count = (*count).min(*left);
+            *left -= *count;
+        }
+        burns.retain(|(_, count)| *count != 0);
+    }
     pub(crate) fn has_required(
         &self,
         actor: EntityId,
         required: &[(u32, u32)],
     ) -> Result<bool, Error> {
-        let items: Vec<_> = self.items.values().cloned().collect();
-        let containers: Vec<_> = self.containers.values().copied().collect();
+        // World and other players' objects must not count against this
+        // actor's component inventory view or its validation limit.
+        let (items, containers) = self.carried_graph(actor)?;
         bace_inventory::has_required_components(
             actor,
             required,
@@ -364,8 +533,9 @@ impl Inventory {
         required: &[(u32, u32)],
         consumed: &[(u32, u32)],
     ) -> Result<u64, Error> {
-        let items: Vec<_> = self.items.values().cloned().collect();
-        let containers: Vec<_> = self.containers.values().copied().collect();
+        // World and other players' objects must not count against this
+        // actor's component inventory view or its validation limit.
+        let (items, containers) = self.carried_graph(actor)?;
         let proposal = bace_inventory::propose_component_use(
             actor,
             required,
@@ -428,7 +598,7 @@ impl Inventory {
             .items
             .len()
             .checked_add(additions)
-            .is_none_or(|n| n > self.capacity)
+            .is_none_or(|n| n > self.row_capacity)
         {
             return Err(Error::Capacity);
         }
@@ -469,7 +639,7 @@ impl Inventory {
         None
     }
     pub(crate) fn retry(&mut self, operation: u64) -> Result<(), Error> {
-        if self.outbox.len() == self.capacity {
+        if self.outbox.len() == self.operation_capacity {
             return Err(Error::Capacity);
         }
         let p = self
@@ -575,6 +745,24 @@ impl Inventory {
         }
         self.outbox.retain(|id| *id != receipt.operation);
         Ok(p.ticket)
+    }
+    /// Immediate siblings resolve through exactly the same parent. Reuse
+    /// that answer only during this immutable traversal, even after a trade.
+    pub(crate) fn owned_items(&self, actor: EntityId) -> impl Iterator<Item = &InventoryItem> {
+        let mut last = None;
+        self.items.values().filter(move |item| {
+            let ItemPlace::Contained { container, .. } = item.place else {
+                return false;
+            };
+            if let Some((prior, owned)) = last
+                && prior == container
+            {
+                return owned;
+            }
+            let owned = self.owned_by(item, actor);
+            last = Some((container, owned));
+            owned
+        })
     }
     pub(crate) fn owned(&self, actor: EntityId, item: EntityId) -> bool {
         self.items

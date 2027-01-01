@@ -2,6 +2,16 @@
 
 Typed commands, effects and subsystem contracts.
 
+The shared `DefenseCheck` contract returns the probability of hitting a
+creature after the caller applies its combat modifiers. The physical and
+magic owners retain their own roll comparisons. The [defense and component
+curves](../../../docs/combat-probabilities.md) document the 99.5% threshold.
+
+`PhysicalSkill` distinguishes base skill for Armor Rending from current skill
+for weapon accuracy. A weapon or creature with the Armor Cleaving marker
+retains its highest spell formula level in the physical profile. An empty
+spellbook yields level zero. An absent marker yields `None`.
+
 Status: foundation; no complete gameplay or protocol compatibility claim.
 
 The first typed boundary carries authenticated action correlation and progression
@@ -66,3 +76,10 @@ Other progression rejections are terminal attempts. Simulation returns this boun
 outcome instead of stopping its command queue ahead of the receipt that releases
 the reservation. The inventory/XP queue regression covers that deadlock and the
 subsequent valid same-sequence attempt; malformed or replayed actions still reject.
+
+Staff book tickets carry the owning actor, action and operation identity,
+exact before and after revisions and the affected book. Title grants are
+issuer-only. The simulation checks the complete receipt before publication.
+`PhysicalRatings.critical_chance` is in percentage points, separate from
+critical damage. Pinned ACE Creature_Rating and WorldObject_Weapon supply
+the unit conversion tested in bace-combat and bace-magic.

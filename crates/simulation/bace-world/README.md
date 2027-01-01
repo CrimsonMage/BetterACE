@@ -14,6 +14,10 @@ and NPCs, excluding the door itself. Door-use visibility ignores only the target
 door's own collider; other obstacles remain authoritative. All currently admitted
 synthetic Bodies participate in collision; unsupported authentic ethereal/parented
 state is not silently inferred from content. Actual DAT admission remains gated.
+Door reach can span an admitted cell threshold. The GDLE `DistanceTo` radius
+calculation uses the target position in the actor's frame. The obstruction
+sweep runs between the collision shapes above floor level. The two-cell
+regression covers a portal with a floor seam and rejection beyond use radius.
 
 World now exposes immutable actor-state/resource projections and atomically
 prechecked vital batches. Health remains solely in Combatant; mana/stamina must
@@ -42,20 +46,26 @@ through the entry pink bubble; `OnTeleportComplete` clears it. Ordinary actor
 insertion keeps its dynamic-overlap check. The world owner regression verifies
 shared entry, ordinary rejection and static-wall rejection; stock-client entry
 remains unqualified.
-A reusable bounded dynamic-collider buffer includes prepared actor spheres or
-cylinders; projectile queries use those same accepted actor shapes and geometry.
-Missing geometry blocks an actor and emits `take_geometry_blocked` rather than
-terminating every actor's tick. The old synthetic scene path remains separately
-explicit. This integration is still gated on complete asset/admission preparation
+A reusable dynamic-collider index includes prepared actor spheres and cylinders.
+The physics tick advances through its object-ID-ordered buffer when refreshing
+accepted collider poses and updates cell membership immediately on crossing.
+Later actors' sweeps see earlier actors' accepted poses during the same tick.
+Projectile queries use those same accepted actor shapes and geometry.
+Missing geometry rejects the sweep at the last accepted pose and records the
+blocked actor through `take_geometry_blocked`. The actor keeps its admitted
+Ready stance so later controls can retreat through valid geometry. The old
+synthetic scene path remains explicit. This integration is still gated on complete asset/admission preparation
 and authentic trajectory qualification; it is not a declaration of playable AC
 movement. `validate_vital_batch` exposes the same pure preflight used by atomic
 vital mutation, allowing projectile launch to validate resource debits first.
 
 World now owns generation-correlated server motion controllers and bounded hook/
 completion output. Completed cyclic playback remains owned until replacement or
-explicit safe retirement. Pending events prevent retirement. Rootless player cast
-chains preserve authorized locomotion; nonzero-root grounded cast sliding is
-explicitly rejected rather than combining client pose or unqualified root motion.
+explicit safe retirement. Pending events prevent retirement. When a region goes
+dormant, admitted attacks release their cursor through the bounded cancellation
+queue so region retirement can proceed after combat consumes those events.
+Rootless player cast chains preserve authorized locomotion. World rejects
+grounded cast sliding that would combine nonzero root motion with manual input.
 
 Mana reservations retain resource ownership while component/portal commits are
 pending. Only Mana can be reserved; health/stamina combat operations continue.
@@ -91,8 +101,18 @@ against synthetic cell/container adapters. Thirty PVS/distance vectors and twent
 replication clamp/expiry vectors qualify those policies; they do not establish
 complete object packet projection or stock-client readiness. The runtime's ignored
 `visibility_assets` test compares admitted metadata with fingerprinted raw EnvCells.
-The bounded query sample covers 2,000 actors and 128 observers, reusing one output
-buffer across 1,280 queries; timing is local evidence, not a shard-capacity claim.
+The world caches sorted membership for up to 16 outdoor landblocks or exact
+indoor cells, with 32,768 IDs total (128 KiB). Larger sets use scratch storage.
+Admission, movement between cells, removal and metadata changes invalidate
+membership. Each query still checks portal state, dormancy, current positions
+and output limits. No per-observer knowledge or accepted poses are cached.
+
+Run `cargo test --release -p bace-world --test visibility -- --ignored --nocapture`
+for the 2,000 actor, 128 observer sample. Twelve alternating before/after runs
+pinned to one CPU gave median times of 77.16 ms and 58.86 ms per 1,280 queries
+respectively. Each produced 993,720 candidates with one reused output buffer.
+These local results cover stable membership across 16 landblocks. They do not
+measure moving crowds, packet delivery or end-to-end shard capacity.
 Original GDLE `TryBeginCast` gate and queue methods qualify the distinction in
 `gdle_sequence_queue`; other cast, portal and durability checks remain separate.
 

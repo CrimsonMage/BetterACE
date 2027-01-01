@@ -26,10 +26,7 @@ pub fn gdle_transfer(
 ) -> Result<TransferChange, E> {
     valid(source)?;
     valid(destination)?;
-    if !proportion.is_finite()
-        || !(0.0..=1.0).contains(&proportion)
-        || !loss.is_finite()
-        || !(0.0..=1.0).contains(&loss)
+    if !crate::valid_transfer_rates(proportion, loss)
         || [drain, boost].iter().any(|v| !v.is_finite() || *v < 0.0)
     {
         return Err(E::InvalidModifier);

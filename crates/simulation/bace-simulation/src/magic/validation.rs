@@ -1,5 +1,25 @@
 use super::*;
 
+#[cfg(test)]
+#[test]
+fn rare_rolls_refine_the_same_draw_without_shifting_the_next_roll() {
+    let mut ordinary = bace_random::RandomRoot::new([7; 32], 1)
+        .unwrap()
+        .event_stream([2; 16], bace_random::Domain::Magic)
+        .unwrap();
+    let mut precise = ordinary.clone();
+    let mut refined = false;
+    for _ in 0..256 {
+        let base = f64::from(unit(&mut ordinary).unwrap());
+        let value = probability_draw(&mut precise, true).unwrap();
+        assert!((base..base + 2_f64.powi(-24)).contains(&value));
+        refined |= value != base;
+        assert_eq!(ordinary.position(), precise.position());
+    }
+    assert!(refined);
+    assert_eq!(ordinary.next_u64().unwrap(), precise.next_u64().unwrap());
+}
+
 pub(super) fn vital_after_cost(
     world: &World,
     actor: EntityId,
@@ -34,6 +54,34 @@ pub(super) fn unit(random: &mut RandomStream) -> Result<f32, CastRejection> {
         .map_err(|_| CastRejection::InvalidState)? as f32)
         / (1_u32 << 24) as f32)
 }
+
+/// Preserve the usual draw for ordinary probabilities. For small odds, keep
+/// its 24 bits as the prefix and use 29 more bits from the same stream word.
+pub(super) fn probability_draw(
+    random: &mut RandomStream,
+    extended: bool,
+) -> Result<f64, CastRejection> {
+    if !extended {
+        return unit(random).map(f64::from);
+    }
+    let bits = random.next_u64().map_err(|_| CastRejection::InvalidState)?;
+    Ok((bits.rotate_right(24) >> 11) as f64 / (1_u64 << 53) as f64)
+}
+
+pub(super) fn spell_resisted(
+    skill: u32,
+    defense: u32,
+    random: &mut RandomStream,
+) -> Result<bool, CastRejection> {
+    let draw = probability_draw(
+        random,
+        bace_gameplay_api::DefenseCheck::uses_extended_curve(skill, defense),
+    )?;
+    bace_magic::resisted(skill, defense, draw)
+        .map(|v| v.0)
+        .map_err(|_| CastRejection::InvalidState)
+}
+
 pub(super) fn roll_range(random: &mut RandomStream, a: i32, b: i32) -> Result<i32, CastRejection> {
     let lo = a.min(b);
     let hi = a.max(b);
@@ -42,6 +90,35 @@ pub(super) fn roll_range(random: &mut RandomStream, a: i32, b: i32) -> Result<i3
         .below(width)
         .map_err(|_| CastRejection::InvalidState)? as i64;
     i32::try_from(i64::from(lo) + offset).map_err(|_| CastRejection::InvalidState)
+}
+impl Magic {
+    /// ACE Player_Magic checks NotIndoor and NotOutdoor both before windup
+    /// and at release. LandblockId.Indoors tests the low cell word.
+    pub(super) fn validate_spell_location(
+        &self,
+        world: &World,
+        actor: EntityId,
+        target: Option<EntityId>,
+        spell: u32,
+    ) -> Result<(), CastRejection> {
+        let flags = self.damage_spell_flags.get(&spell).copied().unwrap_or(0);
+        if flags & 0x60 == 0 {
+            return Ok(());
+        }
+        for id in std::iter::once(actor).chain(target.filter(|id| *id != actor)) {
+            let (cell, _) = world
+                .actor_state(id)
+                .map_err(|_| CastRejection::InvalidTarget)?;
+            if !location_allowed(flags, cell) {
+                return Err(CastRejection::InvalidTarget);
+            }
+        }
+        Ok(())
+    }
+}
+pub(super) fn location_allowed(flags: u32, cell: CellId) -> bool {
+    let indoors = cell.0 & 0xffff >= 0x100;
+    flags & (if indoors { 0x20 } else { 0x40 }) == 0
 }
 pub(super) fn observe(
     world: &World,
@@ -180,10 +257,7 @@ pub(super) fn validate_effect(effect: &SpellEffect) -> Result<(), CastRejection>
                 || !spec.offset.is_finite()
                 || spec.dimensions.contains(&0)
                 || spec.dimensions.iter().any(|n| *n > 1024)
-                || u64::from(spec.dimensions[0])
-                    * u64::from(spec.dimensions[1])
-                    * u64::from(spec.dimensions[2])
-                    != u64::from(spec.count)
+                || !spec.valid_grid_count()
                 || spec.minimum_damage > spec.maximum_damage
                 || spec.maximum_damage > i32::MAX as u32
             {
@@ -199,16 +273,13 @@ pub(super) fn validate_effect(effect: &SpellEffect) -> Result<(), CastRejection>
         SpellEffect::Transfer {
             proportion, loss, ..
         } => {
-            if !proportion.is_finite()
-                || !(0.0..=1.0).contains(proportion)
-                || !loss.is_finite()
-                || !(0.0..=1.0).contains(loss)
-            {
+            if !bace_magic::valid_transfer_rates(*proportion, *loss) {
                 return Err(CastRejection::InvalidState);
             }
         }
         SpellEffect::Dispel(spec) | SpellEffect::FellowshipDispel(spec)
-            if spec.minimum_power > spec.maximum_power =>
+            if spec.minimum_power > spec.maximum_power
+                || spec.minimum_count > spec.maximum_count =>
         {
             return Err(CastRejection::InvalidState);
         }
@@ -235,4 +306,31 @@ pub(super) fn helpful_spell(spell: &PreparedSpell) -> bool {
             } | SpellEffect::Projectile(_)
                 | SpellEffect::LifeProjectile { .. }
         )
+}
+
+/// ACE HandleCastSpell_Transfer excludes dead targets. Recheck at release
+/// because a creature may have died during the gesture or an output wait.
+pub(super) fn validate_transfer_target(
+    world: &World,
+    effect: &SpellEffect,
+    actor: EntityId,
+    target: EntityId,
+) -> Result<(), CastRejection> {
+    let SpellEffect::Transfer {
+        source,
+        destination,
+        source_is_caster,
+        destination_is_caster,
+        ..
+    } = effect
+    else {
+        return Ok(());
+    };
+    // Amplification must never debit and credit the same pool.
+    if (source == destination && (source_is_caster == destination_is_caster || actor == target))
+        || world.combatant(target).is_some_and(|c| c.health() == 0)
+    {
+        return Err(CastRejection::InvalidTarget);
+    }
+    Ok(())
 }

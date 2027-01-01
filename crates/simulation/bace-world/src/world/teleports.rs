@@ -56,7 +56,7 @@ impl World {
                 })
             };
             if let Some(shape) = actor.body.collision_shape() {
-                for (sphere, height) in shape.obstacles() {
+                for (sphere, height) in shape.movement_obstacles() {
                     add(sphere, height);
                 }
             } else {
@@ -88,7 +88,7 @@ impl World {
                         request.destination.0,
                         request.position,
                         shape,
-                        &dynamics,
+                        if shape.is_ethereal() { &[] } else { &dynamics },
                         request.actor.0,
                     )
                     .map_err(PhysicsError::from)?;

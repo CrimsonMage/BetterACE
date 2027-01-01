@@ -6,13 +6,23 @@ use crate::{
 use bace_gameplay_api::{SkillTrainingChange, SkillTrainingRejection, TrainSkill};
 
 #[derive(Debug)]
-pub struct SkillProposal {
+pub struct SkillProposal<T = SkillTransitionChange> {
     before: CharacterProgression,
     after: CharacterProgression,
-    change: SkillTransitionChange,
+    change: T,
 }
-impl SkillProposal {
-    pub fn change(&self) -> SkillTransitionChange {
+impl<T: Copy> SkillProposal<T> {
+    pub fn into_device(self) -> SkillProposal<crate::DeviceChange>
+    where
+        T: Into<crate::DeviceChange>,
+    {
+        SkillProposal {
+            before: self.before,
+            after: self.after,
+            change: self.change.into(),
+        }
+    }
+    pub fn change(&self) -> T {
         self.change
     }
     /// Read-only proposed state for a frozen save adapter. Do not publish before
@@ -28,7 +38,7 @@ impl SkillProposal {
     }
 }
 #[derive(Debug)]
-pub struct StaleSkillProposal(pub SkillProposal);
+pub struct StaleSkillProposal<T = SkillTransitionChange>(pub SkillProposal<T>);
 impl CharacterProgression {
     pub fn propose_train_skill(
         &self,
@@ -67,10 +77,10 @@ impl CharacterProgression {
     }
     /// Call only after the exact proposal's database commit is confirmed. A
     /// rejection returns ownership of the pending proposal for recovery.
-    pub fn adopt_skill_proposal(
+    pub fn adopt_skill_proposal<T>(
         &mut self,
-        proposal: SkillProposal,
-    ) -> Result<SkillTransitionChange, Box<StaleSkillProposal>> {
+        proposal: SkillProposal<T>,
+    ) -> Result<T, Box<StaleSkillProposal<T>>> {
         let before = &proposal.before;
         if self.revision != before.revision
             || self.available_experience != before.available_experience
@@ -96,10 +106,10 @@ impl CharacterProgression {
             augmentation_added: false,
         }
     }
-    fn propose(
+    pub(crate) fn propose<T>(
         &self,
-        apply: impl FnOnce(&mut Self) -> Result<SkillTransitionChange, SkillTransitionError>,
-    ) -> Result<SkillProposal, SkillTransitionError> {
+        apply: impl FnOnce(&mut Self) -> Result<T, SkillTransitionError>,
+    ) -> Result<SkillProposal<T>, SkillTransitionError> {
         if self.training.is_none() {
             return Err(SkillTrainingRejection::Unavailable.into());
         }

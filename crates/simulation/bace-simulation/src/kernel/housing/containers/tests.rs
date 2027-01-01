@@ -1,0 +1,184 @@
+use super::*;
+use bace_gameplay_api::SessionId;
+use bace_housing::{HouseGuest, HousingState, PurchaseRules};
+use bace_inventory::{InventoryContainer, InventoryItem, ItemPlace};
+use bace_types::AccountId;
+
+const CHEST: HouseContainer = HouseContainer {
+    id: EntityId(0x70123123),
+    house: EntityId(0x70123100),
+    template: 9687,
+    use_radius_mm: 1000,
+    kind: HouseContainerKind::Storage,
+};
+const OWNER: CharacterBinding = CharacterBinding {
+    actor: EntityId(10),
+    account: AccountId(50),
+    session: SessionId(4),
+};
+
+#[test]
+fn house_container_requires_owner_account_for_visible_hook_and_explicit_storage_for_guest() {
+    let mut registration = crate::HousingRegistration {
+        slumlord: EntityId(20),
+        state: HousingState {
+            house: CHEST.house,
+            revision: 2,
+            owner: Some(OWNER.actor),
+            allegiance_monarch: None,
+            generation: 1,
+            purchased_at: 1000,
+            period_start: 1000,
+            rent_due: 2000,
+            interval_seconds: 1000,
+            maintenance_free: false,
+            open: true,
+            storage_open: false,
+            hooks_visible: true,
+            guests: vec![HouseGuest {
+                player: EntityId(12),
+                storage: false,
+            }],
+            rent: vec![],
+        },
+        rules: PurchaseRules {
+            minimum_level: 1,
+            requires_monarch: false,
+            minimum_rank: 0,
+            account_age_seconds: 0,
+            cooldown_seconds: 0,
+            apartment: false,
+            buy: vec![],
+        },
+        owner_account: Some(OWNER.account.0),
+    };
+    let hook = HouseContainer {
+        kind: HouseContainerKind::Hook {
+            hook_type: 1,
+            item_types: u32::MAX,
+        },
+        ..CHEST
+    };
+    let alt = CharacterBinding {
+        actor: EntityId(11),
+        ..OWNER
+    };
+    let guest = CharacterBinding {
+        actor: EntityId(12),
+        account: AccountId(60),
+        ..OWNER
+    };
+    assert!(CHEST.permits(&registration, OWNER));
+    assert!(CHEST.permits(&registration, alt));
+    assert!(hook.permits(&registration, alt));
+    assert!(!CHEST.permits(&registration, guest));
+    registration.state.guests[0].storage = true;
+    assert!(CHEST.permits(&registration, guest));
+    assert!(!hook.permits(&registration, guest));
+    registration.state.hooks_visible = false;
+    assert!(!hook.permits(&registration, OWNER));
+    registration.state.owner = None;
+    assert!(!CHEST.permits(&registration, OWNER));
+    assert!(!CHEST.permits(&registration, guest));
+}
+
+#[test]
+fn house_container_checks_connection_epoch_and_revokes_on_generation_change() {
+    let mut kernel = Kernel::new(bace_world::World::default(), 16).unwrap();
+    kernel
+        .register_inventory_container(InventoryContainer {
+            id: CHEST.id,
+            revision: 1,
+            root_owner: None,
+            slots: 26,
+            pack_slots: 1,
+            burden_limit: 0,
+            accessible: true,
+            open: true,
+            generation: 7,
+        })
+        .unwrap();
+    kernel
+        .register_inventory_item(InventoryItem {
+            id: CHEST.id,
+            structure: None,
+            revision: 1,
+            template: CHEST.template,
+            stack_key: 1,
+            place: ItemPlace::World,
+            stack: 1,
+            maximum_stack: 1,
+            unit_burden: 0,
+            unit_value: 0,
+            pack_slot: false,
+            is_container: true,
+            attuned: false,
+            trade_reserved: false,
+            active_pet: false,
+            unique: false,
+            quest_allowed: true,
+            valid_wield: 0,
+            incompatible_wield: 0,
+            wield_requirements_met: true,
+        })
+        .unwrap();
+    let view = HouseContainerView {
+        container: CHEST,
+        binding: OWNER,
+        access_generation: 23,
+        view_generation: 7,
+        source_revision: 3,
+        activation_epoch: 2,
+        monarch: None,
+    };
+    kernel.house_containers.insert(CHEST.id, view);
+    kernel.region_content_heads.insert(0x123, (2, 3, [1; 32]));
+    let context = ActionContext {
+        actor: OWNER.actor,
+        session: OWNER.session,
+        account: OWNER.account,
+        sequence: 2,
+    };
+    // A late acknowledgement of an older eviction must not revoke a view
+    // already opened under the subsequent owner's generation.
+    kernel.invalidate_house_containers(CHEST.house, 22);
+    assert_eq!(kernel.checked_house_view(context, CHEST.id), Ok(Some(view)));
+    assert_eq!(
+        kernel.checked_house_view(
+            ActionContext {
+                session: SessionId(7),
+                ..context
+            },
+            CHEST.id
+        ),
+        Err(I::AccessDenied)
+    );
+    kernel.region_content_heads.insert(0x123, (3, 3, [1; 32]));
+    assert_eq!(
+        kernel.checked_house_view(context, CHEST.id),
+        Err(I::StaleView)
+    );
+    kernel.invalidate_house_containers(CHEST.house, 24);
+    assert_eq!(kernel.checked_house_view(context, CHEST.id), Ok(None));
+    assert!(!kernel.inventory.container(CHEST.id).unwrap().open);
+}
+
+#[test]
+fn house_container_hook_requires_matching_mount_and_item_flags() {
+    let floor = HouseContainerKind::Hook {
+        hook_type: 1,
+        item_types: u32::MAX,
+    };
+    let restricted_wall = HouseContainerKind::Hook {
+        hook_type: 2,
+        item_types: 0x20,
+    };
+    // Stock firewood (244) has Int151=9 (floor + yard). An unrestricted
+    // floor must accept it but reject a ceiling-only chandelier (241).
+    assert!(floor.accepts_item(9, 0x80));
+    assert!(!floor.accepts_item(4, 0x80));
+    assert!(!floor.accepts_item(0, 0x80));
+    assert!(!floor.accepts_item(9, 0));
+    assert!(restricted_wall.accepts_item(3, 0x20));
+    assert!(!restricted_wall.accepts_item(3, 0x80));
+}

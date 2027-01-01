@@ -195,11 +195,13 @@ fn recipe() -> PreparedRecipe {
         }],
     };
     PreparedRecipe {
+        keyring: None,
         id: 1,
         revision: 1,
         requirements: vec![],
         success: branch.clone(),
         failure: branch,
+        ammunition: vec![],
         increment_tinker_count: true,
         proficiency: None,
     }

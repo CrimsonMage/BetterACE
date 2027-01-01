@@ -96,11 +96,7 @@ impl Combat {
         {
             return Err(SkillRefreshError::InvalidInput);
         }
-        let existing = self
-            .physical_motions
-            .keys()
-            .filter(|k| k.0 == actor)
-            .count();
+        let existing = self.physical_motion_count(actor);
         if self.physical_motions.len() - existing + prepared.motions.len()
             > self.capacity.saturating_mul(128)
         {
@@ -130,7 +126,7 @@ impl Combat {
         registry_revision: u64,
     ) {
         let actor = prepared.actor;
-        self.physical_motions.retain(|key, _| key.0 != actor);
+        self.remove_physical_motions(actor);
         for (_, _, chain) in &prepared.motions {
             self.physical_motions.insert(
                 super::motion::key(actor, chain).expect("validated equipment motion"),

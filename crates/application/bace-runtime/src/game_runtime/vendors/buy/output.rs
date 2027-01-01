@@ -300,6 +300,30 @@ fn project_committed(
     for change in changes {
         let after = &change.after;
         if let Some(before) = &change.before {
+            if ticket.resident
+                && before.stack == after.stack
+                && after.place != bace_inventory::ItemPlace::Removed
+            {
+                // Compacting a pack shifts existing slots. The client performs
+                // those shifts as it applies the actual removal and insertion.
+                continue;
+            }
+            if ticket.resident {
+                if after.place == bace_inventory::ItemPlace::Removed {
+                    steps.push(P::Remove(after.id));
+                    removed.push(after.id);
+                } else {
+                    steps.push(P::Stack {
+                        item: after.id,
+                        quantity: after.stack,
+                        value: after
+                            .stack
+                            .checked_mul(after.unit_value)
+                            .ok_or("vendor stack value overflow")?,
+                    });
+                }
+                continue;
+            }
             if before.template != 273
                 || before.id != after.id
                 || after.stack >= before.stack
@@ -370,7 +394,18 @@ fn project_committed(
             });
         }
     }
-    if burden != final_burden || coin != i64::from(final_coin) {
+    if ticket.resident {
+        steps.push(P::PrivateProperty {
+            property: 5,
+            value: PropertyValue::Int(
+                i32::try_from(final_burden).map_err(|_| "vendor burden range")?,
+            ),
+        });
+        steps.push(P::PrivateProperty {
+            property: 20,
+            value: PropertyValue::Int(final_coin),
+        });
+    } else if burden != final_burden || coin != i64::from(final_coin) {
         return Err("vendor Buy final output counters mismatch".into());
     }
     steps.push(P::Effect(bace_wire::CombatEffect::Sound {
@@ -517,7 +552,8 @@ mod tests {
                 hash: [9; 32],
                 sell_rate: Some(1.0),
             },
-            state,
+            state: Some(state),
+            resident: None,
             listing,
             inventory: vec![],
             fresh,
@@ -542,7 +578,7 @@ mod tests {
             requests: vec![],
             prepared: None,
             ticket: Some(ticket.clone()),
-            operation: Some(operation),
+            operation: Some(TradeSave::Durable(operation)),
             committed,
             receipt: Some(receipt),
             critical: false,

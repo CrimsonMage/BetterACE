@@ -4,9 +4,23 @@ use super::*;
 impl Kernel {
     pub(super) fn service_magic_components(&mut self) {
         for _ in 0..32 {
-            let Some(pending) = self.magic.pending_components() else {
+            let Some(mut pending) = self.magic.pending_components() else {
                 break;
             };
+            if pending.item.is_none() && pending.optional {
+                // ACE TryBurnComponents still consumes owned reagents with
+                // requirements disabled. It drops missing draws in reverse
+                // formula order, without drawing again on a reservation retry.
+                self.inventory
+                    .limit_optional_burns(pending.actor, &mut pending.consumed);
+                if pending.consumed.is_empty() {
+                    self.magic
+                        .confirm_components(pending.cast, pending.actor, true)
+                        .expect("pending unbound optional cast");
+                    continue;
+                }
+                pending.required.clone_from(&pending.consumed);
+            }
             let mut resources = match self.magic.prepare_component_resources(
                 pending.actor,
                 pending.cast,
@@ -21,7 +35,22 @@ impl Kernel {
                     continue;
                 }
             };
-            match self.propose_component_use(pending.actor, &pending.required, &pending.consumed) {
+            let proposal = if let Some((item, cost)) = &pending.item {
+                match self.propose_item_debit(pending.actor, item, *cost) {
+                    Ok((operation, change)) => {
+                        resources.item_mana = Some(change);
+                        Ok(operation)
+                    }
+                    Err(error) => {
+                        self.magic
+                            .fail_component_request(pending.actor, pending.cast, error);
+                        continue;
+                    }
+                }
+            } else {
+                self.propose_component_use(pending.actor, &pending.required, &pending.consumed)
+            };
+            match proposal {
                 Ok(operation) => {
                     // Registry preparation can advance the character revision at a
                     // heartbeat. Capture the aggregate fence only after those
@@ -96,15 +125,21 @@ impl Kernel {
                         self.inventory
                             .claim(operation)
                             .expect("new magic burn proposal");
+                        if pending.item.is_some() {
+                            self.magic.publish_item_debit(pending.actor, pending.cast);
+                        } else {
+                            self.magic.publish_component_debit(pending);
+                        }
                     }
                 }
-                Err(bace_gameplay_api::InventoryRejection::Requirements) => {
-                    self.magic.fail_component_request(
-                        pending.actor,
-                        pending.cast,
-                        bace_gameplay_api::CastRejection::MissingComponents,
-                    )
-                }
+                Err(
+                    bace_gameplay_api::InventoryRejection::Requirements
+                    | bace_gameplay_api::InventoryRejection::MissingContainer,
+                ) => self.magic.fail_component_request(
+                    pending.actor,
+                    pending.cast,
+                    bace_gameplay_api::CastRejection::MissingComponents,
+                ),
                 Err(_) => break,
             }
         }

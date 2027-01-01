@@ -79,12 +79,8 @@ impl Host<'_> {
             _ => Err(NpcFailure::Unsupported),
         }
     }
-    fn now(&self) -> Result<u32, NpcFailure> {
-        self.state
-            .epoch
-            .ok_or(NpcFailure::MissingContent)?
-            .checked_add(u32::try_from(self.tick / 30).map_err(|_| NpcFailure::InvalidInput)?)
-            .ok_or(NpcFailure::InvalidInput)
+    pub(super) fn now(&self) -> Result<u32, NpcFailure> {
+        self.state.unix_seconds_at(self.tick)
     }
     fn pending(
         &mut self,
@@ -179,6 +175,34 @@ impl NativeEmoteHost for Host<'_> {
                         .map(to_value)
                         .map(NpcQueryValue::Value)
                         .unwrap_or(NpcQueryValue::Absent));
+                }
+                if let Some(player) = self.characters.get(actor) {
+                    match (f, stat) {
+                        (NpcPropertyFamily::Int, 261) => {
+                            let ui = self
+                                .characters
+                                .ui(actor)
+                                .ok_or(NpcFailure::MissingContent)?;
+                            return Ok(NpcQueryValue::Value(NpcValue::Int(
+                                ui.display_title as i32,
+                            )));
+                        }
+                        (NpcPropertyFamily::Int64, 2) => {
+                            return Ok(NpcQueryValue::Value(NpcValue::Int64(
+                                player.available_experience() as i64,
+                            )));
+                        }
+                        (NpcPropertyFamily::Int64, 6 | 7) => {
+                            return Ok(player.luminance().map_or(NpcQueryValue::Absent, |lum| {
+                                NpcQueryValue::Value(NpcValue::Int64(if stat == 6 {
+                                    lum.available
+                                } else {
+                                    lum.maximum
+                                }))
+                            }));
+                        }
+                        _ => {}
+                    }
                 }
                 if let Some(value) = self
                     .characters
@@ -441,6 +465,12 @@ impl NativeEmoteHost for Host<'_> {
                     NpcPropertyMutation::AddInt(_) => NpcPropertyFamily::Int,
                 };
                 if self.characters.get(actor).is_some()
+                    && requested_family == NpcPropertyFamily::Int
+                    && matches!(stat, 261 | 262)
+                {
+                    return Err(NpcFailure::Unsupported);
+                }
+                if self.characters.get(actor).is_some()
                     && ((requested_family == NpcPropertyFamily::Int
                         && matches!(stat, 23 | 25 | 390))
                         || (requested_family == NpcPropertyFamily::Int64 && stat == 1))
@@ -481,6 +511,24 @@ impl NativeEmoteHost for Host<'_> {
                         )
                     }
                 };
+                if f == F::Int64 && matches!(stat, 6 | 7) && self.characters.get(actor).is_some() {
+                    let Some(change) = self
+                        .characters
+                        .luminance_property(actor, stat, after)
+                        .map_err(|_| NpcFailure::InvalidInput)?
+                    else {
+                        return Ok(completed);
+                    };
+                    return self.pending(
+                        c,
+                        NpcEffect::Property {
+                            actor,
+                            aggregate: self.aggregate_fence(actor, true)?,
+                            change,
+                        },
+                        completed,
+                    );
+                }
                 let change = properties
                     .propose(f, stat, after)
                     .map_err(|_| NpcFailure::InvalidInput)?;
@@ -695,11 +743,42 @@ impl NativeEmoteHost for Host<'_> {
                         ..
                     }
                 );
-                let credit = self
-                    .characters
-                    .get(actor)
-                    .ok_or(NpcFailure::MissingActor)?
-                    .propose_luminance(amount, spend, bace_character::LuminanceModifiers::default())
+                let player = self.characters.get(actor).ok_or(NpcFailure::MissingActor)?;
+                // Player_Luminance.AddLuminance treats absent available/maximum
+                // as zero and skips a full balance. No pending stage is needed.
+                if amount < 0 {
+                    return Err(NpcFailure::InvalidInput);
+                }
+                let Some(balance) = player.luminance() else {
+                    return Ok(completed);
+                };
+                if (!spend
+                    && (balance.available == balance.maximum
+                        || matches!(
+                            self.properties(actor).and_then(|p| p.get(F::Int, 188)),
+                            Some(V::Int(12 | 13))
+                        )))
+                    || (spend && amount > balance.available)
+                {
+                    return Ok(completed);
+                }
+                let requested = if !spend && self.state.shared_experience {
+                    let scaled =
+                        f64::from(amount as f32 * self.services.experience_modifier(actor)?)
+                            .round_ties_even();
+                    if !(0.0..i64::MAX as f64).contains(&scaled) {
+                        return Err(NpcFailure::InvalidInput);
+                    }
+                    scaled as i64
+                } else {
+                    amount
+                };
+                let credit = player
+                    .propose_luminance(
+                        requested,
+                        spend,
+                        bace_character::LuminanceModifiers::default(),
+                    )
                     .map_err(|_| NpcFailure::InvalidInput)?;
                 self.pending(c, NpcEffect::Luminance { actor, credit }, completed)
             }
@@ -722,6 +801,51 @@ impl NativeEmoteHost for Host<'_> {
                     operation: NpcOperation::LockFellow { quest },
                 });
                 Ok(completed)
+            }
+            NpcOperation::Reward {
+                kind: NpcRewardKind::Enlightenment,
+                ..
+            } => {
+                let actor = c.target.ok_or(NpcFailure::MissingActor)?;
+                let character = self
+                    .characters
+                    .native_services(actor)
+                    .ok_or(NpcFailure::MissingActor)?;
+                let properties = self
+                    .world
+                    .properties(actor)
+                    .ok_or(NpcFailure::MissingContent)?;
+                let integer = |id| match properties.get(F::Int, id) {
+                    Some(V::Int(value)) => *value,
+                    _ => 0,
+                };
+                let blocked = bace_character::check_enlightenment(
+                    character,
+                    integer,
+                    self.services.main_pack_space(actor)?,
+                )
+                .err()
+                .map(bace_character::EnlightenmentError::message)
+                .or_else(|| {
+                    self.services
+                        .has_equipment(actor)
+                        .then_some("Remove your equipped items before enlightenment.")
+                });
+                if let Some(message) = blocked {
+                    if self.state.notifications.len() >= self.state.capacity {
+                        return Err(NpcFailure::Capacity);
+                    }
+                    self.state.notifications.push_back(NpcNotification {
+                        context: c,
+                        operation: NpcOperation::Text {
+                            kind: NpcTextKind::Direct,
+                            text: message.into(),
+                            extent: 1.0,
+                        },
+                    });
+                    return Ok(completed);
+                }
+                self.pending(c, NpcEffect::Service(operation), completed)
             }
             NpcOperation::Event { name, start } => {
                 self.state

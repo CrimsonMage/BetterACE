@@ -12,6 +12,7 @@ mod tests;
 struct Pending {
     context: ActionContext,
     correlation: u64,
+    action: bace_wire::opcode::GameActionType,
     observations: LocomotionObservations,
     result: Option<Arc<LocomotionOutcome>>,
 }
@@ -60,6 +61,7 @@ fn rejection_diagnostic_kind(reason: LocomotionRejection) -> u8 {
         R::MissingAssets => 14,
         R::TooTired => 15,
         R::Capacity => 16,
+        R::TooEncumbered => 17,
     }
 }
 impl GameRuntime {
@@ -234,6 +236,7 @@ impl GameRuntime {
             // Body epoch. The simulation owner uses only its canonical value.
             teleport: epochs.teleport,
             request: input.request,
+            manual_heading: input.observations.manual_heading(),
         });
         match self.simulation.input().try_submit(command) {
             Ok(()) => {
@@ -266,6 +269,7 @@ impl GameRuntime {
                     Pending {
                         context: input.context,
                         correlation,
+                        action: envelope.action,
                         observations: input.observations,
                         result: None,
                     },
@@ -311,6 +315,7 @@ impl GameRuntime {
                 result.context.sequence,
                 result.tick,
                 result.result.as_ref().err().copied(),
+                pending.action,
             );
             let connected = self
                 .sessions
@@ -326,7 +331,7 @@ impl GameRuntime {
             if connected {
                 let correction = match &result.result {
                     Ok(accepted) => needs_forced_position(pending.observations, &accepted.view),
-                    Err(_) => true,
+                    Err(reason) => rejection_needs_forced_position(*reason),
                 };
                 if correction {
                     correction_detail = Some(match &result.result {
@@ -390,8 +395,8 @@ impl GameRuntime {
                     "info",
                     "game.movement_correction_requested",
                     &format!(
-                        "session {} generation {}: message sequence {}, {detail}",
-                        key.id, key.generation, receipt_diagnostic.0
+                        "session {} generation {}: action {:#06x}, message sequence {}, {detail}",
+                        key.id, key.generation, receipt_diagnostic.3.0, receipt_diagnostic.0
                     ),
                 );
             }
@@ -404,8 +409,8 @@ impl GameRuntime {
                     "warn",
                     "game.movement_rejected",
                     &format!(
-                        "session {} generation {}: message sequence {}, simulation tick {}, reason {reason:?}",
-                        key.id, key.generation, receipt_diagnostic.0, receipt_diagnostic.1
+                        "session {} generation {}: action {:#06x}, message sequence {}, simulation tick {}, reason {reason:?}",
+                        key.id, key.generation, receipt_diagnostic.3.0, receipt_diagnostic.0, receipt_diagnostic.1
                     ),
                 );
             }
@@ -413,12 +418,30 @@ impl GameRuntime {
         Ok(())
     }
 }
+fn rejection_needs_forced_position(reason: LocomotionRejection) -> bool {
+    use LocomotionRejection as R;
+    matches!(
+        reason,
+        R::Invalid | R::MissingAssets | R::TooTired | R::TooEncumbered
+    )
+}
 fn needs_forced_position(
     observation: LocomotionObservations,
     view: &bace_gameplay_api::visibility::AcceptedObjectView,
 ) -> bool {
+    // The retail JumpPack carries prediction, never an impulse. Correct
+    // grossly impossible takeoff speeds even when the origin is plausible.
+    // LocomotionProfile limits translation to 50 m/s. With player scale 1,
+    // jump_proposal caps height at 22.25 m (sqrt(2gh) below 21 m/s).
+    if let LocomotionObservations::Jump { velocity, .. }
+    | LocomotionObservations::JumpPosition { velocity, .. } = observation
+        && (velocity[0].hypot(velocity[1]) > 50. || velocity[2].abs() > 21.)
+    {
+        return true;
+    }
     let (position, threshold) = match observation {
-        LocomotionObservations::State { position, .. } => (position, 10.0_f32),
+        LocomotionObservations::State { position, .. }
+        | LocomotionObservations::JumpPosition { position, .. } => (position, 10.0_f32),
         LocomotionObservations::Position { position, .. } => (position, 25.0_f32),
         _ => return false,
     };
@@ -426,14 +449,19 @@ fn needs_forced_position(
     // AutonomousPosition before a forced correction. Ordinary client prediction,
     // contact and heading differences must not advance ForcePosition every key
     // press. Neither the observation nor this comparison accepts a client pose.
-    // A cross-cell distance needs the authored cell transform; regular canonical
-    // visibility updates continue while we retain server physics authority.
-    position.cell == view.cell
-        && position
-            .origin
-            .into_iter()
-            .zip(view.position)
-            .map(|(a, b)| (a - b) * (a - b))
-            .sum::<f32>()
-            >= threshold * threshold
+    // GDLE Frame.cpp Position::distance and LandDefs::get_block_offset.
+    // region_geometry validates the retail metric before admitting terrain.
+    let [x, y, z] = view.position;
+    let [ox, oy, oz] = position.origin;
+    let delta = bace_geometry::Vec3::new(x, y, z).retail_offset_to(
+        view.cell,
+        position.cell,
+        bace_geometry::Vec3::new(ox, oy, oz),
+    );
+    // A modified retail client can report a different floor while turning
+    // in place, well inside GDLE's general prediction radius. Allow two
+    // metres of vertical prediction plus a 1:1 slope with horizontal drift.
+    // Do not snap an accepted airborne trajectory to a contact report.
+    let different_floor = view.grounded && delta.z.abs() > 2.0 + delta.x.hypot(delta.y);
+    different_floor || delta.length_squared() >= threshold * threshold
 }

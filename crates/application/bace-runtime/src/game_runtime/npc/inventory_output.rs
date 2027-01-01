@@ -139,6 +139,9 @@ impl GameRuntime {
                             .map_err(|_| "NPC actor burden packet bound")?,
                     ),
                 });
+                if let Some(ceremony) = &delivery.ticket.enlightenment {
+                    super::enlightenment::append_ceremony_output(ceremony, &mut steps)?;
+                }
             }
             let _keep_description_alive = &object;
             let objects = bace_wire::ObjectCodecLimits {

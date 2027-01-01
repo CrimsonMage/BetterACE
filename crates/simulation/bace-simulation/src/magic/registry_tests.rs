@@ -38,6 +38,7 @@ fn full_output_retains_due_heartbeat_and_serves_later_targets() {
         .register_registry(EntityId(2), registry(5.0), true, 0.0)
         .unwrap();
     magic.events.push_back(MagicEvent::ProjectileRemoved {
+        guid: bace_types::ObjectGuid(1_u64 << 63 | 1),
         tick: 0,
         actor: EntityId(99),
     });
@@ -74,6 +75,7 @@ fn nonexpiring_clock_progress_does_not_need_output_capacity() {
         .register_registry(EntityId(1), registry(-1.0), true, 0.0)
         .unwrap();
     magic.events.push_back(MagicEvent::ProjectileRemoved {
+        guid: bace_types::ObjectGuid(1_u64 << 63 | 1),
         tick: 0,
         actor: EntityId(99),
     });
@@ -220,9 +222,12 @@ fn projectile_impact_waits_for_reserved_registry_without_consuming_it() {
         component_loss: 0.0,
         fast_resistable_pk_spell: false,
     };
+    let mut world = super::specialization_tests::world();
     magic.flying.insert(
         EntityId(90),
         Flying {
+            ring: None,
+            guid: world.projectile_identity(EntityId(90)).unwrap().guid,
             proc_parent: None,
             pending_damage: None,
             launch_wand: None,
@@ -243,7 +248,6 @@ fn projectile_impact_waits_for_reserved_registry_without_consuming_it() {
             credited_owner: EntityId(2),
         },
     );
-    let mut world = super::specialization_tests::world();
     let source_body = bace_physics::Body::spawn_oriented(
         world.scene(CellId(1)).unwrap(),
         Vec3::new(0.0, -3.0, 0.5),

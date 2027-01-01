@@ -18,7 +18,7 @@ pub use placements::HouseMaintenanceSnapshot;
 pub use placements::LocatedSnapshot;
 pub use placements::{
     DurableItemPlace, HouseOwnershipChange, HousingOperation, PlacementChange, PlacementOperation,
-    StorageViewFence,
+    StorageViewFence, StorageViewPurpose,
 };
 
 mod native_content;

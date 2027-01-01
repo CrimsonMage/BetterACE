@@ -381,3 +381,119 @@ async fn one_audit_receipt_completes_both_online_ban_lines_once() {
     runtime.shutdown_staff_workers().unwrap();
     runtime.quiesce(Duration::ZERO).unwrap();
 }
+
+#[tokio::test]
+async fn sentinel_unban_clears_the_durable_verdict_before_acknowledgement() {
+    use bace_auth::{AccessLevel, CharacterPrivileges, StaffPrincipal};
+    let (_cluster, _directory, mut runtime) =
+        Box::pin(crate::game_runtime::tests::fixture::fixture()).await;
+    let (key, binding) = super::super::tests::entered_developer(&mut runtime).await;
+    let name = AccountName::parse("Visitor").unwrap();
+    let CreateAccountOutcome::Created(target) = runtime
+        .bootstrap
+        .store
+        .create(NewAccount {
+            name: name.clone(),
+            password_hash: PasswordService::new(1)
+                .unwrap()
+                .hash(b"unban-fixture")
+                .unwrap(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("visitor account")
+    };
+    let principal = StaffPrincipal {
+        account_access: AccessLevel::Developer,
+        character: CharacterPrivileges::from_account(AccessLevel::Developer),
+        in_world: true,
+    };
+    let now = runtime.ban_now().unwrap();
+    let mut revision = runtime
+        .bootstrap
+        .store
+        .account_for_admin(&name)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    for (token, line, expected) in [
+        (
+            31u64,
+            "@ban Visitor 0 1 0",
+            "Banned account Visitor for 0 days, 1 hours and 0 minutes.",
+        ),
+        (32, "@unban Visitor", "UnBanned account Visitor."),
+    ] {
+        let command = bace_admin::authorize_command(
+            bace_admin::parse_command(line).unwrap(),
+            Some(principal),
+        )
+        .unwrap();
+        runtime.staff.pending = Some(Pending {
+            key,
+            token,
+            context: ActionContext {
+                actor: binding.actor,
+                account: binding.account,
+                session: binding.session,
+                sequence: token as u32,
+            },
+            phase: Phase::Other {
+                line: line.to_owned(),
+                command,
+                principal,
+            },
+        });
+        for _ in 0..1000 {
+            runtime.poll_staff_ban().unwrap();
+            assert!(runtime.staff.output.is_empty());
+            if matches!(runtime.staff.pending.as_ref().map(|p| &p.phase), Some(Phase::Ban(b)) if matches!(b.state,BanState::AuditSubmit))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let Some(Pending {
+            phase: Phase::Ban(ban),
+            ..
+        }) = runtime.staff.pending.take()
+        else {
+            panic!("receipt-gated ban")
+        };
+        assert!(matches!(ban.state, BanState::AuditSubmit));
+        assert_eq!(ban.responses, [expected]);
+        assert_eq!(ban.audit.front().map(String::as_str), Some(expected));
+        revision += 1;
+        assert_eq!(
+            runtime
+                .bootstrap
+                .store
+                .account_for_admin(&name)
+                .await
+                .unwrap()
+                .unwrap()
+                .revision,
+            revision
+        );
+        let verdict = runtime
+            .bootstrap
+            .store
+            .account_ban_verdict(target.id.0, now)
+            .await
+            .unwrap();
+        if token == 31 {
+            assert!(matches!(verdict, AccountBanVerdict::Banned(_)));
+        } else {
+            assert!(matches!(verdict, AccountBanVerdict::Allowed));
+        }
+    }
+    runtime
+        .players
+        .test_clear_replication(key, binding)
+        .unwrap();
+    runtime.sessions.clear();
+    runtime.shutdown_staff_workers().unwrap();
+    runtime.quiesce(Duration::ZERO).unwrap();
+}

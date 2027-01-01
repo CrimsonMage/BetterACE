@@ -1,5 +1,6 @@
 mod admission;
 mod driver;
+mod environment;
 mod equipment;
 mod equipment_admission;
 mod faults;
@@ -11,18 +12,21 @@ mod refresh;
 #[cfg(test)]
 mod reservation_tests;
 mod residency;
+#[cfg(test)]
+mod rest_tests;
 mod specializations;
 use bace_combat::{AttackImpact, MeleeAttack, Strike};
 use bace_gameplay_api::{CombatChange, CombatRejection, CombatRequest};
 use bace_types::EntityId;
 use bace_world::World;
 pub use physical::PhysicalCombatEvent;
+pub(crate) use specializations::relative_bearing;
 use specializations::{CombatSkills, ImpactInputs, accepted_angle, damage_and_dirty};
 pub use specializations::{
     DirtyFightingImpact, PreparedAttributeModifier, PreparedCharacterSkillInputs, PreparedShield,
     SkillRefreshError,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod ammunition_pool;
 
 /// Authoritative state deltas; damage/death are one event so output pressure
@@ -53,7 +57,16 @@ pub enum CombatEvent {
         cancelled: bool,
     },
 }
+impl CombatEvent {
+    /// Check queued target ownership before killer notices, death planning
+    /// and output. A later body may occupy the same authored alias.
+    pub(crate) fn stale_damage(self, world: &World) -> bool {
+        matches!(self, Self::Damage { target, target_incarnation, .. }
+            if world.combatant(target).is_none_or(|state| state.incarnation() != target_incarnation))
+    }
+}
 struct ActiveAttack {
+    target_guid: bace_types::ObjectGuid,
     credited_owner: EntityId,
     attack: MeleeAttack,
     power_modifier: f32,
@@ -71,7 +84,7 @@ pub(crate) struct Combat {
     physical_attacks: BTreeMap<EntityId, physical::PhysicalAttackState>,
     physical_events: VecDeque<PhysicalCombatEvent>,
     physical_ratings: BTreeMap<EntityId, bace_gameplay_api::weapon_combat::PhysicalRatings>,
-    offhand: BTreeMap<EntityId, bool>,
+    offhand: BTreeSet<EntityId>,
     /// Prepared animation admission deadlines survive cancel, mode changes and early impacts.
     physical_deadlines: BTreeMap<EntityId, f64>,
     physical_motions:
@@ -118,7 +131,7 @@ impl Combat {
             physical_attacks: BTreeMap::new(),
             physical_events: VecDeque::with_capacity(capacity.max(2)),
             physical_ratings: BTreeMap::new(),
-            offhand: BTreeMap::new(),
+            offhand: BTreeSet::new(),
             physical_deadlines: BTreeMap::new(),
             physical_motions: BTreeMap::new(),
             physical_motion_pending: None,
@@ -188,8 +201,7 @@ impl Combat {
         self.physical_ratings.remove(&actor);
         self.offhand.remove(&actor);
         self.physical_deadlines.remove(&actor);
-        self.physical_motions
-            .retain(|(id, _, _, _, _, _), _| *id != actor);
+        self.remove_physical_motions(actor);
         self.physical_options.remove(&actor);
         self.physical_sources.remove(&actor);
         self.physical_drivers.remove(&actor);
@@ -206,6 +218,119 @@ impl Combat {
         if let Some(attack) = self.attacks.get_mut(&actor) {
             attack.attack.cancel();
         }
+    }
+    /// Stop a player attack after all irreversible work has cleared. Final
+    /// detach shares the preflight and does not need a client completion.
+    pub(crate) fn cancel_player_attack(
+        &mut self,
+        world: &mut World,
+        actor: EntityId,
+    ) -> Result<(), CombatRejection> {
+        if self.physical_proc_pending(actor)
+            || self
+                .missiles
+                .values()
+                .any(|m| m.proposal.actor == actor.0 && m.submitted && !m.launched)
+        {
+            return Err(CombatRejection::Busy);
+        }
+        let motion = self
+            .physical_attacks
+            .get(&actor)
+            .and_then(|attack| attack.motion.as_ref())
+            .or_else(|| {
+                self.missiles
+                    .values()
+                    .find(|missile| missile.proposal.actor == actor.0 && !missile.launched)?
+                    .motion
+                    .as_ref()
+            })
+            .or_else(|| self.physical_drivers.get(&actor)?.reload.as_ref());
+        if let Some(motion) = motion {
+            faults::end_if_owned(world, actor, motion.token.owner)
+                .map_err(|_| CombatRejection::Busy)?;
+        }
+        self.stop_physical_approach(world, actor);
+        self.cancel(actor);
+        if let Some(driver) = self.physical_drivers.get_mut(&actor) {
+            // The cancel notification replaces the interrupted reload's
+            // completion. Any unrelated stance transition keeps its owner.
+            driver.reload = None;
+        }
+        for (_, state) in self.missiles.extract_if(.., |_, m| {
+            m.proposal.actor == actor.0 && !m.submitted && !m.launched
+        }) {
+            ammunition_pool::return_windup(&mut self.missile_ids, self.capacity, state);
+        }
+        Ok(())
+    }
+    /// Run after input validation and before the actor accepts translation
+    /// or a jump. A submitted launch or retained proc must finish first.
+    pub(crate) fn interrupt_for_locomotion(
+        &mut self,
+        world: &mut World,
+        actor: EntityId,
+    ) -> Result<bool, CombatRejection> {
+        if !world
+            .combatant(actor)
+            .is_some_and(|state| state.profile().player)
+        {
+            return Ok(false);
+        }
+        let winding_up = self.physical_drivers.get(&actor).map_or_else(
+            // Only the synthetic harness can launch without a registered driver.
+            || {
+                world
+                    .body(actor)
+                    .is_ok_and(|body| body.collision_shape().is_none())
+                    && self
+                        .missiles
+                        .values()
+                        .any(|m| m.proposal.actor == actor.0 && !m.launched)
+            },
+            driver::AttackDriver::has_attack,
+        );
+        if !winding_up
+            && !self.physical_attacks.contains_key(&actor)
+            && !self.attacks.contains_key(&actor)
+        {
+            return Ok(false);
+        }
+        self.cancel_attack_with_completion(world, actor)?;
+        Ok(true)
+    }
+
+    fn cancel_attack_with_completion(
+        &mut self,
+        world: &mut World,
+        actor: EntityId,
+    ) -> Result<(), CombatRejection> {
+        let notify = world
+            .combatant(actor)
+            .is_some_and(|state| state.profile().player)
+            && (self.physical_attacks.contains_key(&actor)
+                || self
+                    .physical_drivers
+                    .get(&actor)
+                    .is_some_and(driver::AttackDriver::has_attack)
+                || self
+                    .missiles
+                    .values()
+                    .any(|missile| missile.proposal.actor == actor.0 && !missile.launched));
+        if notify && self.physical_events.len() >= self.capacity.max(2) {
+            return Err(CombatRejection::Busy);
+        }
+        self.cancel_player_attack(world, actor)?;
+        if notify {
+            // Keep the terminal reply behind any already-generated
+            // repeat/CommenceAttack from this same attack owner.
+            self.physical_events
+                .push_back(PhysicalCombatEvent::AttackCancelled {
+                    actor,
+                    actor_incarnation: incarnation(world, actor),
+                });
+        }
+        Ok(())
     }
     pub(crate) fn take_event(&mut self) -> Option<CombatEvent> {
         self.events.pop_front()
@@ -247,20 +372,19 @@ impl Combat {
         if matches!(
             request,
             CombatRequest::TargetedMelee { .. } | CombatRequest::TargetedMissile { .. }
-        ) && world
-            .body(actor)
-            .is_ok_and(|b| b.collision_shape().is_some())
-            && !self.physical_drivers.contains_key(&actor)
-        {
-            return Err(CombatRejection::MissingCombatProfile);
-        }
-        if self.physical_drivers.contains_key(&actor)
-            && matches!(
-                request,
-                CombatRequest::TargetedMelee { .. } | CombatRequest::TargetedMissile { .. }
-            )
-        {
-            return self.queue_physical_request(world, actor, request, now);
+        ) {
+            if !Self::permits_player_attack(world, actor) {
+                return Err(CombatRejection::Busy);
+            }
+            if self.physical_drivers.contains_key(&actor) {
+                return self.queue_physical_request(world, actor, request, now);
+            }
+            if world
+                .body(actor)
+                .is_ok_and(|body| body.collision_shape().is_some())
+            {
+                return Err(CombatRejection::MissingCombatProfile);
+            }
         }
         match request {
             CombatRequest::TargetedMissile {
@@ -276,67 +400,25 @@ impl Combat {
                     return Err(CombatRejection::UnsupportedMode);
                 }
                 let style = self.prepare_mode_style(world, actor, mode)?;
-                if mode != source.mode()
-                    && self
-                        .missiles
-                        .values()
-                        .any(|m| m.proposal.actor == actor.0 && m.submitted && !m.launched)
-                {
-                    return Err(CombatRejection::Busy);
-                }
-                if mode != 4 {
-                    self.missiles
-                        .retain(|_, m| m.proposal.actor != actor.0 || m.submitted);
-                }
                 if mode != source.mode() {
-                    self.stop_physical_approach(world, actor);
-                    if let Some(driver) = self.physical_drivers.get_mut(&actor) {
-                        driver.cancel();
-                    }
-                    if let Some(motion) = self
-                        .physical_attacks
-                        .get(&actor)
-                        .and_then(|a| a.motion.as_ref())
-                    {
-                        faults::end_if_owned(world, actor, motion.token.owner)
-                            .map_err(|_| CombatRejection::Busy)?;
-                    }
+                    self.cancel_attack_with_completion(world, actor)?;
                 }
                 self.request_mode_style(world, actor, style)?;
+                if mode != 1
+                    && let Ok(body) = world.body_mut(actor)
+                {
+                    // The style link can be deferred. End resting as soon as
+                    // this owner accepts the mode change.
+                    body.leave_rest();
+                }
                 world
                     .combatant_mut(actor)
                     .expect("checked actor")
                     .set_mode(mode);
-                if mode != 2
-                    && let Some(attack) = self.attacks.get_mut(&actor)
-                {
-                    attack.attack.cancel();
-                }
                 Ok(CombatChange::Mode(mode))
             }
             CombatRequest::CancelAttack => {
-                if self.physical_proc_pending(actor) {
-                    return Err(CombatRejection::Busy);
-                }
-                if self
-                    .missiles
-                    .values()
-                    .any(|m| m.proposal.actor == actor.0 && m.submitted && !m.launched)
-                {
-                    return Err(CombatRejection::Busy);
-                }
-                if let Some(motion) = self
-                    .physical_attacks
-                    .get(&actor)
-                    .and_then(|a| a.motion.as_ref())
-                {
-                    faults::end_if_owned(world, actor, motion.token.owner)
-                        .map_err(|_| CombatRejection::Busy)?;
-                }
-                self.stop_physical_approach(world, actor);
-                self.cancel(actor);
-                self.missiles
-                    .retain(|_, m| m.proposal.actor != actor.0 || m.launched);
+                self.cancel_attack_with_completion(world, actor)?;
                 Ok(CombatChange::Cancelled)
             }
             CombatRequest::QueryHealth(target) => {
@@ -421,6 +503,7 @@ impl Combat {
                 self.attacks.insert(
                     actor,
                     ActiveAttack {
+                        target_guid: target_state.body_guid(),
                         credited_owner: world.damage_owner(actor),
                         attack,
                         power_modifier,
@@ -441,7 +524,7 @@ impl Combat {
         &mut self,
         world: &mut World,
         now: f64,
-        inventory: Option<&crate::inventory::Inventory>,
+        inventory: Option<&mut crate::inventory::Inventory>,
     ) {
         self.step_internal_observed(world, now, inventory, None);
     }
@@ -449,17 +532,17 @@ impl Combat {
         &mut self,
         world: &mut World,
         now: f64,
-        inventory: Option<&crate::inventory::Inventory>,
+        mut inventory: Option<&mut crate::inventory::Inventory>,
         characters: Option<&crate::characters::Characters>,
     ) {
         self.simulation_now = now;
         self.physical_deadlines.retain(|_, until| now < *until);
         self.drain_physical_motion(world);
-        self.step_physical(world, now, inventory, false);
-        self.step_missiles(world, now, inventory, false);
+        self.step_physical(world, now, inventory.as_deref_mut(), false);
+        self.step_missiles(world, now, inventory.as_deref_mut(), false);
         self.cleanup_physical_faults(world);
-        self.adopt_native_missile_launches(world, inventory, characters);
-        self.step_physical_drivers(world, now, inventory);
+        self.adopt_native_missile_launches(world, inventory.as_deref(), characters);
+        self.step_physical_drivers(world, now, inventory.as_deref());
         let mut completed = None;
         for (&actor, attack) in &mut self.attacks {
             if self.events.len() == self.capacity || self.dirty.len() == self.capacity {
@@ -478,7 +561,8 @@ impl Combat {
             let source = world.combatant(actor);
             let defender = world.combatant(target);
             let attacker_alive = source.is_some_and(|s| s.health() != 0);
-            let target_alive = defender.is_some_and(|s| s.health() != 0);
+            let target_alive =
+                defender.is_some_and(|s| s.body_guid() == attack.target_guid && s.health() != 0);
             let range = source.map_or(0.0, |s| s.profile().melee_range);
             let base_damage = source.map_or(0, |s| s.profile().melee_damage);
             let attacker_player = source.is_some_and(|s| s.profile().player);

@@ -5,6 +5,7 @@
 mod action;
 mod combat;
 mod creation;
+mod defense;
 mod door;
 mod progression;
 mod training;
@@ -13,6 +14,7 @@ pub mod visibility;
 pub use action::{ActionContext, ActionResult, CharacterBinding, SessionId};
 pub use combat::{CombatChange, CombatOutcome, CombatRejection, CombatRequest};
 pub use creation::{CreationAllocation, CreationAttributes};
+pub use defense::DefenseCheck;
 pub use door::{DoorChange, DoorOutcome, DoorRejection, UseDoor};
 pub use progression::{
     AttributeId, InvalidProgressionId, ProgressionActionRejection, ProgressionChange,

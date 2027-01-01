@@ -12,7 +12,10 @@ pub(super) fn release_action(action: &crate::NpcServiceAction) -> Option<(Entity
         | A::CommitMotion { proposal, .. }
         | A::AdmitExperience { proposal }
         | A::AdmitService { proposal, .. } => Some((proposal, true)),
-        A::ReleaseJournal { proposal } => Some((proposal, false)),
+        // A skipped motion advances the script without changing the held gear.
+        A::CommitSkippedMotion { proposal } | A::ReleaseJournal { proposal } => {
+            Some((proposal, false))
+        }
         A::CommitTrainingCredits { ticket } => Some((&ticket.npc, true)),
         A::RejectTrainingCredits { ticket } => Some((&ticket.npc, false)),
         A::CommitSpellbook { ticket } => Some((&ticket.npc, true)),
@@ -36,6 +39,16 @@ pub(super) fn release_action(action: &crate::NpcServiceAction) -> Option<(Entity
     Some((proposal.0.context.source, proposal.0.ticket, proposal.1))
 }
 impl Kernel {
+    /// The production adapter commits player effects while advancing the source
+    /// script in memory. Its receipts cannot promote source items to SQL custody.
+    pub fn keep_npc_source_inventory_resident(&mut self) -> Result<(), E> {
+        if self.npcs.has_state() {
+            return Err(E::Conflict);
+        }
+        self.npcs.keep_source_inventory_resident = true;
+        Ok(())
+    }
+
     pub(in crate::kernel) fn commit_npc_source_inventory(
         &mut self,
         proposal: &crate::NpcProposal,
@@ -185,7 +198,7 @@ impl Kernel {
         if snapshot.ticket != ticket {
             return Err(E::Conflict);
         }
-        if committed {
+        if committed && !self.npcs.keep_source_inventory_resident {
             self.inventory
                 .adopt_npc_source_items(source, ticket, snapshot.root_item.as_ref())
                 .map_err(|_| E::Conflict)?;

@@ -190,7 +190,7 @@ async fn ping_before_world_entry_is_dropped_without_reply_or_failure() {
 }
 
 #[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn entered_ping_request_receives_exactly_one_ping_response() {
     let mut fixture = Box::pin(entered::fixture()).await;
     let key = fixture.key;

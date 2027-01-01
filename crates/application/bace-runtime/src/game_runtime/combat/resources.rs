@@ -15,7 +15,7 @@ pub(super) struct Resources {
     cold: Option<Job<Result<PreparedVisibilityObject, String>>>,
     prepared: Option<PreparedVisibilityObject>,
     pub(super) completion: Option<PhysicalResourceCompletion>,
-    ids: Option<Job<Result<Vec<EntityId>, String>>>,
+    ids: Option<Job<Result<Vec<bace_db_sqlite::ProjectileLease>, String>>>,
     allocated: Option<Vec<EntityId>>,
     supply: Option<u64>,
     remaining: usize,
@@ -167,10 +167,18 @@ impl GameRuntime {
             self.combat.resources.cold = None;
             self.combat.resources.prepared = Some(result?);
         }
-        if let Some(source) = &self.combat.resources.prepared {
+        if let Some(source) = &mut self.combat.resources.prepared {
             if self.combat.projectiles.blueprints.len() >= 4096 {
                 return Ok(());
             }
+            let instance = self
+                .visibility
+                .service
+                .projectile_instance(EntityId(source.description.object_id))?;
+            Arc::make_mut(&mut source.description)
+                .physics
+                .sequences
+                .instance = instance;
             source
                 .register(&mut self.visibility.service, 0)
                 .map_err(|e| format!("ammunition visibility retained: {e:?}"))?;
@@ -192,23 +200,14 @@ impl GameRuntime {
             && let Poll::Ready(result) = job.as_mut().poll(&mut Context::from_waker(Waker::noop()))
         {
             r.ids = None;
-            r.allocated = Some(result?);
+            r.allocated = Some(self.visibility.service.issue_projectiles(result?)?);
         }
         if r.supply.is_some() {
             return Ok(());
         }
         if !self.draining && r.remaining < 16 && r.ids.is_none() && r.allocated.is_none() {
-            let store = self.bootstrap.store.clone();
-            r.ids = Some(Box::pin(async move {
-                let ids = store
-                    .allocate_dynamic_ids(32)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if ids.len() != 32 {
-                    return Err("projectile allocator count".into());
-                }
-                Ok(ids.into_iter().map(EntityId).collect())
-            }));
+            self.combat.resources.ids = Some(self.claim_projectiles(32));
+            return Ok(());
         }
         if r.allocated.is_some()
             || (!self.draining && r.ids.is_none() && self.last_elapsed >= r.next_probe)

@@ -23,6 +23,15 @@ impl Vec3 {
     pub fn length_squared(self) -> f32 {
         self.x * self.x + self.y * self.y + self.z * self.z
     }
+    /// GDLE Position::get_offset with the verified retail terrain metric.
+    /// EnvCells use their block's frame. Block X and Y are independent bytes,
+    /// and Z is already an elevation. This comparison never admits a position.
+    pub fn retail_offset_to(self, from_cell: u32, to_cell: u32, to_position: Self) -> Self {
+        const BLOCK: f32 = 8.0 * 24.0;
+        let x = (to_cell >> 24) as i32 - (from_cell >> 24) as i32;
+        let y = ((to_cell >> 16) & 255) as i32 - ((from_cell >> 16) & 255) as i32;
+        Self::new(x as f32 * BLOCK, y as f32 * BLOCK, 0.0) + to_position - self
+    }
     pub fn dot(self, other: Self) -> f32 {
         self.x * other.x + self.y * other.y + self.z * other.z
     }

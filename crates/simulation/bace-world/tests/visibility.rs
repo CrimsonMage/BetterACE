@@ -5,6 +5,10 @@ use bace_physics::{Body, SyntheticScene};
 use bace_types::{CellId, EntityId};
 use bace_world::{PreparedCellVisibility, VisibilityError, World, visibility_distance_squared};
 fn add(world: &mut World, id: u32, cell: u32, position: Vec3) {
+    let actor = actor(world, id, cell, position);
+    world.insert(actor).unwrap();
+}
+fn actor(world: &mut World, id: u32, cell: u32, position: Vec3) -> Actor {
     let cell = CellId(cell);
     if world.scene(cell).is_err() {
         world
@@ -33,13 +37,56 @@ fn add(world: &mut World, id: u32, cell: u32, position: Vec3) {
         },
     )
     .unwrap();
+    Actor {
+        id: EntityId(id),
+        cell,
+        body,
+    }
+}
+#[test]
+fn summon_is_visible_immediately_after_an_empty_query_and_disappears_on_removal() {
+    let mut world = World::default();
+    let owner = EntityId(1);
+    add(&mut world, 1, 0x10100001, Vec3::ZERO);
+    let mut output = Vec::new();
+    world.visibility_candidates(owner, &mut output, 8).unwrap();
+    assert!(output.is_empty());
+    let summon = actor(&mut world, 2, 0x10100001, Vec3::new(2., 0., 0.5));
     world
-        .insert(Actor {
-            id: EntityId(id),
-            cell,
-            body,
-        })
+        .insert_damage_owned(summon, owner)
+        .map_err(|(error, _)| error)
         .unwrap();
+    world.visibility_candidates(owner, &mut output, 8).unwrap();
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0].entity, EntityId(2));
+    world.remove(EntityId(2)).unwrap();
+    world.visibility_candidates(owner, &mut output, 8).unwrap();
+    assert!(output.is_empty());
+}
+#[test]
+fn warm_membership_respects_replaced_and_unloaded_indoor_metadata() {
+    let mut world = World::default();
+    let owner = EntityId(1);
+    add(&mut world, 1, 0x10100100, Vec3::ZERO);
+    add(&mut world, 2, 0x10100102, Vec3::new(2., 0., 0.5));
+    world.install_cell_visibility(metadata()).unwrap();
+    let mut output = Vec::new();
+    for _ in 0..2 {
+        world.visibility_candidates(owner, &mut output, 8).unwrap();
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].entity, EntityId(2));
+    }
+    let mut rows = metadata();
+    rows[0].visible_cells = vec![].into();
+    world.install_cell_visibility(rows).unwrap();
+    world.visibility_candidates(owner, &mut output, 8).unwrap();
+    assert!(output.is_empty());
+    world.remove_visibility_region(0x1010);
+    assert_eq!(
+        world.visibility_candidates(owner, &mut output, 8),
+        Err(VisibilityError::MissingCell)
+    );
+    assert!(output.is_empty());
 }
 fn metadata() -> Vec<PreparedCellVisibility> {
     vec![

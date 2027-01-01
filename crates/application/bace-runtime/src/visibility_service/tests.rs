@@ -1,4 +1,6 @@
 use super::*;
+mod doors;
+mod dwelling;
 use bace_gameplay_api::SessionId;
 use bace_types::AccountId;
 use bace_wire::*;
@@ -29,7 +31,7 @@ fn limits() -> VisibilityLimits {
         },
     }
 }
-fn description(id: u32) -> Arc<ObjectDescription> {
+pub(crate) fn description(id: u32) -> Arc<ObjectDescription> {
     Arc::new(ObjectDescription {
         object_id: id,
         model: ObjectModel::default(),
@@ -47,6 +49,371 @@ fn description(id: u32) -> Arc<ObjectDescription> {
             options: ObjectGameOptions::default(),
         },
     })
+}
+
+#[test]
+fn observer_batch_caps_phases_and_wraps_past_a_removed_cursor() {
+    let mut service = VisibilityService::new(VisibilityLimits {
+        observers: 18,
+        ..limits()
+    })
+    .unwrap();
+    for id in 1..=18 {
+        service.bind(key(id), binding(u32::from(id))).unwrap();
+    }
+
+    let first: Vec<_> = service.observer_batch().into_iter().flatten().collect();
+    assert_eq!(first, (1..=16).map(key).collect::<Vec<_>>());
+    service.cursor = first.last().copied();
+    service.unbind(key(16));
+
+    let next: Vec<_> = service.observer_batch().into_iter().flatten().collect();
+    assert_eq!(next, (17..=18).chain(1..=14).map(key).collect::<Vec<_>>());
+    service.cursor = next.last().copied();
+    for id in 4..=18 {
+        service.unbind(key(id));
+    }
+    assert_eq!(
+        service
+            .observer_batch()
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>(),
+        [key(1), key(2), key(3)]
+    );
+}
+
+#[test]
+fn visibility_reads_wait_for_adoption_before_admitting_another_batch() {
+    let mut service = VisibilityService::new(VisibilityLimits {
+        observers: 18,
+        ..limits()
+    })
+    .unwrap();
+    for id in 1..=18 {
+        service.bind(key(id), binding(u32::from(id))).unwrap();
+    }
+    let worker = SimulationWorker::spawn(
+        bace_simulation::synthetic_scenario(1, 0).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let network = NetworkThread::spawn(crate::network::NetworkThreadConfig {
+        bind_address: "127.0.0.1:0".parse().unwrap(),
+        ..Default::default()
+    })
+    .unwrap();
+    let input = worker.input();
+    for _ in 0..2 {
+        service.drive(&input, &network, &BTreeSet::new()).unwrap();
+    }
+    assert!(service.observers[&key(16)].query.is_some());
+    assert!(service.observers[&key(17)].query.is_none());
+    assert!(service.observers[&key(18)].query.is_none());
+
+    let first = worker
+        .visibility_outcomes()
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(service.observers[&key(1)].query, Some(first.correlation));
+    service.accept_visibility(first).unwrap();
+    service.drive(&input, &network, &BTreeSet::new()).unwrap();
+    assert!(service.observers[&key(17)].query.is_some());
+    assert!(service.observers[&key(18)].query.is_none());
+
+    for _ in 0..16 {
+        let outcome = worker
+            .visibility_outcomes()
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        service.accept_visibility(outcome).unwrap();
+    }
+    worker.shutdown().unwrap();
+    network.shutdown().unwrap();
+}
+
+#[test]
+fn roster_return_consumes_only_the_retired_observers_exact_admission() {
+    for old_was_pressured in [false, true] {
+        let mut service = VisibilityService::new(limits()).unwrap();
+        let peer = key(1);
+        service.bind(peer, binding(1)).unwrap();
+        service
+            .register_object(1, 1, 0, description(3), vec![])
+            .unwrap();
+        stage(&mut service, peer, 0, &[3], 1.);
+        let retired = service.next().unwrap();
+        service
+            .observers
+            .get_mut(&peer)
+            .unwrap()
+            .publication
+            .as_mut()
+            .unwrap()
+            .inflight = Some(retired);
+
+        service.unbind(peer);
+        service.bind(peer, binding(2)).unwrap();
+        stage(&mut service, peer, 1, &[3], 1.);
+        let current = service.next().unwrap();
+        service
+            .observers
+            .get_mut(&peer)
+            .unwrap()
+            .publication
+            .as_mut()
+            .unwrap()
+            .inflight = Some(current);
+
+        assert!(!service.reliable_admission(key(2), retired, true).unwrap());
+        if old_was_pressured {
+            assert!(service.defer_reliable_admission(peer, retired));
+        } else {
+            assert!(service.reliable_admission(peer, retired, true).unwrap());
+        }
+        assert!(!service.knows(peer, EntityId(3)));
+        assert!(!service.reliable_admission(peer, retired, true).unwrap());
+        assert!(service.reliable_admission(peer, current, true).unwrap());
+        assert!(service.knows(peer, EntityId(3)));
+    }
+}
+
+#[test]
+fn pressured_batch_preserves_exact_output_while_another_observer_advances() {
+    let mut service = VisibilityService::new(limits()).unwrap();
+    service.bind(key(1), binding(1)).unwrap();
+    service.bind(key(2), binding(2)).unwrap();
+    service
+        .register_object(1, 1, 0, description(3), vec![])
+        .unwrap();
+    for id in 1..=2 {
+        stage(&mut service, key(id), 0, &[3], 1.);
+        service
+            .observers
+            .get_mut(&key(id))
+            .unwrap()
+            .publication
+            .as_mut()
+            .unwrap()
+            .inflight = Some(u64::from(id));
+    }
+    let original = service.observers[&key(1)]
+        .publication
+        .as_ref()
+        .unwrap()
+        .messages
+        .clone();
+    assert!(!service.defer_reliable_admission(key(1), 2));
+    assert!(service.defer_reliable_admission(key(1), 1));
+    assert!(!service.reliable_admission(key(1), 1, true).unwrap());
+    assert!(service.reliable_admission(key(2), 2, true).unwrap());
+    assert!(service.knows(key(2), EntityId(3)));
+    assert!(!service.knows(key(1), EntityId(3)));
+
+    let retained = service
+        .observers
+        .get_mut(&key(1))
+        .unwrap()
+        .publication
+        .as_mut()
+        .unwrap();
+    assert!(retained.inflight.is_none());
+    assert_eq!(retained.messages, original);
+    retained.inflight = Some(3);
+    assert!(service.reliable_admission(key(1), 3, true).unwrap());
+    assert!(service.knows(key(1), EntityId(3)));
+    assert!(!service.pending());
+}
+
+#[test]
+fn private_output_fences_only_its_recipient_during_repeated_observer_updates() {
+    let mut service = VisibilityService::new(limits()).unwrap();
+    let fenced = key(1);
+    let neighbor = key(2);
+    let recipients = BTreeSet::from([fenced]);
+    let visible = EntityId(3);
+    service
+        .register_object(1, 1, 0, description(visible.0), vec![])
+        .unwrap();
+    for key in [fenced, neighbor] {
+        service.bind(key, binding(u32::from(key.id))).unwrap();
+        stage(&mut service, key, 1, &[visible.0], 1.);
+        acknowledge(&mut service, key);
+    }
+
+    for tick in 2..=4 {
+        let blocked = visibility_read(&mut service, fenced, tick, &[visible.0]);
+        let active = visibility_read(&mut service, neighbor, tick, &[visible.0]);
+        let reads = service.fence_recipients(&recipients).unwrap();
+        service
+            .accept_unfenced_visibility(&reads, &BTreeSet::new(), blocked)
+            .unwrap();
+        service
+            .accept_unfenced_visibility(&reads, &BTreeSet::new(), active)
+            .unwrap();
+        assert!(service.observers[&fenced].view_request.is_none());
+        assert!(service.observers[&fenced].publication.is_none());
+        assert!(service.knows(fenced, visible));
+
+        let view = object_view_read(&mut service, neighbor, tick, tick as f32);
+        assert!(
+            !service
+                .cancel_fenced_view(&reads, view.correlation)
+                .unwrap()
+        );
+        service.accept_views_inner(&view, None).unwrap();
+        assert!(!acknowledge(&mut service, neighbor).is_empty());
+    }
+
+    let blocked = visibility_read(&mut service, fenced, 5, &[visible.0]);
+    service.accept_visibility(blocked).unwrap();
+    let view = object_view_read(&mut service, fenced, 5, 5.);
+    let reads = service.fence_recipients(&recipients).unwrap();
+    assert!(
+        service
+            .cancel_fenced_view(&reads, view.correlation)
+            .unwrap()
+    );
+    assert!(service.observers[&fenced].knowledge.pending().is_none());
+    assert!(service.knows(fenced, visible));
+}
+
+#[test]
+fn sustained_actor_fanout_orders_its_audience_while_a_fresh_mover_gets_wire_positions() {
+    let mut service = VisibilityService::new(limits()).unwrap();
+    let observer = key(1);
+    let remote = key(2);
+    let mover = key(3);
+    let approaching = key(4);
+    let source = EntityId(10);
+    let neighbor = EntityId(11);
+    for (i, key) in [observer, remote, mover, approaching]
+        .into_iter()
+        .enumerate()
+    {
+        service
+            .bind(key, binding(u32::try_from(i).unwrap() + 1))
+            .unwrap();
+    }
+    for entity in [source, neighbor, binding(3).actor] {
+        service
+            .register_object(1, 1, 0, description(entity.0), vec![])
+            .unwrap();
+    }
+    stage(&mut service, observer, 1, &[source.0], 1.);
+    assert!(service.pending_for_actor(source));
+    acknowledge(&mut service, observer);
+    stage(&mut service, remote, 1, &[neighbor.0], 1.);
+    assert!(
+        !service.pending_for_actor(source),
+        "independent publication can drain separately"
+    );
+    acknowledge(&mut service, remote);
+
+    let protected = BTreeSet::from([source]);
+    for (tick, x) in [(30, 2.0), (60, 3.0), (90, 4.0)] {
+        let mut recipients = BTreeSet::new();
+        service.fence_gameplay_recipients(&protected, &mut recipients);
+        assert_eq!(recipients, BTreeSet::from([observer]));
+        let affected = visibility_read(&mut service, observer, tick, &[source.0]);
+        let independent = visibility_read(&mut service, remote, tick, &[neighbor.0]);
+        let fresh = visibility_read(&mut service, mover, tick, &[neighbor.0]);
+        let learns_source =
+            visibility_read(&mut service, approaching, tick, &[source.0, neighbor.0]);
+        let reads = service.fence_recipients(&recipients).unwrap();
+        for outcome in [affected, independent, fresh, learns_source] {
+            service
+                .accept_unfenced_visibility(&reads, &protected, outcome)
+                .unwrap();
+        }
+        assert!(service.observers[&observer].view_request.is_none());
+        assert!(!service.knows(approaching, source));
+        assert_eq!(
+            service.observers[&approaching]
+                .view_request
+                .as_ref()
+                .unwrap()
+                .entities,
+            [neighbor]
+        );
+
+        for key in [remote, mover, approaching] {
+            let view = object_view_read(&mut service, key, tick, x);
+            service.accept_views_inner(&view, None).unwrap();
+            assert!(!service.pending_for_actor(source));
+            let wire = acknowledge(&mut service, key);
+            if key == mover {
+                let position = wire
+                    .iter()
+                    .filter_map(|bytes| PositionUpdate::decode(bytes).ok())
+                    .find(|update| update.object_id == binding(3).actor.0)
+                    .unwrap();
+                assert_eq!(position.pack.position.origin[0], x);
+            }
+        }
+        assert!(service.knows(approaching, neighbor));
+    }
+    stage(&mut service, approaching, 120, &[source.0], 4.);
+    acknowledge(&mut service, approaching);
+    assert!(service.knows(approaching, source));
+}
+
+#[test]
+fn pk_status_updates_late_observer_create_flags_only_for_the_live_incarnation() {
+    let mut service = VisibilityService::new(limits()).unwrap();
+    let actor = EntityId(0x5000_0001);
+    let mut entry = description(actor.0);
+    Arc::make_mut(&mut entry).game.description_flags = 0x10;
+    service
+        .register_object(12, 1, 1, entry.clone(), vec![])
+        .unwrap();
+    assert_eq!(
+        service.replace_player_pk_status(actor, 11, 4),
+        Err(VisibilityServiceError::Stale)
+    );
+    // WorldObject_Networking.GetDescriptionFlags.
+    for (status, expected) in [(4, 0x30), (64, 0x0200_0010), (32, 0x0020_0010), (2, 0x10)] {
+        service.replace_player_pk_status(actor, 12, status).unwrap();
+        let updated = service.registered_object_description(actor).unwrap();
+        assert_eq!(updated.game.description_flags, expected);
+        assert_eq!(entry.game.description_flags, 0x10);
+    }
+}
+
+#[test]
+fn public_lock_properties_use_the_targets_sequence_for_unlock_and_reset() {
+    // GameMessagePublicUpdatePropertyBool.cs, 17 bytes, Bool.Locked = 3.
+    let mut service = VisibilityService::new(limits()).unwrap();
+    let id = EntityId(0x7000_1234);
+    service
+        .register_object(1, 1, 0, description(id.0), vec![])
+        .unwrap();
+    for (locked, sequence) in [(false, 0), (true, 1)] {
+        let message = service.project_lock_change(id, locked).unwrap();
+        assert_eq!(message.queue, 9);
+        assert_eq!(
+            message.bytes,
+            [
+                0xd2,
+                2,
+                0,
+                0,
+                sequence,
+                0x34,
+                0x12,
+                0,
+                0x70,
+                3,
+                0,
+                0,
+                0,
+                u8::from(locked),
+                0,
+                0,
+                0
+            ]
+        );
+    }
 }
 
 #[test]
@@ -206,63 +573,73 @@ fn incomplete_server_motion_discards_unpublished_snapshot_without_advancing_othe
     assert!(service.knows(observer, EntityId(2)));
 }
 fn stage(service: &mut VisibilityService, key: SessionKey, tick: u64, ids: &[u32], x: f32) {
+    let visibility = visibility_read(service, key, tick, ids);
+    service.accept_visibility(visibility).unwrap();
+    let views = object_view_read(service, key, tick, x);
+    service.accept_views_inner(&views, None).unwrap();
+}
+fn visibility_read(
+    service: &mut VisibilityService,
+    key: SessionKey,
+    tick: u64,
+    ids: &[u32],
+) -> VisibilityOutcome {
     let correlation = service.next().unwrap();
     let o = service.observers.get_mut(&key).unwrap();
     o.query = Some(correlation);
-    let binding = o.binding;
-    service
-        .accept_visibility(VisibilityOutcome {
-            correlation,
-            result: Ok(VisibilitySnapshot {
-                binding,
-                observer_epoch: 0,
-                tick,
-                candidates: ids
-                    .iter()
-                    .map(|id| VisibilityCandidate {
-                        entity: EntityId(*id),
-                        distance_squared: 1.,
-                    })
-                    .collect(),
-            }),
-        })
-        .unwrap();
+    VisibilityOutcome {
+        correlation,
+        result: Ok(VisibilitySnapshot {
+            binding: o.binding,
+            observer_epoch: 0,
+            tick,
+            candidates: ids
+                .iter()
+                .map(|id| VisibilityCandidate {
+                    entity: EntityId(*id),
+                    distance_squared: 1.,
+                })
+                .collect(),
+        }),
+    }
+}
+fn object_view_read(
+    service: &mut VisibilityService,
+    key: SessionKey,
+    tick: u64,
+    x: f32,
+) -> ObjectViewOutcome {
     let o = service.observers.get_mut(&key).unwrap();
     let request = o.view_request.take().unwrap();
     o.view_query = Some(request.correlation);
-    service
-        .accept_views_inner(
-            &ObjectViewOutcome {
-                correlation: request.correlation,
-                result: Ok(ObjectViewSnapshot {
-                    binding,
-                    observer_epoch: 0,
-                    tick,
-                    views: request
-                        .entities
-                        .iter()
-                        .map(|id| {
-                            (
-                                *id,
-                                Ok(AcceptedObjectView {
-                                    entity: *id,
-                                    cell: 0x10100001,
-                                    position: [x, 0., 0.],
-                                    velocity: [0.; 3],
-                                    heading_radians: 0.,
-                                    grounded: true,
-                                    epoch: 0,
-                                    held: false,
-                                    motion: Ok(None),
-                                }),
-                            )
-                        })
-                        .collect(),
-                }),
-            },
-            None,
-        )
-        .unwrap();
+    ObjectViewOutcome {
+        correlation: request.correlation,
+        result: Ok(ObjectViewSnapshot {
+            binding: o.binding,
+            observer_epoch: 0,
+            tick,
+            views: request
+                .entities
+                .iter()
+                .map(|id| {
+                    (
+                        *id,
+                        Ok(AcceptedObjectView {
+                            entity: *id,
+                            cell: 0x10100001,
+                            position: [x, 0., 0.],
+                            velocity: [0.; 3],
+                            heading_radians: 0.,
+                            grounded: true,
+                            epoch: 0,
+                            held: false,
+                            motion: Ok(None),
+                        }),
+                    )
+                })
+                .collect(),
+        }),
+    }
 }
 fn acknowledge(service: &mut VisibilityService, key: SessionKey) -> Vec<Vec<u8>> {
     let mut output = Vec::new();
@@ -544,5 +921,70 @@ fn durable_gear_replaces_public_children_and_keeps_private_objects_out() {
     );
 }
 mod ammunition;
-mod projectiles;
+mod projectile_reuse;
+pub(crate) mod projectiles;
 mod self_view;
+
+#[test]
+fn binding_match_requires_exact_generation_and_character_for_each_observer() {
+    let mut service = VisibilityService::new(limits()).unwrap();
+    let current = [(key(1), binding(1)), (key(2), binding(2))];
+    assert!(!service.bindings_match(current.into_iter()));
+    for (key, binding) in current {
+        service.bind(key, binding).unwrap();
+    }
+    assert!(service.bindings_match(current.into_iter()));
+    assert!(!service.bindings_match([current[0]].into_iter()));
+    let mut changed = current;
+    changed[1].1.actor = EntityId(3);
+    assert!(!service.bindings_match(changed.into_iter()));
+    changed = current;
+    changed[1].0.generation += 1;
+    assert!(!service.bindings_match(changed.into_iter()));
+}
+
+#[test]
+fn unchanged_views_advance_watermarks_and_sparse_changes_keep_their_target() {
+    let mut service = VisibilityService::new(limits()).unwrap();
+    for actor in [1, 4] {
+        service.bind(key(actor), binding(actor.into())).unwrap();
+    }
+    for id in [2, 3] {
+        service
+            .register_object(1, 1, 0, description(id), vec![])
+            .unwrap();
+    }
+    stage(&mut service, key(1), 10, &[2, 3], 1.);
+    acknowledge(&mut service, key(1));
+    let initial = service.objects[&EntityId(2)].version;
+    stage(&mut service, key(1), 20, &[2, 3], 1.);
+    assert!(acknowledge(&mut service, key(1)).is_empty());
+    stage(&mut service, key(4), 15, &[2, 3], 9.);
+    acknowledge(&mut service, key(4));
+    for id in [2, 3] {
+        let object = &service.objects[&EntityId(id)];
+        assert_eq!((object.tick, object.version), (20, initial));
+        assert_eq!(object.projection.as_ref().unwrap().view.position[0], 1.);
+    }
+    let visibility = visibility_read(&mut service, key(1), 21, &[2, 3]);
+    service.accept_visibility(visibility).unwrap();
+    let mut views = object_view_read(&mut service, key(1), 21, 1.);
+    let row = views
+        .result
+        .as_mut()
+        .unwrap()
+        .views
+        .iter_mut()
+        .find(|(id, _)| *id == EntityId(3))
+        .unwrap();
+    row.1.as_mut().unwrap().position[0] = 3.;
+    service.accept_views_inner(&views, None).unwrap();
+    assert_eq!(service.objects[&EntityId(2)].version, initial);
+    assert_eq!(service.objects[&EntityId(3)].version, initial + 1);
+    let updates: Vec<_> = acknowledge(&mut service, key(1))
+        .iter()
+        .filter_map(|bytes| PositionUpdate::decode(bytes).ok())
+        .map(|update| (update.object_id, update.pack.position.origin))
+        .collect();
+    assert_eq!(updates, [(3, [3., 0., 0.])]);
+}

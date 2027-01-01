@@ -39,6 +39,9 @@ impl Magic {
             CastOrigin::Player(context) => {
                 self.outcomes.push_back(ActionResult { context, result })
             }
+            // Only externally issued casts have a waiting result consumer.
+            // Autonomous casts have already published their normal world events.
+            CastOrigin::Monster { actor, event } if self.finish_monster_request(actor, event) => {}
             _ => self
                 .server_outcomes
                 .push_back(ServerCastOutcome { origin, result }),

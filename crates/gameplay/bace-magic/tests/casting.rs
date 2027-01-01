@@ -73,6 +73,26 @@ fn slide_distance_boundary_and_release_do_not_fabricate_completion() {
     }
 }
 #[test]
+fn cast_slide_uses_three_dimensional_distance_across_envcells_and_landblocks() {
+    let mut driver = CastDriver::default();
+    let mut pose = observed();
+    pose.cell = 0x1234_0040;
+    pose.position = Vec3::new(190., 191., 40.);
+    driver.begin(prepared(1), 0., pose).unwrap();
+    for (cell, x, y, z, disrupted) in [
+        (0x1234_0100, 190., 191., 40., false),
+        (0x1334_0008, 1., 191., 40., false),
+        (0x1335_0001, 0., 3., 43.99, false),
+        (0x1335_0001, 0., 3., 44., true), // sqrt(2² + 4² + 4²)
+        (0x1334_0008, 4., 191., 40., true),
+        (0x1235_0001, 190., 191., 40., true),
+    ] {
+        pose.cell = cell;
+        pose.position = Vec3::new(x, y, z);
+        assert_eq!(driver.movement_disrupted(pose), disrupted, "{pose:?}");
+    }
+}
+#[test]
 fn gdle_manual_turn_release_uses_45_degrees_but_waits_for_active_server_turn() {
     let mut driver = CastDriver::default();
     let mut obs = observed();

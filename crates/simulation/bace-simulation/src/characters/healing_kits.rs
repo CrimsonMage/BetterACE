@@ -42,6 +42,26 @@ impl Characters {
         entry.healing_kit = None;
         Ok(())
     }
+    pub(crate) fn commit_healing_proficiency(
+        &mut self,
+        ticket: &crate::HealingKitTicket,
+        levels: &bace_character::CharacterLevelTable,
+    ) -> Result<(), ()> {
+        let actor = ticket.context.actor;
+        self.validate_healing_kit(actor, ticket.operation, ticket.actor_revision)?;
+        let entry = self.entries.get_mut(&actor).ok_or(())?;
+        let skill = ticket.proficiency.as_ref().ok_or(())?;
+        entry
+            .progression
+            .adopt_proficiency(
+                entry.native_services.as_mut().ok_or(())?,
+                levels,
+                &skill.change,
+            )
+            .map_err(|_| ())?;
+        entry.healing_kit = None;
+        Ok(())
+    }
     pub(crate) fn reject_healing_kit(
         &mut self,
         actor: EntityId,

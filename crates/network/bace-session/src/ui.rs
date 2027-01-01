@@ -9,6 +9,7 @@ pub fn decode_ui(
     let envelope = GameActionEnvelope::decode(bytes, max_bytes)?;
     context.sequence = envelope.sequence;
     let request = match UiInput::decode(envelope.action, envelope.payload, max_bytes)?.action {
+        UiAction::TitleSet(title) => UiRequest::TitleSet(title),
         UiAction::Options(v) => UiRequest::Options {
             options1: v.options1,
             options2: v.options2,

@@ -9,6 +9,8 @@ use bace_replication::{BatchLimits, InventoryProjection as P};
 use bace_types::EntityId;
 use bace_wire::{GameActionEnvelope, InventoryAction, InventoryRequest};
 
+mod pk;
+
 enum BindingPhase {
     Capture,
     Capturing(u64),
@@ -28,6 +30,7 @@ struct BindingPrepared {
 }
 pub(super) struct BindingPending {
     context: ActionContext,
+    name: String,
     binding: CharacterBinding,
     object: EntityId,
     kind: BindingKind,
@@ -93,7 +96,9 @@ impl BindingRuntime {
     pub(super) fn matches_event(&self, event: &RecallEvent) -> bool {
         if matches!(
             event,
-            RecallEvent::BindingStarted { .. }
+            RecallEvent::AltarMotion { .. }
+                | RecallEvent::PkFinished { .. }
+                | RecallEvent::BindingStarted { .. }
                 | RecallEvent::BindingActionStarted { .. }
                 | RecallEvent::BindingStaged { .. }
         ) {
@@ -261,29 +266,39 @@ impl GameRuntime {
             }
             Err(error) => return Err(format!("binding envelope: {error:?}")),
         };
-        if envelope.action != bace_wire::opcode::GameActionType::Use {
-            return Ok(ProgressionIngress::Unsupported);
-        }
-        let request = InventoryRequest::decode(
-            envelope.action,
-            envelope.payload,
-            self.limits.message_bytes,
-            0,
-        )
-        .map_err(|error| format!("binding Use: {error:?}"))?;
-        let InventoryAction::Use(raw) = request.action else {
-            return Ok(ProgressionIngress::Unsupported);
-        };
-        let object = EntityId(raw);
-        let Some(&kind) = self.recalls.bindings.objects.get(&object) else {
-            if self
-                .world
-                .as_ref()
-                .is_some_and(|world| world.regions.binding_notice_pending(object))
-            {
-                return Ok(ProgressionIngress::Blocked);
+        // ACE GameActionEnterPkLite (0x028F) reads no payload. Never use a
+        // client-supplied target or interpret a malformed suffix as an altar.
+        let (object, kind) = if envelope.action == bace_wire::opcode::GameActionType::EnterPkLite {
+            if !envelope.payload.is_empty() {
+                return Ok(ProgressionIngress::Accepted);
             }
-            return Ok(ProgressionIngress::Unsupported);
+            (binding.actor, BindingKind::PkLite)
+        } else {
+            if envelope.action != bace_wire::opcode::GameActionType::Use {
+                return Ok(ProgressionIngress::Unsupported);
+            }
+            let request = InventoryRequest::decode(
+                envelope.action,
+                envelope.payload,
+                self.limits.message_bytes,
+                0,
+            )
+            .map_err(|error| format!("binding Use: {error:?}"))?;
+            let InventoryAction::Use(raw) = request.action else {
+                return Ok(ProgressionIngress::Unsupported);
+            };
+            let object = EntityId(raw);
+            let Some(&kind) = self.recalls.bindings.objects.get(&object) else {
+                if self
+                    .world
+                    .as_ref()
+                    .is_some_and(|world| world.regions.binding_notice_pending(object))
+                {
+                    return Ok(ProgressionIngress::Blocked);
+                }
+                return Ok(ProgressionIngress::Unsupported);
+            };
+            (object, kind)
         };
         if binding.account != session.account.id || binding.session.0 != key.generation {
             return Err("binding authenticated owner mismatch".into());
@@ -297,6 +312,7 @@ impl GameRuntime {
         self.recalls.bindings.pending.insert(
             key,
             BindingPending {
+                name: loading.loaded.player.player.name.clone(),
                 context: ActionContext {
                     actor: binding.actor,
                     account: binding.account,
@@ -306,7 +322,11 @@ impl GameRuntime {
                 binding,
                 object,
                 kind,
-                phase: BindingPhase::Capture,
+                phase: if kind == BindingKind::PkAltar {
+                    BindingPhase::Ready
+                } else {
+                    BindingPhase::Capture
+                },
                 prepared: None,
                 staged: None,
                 cancelling: false,
@@ -410,6 +430,7 @@ impl GameRuntime {
                     .ok_or("binding accepted motion missing")?;
                 let revision = snapshot.character().progression().revision();
                 let request = BindingMotionPreparationRequest {
+                    kind: p.kind,
                     correlation: token,
                     context: p.context,
                     before_revision: revision,
@@ -425,15 +446,22 @@ impl GameRuntime {
                 }
             }
             BindingPhase::Ready => {
-                let prepared = p.prepared.as_ref().ok_or("binding motion missing")?;
-                let command = Command::Recall(RecallCommand::UseBinding {
-                    context: p.context,
-                    object: p.object,
-                    before_revision: prepared.revision,
-                    animation_seconds: prepared.seconds,
-                    style: prepared.style.clone(),
-                    motion: prepared.motion.clone(),
-                });
+                let command = if p.kind == BindingKind::PkAltar {
+                    Command::Recall(RecallCommand::UseAltar {
+                        context: p.context,
+                        object: p.object,
+                    })
+                } else {
+                    let prepared = p.prepared.as_ref().ok_or("binding motion missing")?;
+                    Command::Recall(RecallCommand::UseBinding {
+                        context: p.context,
+                        object: p.object,
+                        before_revision: prepared.revision,
+                        animation_seconds: prepared.seconds,
+                        style: prepared.style.clone(),
+                        motion: prepared.motion.clone(),
+                    })
+                };
                 match self.simulation.input().try_submit(command) {
                     Ok(()) => p.phase = BindingPhase::Submitted,
                     Err(TrySendError::Full(_)) => {}

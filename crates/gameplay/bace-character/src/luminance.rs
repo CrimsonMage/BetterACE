@@ -63,7 +63,13 @@ impl CharacterProgression {
         if amount < 0 {
             return Err(LuminanceError::InvalidAmount);
         }
-        let requested = if spend || modifiers.olthoi {
+        // Direct grants must preserve all signed 64-bit integer amounts.
+        let requested = if spend
+            || modifiers.olthoi
+            || (modifiers.luminance == 1.0
+                && modifiers.quest == 1.0
+                && modifiers.enchantment == 1.0)
+        {
             amount
         } else {
             if [modifiers.luminance, modifiers.quest, modifiers.enchantment]
@@ -135,6 +141,83 @@ impl CharacterProgression {
         }
         self.luminance = Some(credit.after);
         self.revision = revision;
+        Ok(())
+    }
+}
+
+impl CharacterProgression {
+    /// An earned XP change and a kill luminance grant share one before-state
+    /// and one durable player revision. Validate both before touching either.
+    pub fn adopt_kill_rewards(
+        &mut self,
+        services: &mut crate::CharacterServiceState,
+        change: crate::EarnedExperienceChange,
+        credit: LuminanceCredit,
+    ) -> Result<(), LuminanceError> {
+        if self.propose_luminance(
+            credit.requested,
+            false,
+            LuminanceModifiers {
+                is_quest: false,
+                ..Default::default()
+            },
+        )? != credit
+        {
+            return Err(LuminanceError::Conflict);
+        }
+        self.adopt_earned_experience(services, change)
+            .map_err(|_| LuminanceError::Conflict)?;
+        self.luminance = Some(credit.after);
+        self.revision = self.revision.max(credit.after_revision);
+        Ok(())
+    }
+}
+
+impl CharacterProgression {
+    /// NPC SetInt64Stat on the two player qualities uses the progression owner.
+    /// A newly granted maximum starts with ACE's absent-as-zero balance.
+    pub fn propose_luminance_property(
+        &self,
+        stat: u32,
+        number: Option<i64>,
+    ) -> Result<Option<LuminanceState>, LuminanceError> {
+        let current = self.luminance;
+        match stat {
+            6 => {
+                let available = number.unwrap_or(0);
+                if !(0..=current.map_or(0, |v| v.maximum)).contains(&available) {
+                    return Err(LuminanceError::InvalidAmount);
+                }
+                Ok(current.map(|v| LuminanceState { available, ..v }))
+            }
+            7 => {
+                let available = current.map_or(0, |v| v.available);
+                if available > number.unwrap_or(0) {
+                    return Err(LuminanceError::InvalidAmount);
+                }
+                Ok(number.map(|maximum| LuminanceState { available, maximum }))
+            }
+            _ => Err(LuminanceError::InvalidAmount),
+        }
+    }
+
+    pub fn adopt_luminance_property(
+        &mut self,
+        before_revision: u64,
+        stat: u32,
+        number: Option<i64>,
+    ) -> Result<(), LuminanceError> {
+        if before_revision != self.revision {
+            return Err(LuminanceError::Conflict);
+        }
+        let next = self.propose_luminance_property(stat, number)?;
+        if next != self.luminance {
+            self.revision = self
+                .revision
+                .checked_add(1)
+                .ok_or(LuminanceError::Overflow)?;
+            self.luminance = next;
+        }
         Ok(())
     }
 }

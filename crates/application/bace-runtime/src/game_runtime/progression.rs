@@ -46,6 +46,7 @@ enum Phase {
     Submitted,
     Proposed(SkillTicket),
     Saving,
+    DisplayTitle(u32),
     Raised(ProgressionChange),
     Trained(SkillTicket),
 }
@@ -63,18 +64,45 @@ pub(super) struct ProgressionRuntime {
     pub(super) service: SkillService,
     pending: BTreeMap<SessionKey, Pending>,
     cursors: BTreeMap<SessionKey, ProgressionCursor>,
+    // Only the two accepted appraisal fields that can change before the next
+    // routine save. The committed title book stays with the character owner.
+    title_views: BTreeMap<SessionKey, TitleView>,
     failures: BTreeMap<SessionKey, String>,
     unexpected: Option<Unexpected>,
     completion: Option<crate::skill_service::SkillCompletion>,
     ingress_cursor: Option<SessionKey>,
     output_cursor: Option<SessionKey>,
 }
+#[derive(Clone, Copy, Default)]
+struct TitleView {
+    display: Option<u32>,
+    show_count: Option<bool>,
+}
+const DISPLAY_NUMBER_CHARACTER_TITLES: u32 = 0x2000;
+
 impl ProgressionRuntime {
+    pub(super) fn title_view(
+        &self,
+        key: SessionKey,
+        saved: &bace_storage_codec::PlayerSaveV6,
+    ) -> Result<(u32, Option<usize>), String> {
+        let view = self.title_views.get(&key).copied().unwrap_or_default();
+        let display = match view.display {
+            Some(title) => title,
+            None => crate::ui_saves::display_title(saved).map_err(|e| e.to_string())?,
+        };
+        let metadata = &saved.player.metadata;
+        let show_count = view
+            .show_count
+            .unwrap_or(metadata.options2 & DISPLAY_NUMBER_CHARACTER_TITLES != 0);
+        Ok((display, show_count.then_some(metadata.titles.len())))
+    }
     pub(super) fn new() -> Self {
         Self {
             service: SkillService::new(),
             pending: BTreeMap::new(),
             cursors: BTreeMap::new(),
+            title_views: BTreeMap::new(),
             failures: BTreeMap::new(),
             unexpected: None,
             completion: None,
@@ -134,8 +162,34 @@ impl ProgressionRuntime {
             Err(bace_gameplay_api::UiError::DurabilityPending) => {
                 self.pending.get_mut(&key).expect("matched action").phase = Phase::Queued
             }
+            Err(bace_gameplay_api::UiError::TitleUnchanged) => {
+                self.pending.remove(&key);
+            }
             Err(error) => self.reject(key, error),
             Ok(_) => {
+                let pending = self.pending.get_mut(&key).expect("matched UI action");
+                match pending.action {
+                    Action::Ui(UiRequest::TitleSet(title)) => {
+                        self.title_views.entry(key).or_default().display = Some(title);
+                        pending.phase = Phase::DisplayTitle(title);
+                        return Ok(());
+                    }
+                    Action::Ui(UiRequest::SingleOption {
+                        group: 2,
+                        mask: DISPLAY_NUMBER_CHARACTER_TITLES,
+                        enabled,
+                    }) => {
+                        self.title_views.entry(key).or_default().show_count = Some(enabled);
+                    }
+                    Action::Ui(UiRequest::Options {
+                        options2: Some(options),
+                        ..
+                    }) => {
+                        self.title_views.entry(key).or_default().show_count =
+                            Some(options & DISPLAY_NUMBER_CHARACTER_TITLES != 0);
+                    }
+                    _ => (),
+                }
                 self.pending.remove(&key);
             }
         }
@@ -194,6 +248,7 @@ impl GameRuntime {
             return Err("progression action remains pending during logout".into());
         }
         self.progression.cursors.remove(&key);
+        self.progression.title_views.remove(&key);
         self.progression.failures.remove(&key);
         Ok(())
     }
@@ -220,6 +275,20 @@ impl GameRuntime {
         let binding = loading.loaded.binding;
         if binding.account != session.account.id || binding.session.0 != key.generation {
             return Err("progression authenticated binding mismatch".into());
+        }
+        // Like ACE's FirstEnterWorldDone guard, ignore a full options upload
+        // from a client that has not finished loading its saved preferences.
+        if !self.initial_login_ready(key, binding)
+            && bace_wire::GameActionEnvelope::decode(&message.bytes, self.limits.message_bytes)
+                .is_ok_and(|envelope| {
+                    envelope.action == bace_wire::opcode::GameActionType::SetCharacterOptions
+                })
+        {
+            return Ok(if self.initial_login_complete_pending(binding) {
+                ProgressionIngress::Blocked
+            } else {
+                ProgressionIngress::Accepted
+            });
         }
         let context = ActionContext {
             actor: binding.actor,
@@ -281,10 +350,16 @@ impl GameRuntime {
             let Ok(outcome) = self.simulation.ui_outcomes().try_recv() else {
                 break;
             };
-            let shortcut = self
-                .progression
-                .matched(outcome.context, 1)
-                .and_then(|key| match &self.progression.pending.get(&key)?.action {
+            let matched = self.progression.matched(outcome.context, 1);
+            let changed_title = outcome.result.is_ok()
+                && matched.is_some_and(|key| {
+                    matches!(
+                        self.progression.pending[&key].action,
+                        Action::Ui(UiRequest::TitleSet(_))
+                    )
+                });
+            let shortcut =
+                matched.and_then(|key| match &self.progression.pending.get(&key)?.action {
                     Action::Ui(UiRequest::AddShortcut(s)) => Some((key, "add", s.index, s.object)),
                     Action::Ui(UiRequest::RemoveShortcut(index)) => {
                         Some((key, "remove", *index, 0))
@@ -296,6 +371,9 @@ impl GameRuntime {
             if let Err(outcome) = self.progression.accept_ui(outcome) {
                 self.progression.unexpected = Some(Unexpected::Ui(outcome));
                 return Err("uncorrelated UI outcome retained".into());
+            }
+            if changed_title {
+                self.online_saves.mark_dirty(actor.0, self.last_elapsed)?;
             }
             if let Some((key, kind, index, object)) = shortcut {
                 match result {
@@ -409,7 +487,12 @@ impl GameRuntime {
             &self.progression.pending,
             self.progression.output_cursor,
             self.limits.work_per_poll,
-            |p| matches!(p, Phase::Raised(_) | Phase::Trained(_)),
+            |p| {
+                matches!(
+                    p,
+                    Phase::Raised(_) | Phase::Trained(_) | Phase::DisplayTitle(_)
+                )
+            },
         );
         for key in keys {
             if self.network_output.len() >= self.limits.messages {
@@ -462,6 +545,25 @@ impl GameRuntime {
                 .get_mut(&key)
                 .ok_or("progression cursor missing")?;
             let (queue, messages, follow_up_vital) = match pending.phase {
+                Phase::DisplayTitle(title) => {
+                    let limits = super::entry::entry_limits(self.limits.message_bytes);
+                    let event = bace_wire::SimpleGameEvent::DisplayTitle(title);
+                    let batch = replica
+                        .events
+                        .project_inventory(
+                            replica.binding,
+                            &[bace_replication::InventoryProjection::Simple(event)],
+                            &mut replica.item_properties,
+                            limits.objects,
+                            limits.batch,
+                        )
+                        .map_err(|e| format!("display title projection: {e:?}"))?;
+                    (
+                        9,
+                        batch.messages.into_iter().map(|m| m.bytes).collect(),
+                        None,
+                    )
+                }
                 Phase::Raised(change) => {
                     let packets = cursor
                         .project(&mut replica.properties, pending.context, change)
@@ -594,7 +696,8 @@ fn decode_action(
                 SkillOperationId::new(identity).map_err(|e| e.to_string())?,
             )
         }
-        Op::SetCharacterOptions
+        Op::TitleSet
+        | Op::SetCharacterOptions
         | Op::SetSingleCharacterOption
         | Op::AddShortCut
         | Op::RemoveShortCut

@@ -1,5 +1,79 @@
 use super::*;
 impl VisibilityService {
+    pub(crate) fn lock_incarnation(&self, id: EntityId) -> Option<u64> {
+        Some(self.objects.get(&id)?.blueprint.incarnation)
+    }
+
+    /// ACE GameMessagePublicUpdatePropertyBool uses the target's property
+    /// counter once for the entire audience. UIQueue is reliable queue 9.
+    pub(crate) fn project_lock_change(
+        &mut self,
+        id: EntityId,
+        locked: bool,
+    ) -> Result<ReplicationMessage, VisibilityServiceError> {
+        use bace_replication::SequenceKind::PropertyBool;
+        let object = self
+            .objects
+            .get_mut(&id)
+            .ok_or(VisibilityServiceError::Stale)?;
+        let bytes = bace_wire::PropertyUpdate {
+            sequence: (object.sequences.current(PropertyBool, 3) as u8).wrapping_add(1),
+            object_id: Some(id.0),
+            property: 3,
+            value: bace_wire::PropertyValue::Bool(locked),
+        }
+        .encode()
+        .map_err(|_| VisibilityServiceError::Projection)?;
+        if bytes.len() > self.limits.codec.max_message_bytes {
+            return Err(VisibilityServiceError::Capacity);
+        }
+        object
+            .sequences
+            .advance(PropertyBool, 3)
+            .map_err(|_| VisibilityServiceError::Capacity)?;
+        Ok(ReplicationMessage { queue: 9, bytes })
+    }
+
+    /// ACE's ForceObjectDescSend replies with the current model and the next
+    /// visual sequence. Limit the lookup to self and committed visibility.
+    pub fn project_requested_appearance(
+        &mut self,
+        key: SessionKey,
+        id: EntityId,
+        players: &mut PlayerService,
+    ) -> Result<Option<Vec<u8>>, VisibilityServiceError> {
+        use bace_replication::SequenceKind as K;
+
+        if self
+            .observers
+            .get(&key)
+            .is_none_or(|observer| id != observer.binding.actor && !observer.knowledge.visible(id))
+        {
+            return Ok(None);
+        }
+        let Some(object) = self.objects.get_mut(&id) else {
+            return Ok(None);
+        };
+        let sequences = players
+            .replication(id)
+            .map_or(&mut object.sequences, |player| &mut player.properties);
+        let bytes = bace_wire::AppearanceUpdate {
+            object_id: id.0,
+            model: object.blueprint.description.model.clone(),
+            instance_sequence: sequences.current(K::ObjectInstance, 0),
+            visual_sequence: sequences.current(K::ObjectVisualDesc, 0).wrapping_add(1),
+        }
+        .encode(self.limits.codec.max_model_entries)
+        .map_err(|_| VisibilityServiceError::Projection)?;
+        if bytes.len() > self.limits.codec.max_message_bytes {
+            return Err(VisibilityServiceError::Capacity);
+        }
+        sequences
+            .advance(K::ObjectVisualDesc, 0)
+            .map_err(|_| VisibilityServiceError::Capacity)?;
+        Ok(Some(bytes))
+    }
+
     /// Allocate one canonical nonplayer motion sequence. The caller retains
     /// these exact bytes while reliable observer publication catches up.
     pub fn project_object_motion(
@@ -47,7 +121,7 @@ impl VisibilityService {
         let delta = self.observers[&key]
             .knowledge
             .pending()
-            .ok_or(VisibilityServiceError::ProjectionDetail {
+            .ok_or_else(|| VisibilityServiceError::ProjectionDetail {
                 object: 0,
                 reason: "object view arrived without staged knowledge".into(),
             })?
@@ -87,12 +161,13 @@ impl VisibilityService {
         // object/player sequence owner. A transient incomplete movement view
         // must release this unpublished knowledge ticket, not leave the
         // observer permanently Busy after a partial projection.
-        let mut prepared = Vec::with_capacity(snapshot.views.len());
-        for (id, view) in &snapshot.views {
+        // Stage only changed projections. Idle views still commit their tick
+        // after validation, preventing older reads from rolling a pose back.
+        let mut prepared = Vec::new();
+        for (index, (id, view)) in snapshot.views.iter().enumerate() {
             let view = view.as_ref().expect("checked");
             let object = self.objects.get(id).expect("checked");
             if snapshot.tick < object.tick {
-                prepared.push((*id, None));
                 continue;
             }
             let source = &object.blueprint.description;
@@ -113,7 +188,6 @@ impl VisibilityService {
                         })
                 })
             {
-                prepared.push((*id, None));
                 continue;
             }
             let (mut sequences, public_state) =
@@ -149,17 +223,17 @@ impl VisibilityService {
                     });
                 }
             };
-            prepared.push((*id, Some((projection, sequences, force))));
+            prepared.push((index, projection, sequences, force));
         }
-        for (id, result) in prepared {
-            let object = self.objects.get_mut(&id).expect("checked");
-            let Some((projection, sequences, force)) = result else {
-                if snapshot.tick >= object.tick {
-                    object.tick = snapshot.tick;
-                }
+        let mut prepared = prepared.into_iter().peekable();
+        for (index, (id, _)) in snapshot.views.iter().enumerate() {
+            let object = self.objects.get_mut(id).expect("checked");
+            let Some((_, projection, sequences, force)) = prepared.next_if(|(i, ..)| *i == index)
+            else {
+                object.tick = object.tick.max(snapshot.tick);
                 continue;
             };
-            if let Some(replication) = players.as_mut().and_then(|p| p.replication(id)) {
+            if let Some(replication) = players.as_mut().and_then(|p| p.replication(*id)) {
                 replication.properties = sequences;
             } else {
                 object.sequences = sequences;
@@ -186,36 +260,31 @@ impl VisibilityService {
         }
         for (id, _) in &snapshot.views {
             let object = &self.objects[id];
-            let p = object
-                .projection
-                .as_ref()
-                .ok_or(VisibilityServiceError::ProjectionDetail {
+            let p = object.projection.as_ref().ok_or_else(|| {
+                VisibilityServiceError::ProjectionDetail {
                     object: id.0,
                     reason: "accepted view has no prepared projection".into(),
-                })?;
+                }
+            })?;
             if *id == o.binding.actor {
-                if o.self_sent.as_ref().is_none_or(|old| {
-                    old.version != object.version
-                        || old.blueprint.incarnation != object.blueprint.incarnation
-                }) {
-                    messages.extend(p.refresh_messages(self.limits.codec).map_err(|error| {
-                        VisibilityServiceError::ProjectionDetail {
+                self_sent = Some(
+                    project_self_view(object, p, o.self_sent, self.limits.codec, &mut messages)
+                        .map_err(|error| VisibilityServiceError::ProjectionDetail {
                             object: id.0,
                             reason: format!("self refresh: {error:?}"),
-                        }
-                    })?);
-                    self_sent = Some(Sent {
-                        blueprint: object.blueprint.clone(),
-                        version: object.version,
-                    });
-                }
+                        })?,
+                );
                 continue;
             }
             let create = delta.creates.binary_search(id).is_ok();
             if create {
                 messages.push(ReplicationMessage {
                     queue: 10,
-                    bytes: p.create.clone(),
+                    bytes: if let Some(door) = &object.door {
+                        door.create(p, &object.sequences, self.limits.codec)?
+                    } else {
+                        p.create.clone()
+                    },
                 });
                 for child in &object.blueprint.children {
                     messages.push(ReplicationMessage {
@@ -292,15 +361,24 @@ impl VisibilityService {
                     })?);
                 }
             }
+            let door_order = object.door.as_ref().map_or(0, |d| d.order);
+            if !create
+                && let Some(door) = &object.door
+                && let Some(old) = o.sent.get(id)
+            {
+                door.missed(old.door_order, &mut messages);
+            }
             if create
                 || o.sent.get(id).is_none_or(|old| {
-                    old.version != object.version
+                    old.door_order != door_order
+                        || old.version != object.version
                         || old.blueprint.revision != object.blueprint.revision
                 })
             {
                 sent.insert(
                     *id,
                     Sent {
+                        door_order,
                         blueprint: object.blueprint.clone(),
                         version: object.version,
                     },
@@ -335,4 +413,52 @@ impl VisibilityService {
         }
         Ok(())
     }
+}
+
+fn project_self_view(
+    object: &Object,
+    projection: &ObjectProjection,
+    previous: Option<SelfSent>,
+    limits: ObjectCodecLimits,
+    messages: &mut Vec<ReplicationMessage>,
+) -> Result<SelfSent, bace_replication::SessionProjectionError> {
+    let incarnation = object.blueprint.incarnation;
+    let sequences = projection.description.physics.sequences;
+    let previous = previous.filter(|old| {
+        old.incarnation == incarnation && old.sequences.instance == sequences.instance
+    });
+    if previous.is_none_or(|old| old.sequences.state != sequences.state) {
+        messages.push(projection.state_message());
+    }
+    let server_motion_changed = projection
+        .view
+        .motion
+        .as_ref()
+        .is_ok_and(|motion| motion.as_ref().is_some_and(|m| !m.autonomous))
+        && previous.is_none_or(|old| old.sequences.movement != sequences.movement);
+    // GDLE Moves.cpp sends ordinary position changes at one-second intervals.
+    // At 30 simulation ticks per second, leave the manual client predicting
+    // between reports. Force/teleport epochs and new server motions bypass
+    // the cadence. Never replay the client's own autonomous F74C to it.
+    let position_due = previous.is_none_or(|old| {
+        old.sequences.force_position != sequences.force_position
+            || old.sequences.teleport != sequences.teleport
+            || old.sequences.position != sequences.position
+                && (server_motion_changed || object.tick.saturating_sub(old.position_tick) >= 30)
+    });
+    let mut sent = SelfSent {
+        incarnation,
+        sequences,
+        position_tick: object.tick,
+    };
+    if position_due {
+        messages.push(projection.position_message()?);
+    } else if let Some(old) = previous {
+        sent.sequences.position = old.sequences.position;
+        sent.position_tick = old.position_tick;
+    }
+    if server_motion_changed {
+        messages.extend(projection.motion_message(limits)?);
+    }
+    Ok(sent)
 }

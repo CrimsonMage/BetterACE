@@ -3,7 +3,7 @@ use bace_auth::{
     AccountName, AccountRepository, CreateAccountOutcome, NewAccount, PasswordService,
 };
 use bace_content::{Position, Property, WeenieV1};
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_gameplay_api::{RareAward, RareDecision};
 use bace_persistence::{
     OperationOutcome, PlacementOperation, SaveSnapshot, WorldPlacementOperation,
@@ -30,7 +30,7 @@ fn entity(id: u32) -> EntitySaveV1 {
 #[tokio::test]
 async fn zero_drop_player_no_corpse_checkpoint_has_exact_replay_receipt() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
     store.migrate().await.unwrap();
     let owner = store.acquire_world_owner().await.unwrap();
     let CreateAccountOutcome::Created(account) = store
@@ -100,7 +100,7 @@ async fn zero_drop_player_no_corpse_checkpoint_has_exact_replay_receipt() {
 #[tokio::test]
 async fn rare_advance_corpse_loot_and_xp_commit_once_or_all_roll_back() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
     store.migrate().await.unwrap();
     store.bind_random_key(1, [44; 32]).await.unwrap();
     let CreateAccountOutcome::Created(account) = store
@@ -159,6 +159,7 @@ async fn rare_advance_corpse_loot_and_xp_commit_once_or_all_roll_back() {
         mutations: vec![bace_gameplay_api::GeneratedItemMutation::Int(19, 1234)],
     };
     let proposal = bace_simulation::DeathProposal {
+        awaiting_loot_stage: false,
         social: None,
         position: Some(Position {
             obj_cell_id: 0x12340001,

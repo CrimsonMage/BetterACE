@@ -35,9 +35,9 @@ impl Pool {
         }
     }
 }
-struct Allocation {
-    kind: Kind,
-    result: Result<Vec<u32>, String>,
+enum Allocation {
+    Projectile(Result<Vec<bace_db_sqlite::ProjectileLease>, String>),
+    Portal(Result<Vec<u32>, String>),
 }
 pub(super) struct IdentityPools {
     pools: [Pool; 2],
@@ -61,24 +61,36 @@ impl IdentityPools {
 impl GameRuntime {
     pub(super) fn poll_magic_identity_pools(&mut self, unix: u64) -> Result<(), String> {
         if let Some(done) = ready(&mut self.magic.identity_pools.allocation) {
+            let (kind, result) = match done {
+                Allocation::Projectile(result) => (
+                    Kind::Projectile,
+                    result.and_then(|claims| self.visibility.service.issue_projectiles(claims)),
+                ),
+                Allocation::Portal(result) => (
+                    Kind::Portal,
+                    result.map(|ids| ids.into_iter().map(EntityId).collect()),
+                ),
+            };
             let pool = self
                 .magic
                 .identity_pools
                 .pools
                 .iter_mut()
-                .find(|p| p.kind == done.kind)
+                .find(|p| p.kind == kind)
                 .ok_or("magic identity pool correlation")?;
-            match done.result {
+            match result {
                 Ok(ids) => {
                     if !pool.ids.is_empty()
                         || ids.is_empty()
                         || ids.len() > 64
                         || ids.windows(2).any(|p| p[0] >= p[1])
-                        || ids.iter().any(|id| !(0x80000000..=0xfffffffe).contains(id))
+                        || ids
+                            .iter()
+                            .any(|id| !(0x80000000..=0xfffffffe).contains(&id.0))
                     {
                         return Err("invalid durable magic identity allocation".into());
                     }
-                    pool.ids = ids.into_iter().map(EntityId).collect();
+                    pool.ids = ids;
                     pool.failure = None;
                 }
                 Err(error) => {
@@ -99,17 +111,23 @@ impl GameRuntime {
                     .unwrap_or(0);
                 if pool.ids.is_empty() && fill > 0 && !self.draining {
                     if self.magic.identity_pools.allocation.is_none() {
-                        let kind = pool.kind;
-                        let store = self.bootstrap.store.clone();
-                        self.magic.identity_pools.allocation = Some(Box::pin(async move {
-                            Allocation {
-                                kind,
-                                result: store
-                                    .allocate_dynamic_ids(fill as u16)
-                                    .await
-                                    .map_err(|e| e.to_string()),
+                        self.magic.identity_pools.allocation = Some(match pool.kind {
+                            Kind::Projectile => {
+                                let job = self.claim_projectiles(fill as u16);
+                                Box::pin(async move { Allocation::Projectile(job.await) })
                             }
-                        }));
+                            Kind::Portal => {
+                                let store = self.bootstrap.store.clone();
+                                Box::pin(async move {
+                                    Allocation::Portal(
+                                        store
+                                            .allocate_dynamic_ids(fill as u16)
+                                            .await
+                                            .map_err(|e| e.to_string()),
+                                    )
+                                })
+                            }
+                        });
                     }
                     continue;
                 }

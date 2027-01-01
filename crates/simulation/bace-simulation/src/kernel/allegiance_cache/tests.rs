@@ -271,3 +271,24 @@ fn accepted_specialization_and_unspecialization_leave_source_cache_unchanged() {
         7
     );
 }
+
+// ACE CreatureSkill.Base/Current. Live bonus changes must affect subsequent
+// skill awards, without treating the granted augmentation itself as skill XP.
+#[test]
+fn live_skill_augmentations_do_not_compound_or_refresh_the_passup_cache() {
+    let mut k = setup();
+    let actor = EntityId(1);
+    let skill = |k: &Kernel, id| k.character_skill_projection(actor, id).unwrap().1.current;
+    assert_eq!(skill(&k, 44), 100);
+    for (stat, value) in [(365, 2), (300, 1), (326, 1), (344, 2), (300, 1)] {
+        k.validate_augmentation(actor, stat, value).unwrap();
+        k.refresh_augmentation(actor, stat, value).unwrap();
+    }
+    assert_eq!(skill(&k, 44), 117);
+    assert_eq!(skill(&k, 35), 107);
+    assert!(k.allegiances.cached_skills.is_empty());
+    assert!(k.refresh_augmentation(actor, 365, -1).is_err());
+    assert_eq!(skill(&k, 35), 107);
+    k.refresh_augmentation(actor, 365, 0).unwrap();
+    assert_eq!(skill(&k, 35), 105);
+}

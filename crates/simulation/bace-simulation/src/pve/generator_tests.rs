@@ -110,6 +110,7 @@ fn fixture() -> (
             .unwrap(),
         ),
         locomotion: Arc::new(bace_motion::AnimatedLocomotion {
+            rest: Default::default(),
             profile: bace_motion::LocomotionProfile {
                 style: 0x8000003d,
                 ready: physics,
@@ -404,6 +405,7 @@ fn static_creature_region_admission_is_atomic_and_uses_population() {
         ace_loot: Some(ace_policy()),
     };
     let root = crate::PreparedGeneratorRoot {
+        chest: None,
         script: None,
         entity: EntityId(40),
         location: bace_gameplay_api::GeneratorLocation {
@@ -413,6 +415,8 @@ fn static_creature_region_admission_is_atomic_and_uses_population() {
         },
         shape: geometry.shape,
         authored_static: false,
+        authored_ethereal: false,
+        portal: None,
         creature: Some(creature),
         loadout: None,
     };
@@ -718,6 +722,7 @@ fn prepared_no_corpse_drop_waits_for_exact_receipt_then_replaces_victim() {
         wield_requirements_met: true,
     });
     forest.roots.push(crate::PreparedWorldRegionRoot {
+        dwelling: false,
         entity: drop_id,
         location: bace_gameplay_api::GeneratorLocation {
             cell: pose.obj_cell_id,

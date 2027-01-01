@@ -1,61 +1,13 @@
 use super::*;
 use bace_content_tools::compile;
 use bace_persistence::ContentCandidate;
-use std::process::Command;
 struct Cluster(tempfile::TempDir);
 impl Cluster {
     fn start() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("data");
-        let output = Command::new("initdb")
-            .args([
-                "-A",
-                "trust",
-                "-U",
-                "bace_test",
-                "--no-locale",
-                "-E",
-                "UTF8",
-                "-D",
-            ])
-            .arg(&data)
-            .output()
-            .expect("PostgreSQL initdb required for publication integration");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let options = format!("-h '' -k {}", root.path().display());
-        let output = Command::new("pg_ctl")
-            .arg("-D")
-            .arg(data)
-            .arg("-l")
-            .arg(root.path().join("log"))
-            .args(["-o", &options, "-w", "start"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Self(root)
+        Self(tempfile::tempdir().unwrap())
     }
     fn url(&self) -> String {
-        format!(
-            "postgresql:///postgres?host={}&user=bace_test",
-            self.0.path().display()
-        )
-    }
-}
-impl Drop for Cluster {
-    fn drop(&mut self) {
-        let _ = Command::new("pg_ctl")
-            .arg("-D")
-            .arg(self.0.path().join("data"))
-            .args(["-m", "immediate", "-w", "stop"])
-            .output();
+        format!("sqlite://{}/betterace.sqlite3", self.0.path().display())
     }
 }
 fn candidate(id: u32) -> ContentCandidate {
@@ -72,40 +24,19 @@ fn candidate(id: u32) -> ContentCandidate {
     }
 }
 
-async fn wait_for_lock(pool: &sqlx::PgPool, query: &str) {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE $1)")
-                .bind(query).fetch_one(pool).await.unwrap();
-            if waiting { break; }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }).await.expect("worker must reach blocked PostgreSQL query");
-}
-
 #[tokio::test]
-async fn shutdown_cancels_startup_and_publication_then_restart_recovers_heads() {
+async fn shutdown_cancels_blocked_publication_then_restart_recovers_heads() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
     store.migrate().await.unwrap();
     let initial = store.insert_candidates(&[candidate(1)]).await.unwrap();
     store.accept_validated(initial).await.unwrap();
-    let raw = sqlx::PgPool::connect(&cluster.url()).await.unwrap();
-    // First block startup's accepted-head read, then block an actual acceptance transaction.
-    for startup in [true, false] {
-        let mut lock = raw.begin().await.unwrap();
-        if startup {
-            sqlx::query("LOCK TABLE content_heads IN ACCESS EXCLUSIVE MODE")
-                .execute(&mut *lock)
-                .await
-                .unwrap();
-        } else {
-            store.insert_candidates(&[candidate(2)]).await.unwrap();
-            sqlx::query("SELECT pg_advisory_xact_lock(42812001)")
-                .execute(&mut *lock)
-                .await
-                .unwrap();
-        }
+    let raw = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
+    // WAL readers can load the accepted heads while a separate transaction
+    // holds SQLite's writer lock. The pending publication must survive shutdown.
+    store.insert_candidates(&[candidate(2)]).await.unwrap();
+    {
+        let lock = raw.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let url = cluster.url();
         let worker = tokio::spawn(async move {
@@ -121,15 +52,12 @@ async fn shutdown_cancels_startup_and_publication_then_restart_recovers_heads() 
             )
             .await
         });
-        wait_for_lock(
-            &raw,
-            if startup {
-                "SELECT c.wcid%"
-            } else {
-                "SELECT pg_advisory_xact_lock(42812001)%"
-            },
-        )
-        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!worker.is_finished());
+        assert_eq!(
+            store.content_status().await.unwrap().pending_publications,
+            1
+        );
         stop.send(()).unwrap();
         let result = tokio::time::timeout(Duration::from_secs(1), worker)
             .await

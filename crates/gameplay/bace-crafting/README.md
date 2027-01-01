@@ -26,7 +26,7 @@ inverted failure predicates when preparing recipes. The operation's stable ID an
 character random identity scope independent success/source/target draws through
 `bace-random`. Repeating an operation returns its original random outcome; only a
 durable operation receipt establishes whether it has already committed.
-Unknown recipe scripts and result creation must be rejected during preparation,
+Unknown recipe scripts and unsupported result types must be rejected during preparation,
 not interpreted as successful no-ops. Reviewed script and spellbook support is
 described below.
 
@@ -78,10 +78,12 @@ Overflow and malformed/oversized input reject the complete candidate atomically.
 This checked-overflow behavior is an explicit hardening deviation from unchecked
 source arithmetic.
 
-The imported converter currently rejects result creation, vital deltas and
-copy-to-result operations because their aggregate owners are not integrated.
-Native preparation is not evidence of a generic recipe chance implementation:
-the current proposal API uses the reviewed tinkering/imbuing chance policy.
+The reviewed Fletching path follows pinned ACE `RecipeManager.GetRecipeChance`,
+`CreateDestroyItems` and `CreateItem`. A trained skill uses current Fletching
+plus Int343 against the authored difficulty. The quote binds each fresh ID,
+quantity, template and unit properties. Failure cannot create a result.
+Vital deltas, copy-to-result and generic result creation remain unsupported.
+See the simulation tests in `tests/crafting/ammunition.rs`.
 Actor property mutations also require explicit simulation-owner adoption before
 live admission. Unsupported content must be diagnosed before a confirmation is
 issued; it must not consume items or report success.
@@ -103,3 +105,11 @@ inputs reject before any draw. Source/target revisions remain exact. The origina
 strict proposal API remains available. Successful simulation adoption moves
 surviving modified source then target to slot zero, matching ACE `UpdateObj`; the
 same inventory proposal reserves and saves shifted siblings.
+
+Storage keyrings use ACE `RecipeManager.GetRecipeChance` and `ModifyItem`
+with zero-skill, zero-difficulty cookbook pairs. The approved pack test
+covers all 11 ring types, including 4263 and its inverse 4270. Admission
+checks the expected Structure and NumKeys requirements and mutations before
+using guaranteed success. An extraction creates a fresh non-stackable
+type-22 key on the existing crafting transaction. The key remains distinct
+from the stackable ammunition path and never qualifies as a split source.

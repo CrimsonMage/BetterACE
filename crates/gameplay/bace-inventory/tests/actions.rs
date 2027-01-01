@@ -829,3 +829,54 @@ fn split_acquisition_uses_whole_source_burden_and_rejects_corpse_vendor_and_attu
         Err(E::Attuned)
     );
 }
+
+#[test]
+fn split_and_merge_reject_bad_counts_and_mismatched_debits() {
+    let source = Id(0x80000010);
+    let target = Id(11);
+    let items = [item(source.0, place(0)), item(target.0, place(1))];
+    let containers = [container()];
+    let view = || InventoryView {
+        items: &items,
+        containers: &containers,
+    };
+    let merge = |amount| R::Merge {
+        source,
+        target,
+        amount,
+    };
+    let split = |amount| R::SplitToContainer {
+        item: source,
+        container: Id(1),
+        placement: 2,
+        amount,
+    };
+    for n in [i32::MIN, -1, 0, 11, i32::MAX] {
+        assert_eq!(items[0].transfer_amount(split(n)), Err(E::InvalidCount));
+        assert_eq!(
+            propose_inventory(merge(n), authority(), view()),
+            Err(E::InvalidCount)
+        );
+    }
+    assert_eq!(items[0].transfer_amount(split(10)), Err(E::InvalidCount));
+    // Ten units may be merged in full. A partial transfer may never be
+    // credited as a larger request, even with an unchanged aggregate total.
+    let mut proposal = propose_inventory(merge(4), authority(), view()).unwrap();
+    assert_eq!(
+        proposal.validate_transfer_quantities(merge(5), None),
+        Err(E::InvalidCount)
+    );
+    let debit = proposal
+        .changes
+        .iter_mut()
+        .find(|c| c.after.id == source)
+        .unwrap();
+    assert_eq!(debit.after.stack, 6);
+    debit.after.stack = 7;
+    assert_eq!(
+        proposal.validate_transfer_quantities(merge(4), None),
+        Err(E::InvalidCount)
+    );
+    assert_eq!(items[0].stack, 10);
+    assert_eq!(items[1].stack, 10);
+}

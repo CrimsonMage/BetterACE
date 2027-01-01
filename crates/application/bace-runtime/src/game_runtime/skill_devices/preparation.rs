@@ -20,7 +20,7 @@ pub(super) fn device(w: &WeenieV1) -> Result<Option<PreparedSkillDevice>, String
         }
         67 => {
             let kind = value(215);
-            if !(7..=11).contains(&kind) {
+            if !(1..=40).contains(&kind) && kind != 42 {
                 return Ok(None);
             }
             cooldown_seconds(w)?;
@@ -29,7 +29,8 @@ pub(super) fn device(w: &WeenieV1) -> Result<Option<PreparedSkillDevice>, String
                 .int64s
                 .iter()
                 .find(|p| p.id == 3)
-                .map_or(0, |p| p.value);
+                .map(|p| p.value)
+                .ok_or("augmentation missing experience cost")?;
             PreparedSkillDevice::augmentation(kind, cost)
                 .map(Some)
                 .map_err(|e| format!("augmentation source: {e:?}"))
@@ -84,6 +85,9 @@ pub(super) fn prompt(
     class: bace_gameplay_api::SkillAdvancement,
 ) -> Result<String, String> {
     let (skill, kind, cost) = match device {
+        PreparedSkillDevice::Stat { .. } => {
+            return Err("unexpected stat device in skill prompt".into());
+        }
         PreparedSkillDevice::Specialize(s) => (
             s,
             bace_replication::skill_devices::SkillDeviceKind::Specialize,

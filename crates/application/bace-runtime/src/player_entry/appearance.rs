@@ -183,6 +183,15 @@ fn item_model(
     assets: &EntryAppearanceAssets<'_>,
 ) -> Result<PreparedEntryModel, String> {
     let mut model = base(source, player, assets)?;
+    // ACE Corpse.CalculateObjDesc uses the model rows frozen before death.
+    if source.weenie_type == 14
+        && (!source.properties.animation_parts.is_empty()
+            || !source.properties.palettes.is_empty()
+            || !source.properties.texture_maps.is_empty())
+    {
+        add_stored(&mut model, source);
+        return finish(model, None);
+    }
     let p = Properties(source);
     let mut icon = None;
     if let Some(id) = p.did("ClothingBase") {

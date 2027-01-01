@@ -1,3 +1,4 @@
+mod ammunition;
 use super::*;
 use bace_combat::physical::{
     PhysicalDamageInput, SelectedPhysicalAttack, missile_velocity, resolve_physical,
@@ -8,6 +9,8 @@ use bace_physics::{ProjectileBody, ProjectileStep};
 use bace_world::OwnedProjectile;
 use std::sync::Arc;
 pub(crate) struct MissileAttackState {
+    target_guid: bace_types::ObjectGuid,
+    pub(super) guid: Option<bace_types::ObjectGuid>,
     appearance: Option<Arc<bace_content::WeenieV1>>,
     pub(super) motion: Option<super::motion::PhysicalMotion>,
     lifetime: Option<bace_combat::physical::MissileLifetime>,
@@ -103,7 +106,7 @@ impl Combat {
             .missiles
             .get_mut(&operation)
             .ok_or(CombatRejection::InvalidRequest)?;
-        if state.launched {
+        if !state.submitted || state.launched {
             return Err(CombatRejection::InvalidRequest);
         }
         if self.launches.len() >= self.capacity {
@@ -167,9 +170,11 @@ impl Combat {
         if world.combatant(actor).is_none_or(|s| s.mode() != 4) {
             return Err(CombatRejection::UnsupportedMode);
         }
-        if world.combatant(target).is_none_or(|s| s.health() == 0) {
-            return Err(CombatRejection::Dead);
-        }
+        let target_guid = world
+            .combatant(target)
+            .filter(|s| s.health() > 0)
+            .ok_or(CombatRejection::Dead)?
+            .body_guid();
         if !matches!(world.attack_geometry(actor, target, 80.0), Ok((true, _))) {
             return Err(CombatRejection::OutOfRange);
         }
@@ -246,6 +251,12 @@ impl Combat {
         {
             return Err(CombatRejection::MissingCombatProfile);
         }
+        if profile.player
+            && profile.ammunition.is_some()
+            && let Some(item) = appearance.as_deref()
+        {
+            ammunition::check_skills(item, self.skills.get(&actor))?;
+        }
         let motion =
             self.begin_physical_motion(world, actor, operation, spec.attack_motion, speed)?;
         self.missile_ids.pop_front();
@@ -269,6 +280,8 @@ impl Combat {
         self.missiles.insert(
             operation,
             MissileAttackState {
+                target_guid,
+                guid: None,
                 appearance,
                 motion,
                 lifetime: None,
@@ -393,6 +406,27 @@ impl Combat {
         }
         let actor = EntityId(p.actor);
         let target = EntityId(p.target);
+        // NPC shots have no attack stamina charge in the pinned ACE policy.
+        let stamina_before = if state.profile.player {
+            if world.vital_reserved(actor, bace_entity::EntityVital::Stamina) {
+                return Err(CombatRejection::Busy);
+            }
+            Some(
+                world
+                    .vital(actor, bace_entity::EntityVital::Stamina)
+                    .map_err(|_| CombatRejection::MissingCombatProfile)?
+                    .current,
+            )
+        } else {
+            None
+        };
+        // ACE exposes zero accuracy at exhaustion. GDLE reduces the
+        // projectile's frozen skill when the shooter cannot pay the cost.
+        let accuracy = if stamina_before == Some(0) {
+            0.0
+        } else {
+            state.power
+        };
         let held_burden = state
             .profile
             .main
@@ -409,26 +443,10 @@ impl Combat {
                 weapon_burden: held_burden,
                 shield_burden: state.profile.shield_encumbrance,
                 shield_placement: state.profile.shield_placement,
-                power: state.power,
+                power: accuracy,
                 roll: 0.0,
             })
             .map_err(|_| CombatRejection::InvalidRequest)?;
-        // ACE Creature_Missile never debits monster attack stamina. Native NPCs
-        // can have no Stamina vital, so only a nonzero player debit needs one.
-        let stamina_before = if stamina_cost == 0 {
-            None
-        } else {
-            if world.vital_reserved(actor, bace_entity::EntityVital::Stamina) {
-                return Err(CombatRejection::Busy);
-            }
-            Some(
-                world
-                    .combatant(actor)
-                    .and_then(|c| c.vital(bace_entity::EntityVital::Stamina))
-                    .ok_or(CombatRejection::MissingCombatProfile)?
-                    .current,
-            )
-        };
         if self.physical_sources.contains_key(&actor) && i32::try_from(receipt.remaining).is_err() {
             return Err(CombatRejection::InvalidRequest);
         }
@@ -447,7 +465,7 @@ impl Combat {
             .revision
             .checked_add(1)
             .ok_or(CombatRejection::Capacity)?;
-        world
+        let guid = world
             .insert_projectile(
                 EntityId(p.projectile),
                 OwnedProjectile {
@@ -471,12 +489,18 @@ impl Combat {
         };
         self.physical_events
             .push_back(PhysicalCombatEvent::ProjectileCreated {
+                guid,
                 proposal: p.clone(),
                 tick: self.simulation_tick,
                 launch,
                 appearance: state.appearance.clone(),
             });
+        state.guid = Some(guid);
         state.launched = true;
+        state.power = accuracy;
+        if stamina_before.is_some_and(|before| before < stamina_cost) {
+            state.selected.skill_level /= 2;
+        }
         state.lifetime = Some(
             bace_combat::physical::MissileLifetime::launch(self.simulation_now)
                 .expect("explicit owner clock"),
@@ -507,16 +531,14 @@ impl Combat {
         let profile = Arc::new(profile);
         self.physical.insert(actor, profile.clone());
         self.adopt_physical_ammunition_source(actor, receipt, profile);
-        if stamina_cost != 0 {
+        if let Some(before) = stamina_before {
             world
                 .combatant_mut(actor)
                 .expect("preflight actor")
                 .apply_vital(
                     bace_entity::EntityVital::Stamina,
-                    stamina_before.expect("preflight stamina"),
-                    stamina_before
-                        .expect("preflight stamina")
-                        .saturating_sub(stamina_cost),
+                    before,
+                    before.saturating_sub(stamina_cost),
                     None,
                 )
                 .expect("preflight stamina");
@@ -539,7 +561,7 @@ impl Combat {
         &mut self,
         world: &mut World,
         now: f64,
-        inventory: Option<&crate::inventory::Inventory>,
+        mut inventory: Option<&mut crate::inventory::Inventory>,
         only_pending: bool,
     ) {
         let mut finished = None;
@@ -556,7 +578,7 @@ impl Combat {
                 continue;
             }
             if !state.submitted {
-                if inventory.is_some_and(|i| {
+                if inventory.as_deref().is_some_and(|i| {
                     !super::equipment::equipment_current(
                         &state.profile,
                         EntityId(state.proposal.actor),
@@ -657,11 +679,19 @@ impl Combat {
                 break;
             }
             let id = EntityId(state.proposal.projectile);
+            let Some(guid) = state.guid else {
+                continue;
+            };
+            let identity = bace_types::ObjectIdentity { alias: id, guid };
+            if world.projectile_identity(id) != Some(identity) {
+                continue;
+            }
             let actor = EntityId(state.proposal.actor);
             if state.remove_pending {
-                world.remove_projectile(id);
+                world.retire_projectile(identity);
                 self.physical_events
                     .push_back(PhysicalCombatEvent::ProjectileRemoved {
+                        guid,
                         actor: id,
                         tick: self.simulation_tick,
                     });
@@ -680,15 +710,17 @@ impl Combat {
                 bace_combat::physical::MissileLifetimeEvent::DestroyEffect => {
                     self.physical_events
                         .push_back(PhysicalCombatEvent::ProjectileDestroy {
+                            guid,
                             actor: id,
                             tick: self.simulation_tick,
                         });
                     continue;
                 }
                 bace_combat::physical::MissileLifetimeEvent::Remove => {
-                    world.remove_projectile(id);
+                    world.retire_projectile(identity);
                     self.physical_events
                         .push_back(PhysicalCombatEvent::ProjectileRemoved {
+                            guid,
                             actor: id,
                             tick: self.simulation_tick,
                         });
@@ -720,11 +752,12 @@ impl Combat {
                     {
                         continue;
                     }
-                    let (attacker_name, target_name) = match (
+                    let (attacker_name, target_name, angle) = match (
                         super::physical::capture_combat_name(world, actor),
                         super::physical::capture_combat_name(world, target),
+                        accepted_angle(world, actor, target),
                     ) {
-                        (Ok(source), Ok(target)) => (source, target),
+                        (Ok(source), Ok(target), Ok(angle)) => (source, target, angle),
                         _ => {
                             self.physical_events.push_back(
                                 super::physical::PhysicalCombatEvent::Fault {
@@ -741,7 +774,7 @@ impl Combat {
                         }
                     };
                     if let Some(defender) = self.physical.get(&target)
-                        && inventory.is_none_or(|i| {
+                        && inventory.as_deref().is_none_or(|i| {
                             super::equipment::equipment_current(defender, target, i)
                         })
                         && let Some(vital) = world.combatant(target)
@@ -776,10 +809,15 @@ impl Combat {
                             height: state.height,
                             original_power: state.power,
                             power: state.power,
-                            target_angle_degrees: f64::from(
-                                accepted_angle(world, actor, target).unwrap_or(0.0),
-                            ),
+                            target_angle_degrees: f64::from(angle),
                             defender_stamina: stamina,
+                            defender_burden_modifier: super::equipment::defense_burden_modifier(
+                                defender,
+                                target,
+                                inventory.as_deref_mut(),
+                                self.physical_sources.get(&target),
+                            ),
+                            defender_pose: super::physical::defense_pose(world, target),
                             defender_in_combat,
                             rolls,
                         };
@@ -943,14 +981,16 @@ impl Combat {
                         .expect("validated time");
                     self.physical_events
                         .push_back(PhysicalCombatEvent::ProjectileResting {
+                            guid,
                             actor: id,
                             tick: self.simulation_tick,
                         });
                 }
                 _ => {
-                    world.remove_projectile(id);
+                    world.retire_projectile(identity);
                     self.physical_events
                         .push_back(PhysicalCombatEvent::ProjectileRemoved {
+                            guid,
                             actor: id,
                             tick: self.simulation_tick,
                         });
@@ -973,6 +1013,12 @@ fn prepare_flight(
 ) -> Result<PhysicalFlight, CombatRejection> {
     let actor = EntityId(state.proposal.actor);
     let target = EntityId(state.proposal.target);
+    if world
+        .combatant(target)
+        .is_none_or(|s| s.body_guid() != state.target_guid)
+    {
+        return Err(CombatRejection::MissingActor);
+    }
     let spec = state
         .profile
         .missile

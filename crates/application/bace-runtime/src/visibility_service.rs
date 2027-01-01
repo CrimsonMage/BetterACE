@@ -12,13 +12,16 @@ use bace_simulation::Command;
 use bace_types::EntityId;
 use bace_wire::{ObjectCodecLimits, ObjectControl, ObjectDescription};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, mpsc::TrySendError},
 };
 mod ammunition;
 mod delivery;
+mod doors;
 mod equipment;
 mod observer_fence;
+mod pk_status;
+mod projectile_aliases;
 mod projectiles;
 mod projection;
 #[derive(Clone, Copy, Debug)]
@@ -51,6 +54,8 @@ struct Blueprint {
     children: Vec<Arc<ObjectDescription>>,
 }
 struct Object {
+    door: Option<Box<doors::DoorUpdates>>,
+    hook_visible: Option<bool>,
     ammunition_receipt: Option<Box<ammunition::AmmunitionReceipt>>,
     initial_character_revision: u64,
     equipment_receipt: Option<equipment::EquipmentReceipt>,
@@ -63,11 +68,18 @@ struct Object {
 }
 #[derive(Clone)]
 struct Sent {
+    door_order: u64,
     blueprint: Arc<Blueprint>,
     version: u64,
 }
+#[derive(Clone, Copy)]
+struct SelfSent {
+    incarnation: u64,
+    sequences: bace_wire::PhysicsSequences,
+    position_tick: u64,
+}
 struct Publication {
-    self_sent: Option<Sent>,
+    self_sent: Option<SelfSent>,
     ticket: u64,
     messages: VecDeque<Vec<(u16, Vec<u8>)>>,
     inflight: Option<u64>,
@@ -77,7 +89,7 @@ struct Publication {
 }
 struct Observer {
     launches: std::collections::BTreeSet<EntityId>,
-    self_sent: Option<Sent>,
+    self_sent: Option<SelfSent>,
     force_self: bool,
     binding: CharacterBinding,
     knowledge: SpatialVisibility,
@@ -87,17 +99,19 @@ struct Observer {
     view_request: Option<ObjectViewRequest>,
     publication: Option<Publication>,
     sent: BTreeMap<EntityId, Sent>,
-    retirements: VecDeque<(EntityId, u64)>,
+    retirements: VecDeque<(EntityId, u64, u64)>,
     failed: Option<VisibilityServiceError>,
     reset_requested: Option<u64>,
     reset_started: Option<u64>,
     reset_event: Option<(u64, u64)>,
 }
 pub struct VisibilityService {
+    aliases: projectile_aliases::ProjectileAliases,
     launches: BTreeMap<EntityId, projectiles::RetainedLaunch>,
     limits: VisibilityLimits,
     objects: BTreeMap<EntityId, Object>,
     observers: BTreeMap<SessionKey, Observer>,
+    retired_admissions: BTreeMap<u64, SessionKey>,
     next: u64,
     retained_bytes: usize,
     source_allocations: Vec<(std::sync::Weak<Blueprint>, usize)>,
@@ -112,6 +126,24 @@ impl VisibilityService {
             .map(|object| object.blueprint.description.game.name.as_str())
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_accepted_view(
+        &self,
+        entity: EntityId,
+    ) -> Option<&bace_gameplay_api::visibility::AcceptedObjectView> {
+        Some(&self.objects.get(&entity)?.projection.as_ref()?.view)
+    }
+
+    /// Freeze appearance from the admitted description without capturing a pose.
+    pub(crate) fn registered_object_description(
+        &self,
+        entity: EntityId,
+    ) -> Option<Arc<ObjectDescription>> {
+        self.objects
+            .get(&entity)
+            .map(|object| object.blueprint.description.clone())
+    }
+
     pub fn new(limits: VisibilityLimits) -> Result<Self, VisibilityServiceError> {
         if !(1..=4096).contains(&limits.observers)
             || !(1..=65536).contains(&limits.objects)
@@ -123,10 +155,12 @@ impl VisibilityService {
             return Err(VisibilityServiceError::Capacity);
         }
         Ok(Self {
+            aliases: Default::default(),
             launches: BTreeMap::new(),
             limits,
             objects: BTreeMap::new(),
             observers: BTreeMap::new(),
+            retired_admissions: BTreeMap::new(),
             next: 0x5600_0000_0000_0000,
             retained_bytes: 0,
             source_allocations: Vec::new(),
@@ -236,6 +270,8 @@ impl VisibilityService {
         self.objects.insert(
             id,
             Object {
+                door: None,
+                hook_visible: None,
                 ammunition_receipt: None,
                 initial_character_revision: revision.saturating_sub(1),
                 equipment_receipt: None,
@@ -259,15 +295,16 @@ impl VisibilityService {
         }
         for observer in self.observers.values() {
             if observer.retirements.len() == self.limits.objects
-                && !observer.retirements.iter().any(|(id, _)| *id == entity)
+                && !observer.retirements.iter().any(|(id, _, _)| *id == entity)
             {
                 return Err(VisibilityServiceError::Capacity);
             }
         }
+        let barrier = self.next()?;
         self.objects.remove(&entity);
         for observer in self.observers.values_mut() {
-            if !observer.retirements.iter().any(|(id, _)| *id == entity) {
-                observer.retirements.push_back((entity, tick));
+            if !observer.retirements.iter().any(|(id, _, _)| *id == entity) {
+                observer.retirements.push_back((entity, tick, barrier));
             }
         }
         Ok(())
@@ -405,7 +442,19 @@ impl VisibilityService {
             && let Some(p) = old.publication
         {
             self.retained_bytes -= p.bytes;
+            if let Some(correlation) = p.inflight {
+                // Only an already submitted command leaves a receipt behind.
+                // Outstanding commands and their results occupy bounded queues.
+                self.retired_admissions.insert(correlation, key);
+            }
         }
+    }
+    pub(crate) fn take_retired_admission(&mut self, key: SessionKey, correlation: u64) -> bool {
+        if self.retired_admissions.get(&correlation) != Some(&key) {
+            return false;
+        }
+        self.retired_admissions.remove(&correlation);
+        true
     }
     pub fn observing_sessions(&self, entity: EntityId) -> impl Iterator<Item = SessionKey> + '_ {
         self.observers
@@ -457,37 +506,67 @@ impl VisibilityService {
         worker: &SimulationWorker,
         players: &mut PlayerService,
         network: &NetworkThread,
+        fenced_recipients: &BTreeSet<SessionKey>,
     ) -> Result<(), VisibilityServiceError> {
-        let bindings: Vec<_> = players.entered_bindings().collect();
+        self.poll_ordered_gameplay(
+            worker,
+            players,
+            network,
+            fenced_recipients,
+            &BTreeSet::new(),
+        )
+    }
+
+    pub(crate) fn poll_ordered_gameplay(
+        &mut self,
+        worker: &SimulationWorker,
+        players: &mut PlayerService,
+        network: &NetworkThread,
+        fenced_recipients: &BTreeSet<SessionKey>,
+        actors: &BTreeSet<EntityId>,
+    ) -> Result<(), VisibilityServiceError> {
+        if !self.bindings_match(players.entered_bindings()) {
+            let bindings: Vec<_> = players.entered_bindings().collect();
+            self.unbind_unentered(&bindings);
+            for (key, binding) in bindings {
+                if !fenced_recipients.contains(&key) && !actors.contains(&binding.actor) {
+                    self.bind(key, binding)?;
+                }
+            }
+        }
+        let reads = self.fence_recipients(fenced_recipients)?;
+        while let Ok(outcome) = worker.visibility_outcomes().try_recv() {
+            self.accept_unfenced_visibility(&reads, actors, outcome)?;
+        }
+        while let Ok(outcome) = worker.object_view_outcomes().try_recv() {
+            if !self.cancel_fenced_view(&reads, outcome.correlation)? {
+                self.accept_views(&outcome, players)?;
+            }
+        }
+        self.drive(&worker.input(), network, fenced_recipients)
+    }
+    // Both streams are in session-key order. A roster reselect can change
+    // the character binding without changing the network generation.
+    fn bindings_match(
+        &self,
+        entered: impl Iterator<Item = (SessionKey, CharacterBinding)>,
+    ) -> bool {
+        self.observers
+            .iter()
+            .map(|(&key, observer)| (key, observer.binding))
+            .eq(entered)
+    }
+    fn unbind_unentered(&mut self, bindings: &[(SessionKey, CharacterBinding)]) {
+        // PlayerService supplies entered bindings in session-key order.
         let gone: Vec<_> = self
             .observers
             .keys()
-            .filter(|key| !bindings.iter().any(|(k, _)| k == *key))
+            .filter(|key| bindings.binary_search_by_key(*key, |(k, _)| *k).is_err())
             .copied()
             .collect();
         for key in gone {
             self.unbind(key);
         }
-        for (key, binding) in bindings {
-            self.bind(key, binding)?;
-        }
-        while let Ok(outcome) = worker.visibility_outcomes().try_recv() {
-            let outcome = Arc::try_unwrap(outcome).map_err(|outcome| {
-                VisibilityServiceError::ProjectionDetail {
-                    object: 0,
-                    reason: format!(
-                        "visibility outcome {} has {} retained owners",
-                        outcome.correlation,
-                        Arc::strong_count(&outcome)
-                    ),
-                }
-            })?;
-            self.accept_visibility(outcome)?;
-        }
-        while let Ok(outcome) = worker.object_view_outcomes().try_recv() {
-            self.accept_views(&outcome, players)?;
-        }
-        self.drive(&worker.input(), network)
     }
 }
 
@@ -597,4 +676,4 @@ impl VisibilityService {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

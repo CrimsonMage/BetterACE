@@ -148,8 +148,8 @@ pub fn prepare_equipment_physical_view(
     let hash =
         Sha256::digest(bace_content_tools::compile_template(source).map_err(|e| e.to_string())?)
             .into();
-    let profile =
-        bace_combat::preparation::prepare_physical(bace_combat::preparation::PhysicalPreparation {
+    let profile = bace_combat::preparation::prepare_physical_with_spell_levels(
+        bace_combat::preparation::PhysicalPreparation {
             actor: actor.0,
             revision: before_revision,
             content_hash: hash,
@@ -169,8 +169,15 @@ pub fn prepare_equipment_physical_view(
             missile,
             melee_defense_modifier: 1.,
             missile_defense_modifier: 1.,
-        })
-        .map_err(|e| format!("equipment physical profile: {e:?}"))?;
+        },
+        |id| {
+            dat.spells
+                .spells
+                .get(&id)
+                .map(|s| bace_magic::spell_formula_level(&s.formula))
+        },
+    )
+    .map_err(|e| format!("equipment physical profile: {e:?}"))?;
     stats.skills.attack_skill = profile
         .main
         .as_ref()
@@ -180,7 +187,7 @@ pub fn prepare_equipment_physical_view(
         .shield
         .as_ref()
         .map(|shield| bace_simulation::PreparedShield {
-            effective_armor: shield.armor.raw as f32,
+            effective_armor: bace_combat::physical::enchanted(shield.armor) as f32,
             magic_absorption: equipment
                 .iter()
                 .find(|e| e.location == 0x200000)

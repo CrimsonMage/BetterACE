@@ -27,12 +27,7 @@ fn time(
     let state = actor
         .and_then(|actor| host.state.quests.get(&actor))
         .and_then(|q| q.get(name));
-    let now = host
-        .state
-        .epoch
-        .ok_or(NpcFailure::MissingContent)?
-        .checked_add(u32::try_from(host.tick / 30).map_err(|_| NpcFailure::InvalidInput)?)
-        .ok_or(NpcFailure::InvalidInput)?;
+    let now = host.now()?;
     let eligibility = bace_quests::next_solve(definition, state.as_ref(), now, 1.0)
         .map_err(|_| NpcFailure::InvalidInput)?;
     let (seconds, negative) = match eligibility {

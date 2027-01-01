@@ -13,14 +13,14 @@ pub use casting::{
 pub use effects::{
     DispelSpec, EffectError, EnchantmentSpec, MagicSchool, PortalEffect, PreparedSpell,
     ProjectileShape, ProjectileSpec, SpellEffect, TransferChange, Vital, VitalChange, VitalState,
-    boost, transfer,
+    boost, transfer, valid_transfer_rates,
 };
 pub use enchantments::{
     EnchantmentApplication, EnchantmentEntry, EnchantmentMetadata, EnchantmentRegistry,
     EnchantmentStack, PreparedEnchantment, RegistryError, VitaeMutation,
 };
 pub use formulas::{
-    MagicFormulaError, cast_chance, component_burn_rate, mana_cost, resisted,
+    MagicFormulaError, cast_chance, component_burn_rate, item_resisted, mana_cost, resisted,
     weapon_mana_conversion_skill,
 };
 pub use projectiles::{
@@ -41,7 +41,7 @@ mod trajectory;
 pub use trajectory::projectile_velocity;
 
 mod quality_modifiers;
-pub use quality_modifiers::enchantment_modifiers;
+pub use quality_modifiers::{enchantment_modifiers, single_stat_enchantment_modifiers};
 
 mod launch;
 pub use launch::{ProjectileActorFrame, ProjectileLaunch, gdle_single_projectile};

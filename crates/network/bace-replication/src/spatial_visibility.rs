@@ -67,6 +67,7 @@ impl SpatialVisibility {
         if binding.actor.0 == 0 || binding.account.0 == 0 || binding.session.0 == 0 {
             return Err(SpatialVisibilityError::WrongBinding);
         }
+        let initial_scratch = capacity.min(32);
         Ok(Self {
             binding,
             knowledge: Visibility::new(capacity)?,
@@ -80,12 +81,12 @@ impl SpatialVisibility {
                 binding,
                 observer_epoch: 0,
                 tick: 0,
-                removes: Vec::with_capacity(capacity),
-                creates: Vec::with_capacity(capacity),
+                removes: Vec::with_capacity(initial_scratch),
+                creates: Vec::with_capacity(initial_scratch),
             },
-            selected: Vec::with_capacity(capacity),
-            absent: Vec::with_capacity(capacity),
-            expired: Vec::with_capacity(capacity),
+            selected: Vec::with_capacity(initial_scratch),
+            absent: Vec::with_capacity(initial_scratch),
+            expired: Vec::new(),
         })
     }
     pub fn knows(&self, entity: EntityId) -> bool {

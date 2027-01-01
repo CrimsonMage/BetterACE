@@ -216,7 +216,18 @@ pub fn restore_player_at_with_item_experience(
         death: Some(crate::player_death_state::restore_player_death_state(
             saved,
         )?),
-        social: Some(crate::social_saves::restore_social(&saved.social)?),
+        social: Some(bace_social::SocialPreferences {
+            active_channels: saved
+                .player
+                .entity
+                .state
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == 32)
+                .map(|p| p.value),
+            ..crate::social_saves::restore_social(&saved.social)?
+        }),
         portal_links,
         world: None,
         recovery,
@@ -317,6 +328,9 @@ fn compose_character(
         // Both supplements are compared against the same prior aggregate,
         // not against a sibling that already installed the new revision.
         let frozen = crate::ui_saves::freeze_ui(saved, &ui.state, revision)?;
+        if previous_ui.display_title != ui.state.display_title {
+            crate::ui_saves::set_display_title(&mut next, ui.state.display_title)?;
+        }
         next.player.metadata.options1 = frozen.player.metadata.options1;
         next.player.metadata.options2 = frozen.player.metadata.options2;
         next.player.metadata.spell_favorites = frozen.player.metadata.spell_favorites.clone();
@@ -520,6 +534,9 @@ fn freeze_supplements(
     }
     if let Some(social) = state.social {
         next.social = crate::social_saves::freeze_social(social)?;
+        if let Some(mask) = social.active_channels {
+            crate::game_inventory::set(&mut next.player.entity.state.properties.ints, 32, mask);
+        }
     } else if saved.social != Default::default() {
         return Err(SaveCodecError::Invalid("missing social preference owner").into());
     }

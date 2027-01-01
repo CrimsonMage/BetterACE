@@ -452,6 +452,79 @@ fn unchanged_global_squelch_only_reports_source_notice() {
 }
 
 #[test]
+fn live_fellowship_option_controls_recruitment_without_a_new_session() {
+    let mut k = setup(false);
+    install_fellowship_services(&mut k);
+    let binding = CharacterBinding {
+        session: SessionId(8),
+        account: AccountId(2),
+        actor: EntityId(2),
+    };
+    k.register_character_ui(
+        binding,
+        bace_simulation::OwnedUiState {
+            state: Default::default(),
+            known_spells: vec![],
+            component_templates: vec![],
+            entered: true,
+        },
+    )
+    .unwrap();
+    k.request_fellowship(
+        context(1),
+        FellowshipRequest::Create {
+            name: "Travelers".into(),
+            share_xp: false,
+        },
+    )
+    .unwrap();
+    let option = |enabled| bace_gameplay_api::UiRequest::SingleOption {
+        group: 1,
+        mask: 0x8,
+        enabled,
+    };
+    let recipient = |sequence| ActionContext {
+        actor: binding.actor,
+        account: binding.account,
+        session: binding.session,
+        sequence,
+    };
+    k.apply_ui(recipient(1), option(true)).unwrap();
+    assert_eq!(
+        k.request_fellowship(context(2), FellowshipRequest::Recruit(binding.actor)),
+        Err(SocialError::Forbidden)
+    );
+    k.apply_ui(recipient(2), option(false)).unwrap();
+    k.request_fellowship(context(3), FellowshipRequest::Recruit(binding.actor))
+        .unwrap();
+    let token = std::iter::from_fn(|| k.take_social_event())
+        .find_map(|event| match event {
+            SocialEvent::Confirmation {
+                recipient,
+                kind: 4,
+                token,
+                text,
+            } if recipient == binding.actor && text == "Player1" => Some(token),
+            _ => None,
+        })
+        .expect("recruit confirmation from the existing leader");
+    k.request_fellowship(
+        recipient(3),
+        FellowshipRequest::Confirm {
+            token,
+            accepted: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        std::iter::from_fn(|| k.take_social_event()).any(|event| matches!(
+            event, SocialEvent::Fellowship { recipients, snapshot }
+                if recipients == vec![EntityId(1), EntityId(2)] && snapshot.members.len() == 2
+        ))
+    );
+}
+
+#[test]
 fn direct_presence_handoff_leaves_fellowship_and_preserves_ordered_departure_output() {
     // Pinned ACE Player.cs::LogOut_Inner invokes FellowshipQuit(false) before
     // removing the player's live presence.
@@ -589,4 +662,20 @@ fn disband_with_shared_loot_sends_source_notice_after_departure_to_each_member()
     assert!(k.take_social_event().is_none());
     assert!(k.take_social_presence(EntityId(1)).is_ok());
     assert!(k.take_social_presence(EntityId(2)).is_ok());
+}
+
+#[test]
+fn both_allegiance_panel_flags_return_a_profile_even_without_a_monarch() {
+    let mut kernel = setup(false);
+    for (sequence, enabled) in [(1, false), (2, true), (3, false)] {
+        kernel
+            .request_allegiance(context(sequence), AllegianceRequest::Update { enabled })
+            .unwrap();
+        assert!(matches!(
+            kernel.take_social_event(),
+            Some(SocialEvent::Allegiance { recipient: EntityId(1), info_response: false, profile })
+                if profile.monarch.is_none() && profile.rank == 0
+        ));
+        assert!(kernel.take_social_event().is_none());
+    }
 }

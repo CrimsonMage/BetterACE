@@ -151,6 +151,11 @@ pub struct PreparedCharacter {
     pub metadata: CharacterMetadata,
     pub possessions: Vec<PreparedPossession>,
 }
+
+/// A fully validated character with starter possessions awaiting their exact
+/// server-assigned identities. The unassigned possessions are private.
+pub struct PreparedCharacterPlan(pub(crate) PreparedCharacter);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FactoryError {
     Identity,

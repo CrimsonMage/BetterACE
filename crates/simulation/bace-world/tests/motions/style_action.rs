@@ -133,3 +133,42 @@ fn mixed_owners_and_reversed_tokens_do_not_admit_either_command() {
         assert!(!world.has_pending_action_motion(EntityId(1)));
     }
 }
+
+#[test]
+fn only_interaction_can_pair_reading_with_noncombat() {
+    let mut world = world();
+    let (style, mut reading) = sequence();
+    Arc::make_mut(&mut reading).motion = 0x4000_001c;
+    let pair = |domain, sequence| MotionToken {
+        domain,
+        ..token(sequence)
+    };
+    for domain in [MotionDomain::Casting, MotionDomain::Recall] {
+        assert!(
+            world
+                .begin_style_action(
+                    EntityId(1),
+                    pair(domain, 1),
+                    style.clone(),
+                    pair(domain, 2),
+                    reading.clone()
+                )
+                .is_err()
+        );
+        assert_eq!(world.source_motion_token(EntityId(1)), None);
+    }
+    let interaction = |n| pair(MotionDomain::Interaction, n);
+    world
+        .begin_style_action(EntityId(1), interaction(1), style, interaction(2), reading)
+        .unwrap();
+    let mut done = Vec::new();
+    for _ in 0..12 {
+        world.tick().unwrap();
+        while let Some(event) = world.take_motion_event() {
+            if event.event == MotionExecutionEvent::Completed {
+                done.push(event.token);
+            }
+        }
+    }
+    assert_eq!(done, vec![interaction(1), interaction(2)]);
+}

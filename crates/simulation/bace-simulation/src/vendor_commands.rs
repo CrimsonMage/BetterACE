@@ -13,7 +13,29 @@ pub struct VendorCommand {
     pub action: VendorAction,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct VendorSaleItem {
+    pub item: EntityId,
+    pub revision: u64,
+    pub stack: u32,
+    pub unit_value: u32,
+}
+
+#[derive(Clone)]
+pub struct ResidentVendorOrder {
+    pub currency: u32,
+    /// Validated sale rows and the exact Pyreal payout. Buy requests use stock IDs.
+    pub sale: Option<(Vec<VendorSaleItem>, u32)>,
+}
+
 pub enum VendorAction {
+    OpenResident {
+        context: ActionContext,
+        vendor: EntityId,
+        batch: Option<Box<PreparedVendorLazyStock>>,
+        marker: EntityId,
+        currency: Option<u32>,
+    },
     Reserve {
         context: ActionContext,
         batch: Box<PreparedVendorLazyStock>,
@@ -32,6 +54,15 @@ pub enum VendorAction {
         prepared: Vec<InventoryItem>,
         operation_id: String,
     },
+    ReserveResidentTrade {
+        context: ActionContext,
+        vendor: EntityId,
+        source: VendorBuySource,
+        requests: Vec<VendorBuyRequest>,
+        prepared: Vec<InventoryItem>,
+        operation_id: String,
+        trade: ResidentVendorOrder,
+    },
     RejectBuy(Box<VendorBuyReservation>),
     ConfirmBuy {
         ticket: Box<VendorBuyReservation>,
@@ -43,6 +74,31 @@ impl VendorCommand {
     pub fn valid_bounds(&self) -> bool {
         self.correlation != 0
             && match &self.action {
+                VendorAction::OpenResident {
+                    context,
+                    vendor,
+                    batch,
+                    marker,
+                    currency,
+                } => {
+                    context.actor.0 != 0
+                        && vendor.0 != 0
+                        && *vendor != context.actor
+                        && marker.0 != 0
+                        && *currency != Some(0)
+                        && batch.as_ref().is_none_or(|batch| {
+                            batch.vendor == *vendor
+                                && batch.marker == *marker
+                                && batch.entries.len() <= 1024
+                                && batch
+                                    .entries
+                                    .iter()
+                                    .try_fold(0usize, |total, entry| {
+                                        total.checked_add(entry.tree.items.len() + 1)
+                                    })
+                                    .is_some_and(|total| total <= 1024)
+                        })
+                }
                 VendorAction::Reserve { context, batch }
                 | VendorAction::Adopt { context, batch, .. } => {
                     context.actor.0 != 0
@@ -71,6 +127,15 @@ impl VendorCommand {
                     requests,
                     prepared,
                     operation_id,
+                }
+                | VendorAction::ReserveResidentTrade {
+                    context,
+                    vendor,
+                    source,
+                    requests,
+                    prepared,
+                    operation_id,
+                    ..
                 } => {
                     context.actor.0 != 0
                         && vendor.0 != 0
@@ -85,6 +150,8 @@ impl VendorCommand {
                         && !operation_id.is_empty()
                         && operation_id.len() <= 128
                         && operation_id.bytes().all(|byte| byte.is_ascii_graphic())
+                        && !matches!(&self.action, VendorAction::ReserveResidentTrade { trade, .. }
+                            if trade.currency == 0 || trade.sale.as_ref().is_some_and(|(rows, payout)| rows.is_empty() || rows.len() > 1024 || *payout == 0))
                 }
                 VendorAction::RejectBuy(ticket) => buy_ticket_bounds(ticket),
                 VendorAction::ConfirmBuy { ticket, receipt } => {
@@ -107,6 +174,7 @@ fn buy_ticket_bounds(ticket: &VendorBuyReservation) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VendorDecision {
+    Opened(VendorLazyStockTicket, u32),
     Reserved(VendorLazyStockTicket),
     Adopted(VendorLazyStockTicket),
     Confirmed,

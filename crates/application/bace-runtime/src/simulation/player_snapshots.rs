@@ -1,4 +1,4 @@
-//! One online immutable player capture in transit; stalled consumers retain it.
+//! Bounded immutable player captures. A stalled consumer retains each result.
 use super::*;
 use bace_simulation::PlayerSnapshotOutcome;
 #[derive(Default)]
@@ -16,8 +16,8 @@ pub(super) struct PlayerSnapshotReceivers {
 pub(super) struct PlayerSnapshotSenders {
     outcomes: mpsc::SyncSender<PlayerSnapshotOutcome>,
 }
-pub(super) fn channels(_capacity: usize) -> (PlayerSnapshotSenders, PlayerSnapshotReceivers) {
-    let (outcomes, receiver) = mpsc::sync_channel(1);
+pub(super) fn channels(capacity: usize) -> (PlayerSnapshotSenders, PlayerSnapshotReceivers) {
+    let (outcomes, receiver) = mpsc::sync_channel(capacity);
     (
         PlayerSnapshotSenders { outcomes },
         PlayerSnapshotReceivers { outcomes: receiver },

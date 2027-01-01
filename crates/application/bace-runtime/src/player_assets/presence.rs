@@ -40,7 +40,7 @@ pub(super) fn prepare_presence(
         appear_offline: o2(0x1000),
         afk: false,
         gagged: boolean(111),
-        olthoi: integer(188) == 13,
+        olthoi: olthoi_heritage(integer(188)),
         no_olthoi_talk: boolean(129),
         ignore_fellowship_requests: o1(8),
         auto_accept_fellowship: o1(0x20000000),
@@ -105,4 +105,21 @@ pub(super) fn prepare_properties(
         insert(F::Vital, id, V::Unsigned(vital.maximum))?;
     }
     Ok(result)
+}
+
+// Pinned Player.cs and ACE.Entity/Enum/HeritageGroup.cs. Both Olthoi
+// heritages are excluded from direct player rewards and luminance.
+fn olthoi_heritage(heritage: i32) -> bool {
+    matches!(heritage, 12 | 13)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn login_recognizes_olthoi_and_olthoi_acid() {
+        assert!(super::olthoi_heritage(12));
+        assert!(super::olthoi_heritage(13));
+        assert!(!super::olthoi_heritage(11));
+        assert!(!super::olthoi_heritage(14));
+    }
 }

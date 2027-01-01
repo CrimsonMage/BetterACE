@@ -12,7 +12,11 @@ pub fn enchant_physical_quality(
     if ![4, 8, 128].contains(&family) || !raw.is_finite() {
         return Err(EffectError::InvalidState);
     }
-    let mut selected = enchantment_modifiers(registry, family, key);
+    let mut selected = if family == 4 && key == 56 {
+        crate::quality_modifiers::shield_modifiers(registry)
+    } else {
+        enchantment_modifiers(registry, family, key)
+    };
     // GDLE culls _mult_list before _add_list. Within either list order is stable.
     selected.sort_by_key(|entry| entry.spec.stat_type & 0x8000 != 0);
     let mut details = PhysicalQuality {
@@ -44,7 +48,9 @@ pub fn enchant_physical_quality(
             }
         }
     }
-    if integer {
+    // GDLE GetAttackTime passes allow_negative to EnchantInt for the
+    // weapon and its wielder. A negative aura shortens the weapon time.
+    if integer && !(family == 4 && matches!(key, 49 | 361)) {
         if value <= 0.5 {
             value = 0.;
         }
@@ -63,7 +69,7 @@ pub fn enchant_physical_quality(
         return Err(EffectError::Overflow);
     }
     let value = if integer {
-        if f64::from(value) > f64::from(i32::MAX) {
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&f64::from(value)) {
             return Err(EffectError::Overflow);
         }
         f64::from(value as i32)

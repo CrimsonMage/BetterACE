@@ -1,8 +1,9 @@
 //! One fixed blocking worker, one exact retained request and one result slot.
 use super::*;
 use std::{sync::mpsc, thread};
+type CastWork = (Arc<StaffNativeMagicWork>, Arc<PackGeneration>, Option<u32>);
 pub struct StaffNativeMagicWorker {
-    sender: Option<mpsc::SyncSender<(Arc<StaffNativeMagicWork>, Arc<PackGeneration>)>>,
+    sender: Option<mpsc::SyncSender<CastWork>>,
     generation: Arc<PackGeneration>,
     results: mpsc::Receiver<StaffNativeMagicResult>,
     task: Option<thread::JoinHandle<()>>,
@@ -13,15 +14,14 @@ impl StaffNativeMagicWorker {
         manifest: RegionAssetManifest,
         generation: Arc<PackGeneration>,
     ) -> Result<Self, String> {
-        let (sender, requests) =
-            mpsc::sync_channel::<(Arc<StaffNativeMagicWork>, Arc<PackGeneration>)>(1);
+        let (sender, requests) = mpsc::sync_channel::<CastWork>(1);
         let (output, results) = mpsc::sync_channel(1);
         let initial_generation = generation.clone();
         let task = thread::Builder::new()
             .name("bace-staff-native".into())
             .spawn(move || {
                 let mut assets = None;
-                while let Ok((work, generation)) = requests.recv() {
+                while let Ok((work, generation, gesture)) = requests.recv() {
                     let result = (|| {
                         if assets.is_none() {
                             assets =
@@ -29,7 +29,7 @@ impl StaffNativeMagicWorker {
                         }
                         let assets = assets.as_mut().expect("native assets");
                         assets.generation = generation;
-                        assets.prepare(&work)
+                        assets.prepare_cast(&work, gesture)
                     })();
                     if output
                         .send(StaffNativeMagicResult { work, result })
@@ -59,14 +59,22 @@ impl StaffNativeMagicWorker {
         work: Arc<StaffNativeMagicWork>,
         generation: Arc<PackGeneration>,
     ) -> Result<(), Arc<StaffNativeMagicWork>> {
+        self.submit_cast(work, generation, None)
+    }
+    pub(crate) fn submit_cast(
+        &mut self,
+        work: Arc<StaffNativeMagicWork>,
+        generation: Arc<PackGeneration>,
+        gesture: Option<u32>,
+    ) -> Result<(), Arc<StaffNativeMagicWork>> {
         if work.token == 0 || self.pending.is_some() {
             return Err(work);
         }
-        if self
-            .sender
-            .as_ref()
-            .is_none_or(|sender| sender.try_send((work.clone(), generation.clone())).is_err())
-        {
+        if self.sender.as_ref().is_none_or(|sender| {
+            sender
+                .try_send((work.clone(), generation.clone(), gesture))
+                .is_err()
+        }) {
             return Err(work);
         }
         self.generation = generation;

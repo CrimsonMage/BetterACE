@@ -8,13 +8,14 @@ impl Kernel {
         let target = request.target;
         match &request.effect {
             PortalEffect::Link { slot } => {
-                let access = self.live_portal_access(source)?;
                 let links = self.portals.links.get(&source).ok_or(PortalError::NoLink)?;
                 let anchor = self
                     .portals
                     .anchors
                     .get(&target)
                     .ok_or(PortalError::WrongKind)?;
+                let access =
+                    self.portal_restricted_access(source, anchor.quest_restriction.as_deref())?;
                 Ok((
                     PortalServiceEffect::Link(links.propose_link(*slot, anchor, access)?),
                     None,
@@ -48,7 +49,9 @@ impl Kernel {
                     if portal.restrictions & 0x20 != 0 {
                         return Err(PortalError::NoRecall);
                     }
-                    portal.check(self.live_portal_access(target)?)?;
+                    portal.check(
+                        self.portal_restricted_access(target, portal.quest_restriction.as_deref())?,
+                    )?;
                     portal.destination.ok_or(PortalError::NoLink)?
                 } else {
                     links.recall(*slot)?
@@ -136,7 +139,9 @@ impl Kernel {
                 if portal.restrictions & 0x10 != 0 {
                     return Err(PortalError::NoSummon);
                 }
-                portal.check(access)?;
+                portal.check(
+                    self.portal_restricted_access(source, portal.quest_restriction.as_deref())?,
+                )?;
                 let destination = portal.destination.ok_or(PortalError::NoLink)?;
                 let entity = *self.portals.ids.front().ok_or(PortalError::Capacity)?;
                 let shape = self
@@ -149,6 +154,9 @@ impl Kernel {
                     .world
                     .actor_state(source)
                     .map_err(|_| PortalError::Invalid)?;
+                if !self.portals.trigger_room((cell.0 >> 16) as u16, 1) {
+                    return Err(PortalError::Capacity);
+                }
                 let (sin, cos) = state.heading_radians().sin_cos();
                 let at = state.position() + bace_geometry::Vec3::new(-3.0 * sin, 3.0 * cos, 0.0);
                 let (sin, cos) = (state.heading_radians() * 0.5).sin_cos();

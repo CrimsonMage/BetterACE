@@ -88,8 +88,11 @@ impl GameRuntime {
         let Some(session) = self.sessions.get(&key) else {
             return Ok(PingIngress::Blocked);
         };
-        let closing =
-            self.draining || session.terminated || session.disconnected || session.closing;
+        let closing = self.draining
+            || session.terminated
+            || session.disconnected
+            || session.closing
+            || self.logoff_requested.contains(&key);
         let account = session.account.id;
         let binding = session
             .loading

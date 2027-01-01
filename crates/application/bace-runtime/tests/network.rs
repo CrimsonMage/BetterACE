@@ -51,6 +51,49 @@ fn event(worker: &NetworkThread) -> NetworkEvent {
         .recv_timeout(Duration::from_secs(3))
         .unwrap()
 }
+
+#[test]
+fn launcher_tracker_gets_a_gdle_net_error_without_an_auth_session() {
+    let worker = start();
+    let client = socket();
+    client.connect(worker.client_address).unwrap();
+    let mut payload = Writer::new();
+    payload.string16("1802").unwrap();
+    payload.u32(52);
+    payload.u32(1);
+    payload.u32(0);
+    payload.u32(0);
+    payload.string16("acservertracker:status-probe").unwrap();
+    payload.string16("").unwrap();
+    payload.u32(0);
+    let packet = encode_server_packet(
+        PacketHeader {
+            flags: flags::LOGIN_REQUEST,
+            ..PacketHeader::default()
+        },
+        &payload.into_bytes(),
+        &[],
+        0,
+    )
+    .unwrap();
+    client.send(&packet).unwrap();
+    let mut buffer = [0; 128];
+    let size = client.recv(&mut buffer).unwrap();
+    // Pinned GDLE SendConnectLoginFailure / SendConnectlessBlob. Server ID
+    // 11, generic packet checksum, STR_LOGIN_FAILED and ST_SERVER_ERRORS.
+    assert_eq!(
+        &buffer[..size],
+        &[
+            0, 0, 0, 0, 0, 0, 0x10, 0, 0x4c, 0x0d, 0xea, 0xbf, 0x0b, 0, 0, 0, 8, 0, 1, 0, 0x54,
+            0x9c, 0xdf, 0x04, 8, 0, 0, 0,
+        ]
+    );
+    assert!(worker.events().try_recv().is_err());
+    client.send(&login_packet()).unwrap();
+    assert!(matches!(event(&worker), NetworkEvent::Login { .. }));
+    worker.shutdown().unwrap();
+}
+
 #[test]
 fn banned_login_sends_control_after_cookie_without_account_admission() {
     let worker = start();
@@ -444,6 +487,18 @@ fn portal_origin_is_explicit_and_header_time_wraps_without_admitting_client_cloc
 }
 
 fn connect(worker: &NetworkThread) -> (bace_session::SessionKey, UdpSocket, ConnectRequest) {
+    let (key, _, receiver, challenge) = connect_with_sender(worker);
+    (key, receiver, challenge)
+}
+
+fn connect_with_sender(
+    worker: &NetworkThread,
+) -> (
+    bace_session::SessionKey,
+    UdpSocket,
+    UdpSocket,
+    ConnectRequest,
+) {
     let client = socket();
     let receiver = socket();
     client
@@ -475,8 +530,62 @@ fn connect(worker: &NetworkThread) -> (bace_session::SessionKey, UdpSocket, Conn
     .unwrap();
     receiver.send_to(&response, worker.server_address).unwrap();
     assert!(matches!(event(worker),NetworkEvent::Connected{key:k} if k==key));
-    (key, receiver, challenge)
+    (key, client, receiver, challenge)
 }
+
+#[test]
+fn full_application_channel_retains_an_authenticated_receive_batch() {
+    let worker = NetworkThread::spawn(NetworkThreadConfig {
+        bind_address: "127.0.0.1:0".parse().unwrap(),
+        max_sessions: 2,
+        event_capacity: 1,
+        ..NetworkThreadConfig::default()
+    })
+    .unwrap();
+    let (key, client, receiver, challenge) = connect_with_sender(&worker);
+    let fragments = (1..=3)
+        .flat_map(|sequence| fragment_message(sequence, 9, &sequence.to_le_bytes(), 128).unwrap())
+        .collect::<Vec<_>>();
+    let packet = encode_server_packet(
+        PacketHeader {
+            sequence: 2,
+            flags: flags::ENCRYPTED_CHECKSUM | flags::BLOB_FRAGMENTS,
+            id: key.id,
+            iteration: 1,
+            ..Default::default()
+        },
+        &[],
+        &fragments,
+        Isaac::new(challenge.client_seed).next_key(),
+    )
+    .unwrap();
+    client.send_to(&packet, worker.client_address).unwrap();
+
+    // Let transport acknowledge the packet before the application opens the
+    // one-slot event channel. All three messages reached the worker together.
+    let mut buffer = [0; 1025];
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let (size, _) = receiver.recv_from(&mut buffer).unwrap();
+        if Datagram::decode(&buffer[..size]).unwrap().header.flags & flags::ACK_SEQUENCE != 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "transport did not acknowledge the batch"
+        );
+    }
+    for sequence in 1..=3u32 {
+        assert!(matches!(
+            event(&worker),
+            NetworkEvent::Message { key: received_key, message }
+                if received_key == key && message.sequence == sequence
+                    && message.bytes == sequence.to_le_bytes()
+        ));
+    }
+    worker.shutdown().unwrap();
+}
+
 #[test]
 fn mixed_batch_preserves_queues_and_intra_queue_order() {
     let worker = start();
@@ -494,7 +603,7 @@ fn mixed_batch_preserves_queues_and_intra_queue_order() {
         })
         .unwrap();
     assert!(
-        matches!(event(&worker), NetworkEvent::ReliableBatchAdmission { key: k, correlation: 17, accepted: true } if k == key)
+        matches!(event(&worker), NetworkEvent::ReliableBatchAdmission { key: k, correlation: 17, result: ReliableBatchResult::Accepted } if k == key)
     );
     let mut incoming = ClientKeys::new(challenge.server_seed);
     let mut received = Vec::new();
@@ -540,7 +649,7 @@ fn reliable_batch_rejection_is_correlated_and_does_not_admit_stale_generation() 
         })
         .unwrap();
     assert!(
-        matches!(event(&worker), NetworkEvent::ReliableBatchAdmission { key: k, correlation: 91, accepted: false } if k == stale)
+        matches!(event(&worker), NetworkEvent::ReliableBatchAdmission { key: k, correlation: 91, result: ReliableBatchResult::Rejected } if k == stale)
     );
     worker
         .try_send(NetworkCommand::SendReliableBatch {
@@ -550,7 +659,7 @@ fn reliable_batch_rejection_is_correlated_and_does_not_admit_stale_generation() 
         })
         .unwrap();
     assert!(
-        matches!(event(&worker), NetworkEvent::ReliableBatchAdmission { key: k, correlation: 92, accepted: true } if k == key)
+        matches!(event(&worker), NetworkEvent::ReliableBatchAdmission { key: k, correlation: 92, result: ReliableBatchResult::Accepted } if k == key)
     );
     worker.shutdown().unwrap();
 }

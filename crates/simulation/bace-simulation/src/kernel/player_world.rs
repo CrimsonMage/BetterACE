@@ -13,6 +13,7 @@ impl Kernel {
         actor: EntityId,
     ) -> Result<PlayerWorldSnapshot, WorldError> {
         let (cell, state) = self.world.actor_state(actor)?;
+        let combatant = self.world.combatant(actor);
         Ok(PlayerWorldSnapshot {
             cell,
             position: state.position(),
@@ -22,64 +23,64 @@ impl Kernel {
                 bace_entity::EntityVital::Stamina,
                 bace_entity::EntityVital::Mana,
             ]
-            .map(|v| self.world.vital(actor, v).ok()),
+            .map(|vital| combatant.and_then(|owner| owner.vital(vital))),
         })
     }
-    pub(super) fn sync_player_world(&mut self) -> Result<(), SimulationError> {
+    pub(super) fn sync_player_world_at(&mut self, tick: u64) -> Result<(), SimulationError> {
         self.player_world_scratch.clear();
-        self.player_world_scratch.extend(
-            self.world
-                .states()
-                .filter_map(|(id, _, _)| self.characters.get(id).is_some().then_some(id)),
-        );
+        self.player_world_scratch.extend(self.characters.actors());
         for index in 0..self.player_world_scratch.len() {
             let actor = self.player_world_scratch[index];
-            let snapshot = self.player_world_snapshot(actor)?;
-            let was_exhausted = self
-                .player_world_seen
-                .get(&actor)
-                .and_then(|previous| previous.vitals[1])
-                .is_some_and(|stamina| stamina.current == 0);
-            let exhausted = snapshot.vitals[1].is_some_and(|stamina| stamina.current == 0);
-            if was_exhausted != exhausted {
-                self.locomotion_dirty.insert(actor);
-            }
-            let changed = self.player_world_seen.get(&actor) != Some(&snapshot);
-            if changed {
-                self.player_world_seen.insert(actor, snapshot);
-                let dirty = self.player_world_dirty.entry(actor).or_insert(WorldDirty {
-                    first_tick: self.tick,
-                    needs_revision: false,
-                    in_flight: None,
-                });
-                dirty.needs_revision = true;
-                if let Some((marker, after)) = &mut dirty.in_flight
-                    && marker.snapshot != snapshot
-                    && after.is_none()
-                {
-                    *after = Some(self.tick);
-                }
-            }
-            if self
-                .player_world_dirty
-                .get(&actor)
-                .is_some_and(|d| d.needs_revision)
-                && !self.npcs.reserved(actor)
-                && !self.inventory.reserved(actor)
-                && !self.housing.reserved(actor)
-                && !self.pets.reserved(actor)
-                && !self.portals.reserved(actor)
-                && !self.characters.reserved(actor)
-                && self
-                    .characters
-                    .touch_auxiliary(actor)
-                    .map_err(|_| SimulationError::AuxiliaryRevision)?
+            self.step_player_vitals(actor, tick)?;
+            self.sync_player_world_actor(actor)?;
+        }
+        Ok(())
+    }
+    pub(super) fn sync_player_world_actor(
+        &mut self,
+        actor: EntityId,
+    ) -> Result<(), SimulationError> {
+        let snapshot = match self.player_world_snapshot(actor) {
+            Ok(snapshot) => snapshot,
+            Err(WorldError::MissingActor) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        let previous = self.player_world_seen.get(&actor);
+        let was_exhausted = previous
+            .and_then(|previous| previous.vitals[1])
+            .is_some_and(|stamina| stamina.current == 0);
+        let exhausted = snapshot.vitals[1].is_some_and(|stamina| stamina.current == 0);
+        if was_exhausted != exhausted {
+            self.locomotion_dirty.insert(actor);
+        }
+        if previous != Some(&snapshot) {
+            self.player_world_seen.insert(actor, snapshot);
+            let dirty = self.player_world_dirty.entry(actor).or_insert(WorldDirty {
+                first_tick: self.tick,
+                needs_revision: false,
+                in_flight: None,
+            });
+            dirty.needs_revision = true;
+            if let Some((marker, after)) = &mut dirty.in_flight
+                && marker.snapshot != snapshot
+                && after.is_none()
             {
-                self.player_world_dirty
-                    .get_mut(&actor)
-                    .expect("selected dirty actor")
-                    .needs_revision = false;
+                *after = Some(self.tick);
             }
+        }
+        if let Some(dirty) = self.player_world_dirty.get_mut(&actor)
+            && dirty.needs_revision
+            && !self.npcs.reserved(actor)
+            && !self.inventory.reserved(actor)
+            && !self.housing.reserved(actor)
+            && !self.pets.reserved(actor)
+            && !self.portals.reserved(actor)
+            && self
+                .characters
+                .touch_auxiliary(actor)
+                .map_err(|_| SimulationError::AuxiliaryRevision)?
+        {
+            dirty.needs_revision = false;
         }
         Ok(())
     }

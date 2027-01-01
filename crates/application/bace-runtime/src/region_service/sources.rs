@@ -6,6 +6,28 @@ pub struct PreparedRegionSources {
     sizes: Vec<usize>,
 }
 
+pub(super) fn region_contains_door(
+    region: &crate::world_content::PreparedRegion,
+    id: EntityId,
+) -> bool {
+    region.instances.iter().any(|instance| {
+        instance.source.guid == id.0
+            && !instance.source.is_link_child
+            && instance.template.weenie_type == 19
+    })
+}
+
+pub(super) fn region_appraisal_source(
+    region: &crate::world_content::PreparedRegion,
+    id: EntityId,
+) -> Option<&bace_content::WeenieV1> {
+    region
+        .instances
+        .iter()
+        .find(|instance| instance.source.guid == id.0)
+        .map(|instance| instance.template.as_ref())
+}
+
 fn corpse_open_contents_in(
     sources: &BTreeMap<u32, RegionItemSource>,
     corpse: EntityId,
@@ -342,6 +364,12 @@ impl RegionService {
             .get(&id.0)
             .filter(|source| source.corpse.is_some())
     }
+    #[cfg(test)]
+    pub(crate) fn durable_corpse_sources(&self) -> impl Iterator<Item = &RegionItemSource> {
+        self.sources
+            .values()
+            .filter(|source| source.corpse.is_some() && source.item.persisted_version > 0)
+    }
     pub fn world_item_source(&self, id: EntityId) -> Option<&RegionItemSource> {
         self.sources.get(&id.0).filter(|source| {
             source.corpse.is_none()
@@ -372,7 +400,10 @@ impl RegionService {
         corpse_open_contents_in(&self.sources, corpse)
     }
 
-    fn container_children(&self, container_id: EntityId) -> Result<Vec<RegionItemSource>, String> {
+    pub(crate) fn container_children(
+        &self,
+        container_id: EntityId,
+    ) -> Result<Vec<RegionItemSource>, String> {
         container_children_in(&self.sources, container_id)
     }
     /// Adopt the exact V5 checkpoint only after its confirmed durable receipt.
@@ -464,6 +495,39 @@ impl RegionService {
             }
         }
         self.forget_transient_sources(&ids.into_iter().map(EntityId).collect::<Vec<_>>());
+    }
+}
+
+impl RegionService {
+    /// Only authenticated links in an active content generation identify hooks.
+    pub(crate) fn dwelling_hooks(&self, house: EntityId) -> Vec<EntityId> {
+        self.active
+            .values()
+            .filter_map(|region| {
+                let home = region.content.instances.iter().find(|i| {
+                    i.source.guid == house.0
+                        && i.template.weenie_type == 53
+                        && !i.source.is_link_child
+                })?;
+                Some(home.links.iter().filter_map(|link| {
+                    let id = EntityId(link.child_guid);
+                    self.world_item_source(id)
+                        .filter(|s| s.item.entity.state.weenie_type == 56)
+                        .map(|_| id)
+                }))
+            })
+            .flatten()
+            .collect()
+    }
+}
+
+impl RegionService {
+    pub(crate) fn set_queued_hook_visibility(&mut self, id: EntityId, visible: bool) {
+        for (_, view) in &mut self.visibility_sources {
+            if view.description.object_id == id.0 {
+                view.set_hook_visible(visible);
+            }
+        }
     }
 }
 

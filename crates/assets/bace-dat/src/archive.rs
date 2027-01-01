@@ -1,11 +1,15 @@
 //! BTree/sector layout ported from the pinned ACE.DatLoader DatDatabaseHeader,
 //! DatDirectoryHeader, DatFile and DatReader. Adds bounds and cycle checks.
+mod directories;
+mod index;
+use directories::{Directory, Hints};
+pub use index::DatIndex;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const HEADER_OFFSET: u64 = 0x140;
 const DIRECTORY_BYTES: usize = 62 * 4 + 4 + 61 * 24;
@@ -32,27 +36,48 @@ pub struct DatRecord {
     pub iteration: u32,
 }
 
+/// A lookup tied to its archive. Callers can enforce budgets and inspect
+/// iteration before reading without looking up the same ID a second time.
+pub struct DatEntry<'a> {
+    archive: &'a DatArchive,
+    record: &'a DatRecord,
+}
+
+impl DatEntry<'_> {
+    pub fn metadata(&self) -> DatRecord {
+        *self.record
+    }
+
+    pub fn read(&self) -> Result<Vec<u8>, DatError> {
+        self.archive.read_indexed(self.record)
+    }
+}
+
 #[derive(Clone)]
 pub struct DatArchive {
     file: Arc<File>,
     header: DatHeader,
-    records: Arc<BTreeMap<u32, DatRecord>>,
+    records: Arc<DatIndex>,
+    spells: Arc<OnceLock<Arc<crate::SpellTable>>>,
     approved: bool,
 }
 
 impl DatArchive {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DatError> {
-        Self::open_file(File::open(path)?, false)
+        Self::open_file(File::open(path)?, None)
     }
     /// Hash the same descriptor that is retained for every later indexed read.
     pub fn open_verified(path: impl AsRef<Path>, expected_sha256: &str) -> Result<Self, DatError> {
         let mut file = File::open(path)?;
-        if expected_sha256.len() != 64 || fingerprint_file(&mut file)? != expected_sha256 {
+        let mut hints = Hints::default();
+        if expected_sha256.len() != 64
+            || fingerprint_file(&mut file, Some(&mut hints))? != expected_sha256
+        {
             return Err(DatError::Format("unapproved DAT fingerprint"));
         }
-        Self::open_file(file, true)
+        Self::open_file(file, Some(hints))
     }
-    fn open_file(file: File, approved: bool) -> Result<Self, DatError> {
+    fn open_file(file: File, hints: Option<Hints>) -> Result<Self, DatError> {
         let physical_size = file.metadata()?.len();
         let mut raw = [0_u8; 80];
         read_exact_at(&file, &mut raw, HEADER_OFFSET)?;
@@ -75,59 +100,97 @@ impl DatArchive {
         {
             return Err(DatError::Format("invalid DAT header dimensions or dataset"));
         }
-        let mut records = BTreeMap::new();
+        let approved = hints.is_some();
+        let mut hints = hints.unwrap_or_default();
+        let mut count = 0;
         let mut stack = vec![header.root];
         let mut visited = BTreeSet::new();
         while let Some(offset) = stack.pop() {
             if !visited.insert(offset) || visited.len() > MAX_DIRECTORIES {
                 return Err(DatError::Format("directory cycle or limit"));
             }
-            let directory = read_chain(&file, header, offset, DIRECTORY_BYTES)?;
-            let count = word(&directory, 62 * 4)? as usize;
-            if count > 61 {
-                return Err(DatError::Format("directory entry limit"));
-            }
-            if word(&directory, 0)? != 0 {
-                for branch in 0..=count {
-                    stack.push(word(&directory, branch * 4)?);
+            let range = match hints.visit(offset, header.block_size, &mut stack) {
+                Some(range) => range,
+                None => {
+                    let bytes = read_chain(&file, header, offset, DIRECTORY_BYTES)?;
+                    let directory = Directory::decode(&bytes, &mut hints.rows)?;
+                    stack.extend(directory.children);
+                    directory.records
                 }
-            }
-            for index in 0..count {
-                let start = 62 * 4 + 4 + index * 24;
-                let record = DatRecord {
-                    id: word(&directory, start + 4)?,
-                    offset: word(&directory, start + 8)?,
-                    size: word(&directory, start + 12)?,
-                    iteration: word(&directory, start + 20)?,
-                };
-                if record.size as usize > MAX_RECORD_BYTES || records.len() >= MAX_RECORDS {
-                    return Err(DatError::Format("record allocation limit"));
-                }
-                if records.insert(record.id, record).is_some() {
-                    return Err(DatError::Format("duplicate record ID"));
-                }
+            };
+            count += range.len();
+            if count > MAX_RECORDS
+                || hints.rows[range]
+                    .iter()
+                    .any(|r| r.size as usize > MAX_RECORD_BYTES)
+            {
+                return Err(DatError::Format("record allocation limit"));
             }
         }
+        drop(visited);
+        let records = DatIndex::build(hints.finish())?;
         Ok(Self {
             file: Arc::new(file),
             header,
             records: Arc::new(records),
+            spells: Arc::new(OnceLock::new()),
             approved,
         })
     }
     pub fn header(&self) -> DatHeader {
         self.header
     }
-    pub fn records(&self) -> &BTreeMap<u32, DatRecord> {
+    pub fn records(&self) -> &DatIndex {
         &self.records
     }
     pub(crate) fn is_approved(&self) -> bool {
         self.approved
     }
+    pub fn entry(&self, id: u32) -> Option<DatEntry<'_>> {
+        Some(DatEntry {
+            archive: self,
+            record: self.records.get(&id)?,
+        })
+    }
     pub fn read(&mut self, id: u32) -> Result<Vec<u8>, DatError> {
-        let record = *self.records.get(&id).ok_or(DatError::Missing(id))?;
+        let record = self.records.get(&id).ok_or(DatError::Missing(id))?;
+        self.read_indexed(record)
+    }
+
+    pub(crate) fn read_indexed(&self, record: &DatRecord) -> Result<Vec<u8>, DatError> {
         read_chain(&self.file, self.header, record.offset, record.size as usize)
     }
+
+    /// A Portal archive and its clones pin the same immutable spell table.
+    /// Each caller still charges the source bytes to its preparation budget.
+    pub fn read_spell_table(
+        &mut self,
+        budget: &mut usize,
+    ) -> Result<Arc<crate::SpellTable>, DatError> {
+        let id = crate::SpellTable::RECORD_ID;
+        if self.header.dataset != 1 {
+            return Err(DatError::Format("spell table requires a Portal DAT"));
+        }
+        let record = self.records.get(&id).ok_or(DatError::Missing(id))?;
+        *budget = budget
+            .checked_sub(record.size as usize)
+            .ok_or(DatError::Format("spell table preparation byte budget"))?;
+        if let Some(table) = self.spells.get() {
+            return Ok(table.clone());
+        }
+        let decoded = Arc::new(crate::SpellTable::decode(&self.read_indexed(record)?)?);
+        Ok(self.spells.get_or_init(|| decoded).clone())
+    }
+}
+
+fn check_sector(header: DatHeader, offset: u32) -> Result<(), DatError> {
+    if offset == 0
+        || !offset.is_multiple_of(header.block_size)
+        || u64::from(offset) + u64::from(header.block_size) > u64::from(header.file_size)
+    {
+        return Err(DatError::Format("invalid or cyclic sector chain"));
+    }
+    Ok(())
 }
 
 fn read_chain(
@@ -139,22 +202,56 @@ fn read_chain(
     if size > MAX_RECORD_BYTES {
         return Err(DatError::Format("record allocation limit"));
     }
-    let mut output = Vec::with_capacity(size);
-    let mut visited = BTreeSet::new();
-    let mut sector = vec![0_u8; header.block_size as usize];
-    while output.len() < size {
-        if offset == 0
-            || !offset.is_multiple_of(header.block_size)
-            || u64::from(offset) + u64::from(header.block_size) > u64::from(header.file_size)
-            || !visited.insert(offset)
-        {
-            return Err(DatError::Format("invalid or cyclic sector chain"));
+    let step = header.block_size as usize;
+    let payload = step - 4;
+    // Read straight into the result. At most one sector of additional space
+    // covers the links, including for runs of 64 adjacent Cell sectors.
+    let sectors = size.div_ceil(payload);
+    let window = sectors.min(step / 4).min(65_536 / step);
+    let mut output = vec![0; size + 4 * window];
+    let mut written = 0;
+    // Avoid reading a full window for short runs in fragmented archives.
+    // Ramp up on complete runs and restart at one sector after a gap.
+    let mut run = window.min(8);
+    // Brent's cycle detector uses constant space. The declared payload
+    // length and terminal link independently bound even short cycles.
+    let mut anchor = offset;
+    let mut period = 1;
+    let mut distance = 0;
+    while written < size {
+        check_sector(header, offset)?;
+        let remaining = size - written;
+        let available = (header.file_size - offset) as usize / step;
+        let blocks = run.min(available).min(remaining.div_ceil(payload));
+        run = (blocks * 2).min(window);
+        let bytes = remaining.min(blocks * payload) + 4 * blocks;
+        let mut cursor = written;
+        read_exact_at(file, &mut output[cursor..cursor + bytes], u64::from(offset))?;
+        for _ in 0..blocks {
+            let next = word(&output, cursor)?;
+            let count = (size - written).min(payload);
+            output.copy_within(cursor + 4..cursor + 4 + count, written);
+            written += count;
+            cursor += step;
+            distance += 1;
+            if next == anchor {
+                return Err(DatError::Format("invalid or cyclic sector chain"));
+            }
+            if distance == period {
+                anchor = next;
+                period *= 2;
+                distance = 0;
+            }
+            let contiguous = next == offset + header.block_size;
+            offset = next;
+            // The link, never proximity on disk, authorizes the next sector.
+            if !contiguous {
+                run = 1;
+                break;
+            }
         }
-        let count = (size - output.len()).min(header.block_size as usize - 4);
-        read_exact_at(file, &mut sector[..count + 4], u64::from(offset))?;
-        offset = u32::from_le_bytes(sector[..4].try_into().expect("four sector link bytes"));
-        output.extend_from_slice(&sector[4..count + 4]);
     }
+    output.truncate(size);
     if size != 0 && offset != 0 {
         return Err(DatError::Format(
             "sector chain exceeds declared record length",
@@ -174,18 +271,26 @@ fn word(bytes: &[u8], offset: usize) -> Result<u32, DatError> {
 
 pub fn fingerprint(path: impl AsRef<Path>) -> Result<String, DatError> {
     let mut file = File::open(path)?;
-    fingerprint_file(&mut file)
+    fingerprint_file(&mut file, None)
 }
 
-fn fingerprint_file(file: &mut File) -> Result<String, DatError> {
+fn fingerprint_file(file: &mut File, mut hints: Option<&mut Hints>) -> Result<String, DatError> {
     let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 65536];
+    let mut buffer = [0u8; directories::READ_BUFFER];
+    let mut consumed = 0u64;
+    let mut carry = 0;
     loop {
-        let count = file.read(&mut buffer)?;
+        let count = file.read(&mut buffer[carry..])?;
         if count == 0 {
             break;
         }
-        digest.update(&buffer[..count]);
+        let end = carry + count;
+        digest.update(&buffer[carry..end]);
+        if let Some(hints) = hints.as_mut() {
+            carry = hints.scan(consumed, &buffer[..end]);
+            consumed += (end - carry) as u64;
+            buffer.copy_within(end - carry..end, 0);
+        }
     }
     Ok(format!("{:x}", digest.finalize()))
 }

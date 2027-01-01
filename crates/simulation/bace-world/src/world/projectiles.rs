@@ -1,8 +1,10 @@
 use super::{World, WorldError};
 use bace_geometry::Vec3;
 use bace_physics::{ProjectileBody, ProjectileHit, ProjectileStep};
-use bace_types::{CellId, EntityId};
+use bace_types::{CellId, EntityId, ObjectGuid, ObjectIdentity};
 
+mod ring;
+pub use ring::RadialSweep;
 pub struct OwnedProjectile {
     pub cell: CellId,
     pub source: EntityId,
@@ -10,6 +12,19 @@ pub struct OwnedProjectile {
     pub body: ProjectileBody,
 }
 impl World {
+    pub fn projectile_identity(&self, alias: EntityId) -> Option<ObjectIdentity> {
+        self.projectile_frames
+            .get(&alias)
+            .map(|&(_, _, guid)| ObjectIdentity { alias, guid })
+    }
+
+    pub fn retire_projectile(&mut self, identity: ObjectIdentity) -> Option<OwnedProjectile> {
+        if self.projectile_identity(identity.alias) != Some(identity) {
+            return None;
+        }
+        self.remove_projectile(identity.alias)
+    }
+
     pub fn actor_in_frame(
         &self,
         actor: EntityId,
@@ -38,7 +53,7 @@ impl World {
         &mut self,
         id: EntityId,
         projectile: OwnedProjectile,
-    ) -> Result<(), (WorldError, OwnedProjectile)> {
+    ) -> Result<ObjectGuid, (WorldError, OwnedProjectile)> {
         if id.0 == 0 || self.contains_identity(id) || self.projectiles.len() >= 4096 {
             return Err((WorldError::DuplicateActor, projectile));
         }
@@ -74,11 +89,15 @@ impl World {
         if !valid {
             return Err((WorldError::MissingGeometry, projectile));
         }
+        let guid = match self.next_transient_guid() {
+            Ok(guid) => guid,
+            Err(error) => return Err((error, projectile)),
+        };
         self.projectile_frames
-            .insert(id, (projectile.cell, Vec3::ZERO));
+            .insert(id, (projectile.cell, Vec3::ZERO, guid));
         self.visibility.track(id, projectile.cell);
         self.projectiles.insert(id, projectile);
-        Ok(())
+        Ok(guid)
     }
     pub fn remove_projectile(&mut self, id: EntityId) -> Option<OwnedProjectile> {
         let removed = self.projectiles.remove(&id);
@@ -110,8 +129,8 @@ impl World {
         if projectile.body.finished() {
             return Ok(ProjectileStep::Finished);
         }
-        let from = projectile.body.position();
-        let to = projectile.body.endpoint(seconds)?;
+        let from = projectile.body.position() + projectile.body.collision_offset();
+        let to = projectile.body.endpoint(seconds)? + projectile.body.collision_offset();
         let hit = self.sweep_projectile_filtered(
             projectile.cell,
             from,
@@ -120,6 +139,16 @@ impl World {
             projectile.source,
             &mut accept,
         )?;
+        self.advance_projectile(id, seconds, hit)
+    }
+    fn advance_projectile(
+        &mut self,
+        id: EntityId,
+        seconds: f32,
+        hit: Option<ProjectileHit>,
+    ) -> Result<ProjectileStep, WorldError> {
+        let projectile = self.projectiles.get(&id).ok_or(WorldError::MissingActor)?;
+        let from = projectile.body.position() + projectile.body.collision_offset();
         let mut next = projectile.body.clone();
         let result = next.step(seconds, hit)?;
         let transition = {
@@ -130,14 +159,14 @@ impl World {
                     r.trace_sphere(
                         projectile.cell.0,
                         from,
-                        next.position(),
+                        next.position() + next.collision_offset(),
                         projectile.body.radius(),
                     )
                 })
                 .transpose()
                 .map_err(bace_physics::PhysicsError::from)?
         };
-        let (origin, mut offset) = *self
+        let (origin, mut offset, guid) = *self
             .projectile_frames
             .get(&id)
             .ok_or(WorldError::MissingGeometry)?;
@@ -159,7 +188,7 @@ impl World {
             self.visibility.invalidate();
         }
         projectile.cell = cell;
-        self.projectile_frames.insert(id, (origin, offset));
+        self.projectile_frames.insert(id, (origin, offset, guid));
         Ok(result)
     }
     /// Straight distance from the immutable initial-cast pose, expressed in the
@@ -172,7 +201,7 @@ impl World {
         position: Vec3,
     ) -> Result<f32, WorldError> {
         let projectile = self.projectiles.get(&id).ok_or(WorldError::MissingActor)?;
-        let (origin, offset) = self
+        let (origin, offset, _) = self
             .projectile_frames
             .get(&id)
             .ok_or(WorldError::MissingGeometry)?;
@@ -290,3 +319,6 @@ impl World {
         Ok(nearest)
     }
 }
+
+#[cfg(test)]
+mod identity_tests;

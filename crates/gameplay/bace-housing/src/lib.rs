@@ -8,4 +8,4 @@ pub use lifecycle::{
     propose_eviction, propose_permission, propose_purchase, propose_rent, rent_window,
 };
 
-pub use lifecycle::HousingReason;
+pub use lifecycle::{HousingReason, MAX_GUESTS};

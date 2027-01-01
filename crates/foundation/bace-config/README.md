@@ -16,12 +16,9 @@ bounded and valid. Existing configuration files without this key retain the
 default.
 
 `ServerConfig::resolve_database_url()` uses a nonempty URL from the named
-environment variable first and then optional `database_url` from TOML. An
-absent value in both places is an error. A Unix development operator can run
-`bace-cli local-database` to provision a private, passwordless Unix-socket
-PostgreSQL and paste its printed URL into the ignored local `server.toml`.
-Do not commit a credential-bearing URL. The generic first-run template leaves
-`database_url` commented because the local socket path depends on the machine.
+environment variable first and then `database_url` from TOML. The first-run
+template uses `sqlite://.local/betterace.sqlite3`. Relative database paths are
+resolved from the process working directory.
 
 See root ARCHITECTURE.md and AGENTS.md for MUST rules.
 
@@ -45,7 +42,7 @@ record blocks startup; changing the selection requires a child restart.
 
 `content_inbox_directory` defaults to `state/content-inbox` and names native
 TOML staged for authenticated host review. Files there are never imported on
-startup or by a filesystem watcher. `pack_directory` and a working PostgreSQL
+startup or by a filesystem watcher. `pack_directory` and a working SQLite
 URL are required before a review can compare against the accepted generation.
 
 `[world]` settings are restart-only immutable policy inputs. Default zone sets are

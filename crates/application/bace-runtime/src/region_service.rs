@@ -1,13 +1,16 @@
-//! Bounded production region lifecycle. Cold work and PostgreSQL reads stay off
+//! Bounded production region lifecycle. Cold work and SQLite reads stay off
 //! simulation. Failed/uncertain work retains immutable inputs and exact fences.
 mod clock;
 mod cold;
+mod dwelling;
 mod equipment;
 mod npc_sources;
 mod reconciliation;
 mod refresh;
+mod schedule;
 mod sources;
 pub use sources::PreparedRegionSources;
+use sources::{region_appraisal_source, region_contains_door};
 mod unload;
 pub(crate) mod world_items;
 use crate::{
@@ -18,12 +21,12 @@ use crate::{
     saves::SaveHandle,
     simulation::SimulationWorker,
 };
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_persistence::{InventoryLoadLimits, LocatedSnapshot};
 use bace_simulation::{PreparedResidentRegion, RegionLifecycleEvent};
 use bace_types::EntityId;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     time::Instant,
 };
@@ -37,6 +40,7 @@ pub struct RegionServiceConfig {
     pub world_epoch: u64,
     /// Must be at least the configured simulation residency capacity.
     pub capacity: usize,
+    pub permanent_preloads: BTreeSet<u16>,
     pub assets: crate::region_activation::RegionAssetManifest,
     pub generation: Arc<bace_storage_codec::PackGeneration>,
     pub creature_policy: crate::generator_preparation::CreatureAdmissionPolicy,
@@ -63,7 +67,7 @@ enum Phase {
 struct Loading {
     phase_started: Instant,
     npc_after: Option<u32>,
-    npc_heads: VecDeque<bace_db_postgres::StoredNpcSourceHead>,
+    npc_heads: VecDeque<bace_db_sqlite::StoredNpcSourceHead>,
     npc_request: Option<Arc<crate::npc_region::NpcRegionRequest>>,
     npc_bytes: usize,
     views: Vec<crate::visibility_assets::PreparedVisibilityObject>,
@@ -73,6 +77,7 @@ struct Loading {
     prepared: Option<Arc<PreparedRegionActivation>>,
     phase: Phase,
     submitted: bool,
+    yielded_for_entry: bool,
     cells: Vec<u32>,
     snapshots: Vec<LocatedSnapshot>,
     restore: Arc<Vec<LocatedSnapshot>>,
@@ -97,14 +102,16 @@ pub struct RegionService {
     npc_sources: VecDeque<crate::npc_sources::PreparedNpcRegistration>,
     binding_notices: VecDeque<(EntityId, bace_interactions::BindingKind, bool)>,
     active_bindings: BTreeMap<u16, Vec<(EntityId, bace_interactions::BindingKind)>>,
-    store: PgStore,
+    store: SqliteStore,
     config: RegionServiceConfig,
     activation: RegionActivationWorker,
     cold: cold::Worker,
     pending: VecDeque<(u16, u64)>,
     known: BTreeMap<u16, u64>,
+    draining: bool,
     active: BTreeMap<u16, Arc<PreparedRegionActivation>>,
     loading: Option<Loading>,
+    parked_preload: Option<Loading>,
     sources: BTreeMap<u32, crate::region_unload_saves::RegionItemSource>,
     unload: Option<unload::Unloading>,
     blocked: BTreeMap<u16, String>,
@@ -261,7 +268,7 @@ impl RegionService {
         }
     }
 
-    pub fn start(store: PgStore, config: RegionServiceConfig) -> Result<Self, String> {
+    pub fn start(store: SqliteStore, config: RegionServiceConfig) -> Result<Self, String> {
         if config.world_epoch == 0
             || !(1..=4096).contains(&config.capacity)
             || !config.aetheria_drop_rate.is_finite()
@@ -288,8 +295,10 @@ impl RegionService {
             cold,
             pending: VecDeque::new(),
             known: BTreeMap::new(),
+            draining: false,
             active: BTreeMap::new(),
             loading: None,
+            parked_preload: None,
             sources: BTreeMap::new(),
             unload: None,
             blocked: BTreeMap::new(),
@@ -304,12 +313,19 @@ impl RegionService {
     pub fn blocked(&self) -> impl Iterator<Item = (u16, &str)> {
         self.blocked.iter().map(|(&b, e)| (b, e.as_str()))
     }
+    pub(crate) fn begin_drain(&mut self) {
+        self.draining = true;
+    }
     pub fn has_pending(&self) -> bool {
-        !self.visibility_sources.is_empty()
+        // The matching Unloaded notice releases the host's region epoch,
+        // even when no save ticket or lifecycle notice is currently in hand.
+        (self.draining && !self.known.is_empty())
+            || !self.visibility_sources.is_empty()
             || !self.visibility_retirements.is_empty()
             || !self.npc_sources.is_empty()
             || !self.binding_notices.is_empty()
             || self.loading.is_some()
+            || self.parked_preload.is_some()
             || self.unload.is_some()
             || !self.pending.is_empty()
             || self.held_event.is_some()
@@ -329,6 +345,22 @@ impl RegionService {
         self.active
             .values()
             .any(|region| region_contains_door(&region.content, id))
+    }
+    pub(crate) fn is_active_door_switch(&self, id: EntityId) -> bool {
+        self.active
+            .values()
+            .any(|region| region.door_switches.contains_key(&id))
+    }
+    pub(crate) fn is_active_portal(&self, id: EntityId) -> bool {
+        self.active.values().any(|region| {
+            let instances = &region.content.instances;
+            instances
+                .binary_search_by_key(&id.0, |instance| instance.source.guid)
+                .is_ok_and(|index| {
+                    let instance = &instances[index];
+                    !instance.source.is_link_child && instance.template.weenie_type == 7
+                })
+        })
     }
     pub(crate) fn appraisal_source(
         &self,
@@ -387,6 +419,17 @@ impl RegionService {
         saves: &SaveHandle,
         clock: RegionClock,
     ) -> Result<(), String> {
+        self.poll_for_entries(worker, saves, clock, &BTreeSet::new())
+            .await
+    }
+
+    pub(crate) async fn poll_for_entries(
+        &mut self,
+        worker: &SimulationWorker,
+        saves: &SaveHandle,
+        clock: RegionClock,
+        entry_regions: &BTreeSet<u16>,
+    ) -> Result<(), String> {
         if clock.unix_seconds < 0 {
             return Err("invalid region clock".into());
         }
@@ -416,6 +459,10 @@ impl RegionService {
                     self.pending.push_back((landblock, epoch));
                 }
                 RegionLifecycleEvent::Unloaded { landblock, epoch } => {
+                    if self.awaits_unload_receipt(landblock, epoch) {
+                        self.held_event = Some(event);
+                        break;
+                    }
                     if self.known.get(&landblock) == Some(&epoch) {
                         let binding_count =
                             self.active_bindings.get(&landblock).map_or(0, Vec::len);
@@ -449,55 +496,9 @@ impl RegionService {
         }
         self.poll_admission(worker)?;
         self.poll_refresh(worker)?;
+        self.schedule_loading(entry_regions)?;
         if self.loading.is_none() {
-            if self.refresh.submitted() {
-                return Ok(());
-            }
-            if let Some((landblock, epoch)) = self.pending.pop_front() {
-                self.next = self
-                    .next
-                    .checked_add(1)
-                    .ok_or("region correlation exhausted")?;
-                let request = RegionActivationRequest {
-                    token: self.next,
-                    activation_epoch: epoch,
-                    landblock,
-                    generation: self.config.generation.clone(),
-                    creature_policy: Some(self.config.creature_policy),
-                    treasure_assets: Some(self.config.treasure_assets.clone()),
-                    content_hash: self.config.content_hash,
-                    aetheria_drop_rate: self.config.aetheria_drop_rate,
-                };
-                self.loading = Some(Loading {
-                    phase_started: Instant::now(),
-                    npc_after: None,
-                    npc_heads: VecDeque::new(),
-                    npc_request: None,
-                    npc_bytes: 0,
-                    views: vec![],
-                    npcs: vec![],
-                    bindings: vec![],
-                    request,
-                    prepared: None,
-                    phase: Phase::Assets,
-                    submitted: false,
-                    cells: vec![],
-                    snapshots: vec![],
-                    restore: Arc::new(vec![]),
-                    retirement: vec![],
-                    retirement_next: 0,
-                    encounters: BTreeMap::new(),
-                    gear: None,
-                    ids: vec![],
-                    ready: None,
-                    sources: BTreeMap::new(),
-                    source_bytes: BTreeMap::new(),
-                    restore_clock: None,
-                });
-                eprintln!("region {landblock:04x}: Assets start");
-            } else {
-                return Ok(());
-            }
+            return Ok(());
         }
         let block = self
             .loading
@@ -529,13 +530,17 @@ impl RegionService {
         &self,
         outcome: &bace_simulation::GeneratorCommandOutcome,
     ) -> bool {
-        clock::ClockDelivery::owns(outcome)
+        clock::ClockDelivery::owns(outcome) || self.owns_unload_outcome(outcome)
     }
     pub fn accept_generator_outcome(
         &mut self,
         outcome: bace_simulation::GeneratorCommandOutcome,
     ) -> Result<(), Box<bace_simulation::GeneratorCommandOutcome>> {
-        self.clock.accept(outcome)
+        if clock::ClockDelivery::owns(&outcome) {
+            self.clock.accept(outcome)
+        } else {
+            self.accept_unload_outcome(outcome)
+        }
     }
     pub fn clock_failure(&self) -> Option<&bace_simulation::GeneratorCommandOutcome> {
         self.clock.failure()
@@ -908,7 +913,17 @@ impl RegionService {
                     return Ok(());
                 };
                 l.submitted = false;
-                l.ready = Some(*result?);
+                let mut ready = result?;
+                dwelling::admit(
+                    &self.store,
+                    self.config.world_epoch,
+                    l.prepared
+                        .as_deref()
+                        .ok_or("missing prepared dwelling region")?,
+                    &mut ready,
+                )
+                .await?;
+                l.ready = Some(*ready);
                 l.phase = Phase::Ready;
             }
             Phase::Ready => {
@@ -965,23 +980,6 @@ impl RegionService {
         }
         Ok(())
     }
-}
-fn region_contains_door(region: &crate::world_content::PreparedRegion, id: EntityId) -> bool {
-    region.instances.iter().any(|instance| {
-        instance.source.guid == id.0
-            && !instance.source.is_link_child
-            && instance.template.weenie_type == 19
-    })
-}
-fn region_appraisal_source(
-    region: &crate::world_content::PreparedRegion,
-    id: EntityId,
-) -> Option<&bace_content::WeenieV1> {
-    region
-        .instances
-        .iter()
-        .find(|instance| instance.source.guid == id.0)
-        .map(|instance| instance.template.as_ref())
 }
 fn limits() -> InventoryLoadLimits {
     InventoryLoadLimits {

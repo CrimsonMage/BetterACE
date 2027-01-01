@@ -1,6 +1,35 @@
 //! GDLE EnchantedQualityDetails, clothing coverage and layered armor ordering.
 use super::PhysicalError;
 use bace_gameplay_api::weapon_combat::*;
+
+#[cfg(test)]
+mod tests;
+
+/// ACE 47edade3 WorldObject_Weapon.GetArmorRendingMod / GetArmorCleavingMod
+/// and DamageEvent.CalculateDamage. Only the strongest source contributes.
+/// The result is the fraction retained by GDLE's existing armor calculation.
+pub(super) fn retained_armor(
+    kind: PhysicalKind,
+    base_skill: u32,
+    rending: bool,
+    weapon_level: Option<u8>,
+    innate_level: Option<u8>,
+) -> Option<f64> {
+    let rend = rending.then(|| {
+        let (start, cap) = match kind {
+            PhysicalKind::Melee => (160, 400),
+            PhysicalKind::Missile => (144, 360),
+        };
+        1.0_f32 - base_skill.min(cap).saturating_sub(start) as f32 / cap as f32
+    });
+    let cleave = weapon_level
+        .max(innate_level)
+        .map(|level| 1.0_f32 - (0.1 + f32::from(level) * 0.05));
+    rend.into_iter()
+        .chain(cleave)
+        .reduce(f32::min)
+        .map(f64::from)
+}
 pub fn enchanted(q: PhysicalQuality) -> f64 {
     let mut v = q.raw;
     v *= q.increasing;
@@ -34,12 +63,29 @@ pub fn clothing_coverage(part: u32, coverage: u32) -> f32 {
         0.0
     }
 }
+
+/// Pinned GDLE `GetRandomBodyPartByDamageQuadrant` for a humanoid with no
+/// authored weights in the selected quadrant. Its f32 draw is compared to
+/// double literals in source, including at the cutoffs.
+pub(super) fn humanoid_hit_part(height: u32, roll: f32) -> u32 {
+    let (thresholds, last): (&[(f64, u32)], u32) = match height {
+        1 => (&[(0.18, 6), (0.78, 7)], 8),
+        2 => (&[(0.17, 1), (0.34, 2), (0.37, 3), (0.67, 4), (0.87, 5)], 6),
+        3 => (&[(0.33, 0), (0.77, 1)], 3),
+        _ => return 1,
+    };
+    thresholds
+        .iter()
+        .find(|&&(limit, _)| f64::from(roll) <= limit)
+        .map_or(last, |&(_, part)| part)
+}
+
 pub(super) struct ArmorInput<'a> {
     pub defender: &'a PhysicalCombatProfile,
     pub body: &'a PhysicalBodyDefense,
     pub index: usize,
     pub raw: bool,
-    pub front: bool,
+    pub shield_active: bool,
     pub ignore_shield: f64,
     pub rending: Option<f64>,
 }
@@ -48,7 +94,7 @@ pub(super) fn effective_armor(input: ArmorInput<'_>) -> Result<f32, PhysicalErro
     let index = input.index;
     let mut quality = input.body.armor[index];
     for layer in d.armor_layers.iter().chain(d.shield.iter()) {
-        if layer.shield && !input.front {
+        if layer.shield && !input.shield_active {
             continue;
         }
         let factor = if layer.clothing && !layer.shield {

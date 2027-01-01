@@ -44,6 +44,11 @@ impl ObserverOutputRuntime {
     pub(super) fn holds(&self, actor: EntityId) -> bool {
         self.pending.as_ref().is_some_and(|p| p.actor == actor)
     }
+    pub(super) fn fence_unfinished_recipients(&self, recipients: &mut BTreeSet<SessionKey>) {
+        if let Some(pending) = &self.pending {
+            recipients.extend(pending.audience[pending.recipient..].iter().map(|r| r.key));
+        }
+    }
     fn begin(
         &mut self,
         work: &rewards::RewardObserverWork,
@@ -128,6 +133,23 @@ impl ObserverOutputRuntime {
         }
         Ok(!accepted)
     }
+
+    fn defer(&mut self, key: SessionKey, correlation: u64) -> bool {
+        let Some(pending) = self.pending.as_mut() else {
+            return false;
+        };
+        if pending
+            .audience
+            .get(pending.recipient)
+            .map(|recipient| recipient.key)
+            != Some(key)
+            || pending.inflight.as_ref().map(|receipt| receipt.correlation) != Some(correlation)
+        {
+            return false;
+        }
+        pending.inflight = None;
+        true
+    }
     fn batch(
         &mut self,
         work: &rewards::RewardObserverWork,
@@ -178,6 +200,10 @@ impl ObserverOutputRuntime {
     }
 }
 impl GameRuntime {
+    pub(super) fn defer_observer_batch(&mut self, key: SessionKey, correlation: u64) -> bool {
+        correlation & MASK == PREFIX && self.observer_output.defer(key, correlation)
+    }
+
     pub(super) fn poll_observer_outputs(&mut self) -> Result<(), String> {
         // Receipts drain even while a later owner's output is holding the fence.
         for _ in 0..self.limits.work_per_poll {
@@ -204,7 +230,11 @@ impl GameRuntime {
             self.reliable_admissions.remove(index);
             if rejected && let Some(session) = self.sessions.get_mut(&key) {
                 session.terminated = true;
-                return Err("observer reliable admission rejected; generation terminated".into());
+                self.diagnostic(
+                    "warn",
+                    "game.observer_admission_rejected",
+                    &format!("session {} generation {}", key.id, key.generation),
+                );
             }
         }
         if !self.network_output.is_empty() || self.portals.publication_pending() {
@@ -215,12 +245,17 @@ impl GameRuntime {
             .maximum_message_bytes()
             .min(self.limits.message_bytes);
         if self.observer_output.pending.is_none() {
-            if self.visibility.service.pending() {
-                return Ok(());
-            }
             let Some(work) = self.pending_reward_observers() else {
                 return Ok(());
             };
+            let pending = if self.visibility_relocation_pending() {
+                self.visibility.service.pending()
+            } else {
+                self.visibility.service.pending_for_actor(work.actor)
+            };
+            if pending {
+                return Ok(());
+            }
             let mut audience = Vec::new();
             for key in self.visibility.service.observing_sessions(work.actor) {
                 if self

@@ -29,6 +29,7 @@ fn source_heal_spends_stamina_before_rating_and_targets_selected_vital() {
         .healing_vitals(
             1,
             EntityId(1),
+            EntityId(1),
             EntityVital::Mana,
             1.0,
             1.5,
@@ -39,6 +40,7 @@ fn source_heal_spends_stamina_before_rating_and_targets_selected_vital() {
             },
             stamina,
             check,
+            80,
         )
         .unwrap();
     assert!(success);
@@ -53,6 +55,7 @@ fn source_heal_spends_stamina_before_rating_and_targets_selected_vital() {
         .healing_vitals(
             2,
             EntityId(1),
+            EntityId(1),
             EntityVital::Health,
             1.0,
             1.0,
@@ -66,6 +69,7 @@ fn source_heal_spends_stamina_before_rating_and_targets_selected_vital() {
                 effective_skill: -10_000,
                 difficulty: 0,
             },
+            80,
         )
         .unwrap();
     assert!(!success);
@@ -73,7 +77,13 @@ fn source_heal_spends_stamina_before_rating_and_targets_selected_vital() {
     assert!(vitals.is_empty());
 }
 
-fn fixture() -> Kernel {
+pub(super) fn fixture() -> Kernel {
+    item_fixture(false)
+}
+pub(super) fn food_fixture() -> Kernel {
+    item_fixture(true)
+}
+fn item_fixture(food: bool) -> Kernel {
     let mut kernel = crate::synthetic_scenario(1, 0).unwrap();
     let combatant = bace_entity::Combatant::new(bace_entity::CombatantProfile {
         maximum_health: 100,
@@ -198,18 +208,18 @@ fn fixture() -> Kernel {
         .register_inventory_item(InventoryItem {
             id: EntityId(10),
             revision: 1,
-            template: 28,
+            template: if food { 258 } else { 28 },
             stack_key: 28,
             place: ItemPlace::Contained {
                 container: EntityId(1),
                 slot: 0,
                 equipped: 0,
             },
-            stack: 1,
-            maximum_stack: 1,
+            stack: if food { 2 } else { 1 },
+            maximum_stack: if food { 100 } else { 1 },
             unit_burden: 1,
             unit_value: 100,
-            structure: Some(3),
+            structure: (!food).then_some(3),
             pack_slot: false,
             is_container: false,
             attuned: false,
@@ -231,7 +241,7 @@ fn fixture() -> Kernel {
     kernel
 }
 
-fn motion() -> Arc<PreparedMotionChain> {
+pub(super) fn motion(command: u32) -> Arc<PreparedMotionChain> {
     let ready = SourceMotionState {
         style: 0x8000_003d,
         substate: 0x4100_0003,
@@ -261,7 +271,7 @@ fn motion() -> Arc<PreparedMotionChain> {
             .unwrap(),
     );
     Arc::new(
-        PreparedMotionChain::prepare(vec![clip.clone(), clip], 1, 1, physics, 0x1000_010e, 1.0)
+        PreparedMotionChain::prepare(vec![clip.clone(), clip], 1, 1, physics, command, 1.0)
             .unwrap()
             .with_source_transition(SourceMotionTransition {
                 before: ready,
@@ -274,7 +284,32 @@ fn motion() -> Arc<PreparedMotionChain> {
     )
 }
 
-fn use_kit_with_boost(boost_value: i32) -> Command {
+pub(super) fn food_use(
+    vital: Option<EntityVital>,
+    amount: i32,
+    spell: Option<Arc<crate::PreparedMagicDefinition>>,
+) -> Command {
+    let mut request = use_kit_with_boost(amount);
+    let Command::HealingKit(C::Use {
+        profile,
+        motion: chain,
+        ..
+    }) = &mut request
+    else {
+        unreachable!()
+    };
+    profile.vital = vital;
+    profile.max_structure = None;
+    profile.template_value = None;
+    profile.consumable = Some(PreparedConsumable {
+        sound: 0x40,
+        spell,
+        scroll: None,
+    });
+    *chain = motion(profile.motion());
+    request
+}
+pub(super) fn use_kit_with_boost(boost_value: i32) -> Command {
     Command::HealingKit(C::Use {
         correlation: 9,
         context: ActionContext {
@@ -286,16 +321,18 @@ fn use_kit_with_boost(boost_value: i32) -> Command {
         item: EntityId(10),
         item_revision: 1,
         target: EntityId(1),
-        profile: PreparedHealingKit {
-            vital: EntityVital::Health,
+        patient: None,
+        profile: Box::new(PreparedHealingKit {
+            vital: Some(EntityVital::Health),
+            consumable: None,
             boost_value,
             healkit_mod: 1.0,
             unlimited_use: false,
             max_structure: Some(3),
             template_value: Some(100),
             activation: None,
-        },
-        motion: motion(),
+        }),
+        motion: motion(0x1000_010e),
     })
 }
 
@@ -528,5 +565,191 @@ fn full_vital_refuses_before_motion_and_failed_skill_still_spends_charge() {
             .unwrap()
             .current,
         40
+    );
+}
+
+pub(super) fn proposed_use(kernel: &mut Kernel, request: Command) -> HealingKitTicket {
+    kernel.enqueue(request).unwrap();
+    kernel.step().unwrap();
+    assert!(matches!(
+        kernel.take_healing_kit_outcome().unwrap().result,
+        Ok(D::MotionStarted { .. })
+    ));
+    for _ in 0..30 {
+        kernel.step().unwrap();
+        if let Some(outcome) = kernel.take_healing_kit_outcome() {
+            let D::Proposed(ticket) = outcome.result.unwrap() else {
+                panic!("expected proposed use")
+            };
+            return ticket;
+        }
+    }
+    panic!("missing motion completion")
+}
+
+pub(super) fn adopt(kernel: &mut Kernel, ticket: &HealingKitTicket) {
+    let receipt = ticket
+        .inventory
+        .as_ref()
+        .map(|held| crate::InventoryReceipt {
+            operation: ticket.operation,
+            revisions: held
+                .proposal
+                .changes
+                .iter()
+                .map(|c| (c.after.id, c.after.revision))
+                .collect(),
+        });
+    let result = kernel.apply_healing_kit_command(C::Commit {
+        correlation: 12,
+        operation: ticket.operation,
+        receipt,
+    });
+    assert!(matches!(result.result, Ok(D::Committed(_))), "{result:?}");
+}
+
+#[test]
+fn healer_uses_each_authored_vital_and_combines_stamina_debit_and_restoration() {
+    // ACE Healer.GetHealAmount caps to missing pool first, pays 1 per 5,
+    // then restores the selected vital, even when it is stamina itself.
+    for vital in [EntityVital::Health, EntityVital::Stamina, EntityVital::Mana] {
+        let mut k = fixture();
+        let actor = EntityId(1);
+        if vital != EntityVital::Health {
+            k.world
+                .apply_vital_batch(
+                    &[VitalMutation {
+                        actor,
+                        vital,
+                        before: 100,
+                        after: 40,
+                    }],
+                    None,
+                )
+                .unwrap();
+        }
+        let mut command = use_kit();
+        let Command::HealingKit(C::Use { profile, .. }) = &mut command else {
+            unreachable!()
+        };
+        profile.vital = Some(vital);
+        profile.healkit_mod = 10.;
+        let ticket = proposed_use(&mut k, command);
+        assert_eq!(
+            (ticket.success, ticket.heal_amount, ticket.stamina_cost),
+            (true, 60, 12)
+        );
+        assert_eq!(k.world.vital(actor, vital).unwrap().current, 40);
+        adopt(&mut k, &ticket);
+        assert_eq!(
+            k.world.vital(actor, EntityVital::Stamina).unwrap().current,
+            88
+        );
+        assert_eq!(
+            k.world.vital(actor, vital).unwrap().current,
+            if vital == EntityVital::Stamina {
+                88
+            } else {
+                100
+            }
+        );
+        assert_eq!(k.inventory.item(EntityId(10)).unwrap().structure, Some(2));
+    }
+}
+
+#[test]
+fn food_sign_cap_and_exact_stack_are_fenced_until_commit() {
+    for (vital, amount, after) in [
+        (EntityVital::Health, 90, 100),
+        (EntityVital::Health, -5, 35),
+        (EntityVital::Stamina, -20, 80),
+        (EntityVital::Stamina, -9999, 0),
+        (EntityVital::Mana, 25, 100),
+    ] {
+        let mut k = food_fixture();
+        let actor = EntityId(1);
+        let item = EntityId(10);
+        let before = k.world.vital(actor, vital).unwrap().current;
+        let ticket = proposed_use(&mut k, food_use(Some(vital), amount, None));
+        assert_eq!(ticket.heal_amount, before.abs_diff(after));
+        assert!(ticket.proficiency.is_none());
+        assert_eq!(ticket.stamina_cost, 0);
+        assert_eq!(k.inventory.item(item).unwrap().stack, 2);
+        assert_eq!(k.world.vital(actor, vital).unwrap().current, before);
+        adopt(&mut k, &ticket);
+        assert_eq!(k.inventory.item(item).unwrap().stack, 1);
+        assert_eq!(k.world.vital(actor, vital).unwrap().current, after);
+    }
+}
+
+#[test]
+fn failed_storage_preserves_food_and_its_target_pool() {
+    let mut k = food_fixture();
+    let ticket = proposed_use(&mut k, food_use(Some(EntityVital::Health), 25, None));
+    let rejection = k.apply_healing_kit_command(C::Reject {
+        correlation: 19,
+        operation: ticket.operation,
+    });
+    assert!(matches!(rejection.result, Ok(D::Rejected(_))));
+    assert_eq!(k.inventory.item(EntityId(10)).unwrap().stack, 2);
+    assert_eq!(
+        k.world
+            .vital(EntityId(1), EntityVital::Health)
+            .unwrap()
+            .current,
+        40
+    );
+    assert!(!k.world.has_reserved_vitals(EntityId(1)));
+    assert!(!k.characters.reserved(EntityId(1)));
+}
+
+#[test]
+fn a_missing_healing_skill_blocks_kits_before_motion_but_never_food() {
+    let actor = EntityId(1);
+    let mut kit = fixture();
+    kit.combat.skills.remove(&actor);
+    kit.enqueue(use_kit()).unwrap();
+    kit.step().unwrap();
+    assert!(matches!(
+        kit.take_healing_kit_outcome().unwrap().result,
+        Err(E::NotTrained)
+    ));
+    assert!(kit.healing_kits.animations.is_empty());
+    assert_eq!(kit.inventory.item(EntityId(10)).unwrap().structure, Some(3));
+    let mut food = food_fixture();
+    food.combat.skills.remove(&actor);
+    let ticket = proposed_use(&mut food, food_use(Some(EntityVital::Health), 25, None));
+    adopt(&mut food, &ticket);
+    assert_eq!(
+        food.world
+            .vital(actor, EntityVital::Health)
+            .unwrap()
+            .current,
+        65
+    );
+}
+
+#[test]
+fn unlimited_kit_holds_the_source_without_spending_its_revision() {
+    let mut k = fixture();
+    let mut request = use_kit();
+    let Command::HealingKit(C::Use { profile, .. }) = &mut request else {
+        unreachable!()
+    };
+    profile.unlimited_use = true;
+    let item = EntityId(10);
+    let before = k.inventory.item(item).unwrap().clone();
+    let ticket = proposed_use(&mut k, request);
+    assert!(ticket.inventory.is_none());
+    assert!(k.inventory.reserved(item));
+    adopt(&mut k, &ticket);
+    assert!(!k.inventory.reserved(item));
+    assert_eq!(k.inventory.item(item).unwrap(), &before);
+    assert!(
+        k.world
+            .vital(EntityId(1), EntityVital::Health)
+            .unwrap()
+            .current
+            > 40
     );
 }

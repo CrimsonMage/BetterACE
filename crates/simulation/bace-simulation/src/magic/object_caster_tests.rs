@@ -48,6 +48,7 @@ pub(super) fn fixture() -> (Magic, World, bace_content::WeenieV1) {
 }
 fn definition(effect: SpellEffect) -> PreparedMagicDefinition {
     PreparedMagicDefinition {
+        mana_modifier: 0,
         spell: PreparedMagicSpell {
             spell: PreparedSpell {
                 id: 100,

@@ -1,7 +1,7 @@
 //! Skill proposals reserve the character until the exact durable receipt arrives.
 use super::*;
 use bace_character::{
-    SkillProposal, SkillTransitionChange, SkillTransitionError, SkillWieldRequirement,
+    DeviceChange, SkillProposal, SkillTransitionChange, SkillTransitionError, SkillWieldRequirement,
 };
 use bace_gameplay_api::TrainSkill;
 #[derive(Clone, Debug)]
@@ -19,10 +19,10 @@ pub enum SkillIntent {
     },
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SkillTicket {
+pub struct SkillTicket<T = SkillTransitionChange> {
     pub operation: u64,
     pub context: ActionContext,
-    pub change: SkillTransitionChange,
+    pub change: T,
     pub expected_revision: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,9 +34,32 @@ pub enum SkillActionError {
     Receipt,
     Profile,
 }
+impl From<SkillTicket> for SkillTicket<DeviceChange> {
+    fn from(t: SkillTicket) -> Self {
+        Self {
+            operation: t.operation,
+            context: t.context,
+            expected_revision: t.expected_revision,
+            change: t.change.into(),
+        }
+    }
+}
+impl SkillTicket<DeviceChange> {
+    pub fn as_skill(self) -> Option<SkillTicket> {
+        let DeviceChange::Skill(change) = self.change else {
+            return None;
+        };
+        Some(SkillTicket {
+            operation: self.operation,
+            context: self.context,
+            expected_revision: self.expected_revision,
+            change,
+        })
+    }
+}
 pub(super) struct PendingSkill {
-    ticket: SkillTicket,
-    proposal: SkillProposal,
+    ticket: SkillTicket<DeviceChange>,
+    proposal: SkillProposal<DeviceChange>,
 }
 impl Characters {
     pub(crate) fn pending_skill_operation(&self, actor: EntityId) -> Option<u64> {
@@ -52,6 +75,30 @@ impl Characters {
         intent: SkillIntent,
         exists: bool,
     ) -> Result<SkillTicket, SkillActionError> {
+        self.propose_device(context, exists, |state| {
+            match intent {
+                SkillIntent::Train(v) => state.propose_train_skill(v),
+                SkillIntent::Specialize(v) => state.propose_specialize_skill(v),
+                SkillIntent::Lower { skill, wielded } => state.propose_lower_skill(skill, &wielded),
+                SkillIntent::Reset(v) => state.propose_reset_skill(v),
+                SkillIntent::Augment {
+                    skill,
+                    experience_cost,
+                } => state.propose_augment_skill(skill, experience_cost),
+            }
+            .map(SkillProposal::into_device)
+        })?
+        .as_skill()
+        .ok_or(SkillActionError::Receipt)
+    }
+    pub(crate) fn propose_device(
+        &mut self,
+        context: ActionContext,
+        exists: bool,
+        prepare: impl FnOnce(
+            &CharacterProgression,
+        ) -> Result<SkillProposal<DeviceChange>, SkillTransitionError>,
+    ) -> Result<SkillTicket<DeviceChange>, SkillActionError> {
         if self.reserved(context.actor) {
             return Err(SkillActionError::Busy);
         }
@@ -65,21 +112,7 @@ impl Characters {
             .entries
             .get_mut(&context.actor)
             .ok_or(SkillActionError::Receipt)?;
-        let proposal = match intent {
-            SkillIntent::Train(v) => entry.progression.propose_train_skill(v),
-            SkillIntent::Specialize(v) => entry.progression.propose_specialize_skill(v),
-            SkillIntent::Lower { skill, wielded } => {
-                entry.progression.propose_lower_skill(skill, &wielded)
-            }
-            SkillIntent::Reset(v) => entry.progression.propose_reset_skill(v),
-            SkillIntent::Augment {
-                skill,
-                experience_cost,
-            } => entry
-                .progression
-                .propose_augment_skill(skill, experience_cost),
-        }
-        .map_err(SkillActionError::Domain)?;
+        let proposal = prepare(&entry.progression).map_err(SkillActionError::Domain)?;
         let ticket = SkillTicket {
             operation,
             context,
@@ -92,8 +125,9 @@ impl Characters {
     }
     pub(crate) fn proposed_skill_state(
         &self,
-        ticket: SkillTicket,
+        ticket: impl Into<SkillTicket<DeviceChange>>,
     ) -> Result<&CharacterProgression, SkillActionError> {
+        let ticket = ticket.into();
         self.validate_skill_ticket(ticket)?;
         Ok(self.entries[&ticket.context.actor]
             .skill
@@ -104,8 +138,9 @@ impl Characters {
     }
     pub(crate) fn validate_skill_ticket(
         &self,
-        ticket: SkillTicket,
+        ticket: impl Into<SkillTicket<DeviceChange>>,
     ) -> Result<(), SkillActionError> {
+        let ticket = ticket.into();
         let entry = self
             .entries
             .get(&ticket.context.actor)
@@ -129,10 +164,14 @@ impl Characters {
         }
         Ok(())
     }
-    pub(crate) fn commit_skill(
+    pub(crate) fn commit_skill<T: Copy>(
         &mut self,
-        ticket: SkillTicket,
-    ) -> Result<SkillTransitionChange, SkillActionError> {
+        original: SkillTicket<T>,
+    ) -> Result<T, SkillActionError>
+    where
+        SkillTicket<T>: Into<SkillTicket<DeviceChange>>,
+    {
+        let ticket = original.into();
         let entry = self
             .entries
             .get_mut(&ticket.context.actor)
@@ -142,7 +181,7 @@ impl Characters {
         }
         let pending = entry.skill.take().ok_or(SkillActionError::Receipt)?;
         match entry.progression.adopt_skill_proposal(pending.proposal) {
-            Ok(change) => Ok(change),
+            Ok(_) => Ok(original.change),
             Err(stale) => {
                 entry.skill = Some(PendingSkill {
                     ticket,
@@ -152,7 +191,11 @@ impl Characters {
             }
         }
     }
-    pub(crate) fn reject_skill(&mut self, ticket: SkillTicket) -> Result<(), SkillActionError> {
+    pub(crate) fn reject_skill(
+        &mut self,
+        ticket: impl Into<SkillTicket<DeviceChange>>,
+    ) -> Result<(), SkillActionError> {
+        let ticket = ticket.into();
         let entry = self
             .entries
             .get_mut(&ticket.context.actor)

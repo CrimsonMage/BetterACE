@@ -47,6 +47,7 @@ fn context() -> CraftContext {
 }
 fn recipe() -> PreparedRecipe {
     PreparedRecipe {
+        keyring: None,
         id: 1,
         revision: 1,
         requirements: vec![Requirement {
@@ -74,6 +75,7 @@ fn recipe() -> PreparedRecipe {
             destroy_target_chance: 1.0,
             mutations: vec![],
         },
+        ammunition: vec![],
         increment_tinker_count: true,
         proficiency: None,
     }

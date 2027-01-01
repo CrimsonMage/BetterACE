@@ -49,7 +49,10 @@ fn offline_eviction_proposal_preserves_player_rare_ui_and_house_contents_without
             purchased_at: 1,
             rent_period_start: 1,
             rent_due_at: 2,
-            access: vec![],
+            access: vec![HouseAccessV1 {
+                player_id: 0x50000002,
+                permissions: 3,
+            }],
         })
         .unwrap(),
     )
@@ -58,6 +61,8 @@ fn offline_eviction_proposal_preserves_player_rare_ui_and_house_contents_without
         prepare_housing_state(&house, 30 * 86400, None),
         Err(HousingFreezeError::MissingRent)
     ));
+    house.open_to_all = true;
+    house.hooks_visible = false;
     house.rent_complete = true;
     house.rent = vec![HousePaymentV2 {
         template: 273,
@@ -122,5 +127,8 @@ fn offline_eviction_proposal_preserves_player_rare_ui_and_house_contents_without
     )
     .unwrap();
     assert!(saved_house.owner_id.is_none());
+    assert!(saved_house.access.is_empty());
+    assert!(!saved_house.open_to_all && !saved_house.storage_open);
+    assert!(saved_house.hooks_visible);
     assert_eq!(saved_house.access_generation, 2);
 }

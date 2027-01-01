@@ -45,14 +45,16 @@ pub use bace_gameplay_api::item_experience::ItemExperienceEvent;
 pub(crate) struct ItemExperienceState {
     pub(crate) items: BTreeMap<EntityId, PreparedItemExperience>,
     pub(crate) events: VecDeque<ItemExperienceEvent>,
-    pub(crate) capacity: usize,
+    pub(crate) row_capacity: usize,
+    pub(crate) event_capacity: usize,
 }
 impl ItemExperienceState {
-    pub(crate) fn new(capacity: usize) -> Self {
+    pub(crate) fn new(row_capacity: usize) -> Self {
         Self {
             items: BTreeMap::new(),
             events: VecDeque::new(),
-            capacity: capacity.min(4096),
+            row_capacity,
+            event_capacity: 4096,
         }
     }
 }

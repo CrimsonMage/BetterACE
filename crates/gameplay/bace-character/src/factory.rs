@@ -89,6 +89,55 @@ pub fn prepare_character(
     name: &NameApproval,
     item_ids: &[u32],
 ) -> Result<PreparedCharacter, FactoryError> {
+    prepare_character_inner(request, assets, name, Some(item_ids))
+}
+
+/// Resolve all starter possessions and appearance before reserving item IDs.
+pub fn plan_character(
+    request: &CharacterCreateRequest,
+    assets: &PreparedCreationAssets,
+    name: &NameApproval,
+) -> Result<PreparedCharacterPlan, FactoryError> {
+    prepare_character_inner(request, assets, name, None).map(PreparedCharacterPlan)
+}
+
+impl PreparedCharacterPlan {
+    pub fn possession_count(&self) -> usize {
+        self.0.possessions.len()
+    }
+
+    pub fn assign_possession_ids(
+        mut self,
+        item_ids: &[u32],
+    ) -> Result<PreparedCharacter, FactoryError> {
+        match item_ids.len().cmp(&self.possession_count()) {
+            std::cmp::Ordering::Less => return Err(FactoryError::InsufficientIds),
+            std::cmp::Ordering::Greater => return Err(FactoryError::Capacity),
+            std::cmp::Ordering::Equal => {}
+        }
+        validate_item_ids(item_ids, self.0.entity)?;
+        for (item, &id) in self.0.possessions.iter_mut().zip(item_ids) {
+            item.entity = id;
+        }
+        Ok(self.0)
+    }
+}
+
+fn validate_item_ids(item_ids: &[u32], owner: u32) -> Result<(), FactoryError> {
+    for (index, &id) in item_ids.iter().enumerate() {
+        if id == 0 || id == owner || item_ids[..index].contains(&id) {
+            return Err(FactoryError::DuplicateId);
+        }
+    }
+    Ok(())
+}
+
+fn prepare_character_inner(
+    request: &CharacterCreateRequest,
+    assets: &PreparedCreationAssets,
+    name: &NameApproval,
+    item_ids: Option<&[u32]>,
+) -> Result<PreparedCharacter, FactoryError> {
     if request.account == 0
         || request.entity == 0
         || request.name.is_empty()
@@ -109,7 +158,7 @@ pub fn prepare_character(
         || assets.items.len() > 4096
         || assets.skill_gear.len() > 4096
         || assets.skill_spells.len() > 4096
-        || item_ids.len() > 1024
+        || item_ids.is_some_and(|ids| ids.len() > 1024)
     {
         return Err(FactoryError::Capacity);
     }
@@ -123,10 +172,8 @@ pub fn prepare_character(
         .human
         .validate(Default::default())
         .map_err(|_| FactoryError::InvalidContent)?;
-    for (index, id) in item_ids.iter().enumerate() {
-        if *id == 0 || *id == request.entity || item_ids[..index].contains(id) {
-            return Err(FactoryError::DuplicateId);
-        }
+    if let Some(item_ids) = item_ids {
+        validate_item_ids(item_ids, request.entity)?;
     }
     let allocation = assets
         .rules
@@ -141,7 +188,7 @@ pub fn prepare_character(
         return Err(FactoryError::InvalidSelection);
     }
     let template = selected(&assets.templates, request.template_index)?;
-    if template.title > i32::MAX as u32 {
+    if template.title > crate::CharacterServiceState::MAX_TITLE {
         return Err(FactoryError::InvalidContent);
     }
     let start = assets
@@ -187,6 +234,7 @@ pub fn prepare_character(
         (23, allocation.total_skill_credits as i32),
         (24, allocation.available_skill_credits as i32),
         (261, template.title as i32),
+        (262, i32::from(template.title != 0)),
     ] {
         set(&mut p.ints, id, value);
     }
@@ -497,7 +545,10 @@ pub fn prepare_character(
         metadata: CharacterMetadata {
             hair_texture: hair.texture.map_or(0, |t| t.new),
             default_hair_texture: hair.texture.map_or(0, |t| t.old),
-            titles: vec![template.title],
+            titles: (template.title != 0)
+                .then_some(template.title)
+                .into_iter()
+                .collect(),
             current_title: template.title,
             options1: 1_355_064_650,
             options2: 9_733_888 | 0x02000000,
@@ -509,15 +560,18 @@ fn possession(
     assets: &PreparedCreationAssets,
     template: u32,
     owner: u32,
-    ids: &[u32],
+    ids: Option<&[u32]>,
     existing: &[PreparedPossession],
 ) -> Result<PreparedPossession, FactoryError> {
     if existing.len() >= 1024 {
         return Err(FactoryError::Capacity);
     }
-    let entity = *ids
-        .get(existing.len())
-        .ok_or(FactoryError::InsufficientIds)?;
+    let entity = match ids {
+        Some(ids) => *ids
+            .get(existing.len())
+            .ok_or(FactoryError::InsufficientIds)?,
+        None => 0,
+    };
     let item = assets
         .items
         .iter()

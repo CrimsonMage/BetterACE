@@ -4,8 +4,9 @@ use crate::player_preparation_worker::{
 };
 use crate::player_service::PlayerIoResult;
 use bace_gameplay_api::social::SocialIdentity;
-use bace_persistence::{CharacterLease, OnlineLoginReceipt};
+use bace_persistence::{CharacterLease, OnlineLoginReceipt, OwnershipState};
 use bace_simulation::{Command, SocialControl, SocialControlAction};
+mod roster;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     Metadata,
@@ -15,9 +16,9 @@ pub(super) enum Phase {
     Admission,
     Online,
     RegisterSaves,
-    Receipt,
     Snapshot,
     Entry,
+    EntryFailed,
     QueuedEntry,
     Entered,
 }
@@ -44,136 +45,205 @@ pub(super) struct MetadataCompletion {
     key: SessionKey,
     result: Result<(Option<i64>, Vec<SocialIdentity>), String>,
 }
-pub(super) struct ReceiptCompletion {
-    key: SessionKey,
-    result: Result<OnlineLoginReceipt, String>,
-}
 impl GameRuntime {
+    pub(super) fn loading_count(&self) -> usize {
+        let active = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.loading
+                    .as_ref()
+                    .is_some_and(|l| l.phase != Phase::Entered)
+            })
+            .count();
+        let queued = self
+            .login_queue
+            .iter()
+            .chain(self.login_owner.iter())
+            .filter(|(_, action)| {
+                matches!(
+                    action,
+                    PlayerIoAction::Load(_) | PlayerIoAction::ResolveLoad
+                )
+            })
+            .count();
+        active + queued
+    }
+
+    pub(super) fn login_busy_for(&self, key: SessionKey) -> bool {
+        self.login_owner.is_some_and(|(owner, _)| owner == key)
+    }
+
+    /// Poll each retained job with the executor waker. In particular, do
+    /// not hold SQLite's writer across a timer tick at every logout await.
+    /// Cancelling this wait leaves all unfinished jobs with their owner.
+    pub(crate) async fn wait_for_lifecycle_io(&mut self) -> Result<(), String> {
+        async fn wait<T>(job: &mut Option<Job<T>>) -> T {
+            let Some(future) = job.as_mut() else {
+                return std::future::pending().await;
+            };
+            let result = future.await;
+            *job = None;
+            result
+        }
+        tokio::select! {
+            done = wait(&mut self.login_job) => self.accept_lifecycle_io(done),
+            done = wait(&mut self.metadata_job) => self.accept_metadata(done),
+            done = wait(&mut self.logout_job) => self.accept_logout_io(done),
+        }
+    }
+
+    fn accept_lifecycle_io(
+        &mut self,
+        completion: crate::player_service::PlayerIoCompletion,
+    ) -> Result<(), String> {
+        let (key, action) = self.login_owner.ok_or("login completion without owner")?;
+        let result = self.players.accept_io(completion).map_err(|completion| {
+            self.login_job = Some(Box::pin(async { *completion }));
+            "mismatched retained login completion"
+        })?;
+        self.login_owner = None;
+        if !self.accept_creation_io(key, &result)? {
+            match result {
+                Ok(PlayerIoResult::Roster) => {
+                    self.complete_roster_ddd(key)?;
+                }
+                Ok(PlayerIoResult::RosterAfterLogout(roster)) => {
+                    self.accept_logoff_roster(key, roster)?;
+                }
+                Ok(PlayerIoResult::Loaded(loaded)) => {
+                    let actor = loaded.binding.actor.0;
+                    let session = self
+                        .sessions
+                        .get_mut(&key)
+                        .ok_or("loaded session missing")?;
+                    session.loading = Some(Loading {
+                        loaded,
+                        phase: Phase::Metadata,
+                        account_created: None,
+                        friends: vec![],
+                        friends_next: 0,
+                        cold: None,
+                        appearance: None,
+                        character_assets: None,
+                        enchantments: vec![],
+                        spell_table: None,
+                        online: None,
+                        receipt: None,
+                        snapshot: None,
+                        cold_token: None,
+                        region_requested: false,
+                        settle_attempts: 0,
+                        first_settle_tick: None,
+                    });
+                    self.diagnostic(
+                        "info",
+                        "game.character_loaded",
+                        &format!(
+                            "session {} generation {}: character {actor:#010x}",
+                            key.id, key.generation
+                        ),
+                    );
+                }
+                Ok(PlayerIoResult::Online(receipt)) => {
+                    let loading = self
+                        .sessions
+                        .get_mut(&key)
+                        .and_then(|s| s.loading.as_mut())
+                        .ok_or("online loading owner missing")?;
+                    loading.online = Some(receipt.lease);
+                    loading.receipt = Some(receipt);
+                    loading.phase = Phase::RegisterSaves;
+                    self.players.install_login_receipt(key, receipt)?;
+                }
+                Ok(PlayerIoResult::Aborted(offline)) => {
+                    let PlayerIoAction::Abort(lease) = action else {
+                        return Err("abort receipt without exact loading lease".into());
+                    };
+                    let session = self.sessions.get_mut(&key).ok_or("abort session missing")?;
+                    if session.loading.as_ref().is_some_and(|loading| {
+                        loading.phase != Phase::Admission
+                            || loading.online.is_some()
+                            || loading.loaded.lease != lease
+                    }) {
+                        return Err("abort receipt without rejected loading owner".into());
+                    }
+                    let epoch = lease.epoch.checked_add(1).ok_or("abort epoch exhausted")?;
+                    if offline
+                        != (CharacterLease {
+                            state: OwnershipState::Offline,
+                            epoch,
+                            ..lease
+                        })
+                    {
+                        return Err("abort receipt lease mismatch".into());
+                    }
+                    session.loading = None;
+                    session.terminated = true;
+                    self.entry_pending.remove(&key);
+                    self.deferred_entry_actions.remove(&key);
+                    self.logoff_requested.remove(&key);
+                }
+                Ok(PlayerIoResult::LoggedOut(_)) => {
+                    self.logout
+                        .get_mut(&key)
+                        .ok_or("logout owner missing")?
+                        .adopted = true;
+                }
+                Ok(PlayerIoResult::Retired) => {
+                    if let Some(dat) = self.dat.as_mut() {
+                        dat.forget(key);
+                    }
+                    self.forget_social_session(key)?;
+                    self.forget_staff_session(key)?;
+                    self.forget_progression_session(key)?;
+                    self.forget_inventory_session(key)?;
+                    self.forget_healing_kit_session(key)?;
+                    self.forget_mana_stone_session(key)?;
+                    self.forget_crafting_session(key)?;
+                    self.forget_skill_device_session(key)?;
+                    self.forget_attribute_transfer_session(key)?;
+                    self.forget_pet_session(key)?;
+                    self.forget_magic_session(key)?;
+                    self.entry_pending.remove(&key);
+                    self.deferred_entry_actions.remove(&key);
+                    self.sessions.remove(&key);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.sessions
+                        .get_mut(&key)
+                        .ok_or("failed login session missing")?
+                        .failure = Some(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn accept_metadata(&mut self, done: MetadataCompletion) -> Result<(), String> {
+        let session = self
+            .sessions
+            .get_mut(&done.key)
+            .ok_or("metadata session missing")?;
+        match done.result {
+            Ok((created, friends)) => {
+                let loading = session.loading.as_mut().ok_or("metadata owner missing")?;
+                loading.account_created = created;
+                loading.friends = friends;
+                loading.phase = Phase::Region;
+            }
+            Err(error) => session.failure = Some(error),
+        }
+        Ok(())
+    }
+
     pub(super) fn poll_lifecycle(&mut self, _elapsed: Duration, unix: u64) -> Result<(), String> {
         if let Some(completion) = ready(&mut self.login_job) {
-            let key = self
-                .login_key
-                .take()
-                .ok_or("login completion without owner")?;
-            let result = self.players.accept_io(completion).map_err(|completion| {
-                self.login_job = Some(Box::pin(async { *completion }));
-                "mismatched retained login completion"
-            })?;
-            if !self.accept_creation_io(key, &result)? {
-                match result {
-                    Ok(PlayerIoResult::Roster) => {
-                        self.complete_roster_ddd(key)?;
-                    }
-                    Ok(PlayerIoResult::Loaded(loaded)) => {
-                        let actor = loaded.binding.actor.0;
-                        let session = self
-                            .sessions
-                            .get_mut(&key)
-                            .ok_or("loaded session missing")?;
-                        session.loading = Some(Loading {
-                            loaded,
-                            phase: Phase::Metadata,
-                            account_created: None,
-                            friends: vec![],
-                            friends_next: 0,
-                            cold: None,
-                            appearance: None,
-                            character_assets: None,
-                            enchantments: vec![],
-                            spell_table: None,
-                            online: None,
-                            receipt: None,
-                            snapshot: None,
-                            cold_token: None,
-                            region_requested: false,
-                            settle_attempts: 0,
-                            first_settle_tick: None,
-                        });
-                        self.diagnostic(
-                            "info",
-                            "game.character_loaded",
-                            &format!(
-                                "session {} generation {}: character {actor:#010x}",
-                                key.id, key.generation
-                            ),
-                        );
-                    }
-                    Ok(PlayerIoResult::Online(lease)) => {
-                        let loading = self
-                            .sessions
-                            .get_mut(&key)
-                            .and_then(|s| s.loading.as_mut())
-                            .ok_or("online loading owner missing")?;
-                        loading.online = Some(lease);
-                        loading.phase = Phase::RegisterSaves;
-                    }
-                    Ok(PlayerIoResult::LoggedOut(_)) => {
-                        self.logout
-                            .get_mut(&key)
-                            .ok_or("logout owner missing")?
-                            .adopted = true;
-                    }
-                    Ok(PlayerIoResult::Retired) => {
-                        if let Some(dat) = self.dat.as_mut() {
-                            dat.forget(key);
-                        }
-                        self.forget_social_session(key)?;
-                        self.forget_staff_session(key)?;
-                        self.forget_progression_session(key)?;
-                        self.forget_inventory_session(key)?;
-                        self.forget_healing_kit_session(key)?;
-                        self.forget_mana_stone_session(key)?;
-                        self.forget_crafting_session(key)?;
-                        self.forget_skill_device_session(key)?;
-                        self.forget_attribute_transfer_session(key)?;
-                        self.forget_pet_session(key)?;
-                        self.forget_magic_session(key)?;
-                        self.entry_pending.remove(&key);
-                        self.deferred_entry_actions.remove(&key);
-                        self.sessions.remove(&key);
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        self.sessions
-                            .get_mut(&key)
-                            .ok_or("failed login session missing")?
-                            .failure = Some(error);
-                    }
-                }
-            }
+            self.accept_lifecycle_io(completion)?;
         }
         if let Some(done) = ready(&mut self.metadata_job) {
-            let session = self
-                .sessions
-                .get_mut(&done.key)
-                .ok_or("metadata session missing")?;
-            match done.result {
-                Ok((created, friends)) => {
-                    let loading = session.loading.as_mut().ok_or("metadata owner missing")?;
-                    loading.account_created = created;
-                    loading.friends = friends;
-                    loading.phase = Phase::Region;
-                }
-                Err(error) => session.failure = Some(error),
-            }
-        }
-        if let Some(done) = ready(&mut self.receipt_job) {
-            let session = self
-                .sessions
-                .get_mut(&done.key)
-                .ok_or("receipt session missing")?;
-            match done.result {
-                Ok(receipt) => {
-                    let loading = session.loading.as_mut().ok_or("receipt owner missing")?;
-                    if loading.online != Some(receipt.lease) {
-                        return Err("online login receipt lease mismatch".into());
-                    }
-                    self.players.install_login_receipt(done.key, receipt)?;
-                    loading.receipt = Some(receipt);
-                    loading.phase = Phase::Snapshot;
-                }
-                Err(error) => session.failure = Some(error),
-            }
+            self.accept_metadata(done)?;
         }
         if self.unexpected_cold.is_some() {
             return Err("unrelated cold preparation retained".into());
@@ -215,7 +285,7 @@ impl GameRuntime {
             }
         }
         self.accept_lifecycle_outputs()?;
-        // At most four cold player owners exist. Rotate the bounded selection so
+        // Rotate the bounded loading owners so
         // a waiting first region cannot starve a later prepared character.
         let mut keys: Vec<_> = self
             .sessions
@@ -224,7 +294,7 @@ impl GameRuntime {
                 s.failure.is_none()
                     && s.loading
                         .as_ref()
-                        .is_some_and(|l| l.phase != Phase::Entered)
+                        .is_some_and(|l| !matches!(l.phase, Phase::EntryFailed | Phase::Entered))
             })
             .map(|(k, _)| *k)
             .collect();
@@ -235,18 +305,30 @@ impl GameRuntime {
         for key in keys.into_iter().take(self.limits.work_per_poll) {
             self.lifecycle_cursor = Some(key);
             if let Err(error) = self.advance_player(key, unix) {
-                self.sessions
-                    .get_mut(&key)
-                    .expect("retained session")
-                    .failure = Some(error);
+                let session = self.sessions.get_mut(&key).expect("retained session");
+                session.failure = Some(error);
+                if session
+                    .loading
+                    .as_ref()
+                    .is_some_and(|loading| loading.phase == Phase::EntryFailed)
+                {
+                    session.terminated = true;
+                }
             }
         }
+        // Returning the login owner gives an already verified connection a
+        // turn before the next roster, creation, or entry job takes it again.
+        let auth_result = if self.login_job.is_none() && self.pending_auth.is_some() {
+            self.poll_authentication()
+        } else {
+            Ok(())
+        };
         if self.login_job.is_none()
             && let Some((key, action)) = self.login_queue.pop_front()
         {
             match self.players.begin_io(key, action) {
                 Ok(work) => {
-                    self.login_key = Some(key);
+                    self.login_owner = Some((key, action));
                     self.login_job = Some(Box::pin(work.execute()));
                 }
                 Err(error) => {
@@ -255,7 +337,7 @@ impl GameRuntime {
                 }
             }
         }
-        Ok(())
+        auth_result
     }
     fn advance_player(&mut self, key: SessionKey, unix: u64) -> Result<(), String> {
         let phase = self.sessions[&key]
@@ -414,7 +496,7 @@ impl GameRuntime {
                 }
             }
             Phase::Online => {
-                if !self.login_queue.iter().any(|(k, _)| *k == key) && self.login_key != Some(key) {
+                if !self.login_queue.iter().any(|(k, _)| *k == key) && !self.login_busy_for(key) {
                     self.login_queue.push_back((key, PlayerIoAction::Online));
                 }
             }
@@ -431,49 +513,9 @@ impl GameRuntime {
                     loading.online.ok_or("online lease missing")?,
                     self.last_elapsed,
                 )?;
-                loading.phase = Phase::Receipt;
+                loading.phase = Phase::Snapshot;
             }
-            Phase::Receipt if self.receipt_job.is_none() => {
-                let lease = self.sessions[&key]
-                    .loading
-                    .as_ref()
-                    .expect("loading")
-                    .online
-                    .ok_or("online lease missing")?;
-                let store = self.bootstrap.store.clone();
-                self.receipt_job = Some(Box::pin(async move {
-                    ReceiptCompletion {
-                        key,
-                        result: store
-                            .online_login_receipt(lease)
-                            .await
-                            .map_err(|e| e.to_string()),
-                    }
-                }));
-            }
-            Phase::Snapshot if self.snapshot.is_none() => {
-                let binding = self.sessions[&key]
-                    .loading
-                    .as_ref()
-                    .expect("loading")
-                    .loaded
-                    .binding;
-                let token = self.token()?;
-                if self
-                    .simulation
-                    .input()
-                    .try_submit(Command::PlayerSnapshot(
-                        bace_simulation::PlayerSnapshotRequest {
-                            correlation: token,
-                            binding,
-                            operation: None,
-                        },
-                    ))
-                    .is_ok()
-                {
-                    self.snapshot = Some((token, key));
-                }
-            }
+            Phase::Snapshot => self.request_entry_snapshot(key)?,
             Phase::Entry => self.prepare_entry(key, unix)?,
             _ => {}
         }

@@ -6,15 +6,14 @@ use crate::{
 };
 use bace_gameplay_api::{
     ActionContext,
-    staff::{
-        MapTeleportRequest, PreparedMapTeleport, StaffCommand, StaffEvent, StaffSpellDefinition,
-    },
+    staff::{MapTeleportRequest, StaffCommand, StaffEvent, StaffSpellDefinition},
 };
 mod account;
 mod ban;
 mod boot;
 mod broadcast;
 pub use broadcast::StaffBroadcastRecord;
+mod destinations;
 mod gag;
 mod help;
 mod ingress;
@@ -22,7 +21,9 @@ mod listplayers;
 mod native;
 mod output;
 mod spell;
+mod teleport;
 mod time;
+mod titles;
 #[derive(Clone)]
 pub(super) enum StaffRequest {
     Query(
@@ -36,6 +37,9 @@ pub(super) enum Phase {
     Command(Box<StaffCommand>),
     Native(Box<native::NativePending>),
     Awaiting,
+    AwaitingTeleport,
+    Notice(String),
+    Lookup(teleport::Lookup),
     Account(Box<account::AccountPending>),
     Ban(Box<ban::BanPending>),
     GagLookup(gag::GagLookup),
@@ -47,8 +51,8 @@ pub(super) enum Phase {
     MapPrepare(StaffMapWork),
     MapPreparing(StaffMapWork),
     MapRegion {
-        request: MapTeleportRequest,
-        prepared: PreparedMapTeleport,
+        block: u16,
+        command: Box<StaffCommand>,
         requested: Option<u64>,
     },
     Other {
@@ -74,7 +78,8 @@ pub(super) struct StaffRuntime {
     broadcast_sink: Option<Arc<bace_observability::LogStore>>,
     pending: Option<Pending>,
     definitions: Arc<[StaffSpellDefinition]>,
-    spell: Option<spell::SpellPending>,
+    book: Option<spell::BookPending>,
+    titles: Option<titles::Delivery>,
     gag: Option<gag::GagPending>,
     map: Option<StaffMapWorker>,
     native: Option<crate::staff_native_magic::StaffNativeMagicWorker>,
@@ -92,7 +97,8 @@ impl StaffRuntime {
             broadcast_sink: None,
             pending: None,
             definitions,
-            spell: None,
+            book: None,
+            titles: None,
             gag: None,
             map: None,
             native: None,
@@ -106,7 +112,8 @@ impl StaffRuntime {
         self.broadcast.is_some()
             || !self.broadcast_records.is_empty()
             || self.pending.is_some()
-            || self.spell.is_some()
+            || self.book.is_some()
+            || self.titles.is_some()
             || self.gag.is_some()
             || self.event.is_some()
             || !self.output.is_empty()
@@ -170,8 +177,7 @@ impl GameRuntime {
             return false;
         }
         if let Err(error) = result {
-            *requested = None;
-            self.staff.failure = Some(format!("staff region request rejected: {error:?}"));
+            p.phase = Phase::Notice(format!("Teleport destination unavailable ({error:?})."));
         }
         true
     }
@@ -183,6 +189,7 @@ impl GameRuntime {
             || !matches!(
                 p.phase,
                 Phase::Capture(_)
+                    | Phase::Notice(_)
                     | Phase::Other { .. }
                     | Phase::MapPrepare(_)
                     | Phase::MapRegion {
@@ -190,7 +197,7 @@ impl GameRuntime {
                         ..
                     }
             )
-            || self.staff.spell.is_some()
+            || self.staff.book.is_some()
         {
             return Err("staff request is already submitted".into());
         }
@@ -228,7 +235,9 @@ impl GameRuntime {
         Some(match &pending.phase {
             Phase::Command(_) => "command",
             Phase::Native(_) => "native",
-            Phase::Awaiting => "awaiting simulation receipt",
+            Phase::Awaiting | Phase::AwaitingTeleport => "awaiting simulation receipt",
+            Phase::Notice(_) => "private response",
+            Phase::Lookup(_) => "destination lookup",
             Phase::Account(_) => "account",
             Phase::Ban(_) => "ban",
             Phase::GagLookup(_) => "gag lookup",
@@ -252,7 +261,7 @@ impl GameRuntime {
         &self,
         outcome: &bace_simulation::PlayerSnapshotOutcome,
     ) -> bool {
-        self.staff.gag.as_ref().is_some_and(|p|p.owns_capture(outcome)) || self.staff.spell.as_ref().is_some_and(|p|p.owns_capture(outcome)) || self.staff.pending.as_ref().is_some_and(|p|matches!(p.phase,Phase::Capturing{correlation,..} if correlation==outcome.correlation))
+        self.staff.gag.as_ref().is_some_and(|p|p.owns_capture(outcome)) || self.staff.book.as_ref().is_some_and(|p|p.owns_capture(outcome)) || self.staff.pending.as_ref().is_some_and(|p|matches!(p.phase,Phase::Capturing{correlation,..} if correlation==outcome.correlation))
     }
     pub(super) fn accept_staff_capture(
         &mut self,
@@ -269,11 +278,11 @@ impl GameRuntime {
         }
         if self
             .staff
-            .spell
+            .book
             .as_ref()
             .is_some_and(|p| p.owns_capture(&outcome))
         {
-            return self.accept_staff_spell_capture(outcome, unix);
+            return self.accept_staff_book_capture(outcome, unix);
         }
         if !self.staff_owns_capture(&outcome) {
             return Err("staff capture correlation".into());
@@ -308,7 +317,8 @@ impl GameRuntime {
             Err(error) => Err(format!("staff capture: {error:?}")),
         };
         match prepared {
-            Ok(phase) => p.phase = phase,
+            Ok(Some(phase)) => p.phase = phase,
+            Ok(None) => return Ok(()),
             Err(error) => {
                 p.phase = Phase::Capture(request);
                 self.staff.failure = Some(error);
@@ -327,6 +337,7 @@ impl GameRuntime {
         self.poll_staff_account()?;
         self.poll_staff_ban()?;
         self.poll_staff_gag_lookup()?;
+        self.poll_staff_destination();
         if let Err(error) = self.poll_staff_gag() {
             self.staff.failure = Some(error.clone());
             return Err(error);
@@ -334,7 +345,7 @@ impl GameRuntime {
         if let Some(error) = &self.staff.failure {
             return Err(error.clone());
         }
-        if let Err(error) = self.poll_staff_spell() {
+        if let Err(error) = self.poll_staff_book() {
             self.staff.failure = Some(error.clone());
             return Err(error);
         }
@@ -352,8 +363,15 @@ impl GameRuntime {
             match result.result {
                 Ok(prepared) => {
                     p.phase = Phase::MapRegion {
-                        request: result.work.request,
-                        prepared,
+                        block: (prepared.destination.cell >> 16) as u16,
+                        command: Box::new(StaffCommand {
+                            token: p.token,
+                            action: bace_gameplay_api::staff::StaffAction::MapTeleport {
+                                context: p.context,
+                                request: result.work.request,
+                                prepared,
+                            },
+                        }),
                         requested: None,
                     }
                 }
@@ -426,7 +444,19 @@ impl GameRuntime {
                 .input()
                 .try_submit(bace_simulation::Command::Staff(*command.clone()))
             {
-                Ok(()) => p.phase = Phase::Awaiting,
+                Ok(()) => {
+                    use bace_gameplay_api::staff::StaffAction;
+                    p.phase = if matches!(
+                        command.action,
+                        StaffAction::Teleport { .. }
+                            | StaffAction::PlayerTeleport { .. }
+                            | StaffAction::MapTeleport { .. }
+                    ) {
+                        Phase::AwaitingTeleport
+                    } else {
+                        Phase::Awaiting
+                    };
+                }
                 Err(std::sync::mpsc::TrySendError::Full(_)) => {}
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
                     return Err("staff owner ingress closed".into());
@@ -466,25 +496,47 @@ impl GameRuntime {
                     p.phase = Phase::MapPreparing(*work);
                 }
             }
+            Phase::Notice(text) => {
+                let r = self
+                    .players
+                    .replication(p.context.actor)
+                    .ok_or("staff recipient missing")?;
+                let batch = bace_replication::project_staff_response(
+                    r.binding,
+                    text,
+                    0,
+                    bace_replication::BatchLimits {
+                        max_messages: 1,
+                        max_bytes: self.limits.message_bytes,
+                        max_message_bytes: self.limits.message_bytes,
+                        max_string_bytes: 4096,
+                    },
+                )
+                .map_err(|e| format!("staff response: {e:?}"))?;
+                self.staff.output.push_back(
+                    crate::game_messages::session_batch_command(p.key, batch)
+                        .map_err(|e| e.to_string())?,
+                );
+                self.staff.pending = None;
+            }
             Phase::MapRegion {
-                request,
-                prepared,
+                block,
+                command,
                 requested,
             } => {
-                let block = (prepared.destination.cell >> 16) as u16;
+                let block = *block;
                 if self
                     .world
                     .as_ref()
                     .is_some_and(|w| w.regions.prepared_region(block).is_some())
                 {
-                    p.phase = Phase::Command(Box::new(StaffCommand {
-                        token: p.token,
-                        action: bace_gameplay_api::staff::StaffAction::MapTeleport {
-                            context: p.context,
-                            request: *request,
-                            prepared: *prepared,
-                        },
-                    }));
+                    p.phase = Phase::Command(command.clone());
+                } else if self
+                    .world
+                    .as_ref()
+                    .is_some_and(|w| w.regions.blocked().any(|(b, _)| b == block))
+                {
+                    p.phase = Phase::Notice("Teleport destination unavailable.".into());
                 } else if requested.is_none()
                     && self
                         .simulation
@@ -519,6 +571,8 @@ impl GameRuntime {
             | Phase::Ban(_)
             | Phase::GagLookup(_)
             | Phase::Awaiting
+            | Phase::AwaitingTeleport
+            | Phase::Lookup(_)
             | Phase::Capturing { .. }
             | Phase::MapPreparing(_) => {}
         }

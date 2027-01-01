@@ -28,7 +28,7 @@ use bace_gameplay_api::{
     ActionContext, ActionResult, CharacterBinding, ProgressionActionRejection, ProgressionOutcome,
     RaiseProgression,
 };
-use bace_types::EntityId;
+use bace_types::{EntityId, ObjectIdentity};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CharacterRegistrationError {
@@ -44,6 +44,7 @@ pub enum CharacterRegistrationError {
 
 struct OwnedCharacter {
     binding: CharacterBinding,
+    identity: Option<ObjectIdentity>,
     native_services: Option<bace_character::CharacterServiceState>,
     contracts: Option<bace_quests::ContractRegistry>,
     ui: Option<OwnedUiState>,
@@ -55,7 +56,7 @@ struct OwnedCharacter {
     social_reward: Option<u64>,
     gag: Option<u64>,
     portal: Option<u64>,
-    staff_spell: Option<bace_gameplay_api::staff::StaffSpellTicket>,
+    staff_book: Option<bace_gameplay_api::staff::StaffBookTicket>,
     death: Option<u64>,
     crafting: Option<u64>,
     healing_kit: Option<u64>,
@@ -83,7 +84,7 @@ impl Characters {
     ) -> Result<(), ()> {
         let entry = self.entries.get_mut(&actor).ok_or(())?;
         if entry.progression.revision() != before
-            || ((entry.portal.is_some() || entry.staff_spell.is_some())
+            || ((entry.portal.is_some() || entry.staff_book.is_some())
                 || entry.reward.is_some()
                 || (entry.social_reward.is_some() || entry.gag.is_some())
                 || (entry.death.is_some()
@@ -127,7 +128,7 @@ impl Characters {
             .get(&binding.actor)
             .filter(|e| e.binding == binding)
             .ok_or(CharacterRegistrationError::OwnershipMismatch)?;
-        if ((entry.portal.is_some() || entry.staff_spell.is_some())
+        if ((entry.portal.is_some() || entry.staff_book.is_some())
             || entry.reward.is_some()
             || (entry.social_reward.is_some() || entry.gag.is_some())
             || (entry.death.is_some()
@@ -182,6 +183,7 @@ impl Characters {
             binding.actor,
             OwnedCharacter {
                 binding,
+                identity: None,
                 native_services: None,
                 contracts: None,
                 ui: None,
@@ -193,7 +195,7 @@ impl Characters {
                 social_reward: None,
                 gag: None,
                 portal: None,
-                staff_spell: None,
+                staff_book: None,
                 death: None,
                 crafting: None,
                 healing_kit: None,
@@ -212,7 +214,7 @@ impl Characters {
     ) -> Result<CharacterProgression, CharacterRegistrationError> {
         if self.entries.get(&binding.actor).is_some_and(|entry| {
             entry.binding == binding
-                && (((entry.portal.is_some() || entry.staff_spell.is_some())
+                && (((entry.portal.is_some() || entry.staff_book.is_some())
                     || entry.reward.is_some()
                     || (entry.social_reward.is_some() || entry.gag.is_some())
                     || (entry.death.is_some()
@@ -251,6 +253,10 @@ impl Characters {
         self.entries.is_empty()
     }
 
+    pub(crate) fn actors(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.entries.keys().copied()
+    }
+
     pub(crate) fn get(&self, actor: EntityId) -> Option<&CharacterProgression> {
         self.entries.get(&actor).map(|entry| &entry.progression)
     }
@@ -263,7 +269,7 @@ impl Characters {
         let entry = self.entries.get_mut(&actor).ok_or(())?;
         if entry.attribute_transfer.is_some()
             || entry.healing_kit.is_some()
-            || (entry.portal.is_some() || entry.staff_spell.is_some())
+            || (entry.portal.is_some() || entry.staff_book.is_some())
             || entry.reward.is_some()
             || (entry.social_reward.is_some() || entry.gag.is_some())
             || (entry.death.is_some()
@@ -285,7 +291,7 @@ impl Characters {
         let entry = self.entries.get_mut(&actor).ok_or(())?;
         if entry.attribute_transfer.is_some()
             || entry.healing_kit.is_some()
-            || (entry.portal.is_some() || entry.staff_spell.is_some())
+            || (entry.portal.is_some() || entry.staff_book.is_some())
             || entry.reward.is_some()
             || (entry.social_reward.is_some() || entry.gag.is_some())
             || (entry.death.is_some()
@@ -297,17 +303,30 @@ impl Characters {
         entry.progression.adopt_luminance(credit).map_err(|_| ())
     }
     pub(crate) fn reserved(&self, actor: EntityId) -> bool {
-        self.entries.get(&actor).is_some_and(|e| {
-            ((e.portal.is_some() || e.staff_spell.is_some())
-                || e.reward.is_some()
-                || (e.social_reward.is_some() || e.gag.is_some())
-                || (e.death.is_some()
-                    || (e.crafting.is_some() || (e.equipment.is_some() || e.vendor_buy.is_some()))))
-                || e.rare_pending.is_some()
-                || e.skill.is_some()
-                || e.attribute_transfer.is_some()
-                || e.healing_kit.is_some()
-        })
+        self.reservation_kind(actor).is_some()
+    }
+    pub(crate) fn reservation_kind(&self, actor: EntityId) -> Option<&'static str> {
+        let entry = self.entries.get(&actor)?;
+        entry
+            .portal
+            .map(|_| "character portal")
+            .or_else(|| entry.staff_book.as_ref().map(|_| "character staff book"))
+            .or_else(|| entry.reward.as_ref().map(|_| "character experience reward"))
+            .or_else(|| entry.social_reward.map(|_| "character social reward"))
+            .or_else(|| entry.gag.map(|_| "character gag"))
+            .or_else(|| entry.death.map(|_| "character player death"))
+            .or_else(|| entry.crafting.map(|_| "character crafting"))
+            .or_else(|| entry.equipment.map(|_| "character equipment"))
+            .or_else(|| entry.vendor_buy.map(|_| "character vendor purchase"))
+            .or_else(|| entry.rare_pending.as_ref().map(|_| "character rare reward"))
+            .or_else(|| entry.skill.as_ref().map(|_| "character skill raise"))
+            .or_else(|| {
+                entry
+                    .attribute_transfer
+                    .as_ref()
+                    .map(|_| "character attribute transfer")
+            })
+            .or_else(|| entry.healing_kit.map(|_| "character healing kit"))
     }
     pub(crate) fn prepare_rewards(
         &self,
@@ -317,7 +336,7 @@ impl Characters {
             .iter()
             .map(|(actor, amount)| {
                 let entry = self.entries.get(actor)?;
-                if ((entry.portal.is_some() || entry.staff_spell.is_some())
+                if ((entry.portal.is_some() || entry.staff_book.is_some())
                     || entry.reward.is_some()
                     || (entry.social_reward.is_some() || entry.gag.is_some())
                     || (entry.death.is_some()

@@ -9,6 +9,21 @@ use bace_simulation::{
 use bace_types::{CellId, EntityId};
 use bace_world::DoorCollider;
 
+// ACE 47edade3 Door.SetEphemeralValues treats either authored flag as
+// locked and normalizes a missing LockCode to the non-keyable empty code.
+fn door_lock(properties: &bace_content::SparseProperties) -> (bool, Option<Box<str>>) {
+    let locked = properties
+        .bools
+        .iter()
+        .any(|p| matches!(p.id, 3 | 35) && p.value);
+    let code = properties
+        .strings
+        .iter()
+        .find(|p| p.id == 12 && !p.value.is_empty())
+        .map(|p| p.value.as_str().into());
+    (locked, code)
+}
+
 impl VerifiedRegionAssets {
     pub(crate) fn prepare_doors(
         &mut self,
@@ -71,12 +86,7 @@ impl VerifiedRegionAssets {
             if !use_radius.is_finite() || !(0.0..=192.0).contains(&use_radius) {
                 return Err("authored door use radius invalid".into());
             }
-            let initially_locked = template
-                .properties
-                .bools
-                .iter()
-                .find(|p| p.id == 3)
-                .is_some_and(|p| p.value);
+            let (initially_locked, lock_code) = door_lock(&template.properties);
             doors.push((
                 id,
                 PreparedDoor {
@@ -89,7 +99,9 @@ impl VerifiedRegionAssets {
                     style: style as u16,
                     initially_open: false,
                     initially_locked,
-                    reset_interval_ticks,
+                    lock_code,
+                    // ACE Door.SetEphemeralValues defaults to 30 seconds.
+                    reset_interval_ticks: reset_interval_ticks.or(initially_locked.then_some(900)),
                     use_radius,
                     open,
                     close,
@@ -195,7 +207,7 @@ fn prepare_animation(
     })
 }
 
-fn seconds_to_ticks(seconds: f64, allow_zero: bool) -> Result<u64, String> {
+pub(super) fn seconds_to_ticks(seconds: f64, allow_zero: bool) -> Result<u64, String> {
     if !seconds.is_finite() || seconds < 0.0 || (!allow_zero && seconds == 0.0) {
         return Err("authored door duration invalid".into());
     }
@@ -216,6 +228,194 @@ fn seconds_to_ticks(seconds: f64, allow_zero: bool) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn authored_door_lock_accepts_current_or_default_locked_and_only_string_twelve() {
+        use bace_content::{Property, SparseProperties};
+        for id in [3, 35] {
+            let mut properties = SparseProperties {
+                bools: vec![Property { id, value: true }],
+                strings: vec![Property {
+                    id: 13,
+                    value: "KeyCode".into(),
+                }],
+                ..Default::default()
+            };
+            assert_eq!(door_lock(&properties), (true, None));
+            properties.strings.push(Property {
+                id: 12,
+                value: "DungeonKey1".into(),
+            });
+            assert_eq!(door_lock(&properties), (true, Some("DungeonKey1".into())));
+            properties.bools[0].value = false;
+            assert_eq!(door_lock(&properties), (false, Some("DungeonKey1".into())));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires approved full native pack"]
+    fn accepted_key_codes_match_door_chest_and_casino_templates() {
+        use bace_interactions::{
+            KeyCharge, KeyState, KeyTarget, KeyUseError, LockState, plan_key_unlock,
+        };
+        use bace_storage_codec::{PackKey, PackLookup};
+        let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+        let generation = bace_storage_codec::load_manifest(&path, Default::default())
+            .unwrap()
+            .open(path.parent().unwrap(), Default::default())
+            .unwrap();
+        let mut cursor = Some(PackKey {
+            namespace: 0,
+            id: u64::MAX,
+        });
+        let mut keys = std::collections::BTreeMap::new();
+        let mut locks = std::collections::BTreeMap::new();
+        'scan: loop {
+            let batch = generation.scan(cursor, 256).unwrap();
+            if batch.is_empty() {
+                break;
+            }
+            for (key, row) in batch {
+                cursor = Some(key);
+                if key.namespace != 1 {
+                    break 'scan;
+                }
+                let PackLookup::Record(record) = row else {
+                    continue;
+                };
+                let w = bace_content_tools::decode(record.bytes()).unwrap();
+                let p = &w.properties;
+                match w.weenie_type {
+                    19 => {
+                        let (locked, code) = door_lock(p);
+                        locks.insert(w.weenie_id, (true, locked, code));
+                    }
+                    20 => {
+                        let locked = p.bools.iter().any(|p| p.id == 3 && p.value);
+                        let code = p
+                            .strings
+                            .iter()
+                            .find(|p| p.id == 12)
+                            .map(|p| p.value.as_str().into());
+                        locks.insert(w.weenie_id, (false, locked, code));
+                    }
+                    22 => {
+                        keys.insert(w.weenie_id, w.properties);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let source = |id| {
+            let p = &keys[&id];
+            let int = |id| p.ints.iter().find(|p| p.id == id).map(|p| p.value);
+            let flag = |id| p.bools.iter().any(|p| p.id == id && p.value);
+            KeyState {
+                code: p
+                    .strings
+                    .iter()
+                    .find(|p| p.id == 13)
+                    .map(|p| p.value.as_str()),
+                opens_any_lock: flag(62),
+                unlimited_use: flag(63),
+                structure: int(92).map(|n| u32::try_from(n).unwrap()),
+                max_structure: int(91).map(|n| u32::try_from(n).unwrap()),
+                value: u32::try_from(int(19).unwrap_or(0)).unwrap(),
+                template_value: int(19),
+                template_max_structure: int(91).map(|n| u32::try_from(n).unwrap()),
+            }
+        };
+        let target = |id| {
+            let (door, locked, code) = &locks[&id];
+            let lock = LockState {
+                code: code.as_deref(),
+                open: false,
+                locked: *locked,
+            };
+            if *door {
+                KeyTarget::Door(lock)
+            } else {
+                KeyTarget::Chest(lock)
+            }
+        };
+        let ordinary: Vec<_> = keys
+            .keys()
+            .map(|&id| source(id))
+            .filter(|k| {
+                !k.opens_any_lock && k.code.is_some_and(|code| code != "_bohemund's_magic_key_")
+            })
+            .collect();
+        assert_eq!(keys.len(), 464);
+        // Only Shimmering Skeleton Key has Bool 62. The ordinary Skeleton
+        // Key opens just DecrepitTowerKey and is not a universal key.
+        let rare = source(30258);
+        assert!(rare.opens_any_lock && !rare.unlimited_use);
+        assert_eq!(
+            (rare.structure, rare.max_structure, rare.code),
+            (Some(1), Some(1), None)
+        );
+        assert_eq!(
+            keys.keys().filter(|&&id| source(id).opens_any_lock).count(),
+            1
+        );
+        assert_eq!(source(25972).code, Some("DecrepitTowerKey"));
+        assert_eq!(
+            plan_key_unlock(source(25972), target(38942)),
+            Err(KeyUseError::IncorrectKey)
+        );
+        for (door, expected) in [(true, [542, 344, 287, 283]), (false, [659, 385, 350, 228])] {
+            let mut counts = [0; 4];
+            for (&id, (is_door, locked, code)) in &locks {
+                if *is_door != door {
+                    continue;
+                }
+                counts[0] += 1;
+                if !locked {
+                    continue;
+                }
+                assert_eq!(
+                    plan_key_unlock(rare, target(id)).unwrap().charge,
+                    KeyCharge::ConsumeOne,
+                    "WCID {id}"
+                );
+                counts[1] += 1;
+                counts[2] += usize::from(code.is_some());
+                counts[3] += usize::from(
+                    ordinary
+                        .iter()
+                        .any(|&key| plan_key_unlock(key, target(id)).is_ok()),
+                );
+            }
+            assert_eq!(counts, expected);
+        }
+        for (key, lock) in [(600, 564), (604, 611)] {
+            assert_eq!(
+                plan_key_unlock(source(key), target(lock)).unwrap().charge,
+                KeyCharge::Update {
+                    structure: 2,
+                    value: 67
+                }
+            );
+        }
+        for id in [30255, 30256, 30257, 37620, 37621, 37622, 52034] {
+            let (correct, wrong) = if id == 52034 {
+                (52032, 38942)
+            } else {
+                (38942, 52032)
+            };
+            assert_eq!(
+                plan_key_unlock(source(id), target(correct)).unwrap().charge,
+                KeyCharge::Update {
+                    structure: 24,
+                    value: 0
+                }
+            );
+            assert_eq!(
+                plan_key_unlock(source(id), target(wrong)),
+                Err(KeyUseError::IncorrectKey)
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires approved retail DATs"]
     fn approved_retail_door_motion_hooks_prepare() {

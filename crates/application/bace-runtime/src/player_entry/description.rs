@@ -200,15 +200,7 @@ pub fn prepare_player_description(
 }
 pub fn prepare_titles(saved: &PlayerSaveV6) -> Result<CharacterTitle, String> {
     saved.validate().map_err(|e| e.to_string())?;
-    let current = saved
-        .player
-        .entity
-        .state
-        .properties
-        .ints
-        .iter()
-        .find(|p| p.id == 261)
-        .map_or(0, |p| p.value as u32);
+    let current = crate::ui_saves::display_title(saved).map_err(|e| e.to_string())?;
     Ok(CharacterTitle {
         current,
         titles: saved.player.metadata.titles.clone(),

@@ -19,9 +19,17 @@ impl Magic {
             if self.events.len() >= self.capacity {
                 return false;
             }
-            self.flying.remove(&id);
-            world.remove_projectile(id);
+            let guid = self.flying[&id].guid;
+            if world
+                .retire_projectile(bace_types::ObjectIdentity { alias: id, guid })
+                .is_none()
+            {
+                return false;
+            }
+            let ring = self.flying.remove(&id).and_then(|f| f.ring);
+            self.retire_ring_ray(ring);
             self.events.push_back(MagicEvent::ProjectileRemoved {
+                guid,
                 actor: id,
                 tick: self.event_tick,
             });
@@ -57,6 +65,7 @@ impl Magic {
         self.object_casters.clear();
         self.server_mana.clear();
         self.spell_categories.clear();
+        self.mana_modifiers.clear();
         self.recovery.clear();
         self.actor_components.clear();
         self.actor_program_spells.clear();

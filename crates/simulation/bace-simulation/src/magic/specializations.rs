@@ -14,6 +14,28 @@ pub struct MagicDefenseProfile {
     /// Missile launchers and wands use a different absorption path in ACE.
     pub shield: Option<(CombatSkill, f32)>,
 }
+/// ACE SpellProjectile.GetShieldMod looks at the incoming projectile, not
+/// the current caster. Compare accepted positions in the same cell frame.
+pub(super) fn shield_angle(
+    world: &World,
+    target: EntityId,
+    projectile: EntityId,
+) -> Result<f32, CastRejection> {
+    let shot = world
+        .projectile(projectile)
+        .ok_or(CastRejection::MissingActor)?;
+    let (_, state) = world
+        .actor_state(target)
+        .map_err(|_| CastRejection::MissingActor)?;
+    let (position, _) = world
+        .actor_in_frame(target, shot.cell)
+        .map_err(|_| CastRejection::MissingAssets)?;
+    let offset = shot.body.position() + shot.body.collision_offset() - position;
+    Ok(crate::combat::relative_bearing(
+        offset,
+        state.heading_radians(),
+    ))
+}
 impl Magic {
     pub(crate) fn refresh_magic_defenses(
         &mut self,
@@ -46,16 +68,7 @@ impl Magic {
         if let Some((skill, cap)) = profile.shield
             && world.combatant(target).is_some_and(|c| c.mode() == 2)
         {
-            let (_, state) = world
-                .actor_state(target)
-                .map_err(|_| CastRejection::MissingActor)?;
-            let shot = world
-                .projectile(projectile)
-                .ok_or(CastRejection::MissingActor)?;
-            let offset = shot.body.position() - state.position();
-            let angle = heading_delta(state.heading_radians(), (-offset.x).atan2(offset.y))
-                .map_err(|_| CastRejection::InvalidState)?
-                .to_degrees();
+            let angle = shield_angle(world, target, projectile)?;
             shield_mod = shield_magic_modifier(skill, angle, cap)
                 .map_err(|_| CastRejection::InvalidState)?;
             if profile.player && self.casters.get(&source).is_some_and(|c| c.player) {

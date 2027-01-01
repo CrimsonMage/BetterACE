@@ -5,9 +5,15 @@ use crate::authentication_pool::{
     AuthenticationCompletion, AuthenticationFailure, AuthenticationJob,
 };
 use bace_wire::{CharacterLifecycleAction, CharacterLifecycleRequest};
-use std::sync::mpsc::TrySendError;
+use std::sync::mpsc::{TryRecvError, TrySendError};
+mod retained;
+use retained::{drive_retained_ingress, event_bytes};
+#[cfg(test)]
+mod tests;
+
 impl GameRuntime {
     pub(super) fn poll_ingress(&mut self) -> Result<(), String> {
+        self.poll_command_results()?;
         self.poll_authentication()?;
         for _ in 0..self.limits.work_per_poll {
             if self.input.len() >= self.limits.messages
@@ -54,35 +60,45 @@ impl GameRuntime {
             // One bounded network message may cross the aggregate high-water;
             // retain it and stop reads rather than dropping an accepted payload.
         }
-        let count = self.input.len().min(self.limits.work_per_poll);
-        let mut blocked = std::collections::BTreeSet::new();
-        for _ in 0..count {
-            let Some(event) = self.input.pop_front() else {
+        let mut input = std::mem::take(&mut self.input);
+        // No lifecycle completion can release a slot during this pass.
+        // Count only on first selection and charge each new load below.
+        let mut loading = None;
+        let consumed = drive_retained_ingress(
+            &mut input,
+            self.limits.work_per_poll,
+            self.limits.message_bytes,
+            |event| {
+                self.handle_event_inner(event, &mut loading)
+                    .map_err(Box::new)
+            },
+        );
+        self.input = input;
+        self.input_bytes -= consumed;
+        Ok(())
+    }
+    fn poll_command_results(&mut self) -> Result<(), String> {
+        for _ in 0..self.limits.work_per_poll {
+            if self.reliable_admissions.len() >= self.limits.messages {
                 break;
-            };
-            let size = event_bytes(&event);
-            let key = event_key(&event);
-            if blocked.contains(&key)
-                && !matches!(
-                    event,
-                    NetworkEvent::Terminated { .. } | NetworkEvent::ReliableBatchAdmission { .. }
-                )
-                && !priority_control(&event, self.limits.message_bytes)
-            {
-                self.input.push_back(event);
-                continue;
             }
-            match self.handle_event(event) {
-                Ok(()) => self.input_bytes -= size,
-                Err(event) => {
-                    blocked.insert(key);
-                    self.input.push_back(*event);
+            let result = match self.network.try_command_result() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    return Err("network command result lane closed before game drain".into());
                 }
+            };
+            if let Err(result) = self.handle_event_inner(result, &mut None) {
+                // The reservation above covers the result types today. Retain
+                // the exact local result if a handler adds another fence.
+                self.input.push_front(result);
+                break;
             }
         }
         Ok(())
     }
-    fn poll_authentication(&mut self) -> Result<(), String> {
+    pub(super) fn poll_authentication(&mut self) -> Result<(), String> {
         if self.pending_auth.is_none() {
             let mut future = std::pin::pin!(self.authentication.next());
             if let Poll::Ready(result) = future
@@ -161,20 +177,29 @@ impl GameRuntime {
         }
         Ok(())
     }
-    fn handle_event(&mut self, event: NetworkEvent) -> Result<(), Box<NetworkEvent>> {
-        self.handle_event_inner(event).map_err(Box::new)
-    }
     #[expect(
         clippy::result_large_err,
         reason = "internal no-allocation routing retains the exact bounded event; public ownership boundary boxes rejection"
     )]
-    fn handle_event_inner(&mut self, event: NetworkEvent) -> Result<(), NetworkEvent> {
+    fn handle_event_inner(
+        &mut self,
+        event: NetworkEvent,
+        loading: &mut Option<usize>,
+    ) -> Result<(), NetworkEvent> {
         match event {
             NetworkEvent::ReliableBatchAdmission {
                 key,
                 correlation,
-                accepted,
+                result,
             } => {
+                use crate::network::ReliableBatchResult;
+                if result == ReliableBatchResult::Backpressure
+                    && (self.defer_visibility_batch(key, correlation)
+                        || self.defer_observer_batch(key, correlation))
+                {
+                    return Ok(());
+                }
+                let accepted = result == ReliableBatchResult::Accepted;
                 if self.accept_ddd_admission(key, correlation, accepted) {
                     return Ok(());
                 }
@@ -182,7 +207,7 @@ impl GameRuntime {
                     return Err(NetworkEvent::ReliableBatchAdmission {
                         key,
                         correlation,
-                        accepted,
+                        result,
                     });
                 }
                 self.reliable_admissions
@@ -249,6 +274,19 @@ impl GameRuntime {
                 Ok(())
             }
             NetworkEvent::Message { key, message } => {
+                // Termination can overtake a blocked request. Once its exact
+                // generation is gone it cannot become deliverable on retry.
+                if !self.sessions.contains_key(&key) && !self.auth_inflight.contains(&key) {
+                    return Ok(());
+                }
+                // Transport orders complete messages across queues. A retry
+                // from before this selection cannot address the new owner.
+                if self
+                    .players
+                    .precedes_character_selection(key, message.sequence)
+                {
+                    return Ok(());
+                }
                 match self.handle_ddd_message(key, &message) {
                     Ok(ddd::DddIngress::Accepted) => return Ok(()),
                     Ok(ddd::DddIngress::Blocked) => {
@@ -298,8 +336,22 @@ impl GameRuntime {
                 let Some(session) = self.sessions.get(&key) else {
                     return Err(NetworkEvent::Message { key, message });
                 };
-                if session.terminated || self.draining {
+                if session.terminated || self.draining || self.logoff_requested.contains(&key) {
                     return Ok(());
+                }
+                if message.bytes.starts_with(
+                    &bace_wire::opcode::GameMessageOpcode::ForceObjectDescSend
+                        .0
+                        .to_le_bytes(),
+                ) {
+                    return match self.handle_object_description_request(key, &message.bytes) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err(NetworkEvent::Message { key, message }),
+                        Err(error) => {
+                            self.diagnostic("warn", "game.object_description_request", &error);
+                            Ok(())
+                        }
+                    };
                 }
                 // ACE accepts GameAction only after the selected character has
                 // reached WorldConnected. A retail client can send one while our
@@ -388,6 +440,7 @@ impl GameRuntime {
                     || self.progression_ingress_blocked(key)
                     || self.inventory_ingress_blocked(key)
                     || self.vendor_ingress_blocked(key)
+                    || self.housing.blocks(key)
                     || self.crafting_ingress_blocked(key)
                     || self.skill_device_ingress_blocked(key)
                     || self.attribute_transfer_ingress_blocked(key)
@@ -444,12 +497,40 @@ impl GameRuntime {
                         return Err(NetworkEvent::Message { key, message });
                     }
                 }
+                match self.handle_authored_portal_message(key, &message) {
+                    Ok(inventory::InventoryIngress::Accepted) => return Ok(()),
+                    Ok(inventory::InventoryIngress::Blocked) => {
+                        return Err(NetworkEvent::Message { key, message });
+                    }
+                    Ok(inventory::InventoryIngress::Unsupported) => {}
+                    Err(error) => {
+                        self.sessions
+                            .get_mut(&key)
+                            .expect("retained session")
+                            .failure = Some(error);
+                        return Err(NetworkEvent::Message { key, message });
+                    }
+                }
                 match self.handle_corpse_use_message(key, &message) {
                     Ok(progression::ProgressionIngress::Accepted) => return Ok(()),
                     Ok(progression::ProgressionIngress::Blocked) => {
                         return Err(NetworkEvent::Message { key, message });
                     }
                     Ok(progression::ProgressionIngress::Unsupported) => {}
+                    Err(error) => {
+                        self.sessions
+                            .get_mut(&key)
+                            .expect("retained session")
+                            .failure = Some(error);
+                        return Err(NetworkEvent::Message { key, message });
+                    }
+                }
+                match self.handle_housing_message(key, &message) {
+                    Ok(inventory::InventoryIngress::Accepted) => return Ok(()),
+                    Ok(inventory::InventoryIngress::Blocked) => {
+                        return Err(NetworkEvent::Message { key, message });
+                    }
+                    Ok(inventory::InventoryIngress::Unsupported) => {}
                     Err(error) => {
                         self.sessions
                             .get_mut(&key)
@@ -563,15 +644,6 @@ impl GameRuntime {
                         character_id,
                         account,
                     }) => {
-                        let loading = self
-                            .sessions
-                            .values()
-                            .filter(|s| {
-                                s.loading
-                                    .as_ref()
-                                    .is_some_and(|l| l.phase != lifecycle::Phase::Entered)
-                            })
-                            .count();
                         if !self.shard.accepts(session.account.access_level) {
                             if self.network_output.len() >= self.limits.messages {
                                 return Err(NetworkEvent::Message { key, message });
@@ -592,18 +664,12 @@ impl GameRuntime {
                             session.closing = true;
                             return Ok(());
                         }
+                        let occupied = loading.get_or_insert_with(|| self.loading_count());
                         if self.draining
-                            || loading
-                                + self
-                                    .login_queue
-                                    .iter()
-                                    .filter(|(_, action)| matches!(action, PlayerIoAction::Load(_)))
-                                    .count()
-                                + usize::from(self.login_key.is_some())
-                                >= self.limits.loading
+                            || *occupied >= self.limits.loading
                             || session.loading.is_some()
                             || self.login_queue.iter().any(|(k, _)| *k == key)
-                            || self.login_key == Some(key)
+                            || self.login_busy_for(key)
                         {
                             return Err(NetworkEvent::Message { key, message });
                         }
@@ -614,6 +680,9 @@ impl GameRuntime {
                         }
                         self.login_queue
                             .push_back((key, PlayerIoAction::Load(character_id)));
+                        self.players
+                            .record_character_selection(key, message.sequence);
+                        *occupied += 1;
                         self.entry_pending.insert(key);
                         self.diagnostic(
                             "info",
@@ -625,7 +694,23 @@ impl GameRuntime {
                         );
                         Ok(())
                     }
+                    Ok(
+                        action @ (CharacterLifecycleAction::Delete { .. }
+                        | CharacterLifecycleAction::Restore { .. }),
+                    ) => {
+                        if !self.handle_roster_action(key, action) {
+                            return Err(NetworkEvent::Message { key, message });
+                        }
+                        Ok(())
+                    }
                     Ok(CharacterLifecycleAction::LogOff) => {
+                        if !session
+                            .loading
+                            .as_ref()
+                            .is_some_and(|loading| loading.phase == lifecycle::Phase::Entered)
+                        {
+                            return Ok(());
+                        }
                         self.diagnostic(
                             "info",
                             "game.logoff_request",
@@ -634,7 +719,7 @@ impl GameRuntime {
                                 key.id, key.generation
                             ),
                         );
-                        self.sessions.get_mut(&key).expect("session").terminated = true;
+                        self.logoff_requested.insert(key);
                         Ok(())
                     }
                     _ => match self.handle_progression_message(key, &message) {
@@ -807,6 +892,7 @@ impl GameRuntime {
                 }
             }
             NetworkEvent::Terminated { key, reason } => {
+                self.logoff_requested.remove(&key);
                 self.entry_pending.remove(&key);
                 self.deferred_entry_actions.remove(&key);
                 let pending: Vec<_> = [
@@ -887,51 +973,4 @@ impl GameRuntime {
             }
         }
     }
-}
-fn event_bytes(event: &NetworkEvent) -> usize {
-    match event {
-        NetworkEvent::Message { message, .. } => message.bytes.len(),
-        NetworkEvent::Login { request, .. } => {
-            request.account.len()
-                + request.client_version.len()
-                + request.account_to_login_as.len()
-                + match &request.credential {
-                    bace_wire::LoginCredential::Password(p)
-                    | bace_wire::LoginCredential::GlsTicket(p) => p.len(),
-                    _ => 0,
-                }
-        }
-        _ => 0,
-    }
-}
-
-fn event_key(event: &NetworkEvent) -> SessionKey {
-    match event {
-        NetworkEvent::ReliableBatchAdmission { key, .. }
-        | NetworkEvent::CommandRejected { key }
-        | NetworkEvent::Connected { key }
-        | NetworkEvent::Login { key, .. }
-        | NetworkEvent::Message { key, .. }
-        | NetworkEvent::Terminated { key, .. } => *key,
-    }
-}
-
-/// Source movement/cancellation can interrupt an active action even when an
-/// earlier unaccepted ordinary request from the same peer is waiting. Kernel
-/// authorization still rejects any older action that this control supersedes.
-fn priority_control(event: &NetworkEvent, limit: usize) -> bool {
-    let NetworkEvent::Message { message, .. } = event else {
-        return false;
-    };
-    use bace_wire::opcode::GameActionType as A;
-    bace_wire::GameActionEnvelope::decode(&message.bytes, limit).is_ok_and(|input| {
-        matches!(
-            input.action,
-            A::Jump
-                | A::JumpNonAutonomous
-                | A::MoveToState
-                | A::AutonomousPosition
-                | A::CancelAttack
-        )
-    })
 }

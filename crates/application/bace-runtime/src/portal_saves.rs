@@ -57,6 +57,21 @@ pub fn freeze_portal_service(
             return Err(invalid());
         }
     }
+    if let PortalServiceOrigin::StaffMove { issuer, target, .. } = ticket.origin
+        && (issuer.actor != ticket.cast_actor
+            || ticket.actor != issuer.actor
+            || !matches!(&ticket.effect,PortalServiceEffect::Teleport(moves) if moves.len()==1 && moves[0].actor==target))
+    {
+        return Err(invalid());
+    }
+    if let PortalServiceOrigin::Traversal { last_portal, .. } = ticket.origin
+        && (last_portal == Some(0)
+            || ticket.cast_actor != ticket.actor
+            || !matches!(&ticket.effect, PortalServiceEffect::Teleport(targets)
+                if targets.len() == 1 && targets[0].actor == ticket.actor))
+    {
+        return Err(invalid());
+    }
     let mut seen = BTreeSet::new();
     let mut snapshots = Vec::with_capacity(players.len());
     let mut frozen = Vec::with_capacity(players.len());
@@ -133,6 +148,33 @@ pub fn freeze_portal_service(
             }
             PortalServiceEffect::Teleport(targets) => {
                 if let Some(target) = targets.iter().find(|target| target.actor.0 == id) {
+                    if matches!(
+                        ticket.origin,
+                        PortalServiceOrigin::Traversal {
+                            clears_recall_restriction: true,
+                            ..
+                        }
+                    ) {
+                        next.player
+                            .entity
+                            .state
+                            .properties
+                            .bools
+                            .retain(|p| p.id != 107);
+                    }
+                    if let PortalServiceOrigin::StaffMove { saved, .. } = ticket.origin {
+                        let mut links = crate::portal_preparation::prepare_portal_links(
+                            &next.player.entity.state,
+                            *before,
+                        )
+                        .map_err(|_| invalid())?;
+                        links.set_staff_return(saved).map_err(|_| invalid())?;
+                        next.player.entity.state = crate::portal_preparation::freeze_portal_links(
+                            &next.player.entity.state,
+                            &links,
+                        )
+                        .map_err(|_| invalid())?;
+                    }
                     let mut death = crate::player_death_state::restore_player_death_state(&next)?;
                     death.protection_elapsed = None;
                     crate::player_death_state::freeze_player_death_state(&mut next, &death)?;
@@ -150,8 +192,20 @@ pub fn freeze_portal_service(
                     crate::game_inventory::set(
                         &mut next.player.entity.state.properties.positions,
                         1,
-                        position,
+                        position.clone(),
                     );
+                    if let Some((template, _)) = ticket.traversal_last_portal() {
+                        crate::game_inventory::set(
+                            &mut next.player.entity.state.properties.positions,
+                            9,
+                            position,
+                        );
+                        crate::game_inventory::set(
+                            &mut next.player.entity.state.properties.data_ids,
+                            47,
+                            template,
+                        );
+                    }
                 }
             }
             PortalServiceEffect::Sanctuary { .. }
@@ -177,6 +231,32 @@ pub fn freeze_portal_service(
     {
         return Err(invalid());
     }
+    let mut storage_views = Vec::new();
+    if let PortalServiceOrigin::DwellingRecall {
+        house,
+        generation,
+        monarch,
+    } = ticket.origin
+    {
+        use bace_persistence::{StorageViewFence, StorageViewPurpose};
+        if !matches!(&ticket.effect, PortalServiceEffect::Teleport(moves)
+            if moves.len() == 1 && moves[0].actor == ticket.actor)
+            || players.len() != 1
+            || generation == 0
+            || house.0 == 0
+            || seen.contains(&house.0)
+        {
+            return Err(invalid());
+        }
+        storage_views.push(StorageViewFence {
+            actor: ticket.actor.0,
+            house: house.0,
+            generation,
+            purpose: monarch.map_or(StorageViewPurpose::HouseRecall, |m| {
+                StorageViewPurpose::AllegianceRecall { monarch: m.0 }
+            }),
+        });
+    }
     let receipt = PortalServiceReceipt {
         operation: ticket.operation,
         actor: ticket.actor,
@@ -194,7 +274,7 @@ pub fn freeze_portal_service(
             participants: seen.into_iter().collect(),
             leases: players.iter().map(|p| p.lease).collect(),
             changes: Vec::new(),
-            storage_views: Vec::new(),
+            storage_views,
         },
         receipt,
         players: frozen,

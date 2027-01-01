@@ -87,6 +87,7 @@ impl GameRuntime {
             prepared
                 .register(&mut self.visibility.service, tick)
                 .map_err(|error| format!("summoned portal visibility retained: {error:?}"))?;
+            self.portals.summoned_anchors.insert(entity);
             self.acknowledge_summoned_portal(entity, template)?;
             self.portals.summon_ready = None;
             return Ok(());

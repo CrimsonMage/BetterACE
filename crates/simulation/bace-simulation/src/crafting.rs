@@ -158,7 +158,36 @@ impl Crafting {
             if let Some(after) = after {
                 next.stack = after.stack;
                 next.revision = after.revision;
+                if recipe.keyring == Some(bace_crafting::KeyringAction::Insert)
+                    && before.id == source.id
+                {
+                    let uses = next
+                        .structure
+                        .and_then(|v| v.checked_sub(1))
+                        .ok_or(CraftError::InvalidState)?;
+                    let key = bace_crafting::PropertyKey {
+                        kind: bace_crafting::PropertyKind::Int,
+                        id: 92,
+                    };
+                    if after.properties.get(&key)
+                        != Some(&bace_crafting::PropertyValue::Int(
+                            i32::try_from(uses).map_err(|_| CraftError::Overflow)?,
+                        ))
+                    {
+                        return Err(CraftError::InvalidState);
+                    }
+                    next.structure = Some(uses);
+                }
                 for (id, output) in [(5, &mut next.unit_burden), (19, &mut next.unit_value)] {
+                    // Stack consumption changes totals, never the unit price or
+                    // burden. Only a recipe mutation can override a unit value.
+                    let key = bace_crafting::PropertyKey {
+                        kind: bace_crafting::PropertyKind::Int,
+                        id,
+                    };
+                    if before.properties.get(&key) == after.properties.get(&key) {
+                        continue;
+                    }
                     if let Some(bace_crafting::PropertyValue::Int(value)) =
                         after.properties.get(&bace_crafting::PropertyKey {
                             kind: bace_crafting::PropertyKind::Int,
@@ -215,7 +244,47 @@ impl Crafting {
                 });
             }
         }
-        let proposal = finish(inventory, EntityId(context.actor), changes)?;
+        for (slot, output) in decision.ammunition.iter().enumerate() {
+            changes.push(ItemChange {
+                before: None,
+                after: InventoryItem {
+                    id: EntityId(output.id),
+                    revision: 1,
+                    template: output.template,
+                    stack_key: output.stack_key,
+                    place: ItemPlace::Contained {
+                        container: EntityId(context.actor),
+                        slot: slot as u32,
+                        equipped: 0,
+                    },
+                    stack: output.amount,
+                    maximum_stack: output.maximum,
+                    unit_burden: output.unit_burden,
+                    unit_value: output.unit_value,
+                    structure: output.structure,
+                    pack_slot: false,
+                    is_container: false,
+                    attuned: output.attuned,
+                    trade_reserved: false,
+                    active_pet: false,
+                    unique: false,
+                    quest_allowed: true,
+                    valid_wield: output.valid_wield,
+                    incompatible_wield: 0,
+                    wield_requirements_met: false,
+                },
+            });
+        }
+        let mut proposal = finish(inventory, EntityId(context.actor), changes)?;
+        // Reusable arrowhead tools can be unchanged even on success.
+        for item in [source, target] {
+            if !proposal.participants.iter().any(|(id, _)| id.0 == item.id) {
+                proposal
+                    .participants
+                    .push((EntityId(item.id), item.revision));
+            }
+        }
+        proposal.participants.sort_unstable_by_key(|p| p.0);
         let operation = self.reserve(
             EntityId(context.actor),
             CraftingDecision::Tinker(Box::new(decision)),

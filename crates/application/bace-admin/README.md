@@ -96,3 +96,16 @@ alone does not establish an online roster or a host Console route.
 `@gps` parses to a distinct Developer self-position inspection, separate from
 `@myloc` and selected-target `@targetloc`. The simulation owner supplies its
 one-line output from accepted world state.
+
+The in-world Developer grants `@grantxp` and `@grantluminance` consume a
+positive signed 64-bit amount after an optional online player name or decimal
+IID. Names may contain spaces. The pinned source is
+`DeveloperCommands.HandleGrantXp/HandleGrantLuminance` and
+`CommandParameterHelpers.PositiveLong/OnlinePlayerNameOrIid`. The typed
+parser requires a separate amount token to prevent malformed text from
+retargeting a grant. Runtime ingress and simulation reward tests cover
+target selection, missing recipients, overflow and receipt ordering.
+
+The in-world Developer handlers `@addtitle <id>` and `@addalltitles` use the
+pinned ACE DeveloperCommands issuer-only argument form. Runtime dispatch
+tests cover malformed and overflowing IDs, character privileges and scope.

@@ -44,6 +44,7 @@ fn event(
         },
         maximum_level: 4,
         quest_amount: Some(amount),
+        available_luminance: None,
         next_credit_level: Some(3),
         vitals: if after_level > before_level {
             vec![(2, 100), (4, 80), (6, 60)]
@@ -108,5 +109,54 @@ fn pressure_and_invalid_vitals_preserve_every_sequence() {
     e.update_properties = false;
     let batch = project_experience(binding(), &e, &mut sequences, limits()).unwrap();
     assert_eq!(batch.owner.messages.len(), 1);
+    assert_eq!(sequences.current(SequenceKind::PropertyInt64, 1), 255);
+}
+
+#[test]
+fn kill_luminance_uses_private_int64_even_when_xp_capped_and_is_atomic_on_pressure() {
+    let mut sequences = Sequences::new(16).unwrap();
+    let mut e = event(1, 0, 50, 1, 50, 0);
+    e.quest_amount = None;
+    e.available_luminance = Some(1000);
+    let mut small = limits();
+    small.max_messages = 2;
+    assert!(project_experience(binding(), &e, &mut sequences, small).is_err());
+    assert_eq!(sequences.current(SequenceKind::PropertyInt64, 6), 255);
+    assert_eq!(sequences.current(SequenceKind::PropertyInt64, 1), 255);
+    // ACE Player_Luminance.UpdateLuminance and GameMessagePrivateUpdatePropertyInt64.cs.
+    // Same pinned serializer as fixtures/experience.csv, property AvailableLuminance = 6.
+    let mut expected = [0xcf, 2, 0, 0, 0, 6, 0, 0, 0, 0xe8, 3, 0, 0, 0, 0, 0, 0];
+    let batch = project_experience(binding(), &e, &mut sequences, limits()).unwrap();
+    assert_eq!(batch.owner.messages[0].bytes, expected);
+    assert_eq!(batch.owner.messages.len(), 3);
+    let mut max = event(4, 600, 999, 4, 600, 0);
+    max.quest_amount = None;
+    max.available_luminance = Some(1001);
+    let batch = project_experience(binding(), &max, &mut sequences, limits()).unwrap();
+    expected[4] = 1;
+    expected[9] = 0xe9;
+    assert_eq!(batch.owner.messages.len(), 1);
+    assert_eq!(batch.owner.messages[0].queue, 9);
+    assert_eq!(batch.owner.messages[0].bytes, expected);
+    assert!(batch.observers.is_empty());
+    max.available_luminance = Some(-1);
+    assert!(project_experience(binding(), &max, &mut sequences, limits()).is_err());
+    assert_eq!(sequences.current(SequenceKind::PropertyInt64, 6), 1);
+}
+
+#[test]
+fn direct_luminance_grant_has_no_xp_packets_or_quest_chat() {
+    let mut e = event(1, 15, 0, 1, 15, 0);
+    e.quest_amount = None;
+    e.update_properties = false;
+    e.available_luminance = Some(40);
+    let mut sequences = Sequences::new(8).unwrap();
+    let batch = project_experience(binding(), &e, &mut sequences, limits()).unwrap();
+    assert_eq!(batch.owner.messages.len(), 1);
+    assert_eq!(
+        batch.owner.messages[0].bytes,
+        [0xcf, 2, 0, 0, 0, 6, 0, 0, 0, 40, 0, 0, 0, 0, 0, 0, 0]
+    );
+    assert!(batch.observers.is_empty());
     assert_eq!(sequences.current(SequenceKind::PropertyInt64, 1), 255);
 }

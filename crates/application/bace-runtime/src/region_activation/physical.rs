@@ -42,17 +42,14 @@ impl VerifiedRegionAssets {
         }
         let inert = !loadout.profile.attackable && loadout.profile.maneuvers.is_empty();
         let (motions, styles) = if inert {
-            // The generated inventory refresh must keep this Creature's
-            // physical qualities, but a noncombat sign has only Ready in its
-            // authored motion table. Do not demand walk, attack or death links.
-            (
-                Vec::new(),
-                vec![crate::world_admission::prepare_stationary_locomotion(
-                    &table,
-                    &animations,
-                    scale,
-                )?],
-            )
+            // Passive actors can have authored movement for scripts. A
+            // stationary sign retains its Ready-only motion preparation.
+            let locomotion = if source.properties.body_parts.is_empty() {
+                crate::world_admission::prepare_stationary_locomotion(&table, &animations, scale)?
+            } else {
+                prepare_source_locomotion(source, &table, &animations, scale)?.0
+            };
+            (Vec::new(), vec![locomotion])
         } else {
             crate::physical_assets::prepare_npc_motion_assets(
                 &loadout.profile,
@@ -95,18 +92,59 @@ impl VerifiedRegionAssets {
             &skills,
             &filter,
         )?;
-        let spells = bace_dat::SpellTable::decode(&read(
-            &mut self.portal,
-            bace_dat::SpellTable::RECORD_ID,
-            &mut budget,
-        )?)
-        .map_err(|e| e.to_string())?;
+        let spells = self
+            .portal
+            .read_spell_table(&mut budget)
+            .map_err(|e| e.to_string())?;
+        let mut ids =
+            bace_magic::required_proc_spells(&combat_assets.damage, &combat_assets.physical)
+                .map_err(|e| format!("NPC proc dependency: {e:?}"))?;
+        ids.extend(bace_combat::physical::physical_dirty_spell_dependencies(
+            &combat_assets.physical,
+        ));
+        let mut monster_ids = Vec::new();
+        if let Some(book) = combat_assets
+            .monster_spellbook()
+            .map_err(|e| format!("NPC spellbook: {e:?}"))?
+        {
+            monster_ids.extend(book.entries().iter().map(|entry| entry.spell));
+            // GDLE CreatureBeginCast plays CastSpell in the current style.
+            // Only styles with an authored link and stop are eligible.
+            let mut error = None;
+            for style in &styles {
+                match crate::world_admission::prepare_motion_chain(
+                    &table,
+                    &animations,
+                    crate::world_admission::MotionChainRequest {
+                        style: style.profile.style,
+                        current_motion: 0x41000003,
+                        current_speed: 1.,
+                        action: 0x400000d3,
+                        action_speed: 2.,
+                        scale,
+                        modifiers: &[],
+                    },
+                ) {
+                    Ok(chain) => combat_assets.monster_cast_motions.push(chain),
+                    Err(reason) => error = Some(reason),
+                }
+            }
+            if combat_assets.monster_cast_motions.is_empty() {
+                return Err(format!(
+                    "NPC {} missing CastSpell: {error:?}",
+                    source.weenie_id
+                ));
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
         combat_assets.server_magic = self
-            .prepare_proc_magic(
+            .prepare_server_spells(
                 generation,
                 &spells,
-                &combat_assets.damage,
-                &combat_assets.physical,
+                ids,
+                &monster_ids,
+                &mut combat_assets.unsupported_monster_spells,
             )?
             .batch;
         combat_assets.registry_items = loadout.items.iter().map(|item| item.id).collect();

@@ -1,3 +1,7 @@
+#[path = "crafting/ammunition.rs"]
+mod ammunition;
+#[path = "crafting/keyrings.rs"]
+mod keyrings;
 #[path = "crafting/motion.rs"]
 mod motion;
 use bace_character::{CharacterProgression, ProgressionTables, RankTable};
@@ -49,6 +53,9 @@ fn item(id: u32, slot: u32) -> InventoryItem {
     }
 }
 fn kernel() -> Kernel {
+    kernel_with_salvage_rank(0)
+}
+fn kernel_with_salvage_rank(salvage: i32) -> Kernel {
     let mut world = World::default();
     let cell = CellId(1);
     world
@@ -102,25 +109,41 @@ fn kernel() -> Kernel {
         .unwrap();
     assert!(combatant.set_mode(1));
     world.register_combatant(EntityId(1), combatant).unwrap();
+    if salvage > 0 {
+        let mut properties = bace_entity::EntityProperties::new(4).unwrap();
+        let rank = properties
+            .propose(
+                bace_entity::PropertyFamily::Int,
+                235,
+                Some(bace_entity::PropertyValue::Int(salvage)),
+            )
+            .unwrap();
+        properties.adopt(rank).unwrap();
+        world.register_properties(EntityId(1), properties).unwrap();
+    }
     let table = RankTable::new(&[0, 10, 100]).unwrap();
     let mut character = CharacterProgression::with_state(
-        &[bace_character::TraitState {
+        &[18, 37].map(|id| bace_character::TraitState {
             progress: bace_character::TraitProgress {
-                target: bace_gameplay_api::ProgressionTarget::Skill(18),
+                target: bace_gameplay_api::ProgressionTarget::Skill(id),
                 experience_spent: 0,
-                advancement: bace_gameplay_api::SkillAdvancement::Trained,
+                advancement: if id == 37 {
+                    bace_gameplay_api::SkillAdvancement::Specialized
+                } else {
+                    bace_gameplay_api::SkillAdvancement::Trained
+                },
             },
             details: bace_gameplay_api::TraitDetails::Skill {
                 initial_level: 0,
                 resistance_at_last_check: 0,
                 last_used_time: 0.0,
             },
-        }],
+        }),
         Arc::new(ProgressionTables {
             attributes: table.clone(),
             vitals: table.clone(),
             trained_skills: table.clone(),
-            specialized_skills: table,
+            specialized_skills: RankTable::new(&[0, 1000, 10000]).unwrap(),
         }),
         100,
         0,
@@ -217,11 +240,13 @@ fn recipe() -> PreparedRecipe {
         }],
     };
     PreparedRecipe {
+        keyring: None,
         id: 1,
         revision: 1,
         requirements: vec![],
         success: branch.clone(),
         failure: branch,
+        ammunition: vec![],
         increment_tinker_count: true,
         proficiency: None,
     }
@@ -496,7 +521,7 @@ fn salvage_command_reserves_ust_and_commits_all_outputs_with_timers() {
     use bace_simulation::{
         CraftingCommand, CraftingCommandKind, CraftingResult, SalvageCommandInput,
     };
-    let mut k = kernel();
+    let mut k = kernel_with_salvage_rank(2);
     for id in 1..=3 {
         k.register_magic_registry(EntityId(id), timed_registry(), true)
             .unwrap();
@@ -552,6 +577,10 @@ fn salvage_command_reserves_ust_and_commits_all_outputs_with_timers() {
         panic!("{outcome:?}")
     };
     let ticket = k.take_crafting_proposal().unwrap();
+    let bace_simulation::CraftingDecision::Salvage(decision) = &ticket.decision else {
+        panic!("expected salvage")
+    };
+    assert_eq!(decision.augmentation_bonus, 50);
     assert!(
         ticket
             .inventory

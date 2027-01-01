@@ -1,6 +1,16 @@
 # bace-combat
 
+BetterACE fall damage gives players a five-meter safe drop, then deals two
+health points per additional meter, rounded down. Physics derives the drop
+from the accepted downward velocity before walkable contact and subtracts
+the energy of the current jump. The world applies unattributed damage using
+the ordinary health and death paths, including lifestone protection.
+
 Attacks, damage, defenses and PvP rules.
+
+Melee and missile contact use the shared `DefenseCheck::Physical` curve
+after equipment, burden, pose and missile accuracy. See the [99.5% evasion
+rule](../../../docs/combat-probabilities.md) and `tests/physical/evasion.rs`.
 
 Status: foundation; complete subsystem behavior is not implemented.
 
@@ -53,6 +63,26 @@ revisions, prepared motion hooks and owner-projected skills/enchantments.
 It derives equipment roles and preserves body-part/quality components instead
 of treating a template's scalar damage as a complete weapon calculation.
 
+Armor Rending and Armor Cleaving supply ACE's retained armor fraction to
+the existing GDLE layer and damage calculation. The [armor review](../../../docs/shield-and-armor-review.md)
+documents both upstream implementations, the owner-selected behavior
+and the regeneration command for the 70 compiled C# vectors.
+
+Live weapon refresh uses pinned GDLE `WeenieObject.cpp` for signed attack
+time, attack damage, offense and melee defense. `Monster.cpp` chooses the
+defending weapon and adds one percent for each equipped melee-defense imbue.
+Missing weapon offense and defense retain the neutral multiplier 1.0 from
+pinned ACE `WorldObject_Weapon.cs` (lines 81–127 and 182–229). Explicit
+zero remains zero. This corrects GDLE's zero default for sparse item data.
+
+`tests/physical_refresh.rs` covers enchantment expiry, inheritance, resistant
+weapons, dual wield and launcher damage. `tests/physical.rs` covers evasion,
+damage endpoints and critical hits. The reference arithmetic comes from
+`MeleeAttackEventData.cpp` and `DualWieldAttackEventData.cpp` for the float
+skill product and `Ammunition.cpp` lines 167–199 for integer launcher damage
+before variance. These are focused examples. The existing differential
+oracle below covers a narrower set of scalar functions.
+
 `oracle/physical_generate.py` compiles unchanged `CMeleeAttackEvent::Setup`,
 `CDualWieldAttackEvent::Setup`, `GetImbueMultiplier`, `GetRatingMod` and
 `GetSkillChance` against synthetic quality/CMT adapters. It verifies pinned git
@@ -88,6 +118,14 @@ them a combat path.
 Raw wire decoding preserves the ACE float bits; authority rejection occurs on the
 single simulation owner. Connected raw-packet and prepared-world tests distinguish
 successful decoding from accepted damage.
+
+Pinned GDLE `WeenieObject.cpp` selects a humanoid hit location when a player
+has no authored weights for the attack quadrant. The selected part still gates
+equipped armor and clothing coverage. Authored creature hit weights retain
+their existing selection. The same source clamps negative physical damage to
+zero, which preserves the accepted hit on low-stat attackers such as the
+Academy Sparring Golem. The physical tests check location partitions, armor
+coverage and the zero-damage result.
 
 Prepared animation deadlines now survive CancelAttack, mode changes and early
 missile impact. A fresh sequence cannot restart an early hook before the original
@@ -164,3 +202,27 @@ evasion cost for trained defense; noncombat players and creatures do not use tha
 player-only debit. Source-specific scalar vectors and connected two-hook/launch
 tests cover the change. The exact stock-client stamina display and attack timing
 remain unqualified.
+
+## Combat mode, shield coverage and posture
+
+Pinned ACE `WorldObject_Weapon.GetWeaponMeleeDefenseModifier` and
+`GetWeaponMissileDefenseModifier` return 1 in NonCombat. The live defender's
+mode gates these modifiers at contact. An item keeps its authored stats in
+the inventory and appraisal. Missile defense uses Float149 from the equipped
+player weapon or wand and the Int311 stacked-tinker correction. Melee and
+missile attack requests already require their respective combat modes.
+
+`Creature_Combat.GetShieldMod` requires combat mode and an attacker within
+90 degrees on either side of the defender's heading. The simulation uses the
+accepted positions in a common cell frame. Rear hits and peace mode bypass
+the shield while body armor remains active. Spell shields use the incoming
+projectile instead of the attacker's current location. See
+`SpellProjectile.GetAbsorbMod` and `GetShieldMod`.
+
+`Player_Combat.GetDefenseStanceMod` and `Creature_Combat.GetEffectiveDefenseSkill`
+supply the noncombat defense multipliers of 0.4 for crouching, 0.3 for sitting
+and 0.2 for sleeping. BetterACE also uses crouch for the retained KneelState
+and sit for the three sustained seated variants. A jump takes precedence when
+the moving or PK condition applies. Logout defense remains unverified.
+See `tests/physical/shield.rs`, `tests/physical/stance.rs`,
+`tests/physical_refresh.rs` and `bace-simulation/tests/physical/shield.rs`.

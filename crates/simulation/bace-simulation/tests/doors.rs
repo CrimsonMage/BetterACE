@@ -122,6 +122,7 @@ fn door() -> PreparedDoor {
         },
         initially_open: false,
         initially_locked: false,
+        lock_code: None,
         reset_interval_ticks: None,
         use_radius: 5.0,
         open: PreparedDoorAnimation {

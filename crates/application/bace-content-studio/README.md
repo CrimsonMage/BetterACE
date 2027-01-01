@@ -32,8 +32,8 @@ rejected until explicitly renumbered. No database is contacted by export.
 Weenie-Fab is a workflow reference at commit
 `2b2d514077209fc49b645f9467b9e0c418799b1a`, not a compatibility authority; its
 source/assets were not copied. See `docs/content-studio-coverage.toml` for the
-feature comparison. Vitaeum and vitaeum4's local inspectors informed the viewport
-workflow only; no proprietary source or assets were copied.
+feature comparison. Local asset inspectors also informed the viewport
+workflow. No proprietary source or assets were copied.
 
 The EmoteScript tab opens/exports `.es`, generates source from native emotes,
 and explicitly compiles a draft into the document with undo. Compilation is
@@ -115,7 +115,7 @@ most 100,000 sources / 8 GiB of payloads; directory traversal is bounded to
 200,000 entries and 16 levels, and rejects symlinks. Conversion `manifest.toml`
 files are skipped. Duplicate IDs reject the whole build. Output appears in a
 fresh folder and incomplete builds are cleaned up. This does not publish to
-PostgreSQL or activate packs on a server. The runtime content-worker still has
+SQLite or activate packs on a server. The runtime content-worker still has
 an in-memory catalog; bounded gameplay cache/pack integration remains incomplete.
 See `docs/pack-format.md`.
 
@@ -144,7 +144,7 @@ indexes. A separate confirmation is required when the active three-segment
 limit requires candidate compaction. **Build candidate .bace** rechecks the
 review fingerprint, copies the original immutable segments into a fresh output
 folder, writes the delta and manifest there, and reopens the result. It never
-accepts a server generation or contacts PostgreSQL. Existing server inbox
+accepts a server generation or contacts SQLite. Existing server inbox
 review can publish supported native TOML types; animation-swap namespace 51
 is currently offline only and is rejected by live publication.
 

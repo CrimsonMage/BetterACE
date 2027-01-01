@@ -55,6 +55,7 @@ fn ace_death_freeze_preserves_complete_frozen_item_and_rejects_substitutions() {
         value: "Mutated source item".into(),
     }];
     let proposal = DeathProposal {
+        awaiting_loot_stage: false,
         social: None,
         position: Some(pose()),
         no_corpse: false,
@@ -147,6 +148,7 @@ fn corpse_transfer_preserves_nested_bag_parent_and_separate_pack_slots() {
     let root_item = entity(0x80000004);
     let items = vec![bag, child, root_item];
     let mut proposal = DeathProposal {
+        awaiting_loot_stage: false,
         social: None,
         position: Some(pose()),
         no_corpse: false,
@@ -260,6 +262,7 @@ fn no_corpse_world_drop_preserves_quest_root_and_nested_contents() {
         rotation_z: 0.,
     };
     let proposal = DeathProposal {
+        awaiting_loot_stage: false,
         social: None,
         position: Some(position.clone()),
         no_corpse: true,

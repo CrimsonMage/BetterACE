@@ -22,6 +22,7 @@ pub fn batch() -> bace_simulation::PreparedMagicAssetBatch {
             .map(
                 |(id, category, school, power, flags, stat_type, stat_key, value)| {
                     PreparedMagicDefinition {
+                        mana_modifier: 0,
                         spell: PreparedMagicSpell {
                             spell: PreparedSpell {
                                 id,

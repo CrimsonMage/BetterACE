@@ -3,6 +3,7 @@
 mod commands;
 mod completion;
 mod preparation;
+mod traversal;
 use super::*;
 use bace_entity::{EntityVital, VitalMutation};
 use bace_interactions::{
@@ -31,11 +32,29 @@ pub enum PortalServiceEffect {
         lifetime: f64,
     },
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PortalServiceOrigin {
-    Emote { ticket: u64 },
+    Staff(ActionContext),
+    StaffMove {
+        issuer: ActionContext,
+        target: EntityId,
+        saved: Option<PortalPosition>,
+    },
+    Emote {
+        ticket: u64,
+    },
     Spell,
     Recall(bace_interactions::RecallKind),
+    DwellingRecall {
+        house: EntityId,
+        generation: u64,
+        monarch: Option<EntityId>,
+    },
+    Traversal {
+        clears_recall_restriction: bool,
+        last_portal: Option<u32>,
+        explicit_use: bool,
+    },
     Binding,
     Death,
 }
@@ -52,6 +71,37 @@ pub struct PortalServiceTicket {
     pub mana: Option<VitalMutation>,
     pub effect: PortalServiceEffect,
 }
+impl PortalServiceTicket {
+    /// The ordinary transition and saved LastPortal use the exact destination.
+    pub fn traversal_last_portal(&self) -> Option<(u32, PortalPosition)> {
+        let PortalServiceOrigin::Traversal {
+            last_portal: Some(template),
+            ..
+        } = self.origin
+        else {
+            return None;
+        };
+        let PortalServiceEffect::Teleport(moves) = &self.effect else {
+            return None;
+        };
+        let [movement] = moves.as_slice() else {
+            return None;
+        };
+        let half = movement.heading * 0.5;
+        Some((
+            template,
+            PortalPosition {
+                cell: movement.destination.0,
+                origin: [
+                    movement.position.x,
+                    movement.position.y,
+                    movement.position.z,
+                ],
+                rotation: [half.cos(), 0.0, 0.0, half.sin()],
+            },
+        ))
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalServiceReceipt {
     pub operation: u64,
@@ -67,6 +117,12 @@ pub(super) struct PortalServices {
     pending: BTreeMap<u64, PendingPortalService>,
     shapes: BTreeMap<u32, Arc<bace_physics::CollisionShape>>,
     spawned: BTreeMap<EntityId, f64>,
+    triggers: BTreeMap<u16, std::collections::BTreeSet<EntityId>>,
+    touches: BTreeMap<EntityId, EntityId>,
+    traversals: BTreeMap<EntityId, traversal::PendingTraversal>,
+    traversal_work: Vec<EntityId>,
+    pub(super) sweep: Vec<traversal::PortalSweep>,
+    last_crossing: BTreeMap<EntityId, u64>,
     awaiting: BTreeMap<EntityId, PortalCompletion>,
     events: VecDeque<PortalServiceEvent>,
     proposals: VecDeque<u64>,
@@ -85,6 +141,12 @@ impl PortalServices {
             pending: BTreeMap::new(),
             shapes: BTreeMap::new(),
             spawned: BTreeMap::new(),
+            triggers: BTreeMap::new(),
+            touches: BTreeMap::new(),
+            traversals: BTreeMap::new(),
+            traversal_work: Vec::with_capacity(capacity.min(4096)),
+            sweep: Vec::with_capacity(capacity.min(4096)),
+            last_crossing: BTreeMap::new(),
             awaiting: BTreeMap::new(),
             events: VecDeque::with_capacity(capacity),
             proposals: VecDeque::with_capacity(capacity),
@@ -107,12 +169,14 @@ impl PortalServices {
             || !self.events.is_empty()
             || !self.spawned.is_empty()
             || !self.awaiting.is_empty()
+            || !self.traversals.is_empty()
     }
 }
 
 struct PortalCompletion {
     operation: u64,
     epoch: u16,
+    from_portal: bool,
     client_ready: bool,
     destination_ready: bool,
 }
@@ -139,6 +203,11 @@ pub struct PortalAcceptedView {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum PortalServiceEvent {
+    TraversalDenied {
+        binding: bace_gameplay_api::CharacterBinding,
+        error: PortalError,
+        explicit_use: bool,
+    },
     Hidden {
         operation: u64,
         actors: Vec<EntityId>,
@@ -294,9 +363,7 @@ impl Kernel {
         self.world
             .insert_anchor(actor)
             .map_err(|(_, actor)| (PortalError::Invalid, actor))?;
-        self.portals
-            .anchors
-            .insert(EntityId(anchor.entity), Arc::new(anchor));
+        self.portals.adopt_trigger(Arc::new(anchor));
         Ok(())
     }
     pub(super) fn supply_portal_ids(
@@ -403,11 +470,24 @@ impl Kernel {
             {
                 access.pk_status = u32::try_from(*pk).map_err(|_| PortalError::Invalid)?;
             }
+            if let Some(bace_entity::PropertyValue::Bool(ignore)) =
+                properties.get(bace_entity::PropertyFamily::Bool, 80)
+            {
+                access.ignore_restrictions = *ignore;
+            }
+        }
+        if let Some(staff) = self.staff.registration(actor) {
+            access.advocate = staff.privileges.advocate;
         }
         if let Some(state) = self.player_deaths.states.get(&actor) {
             access.pk_status = state.pk_status;
         }
         access.teleporting = self.world.is_in_portal_transit(actor);
+        access.recently_teleported |= self
+            .portals
+            .last_crossing
+            .get(&actor)
+            .is_some_and(|last| self.tick.saturating_sub(*last) < 105);
         access.pk_recent |= self.pk_timer_active(actor);
         access.vitae = self
             .magic

@@ -20,6 +20,40 @@ impl Kernel {
         let Some((skill, difficulty)) = recipe.proficiency.filter(|_| decision.success) else {
             return Ok(());
         };
+        let Some(patch) = self.prepare_skill_use(
+            actor,
+            skill,
+            difficulty,
+            decision.actor_revision != decision.expected_actor_revision,
+        )?
+        else {
+            return Ok(());
+        };
+        if !patch.vitals.is_empty() {
+            self.world
+                .reserve_vitals(
+                    &patch
+                        .vitals
+                        .iter()
+                        .map(|v| (v.actor, v.vital))
+                        .collect::<Vec<_>>(),
+                    token(operation),
+                )
+                .map_err(|_| E::Busy)?;
+        }
+        self.crafting.attach_proficiency(operation, patch)?;
+        self.validate_crafting_proficiency(operation)
+    }
+
+    // ACE Proficiency.OnSuccessUse is shared. Only the owning operation
+    // reserves the resulting vital changes and commits the player revision.
+    fn prepare_skill_use(
+        &self,
+        actor: EntityId,
+        skill: u32,
+        difficulty: u32,
+        additional_change: bool,
+    ) -> Result<Option<crate::CraftingProficiency>, E> {
         let table = self
             .allegiances
             .level_table
@@ -44,15 +78,10 @@ impl Kernel {
             .characters
             .get(actor)
             .ok_or(E::InvalidState)?
-            .propose_proficiency(
-                services,
-                table,
-                usage,
-                decision.actor_revision != decision.expected_actor_revision,
-            )
+            .propose_proficiency(services, table, usage, additional_change)
             .map_err(|_| E::InvalidState)?
         else {
-            return Ok(());
+            return Ok(None);
         };
         self.characters
             .get(actor)
@@ -88,17 +117,6 @@ impl Kernel {
         } else {
             None
         };
-        if !vitals.is_empty() {
-            self.world
-                .reserve_vitals(
-                    &vitals
-                        .iter()
-                        .map(|v| (v.actor, v.vital))
-                        .collect::<Vec<_>>(),
-                    token(operation),
-                )
-                .map_err(|_| E::Busy)?;
-        }
         let character = self.characters.get(actor).ok_or(E::InvalidState)?;
         let skill_base = if change.after.ranks != change.before.ranks {
             let profile = self.combat.skills.get(&actor).ok_or(E::InvalidState)?;
@@ -141,6 +159,7 @@ impl Kernel {
                 update_properties: true,
                 maximum_level: table.maximum_level(),
                 quest_amount: None,
+                available_luminance: None,
                 next_credit_level: (c.services.after.level > c.services.before.level
                     && c.earned_skill_credits == 0
                     && c.services.after.level < table.maximum_level())
@@ -168,8 +187,94 @@ impl Kernel {
             skill_maximum,
             experience,
         };
-        self.crafting.attach_proficiency(operation, patch)?;
-        self.validate_crafting_proficiency(operation)
+        Ok(Some(patch))
+    }
+
+    pub(super) fn healing_proficiency(
+        &self,
+        actor: EntityId,
+        difficulty: Option<u32>,
+    ) -> Result<Option<crate::CraftingProficiency>, crate::HealingKitError> {
+        let Some(difficulty) = difficulty else {
+            return Ok(None);
+        };
+        // Synthetic actors without native service progression cannot earn XP.
+        if self.characters.native_services(actor).is_none()
+            && self.allegiances.level_table.is_none()
+        {
+            return Ok(None);
+        }
+        self.prepare_skill_use(actor, 21, difficulty, true)
+            .map_err(|_| crate::HealingKitError::Content)
+    }
+
+    pub(super) fn validate_healing_skill(
+        &self,
+        ticket: &crate::HealingKitTicket,
+    ) -> Result<(), crate::HealingKitError> {
+        use crate::HealingKitError as H;
+        let Some(p) = &ticket.proficiency else {
+            return Ok(());
+        };
+        if !ticket.success
+            || p.change.usage.skill != 21
+            || !p.change.additional_change
+            || (!p.vitals.is_empty() && p.vitals != ticket.vitals)
+        {
+            return Err(H::Receipt);
+        }
+        let actor = ticket.context.actor;
+        self.characters
+            .get(actor)
+            .ok_or(H::Receipt)?
+            .validate_proficiency(
+                self.characters.native_services(actor).ok_or(H::Receipt)?,
+                self.allegiances.level_table.as_ref().ok_or(H::Receipt)?,
+                &p.change,
+            )
+            .map_err(|_| H::Receipt)?;
+        if let Some(vitae) = &p.vitae {
+            self.validate_player_vitae_recovery(vitae)
+                .map_err(|_| H::Busy)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn commit_healing_skill(
+        &mut self,
+        ticket: &crate::HealingKitTicket,
+    ) -> Result<(), crate::HealingKitError> {
+        use crate::HealingKitError as H;
+        let actor = ticket.context.actor;
+        let Some(p) = &ticket.proficiency else {
+            return self
+                .characters
+                .commit_healing_kit(actor, ticket.operation, ticket.actor_revision)
+                .map_err(|_| H::Receipt);
+        };
+        self.characters
+            .commit_healing_proficiency(
+                ticket,
+                self.allegiances.level_table.as_ref().ok_or(H::Receipt)?,
+            )
+            .map_err(|_| H::Receipt)?;
+        if let Some(vitae) = &p.vitae {
+            self.adopt_player_vitae_recovery(vitae.clone())
+                .map_err(|_| H::Receipt)?;
+        }
+        Ok(())
+    }
+    pub(super) fn refresh_healing_skill(
+        &mut self,
+        ticket: &crate::HealingKitTicket,
+    ) -> Result<(), crate::HealingKitError> {
+        // Refresh validates vital maxima. Release this operation's vital
+        // reservation first, still inside the same simulation command.
+        if ticket.proficiency.is_some() {
+            self.refresh_character_skills(ticket.context.actor)
+                .map_err(|_| crate::HealingKitError::Receipt)?;
+        }
+        Ok(())
     }
     pub(super) fn validate_crafting_proficiency(&self, operation: u64) -> Result<(), E> {
         let ticket = self.crafting.pending(operation).ok_or(E::InvalidState)?;

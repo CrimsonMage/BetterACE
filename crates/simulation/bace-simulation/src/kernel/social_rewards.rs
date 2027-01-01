@@ -19,11 +19,12 @@ impl Kernel {
         &mut self,
         reward: EarnedExperience,
     ) -> Result<crate::AllegianceTicket, E> {
-        self.prepare_shared_experience_batch(&[reward], None)
+        self.prepare_shared_experience_batch(&[reward], &[], None)
     }
     pub(in crate::kernel) fn prepare_shared_experience_batch(
         &mut self,
         rewards: &[EarnedExperience],
+        kill_luminance: &[(EntityId, i64)],
         rare: Option<bace_gameplay_api::RareDecision>,
     ) -> Result<crate::AllegianceTicket, E> {
         if self.allegiances.pending.is_some() || !self.allegiances.cached_skills.is_empty() {
@@ -42,14 +43,29 @@ impl Kernel {
         let mut item_amounts = BTreeMap::<EntityId, u64>::new();
         let mut normal_amounts = BTreeMap::<EntityId, u64>::new();
         for reward in rewards {
-            let expanded = self.shared_experience_amounts(*reward)?;
+            // Pinned Player_Xp.GrantXP lets Olthoi reduce Vitae only, before
+            // the fellowship branch. Preserve the normal amount for that
+            // owner but never award XP, item XP or a patron tithe.
+            let olthoi = self
+                .social_presence(reward.source)
+                .is_some_and(|p| p.olthoi);
+            let mut expanded = if olthoi {
+                vec![(reward.source, reward.amount)]
+            } else {
+                self.shared_experience_amounts(*reward)?
+            };
             if reward.kind != RewardXpKind::Allegiance {
                 for &(actor, amount) in &expanded {
                     let n = normal_amounts.entry(actor).or_default();
                     *n = n.checked_add(amount).ok_or(E::Overflow)?;
                 }
             }
-            if matches!(reward.kind, RewardXpKind::Kill | RewardXpKind::Quest) {
+            for (actor, amount) in &mut expanded {
+                if self.social_presence(*actor).is_some_and(|p| p.olthoi) {
+                    *amount = 0;
+                }
+            }
+            if !olthoi && matches!(reward.kind, RewardXpKind::Kill | RewardXpKind::Quest) {
                 let amount = expanded
                     .iter()
                     .find(|(id, _)| *id == reward.source)
@@ -57,7 +73,7 @@ impl Kernel {
                 let n = item_amounts.entry(reward.source).or_default();
                 *n = n.checked_add(amount).ok_or(E::Overflow)?;
             }
-            if reward.kind == RewardXpKind::Quest {
+            if !olthoi && reward.kind == RewardXpKind::Quest {
                 quest_messages.push((
                     reward.source,
                     expanded
@@ -103,12 +119,19 @@ impl Kernel {
             }
         }
         self.reserve_social_registries(&participants)?;
-        let result = self
-            .prepare_shared_experience_inner(rewards[0], &shares, &online, rare)
-            .and_then(|mut ticket| {
-                ticket.quest_messages = quest_messages;
-                self.attach_experience_supplements(ticket, &item_amounts, &normal_amounts)
-            });
+        // Registry synchronization can advance a character revision. Build
+        // every before-image only after the same reservation is in place.
+        let result = (|| {
+            let luminance = self.kill_luminance(kill_luminance)?;
+            if !luminance.keys().all(|id| participants.contains(id)) {
+                return Err(E::Invalid);
+            }
+            let mut ticket =
+                self.prepare_shared_experience_inner(rewards[0], &shares, &online, rare)?;
+            ticket.quest_messages = quest_messages;
+            ticket.luminance = luminance;
+            self.attach_experience_supplements(ticket, &item_amounts, &normal_amounts)
+        })();
         if result.is_err() {
             self.release_social_registries()?;
         }
@@ -199,6 +222,69 @@ impl Kernel {
         self.allegiances.pending = Some(ticket.clone());
         Ok(ticket)
     }
+    /// ACE GrantLuminance(Admin, None) is a direct, unmodified grant. Use
+    /// the existing progression reservation and durable player ticket with
+    /// unchanged XP. Do not run kill, item XP, fellowship, Vitae or pass-up.
+    pub(super) fn prepare_staff_luminance(
+        &mut self,
+        target: EntityId,
+        amount: i64,
+    ) -> Result<crate::AllegianceTicket, E> {
+        if self.allegiances.pending.is_some() || !self.allegiances.cached_skills.is_empty() {
+            return Err(E::Busy);
+        }
+        if self
+            .social_presence(target)
+            .is_none_or(|p| p.olthoi || !p.online)
+        {
+            return Err(E::Invalid);
+        }
+        self.reserve_social_registries(&BTreeSet::from([target]))?;
+        let result = (|| {
+            let table = self.allegiances.level_table.as_ref().ok_or(E::Missing)?;
+            let credit = self
+                .characters
+                .get(target)
+                .ok_or(E::Missing)?
+                .propose_luminance(amount, false, Default::default())
+                .map_err(|_| E::Invalid)?;
+            if credit.before == credit.after {
+                return Err(E::Invalid);
+            }
+            let change = self
+                .characters
+                .earned_experience(target, table, 0)
+                .map_err(|_| E::Invalid)?;
+            if change.experience.after_revision != credit.before_revision {
+                return Err(E::Stale);
+            }
+            let changes = vec![(target, change)];
+            let mut ticket =
+                self.allegiances
+                    .propose(target, self.allegiances.registry.patch()?, Vec::new())?;
+            let table = self
+                .allegiances
+                .level_table
+                .as_ref()
+                .expect("checked table");
+            if self
+                .characters
+                .reserve_social_rewards(ticket.operation, &changes, table)
+                .is_err()
+            {
+                self.allegiances.pending = None;
+                return Err(E::Busy);
+            }
+            ticket.player_changes = changes;
+            ticket.luminance.insert(target, credit);
+            self.allegiances.pending = Some(ticket.clone());
+            Ok(ticket)
+        })();
+        if result.is_err() {
+            self.release_social_registries()?;
+        }
+        result
+    }
     pub fn prepare_allegiance_login_experience(
         &mut self,
         actor: EntityId,
@@ -260,31 +346,7 @@ impl Kernel {
         let Some(group) = self.fellowships.membership(reward.source) else {
             return Ok(vec![(reward.source, reward.amount)]);
         };
-        let table = self.allegiances.level_table.as_ref().ok_or(E::Missing)?;
-        let (source_cell, source) = self
-            .world
-            .actor_state(reward.source)
-            .map_err(|_| E::Missing)?;
-        let mut members = Vec::with_capacity(group.members().len());
-        for actor in group.members() {
-            let state = self.characters.native_services(*actor).ok_or(E::Missing)?;
-            let (cell, pose) = self.world.actor_state(*actor).map_err(|_| E::Missing)?;
-            let mut d = pose.position() - source.position();
-            if cell.0 & 0xffff < 0x100 && source_cell.0 & 0xffff < 0x100 {
-                d.x +=
-                    (((cell.0 >> 24) & 255) as f32 - ((source_cell.0 >> 24) & 255) as f32) * 192.0;
-                d.y +=
-                    (((cell.0 >> 16) & 255) as f32 - ((source_cell.0 >> 16) & 255) as f32) * 192.0;
-            }
-            members.push(bace_fellowship::FellowRewardMember {
-                actor: *actor,
-                level: state.level,
-                xp_to_next_level: table.next_level_experience(state.level),
-                indoor: cell.0 & 0xffff >= 0x100,
-                landblock: (cell.0 >> 16) as u16,
-                distance_2d: (d.x * d.x + d.y * d.y).sqrt(),
-            });
-        }
+        let members = self.reward_members(reward.source, group)?;
         group
             .split_experience(
                 reward.amount,
@@ -295,6 +357,36 @@ impl Kernel {
                 &members,
             )
             .map_err(|_| E::Invalid)
+    }
+    pub(super) fn reward_members(
+        &self,
+        earner: EntityId,
+        group: &bace_fellowship::Fellowship,
+    ) -> Result<Vec<bace_fellowship::FellowRewardMember>, E> {
+        let table = self.allegiances.level_table.as_ref().ok_or(E::Missing)?;
+        let (source_cell, source) = self.world.actor_state(earner).map_err(|_| E::Missing)?;
+        let mut members = Vec::with_capacity(group.members().len());
+        for actor in group.members() {
+            let state = self.characters.native_services(*actor).ok_or(E::Missing)?;
+            let (cell, pose) = self.world.actor_state(*actor).map_err(|_| E::Missing)?;
+            let distance_2d = bace_world::visibility_distance_squared(
+                source_cell,
+                source.position(),
+                cell,
+                pose.position(),
+            )
+            .map_err(|_| E::Invalid)?
+            .sqrt();
+            members.push(bace_fellowship::FellowRewardMember {
+                actor: *actor,
+                level: state.level,
+                xp_to_next_level: table.next_level_experience(state.level),
+                indoor: cell.0 & 0xffff >= 0x100,
+                landblock: (cell.0 >> 16) as u16,
+                distance_2d,
+            });
+        }
+        Ok(members)
     }
     fn reserve_social_registries(&mut self, actors: &BTreeSet<EntityId>) -> Result<(), E> {
         if !self.allegiances.registries.is_empty() {

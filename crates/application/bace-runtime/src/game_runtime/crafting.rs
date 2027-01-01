@@ -1,4 +1,4 @@
-//! Bounded live tinkering route. SQL and source preparation remain outside the
+//! Bounded live tinkering and ammunition route. SQL and source preparation remain outside the
 //! simulation; only accepted snapshots can become an owner proposal.
 mod catalog;
 mod inputs;
@@ -53,6 +53,7 @@ struct Pending {
     completion: Option<CraftingCompletion>,
 }
 struct ColdAssets {
+    ammunition: Vec<bace_storage_codec::EntitySaveV1>,
     appearance: crate::player_entry::PreparedEntryAppearanceAssets,
     materials: BTreeMap<u32, String>,
     clap: Arc<bace_motion::PreparedMotionChain>,
@@ -67,6 +68,9 @@ pub(super) struct CraftingRuntime {
     pub(super) service: CraftingService,
     pending: Option<Pending>,
     quotes: BTreeMap<SessionKey, Quote>,
+    // Reserved by SQLite, never sent to a client or committed to an item.
+    // One cold job at a time. No synchronization with the simulation owner.
+    unused_ids: std::collections::BTreeSet<u32>,
     catalog: Option<Arc<catalog::Catalog>>,
     cold: Option<Job<Result<Prepared, String>>>,
     unexpected: Option<CraftingOutcome>,
@@ -79,6 +83,7 @@ impl CraftingRuntime {
             service: CraftingService::new(),
             pending: None,
             quotes: BTreeMap::new(),
+            unused_ids: Default::default(),
             catalog: None,
             cold: None,
             unexpected: None,
@@ -86,6 +91,27 @@ impl CraftingRuntime {
             failures: BTreeMap::new(),
         }
     }
+    fn release_quote(&mut self, key: SessionKey) {
+        if let Some(quote) = self.quotes.remove(&key) {
+            self.unused_ids
+                .extend(quote.assets.ammunition.iter().map(|s| s.object_id));
+        }
+    }
+
+    fn finish_pending(&mut self) {
+        let Some(p) = self.pending.take() else { return };
+        // A submitted operation keeps its IDs unless its exact committed
+        // decision shows that the roll failed and produced no ammunition.
+        let unused = match p.completion {
+            Some(result) => result.committed && result.work.generated.is_empty(),
+            None => p.pending_operation.is_none() && p.ticket.is_none(),
+        };
+        if unused && let Some(assets) = p.assets {
+            self.unused_ids
+                .extend(assets.ammunition.iter().map(|s| s.object_id));
+        }
+    }
+
     pub(super) fn has_pending(&self) -> bool {
         self.pending.is_some()
             || self.cold.is_some()
@@ -185,7 +211,7 @@ impl GameRuntime {
         if self.crafting_ingress_blocked(key) {
             return Err("crafting remains pending".into());
         }
-        self.crafting.quotes.remove(&key);
+        self.crafting.release_quote(key);
         self.crafting.failures.remove(&key);
         Ok(())
     }
@@ -292,6 +318,14 @@ impl GameRuntime {
         if source == 0 || target == 0 || source == target {
             return Err("invalid crafting identities".into());
         }
+        // Move the quote reservation to this operation. Expiry can no
+        // longer recycle it during animation or while waiting for storage.
+        let assets = if confirm {
+            self.crafting.quotes.remove(&key).map(|q| q.assets)
+        } else {
+            self.crafting.release_quote(key);
+            None
+        };
         self.crafting.pending = Some(Pending {
             key,
             context,
@@ -308,20 +342,20 @@ impl GameRuntime {
             input: None,
             native,
             ticket: None,
-            assets: self
-                .crafting
-                .quotes
-                .get(&key)
-                .filter(|_| confirm)
-                .map(|q| q.assets.clone()),
+            assets,
             completion: None,
         });
         Ok(CraftingIngress::Accepted)
     }
     pub(super) fn poll_crafting(&mut self) -> Result<(), String> {
-        self.crafting
-            .quotes
-            .retain(|_, q| q.expires_at > self.last_elapsed);
+        let unused = &mut self.crafting.unused_ids;
+        self.crafting.quotes.retain(|_, q| {
+            if q.expires_at > self.last_elapsed {
+                return true;
+            }
+            unused.extend(q.assets.ammunition.iter().map(|s| s.object_id));
+            false
+        });
         if self.crafting.unexpected.is_some() || self.crafting.unexpected_ticket.is_some() {
             return Err("unrelated crafting output retained".into());
         }
@@ -361,6 +395,9 @@ impl GameRuntime {
                 .ok_or("crafting cold owner missing")?;
             match result {
                 Ok(prepared) => {
+                    for result in &prepared.assets.ammunition {
+                        self.crafting.unused_ids.remove(&result.object_id);
+                    }
                     self.crafting.catalog = Some(prepared.catalog);
                     p.native = Some(prepared.native);
                     p.input = Some(prepared.input);
@@ -431,7 +468,7 @@ impl GameRuntime {
                                         .ok_or("crafting motion assets missing")?
                                         .clap
                                         .clone(),
-                                    quote: dialog,
+                                    quote: dialog && input.recipe.keyring.is_none(),
                                     lifetime: 1800,
                                 }
                             };
@@ -447,15 +484,60 @@ impl GameRuntime {
                         let cached = self.crafting.catalog.clone();
                         let operation = p.operation;
                         let snapshot = snapshot.clone();
+                        let store = self.bootstrap.store.clone();
+                        let mut ids = self
+                            .crafting
+                            .unused_ids
+                            .iter()
+                            .take(4)
+                            .copied()
+                            .collect::<Vec<_>>();
                         self.crafting.cold = Some(Box::pin(async move {
-                            tokio::task::spawn_blocking(move || {
+                            let pair =
+                                (source.entity.state.weenie_id, target.entity.state.weenie_id);
+                            let (catalog, result) = tokio::task::spawn_blocking(move || {
                                 let catalog = match cached {
                                     Some(v) if v.matches_generation(&generation) => v,
                                     _ => Arc::new(catalog::Catalog::load(&generation)?),
                                 };
-                                let native = Arc::new(
-                                    catalog.prepare(&source.entity.state, &target.entity.state)?,
-                                );
+                                let result = catalog.ammunition(&generation, pair.0, pair.1)?;
+                                Ok::<_, String>((catalog, result))
+                            })
+                            .await
+                            .map_err(|e| e.to_string())??;
+                            let reserved = if let Some((id, template)) = result {
+                                let count = catalog.ammunition_parts(id, &template)?.len();
+                                ids.truncate(count);
+                                if ids.len() < count {
+                                    ids.extend(
+                                        store
+                                            .allocate_dynamic_ids((count - ids.len()) as u16)
+                                            .await
+                                            .map_err(|e| e.to_string())?,
+                                    );
+                                }
+                                Some((id, template, ids))
+                            } else {
+                                None
+                            };
+                            tokio::task::spawn_blocking(move || {
+                                let (native, ammunition) = if let Some((id, template, fresh)) =
+                                    reserved
+                                {
+                                    catalog.bind_ammunition(
+                                        id,
+                                        &template,
+                                        snapshot.binding().actor,
+                                        &fresh,
+                                    )?
+                                } else {
+                                    (
+                                        catalog
+                                            .prepare(&source.entity.state, &target.entity.state)?,
+                                        vec![],
+                                    )
+                                };
+                                let native = Arc::new(native);
                                 let input = inputs::build(
                                     &snapshot, &saved, &source, &target, &native, operation,
                                 )?;
@@ -463,11 +545,13 @@ impl GameRuntime {
                                     crate::region_activation::VerifiedRegionAssets::open(
                                         &manifest,
                                     )?;
+                                let mut objects = vec![&source.entity.state, &target.entity.state];
+                                if let Some(result) = ammunition.first() {
+                                    objects.push(&result.state);
+                                }
                                 let assets = Arc::new(ColdAssets {
-                                    appearance: verified.prepare_entry_appearance(&[
-                                        &source.entity.state,
-                                        &target.entity.state,
-                                    ])?,
+                                    appearance: verified.prepare_entry_appearance(&objects)?,
+                                    ammunition,
                                     materials: verified.prepare_material_names()?,
                                     clap: verified.prepare_crafting_motion(
                                         &saved.player.entity.state,
@@ -495,8 +579,18 @@ impl GameRuntime {
                             .service
                             .stage(CraftingWork {
                                 binding: p.binding,
+                                generated: match &ticket.decision {
+                                    bace_simulation::CraftingDecision::Tinker(proposal)
+                                        if !proposal.ammunition.is_empty() =>
+                                    {
+                                        p.assets
+                                            .as_ref()
+                                            .map(|a| a.ammunition.clone())
+                                            .unwrap_or_default()
+                                    }
+                                    _ => vec![],
+                                },
                                 ticket,
-                                generated: vec![],
                             })
                             .map_err(|work| {
                                 p.ticket = Some(work.ticket);

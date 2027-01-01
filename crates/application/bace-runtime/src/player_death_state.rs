@@ -20,7 +20,9 @@ pub fn restore_player_death_state(
         vitae_pool: int(129, 0),
         olthoi_loot_timestamp: p.ints.iter().find(|v| v.id == 347).map(|v| v.value),
         pk_status: u32::try_from(int(134, 2)).map_err(|_| SaveCodecError::Invalid("PK status"))?,
+        pk_level: u8::try_from(int(99, 0)).map_err(|_| SaveCodecError::Invalid("PK level"))?,
         pk_respite_elapsed: float(50),
+        last_pk_kill: float(46).filter(|t| *t != 0.),
         protection_elapsed: if p.bools.iter().any(|v| v.id == 30 && v.value) {
             Some(float(126).unwrap_or(0.))
         } else {
@@ -51,10 +53,19 @@ pub fn freeze_player_death_state(
     state
         .validate()
         .map_err(|_| SaveCodecError::Invalid("death metadata"))?;
-    if restore_player_death_state(saved)? == *state {
+    let before = restore_player_death_state(saved)?;
+    if before == *state {
         return Ok(());
     }
     let p = &mut saved.player.entity.state.properties;
+    if before.pk_level != state.pk_level {
+        // ACE WorldObject_Properties.PkLevelModifier removes zero.
+        if state.pk_level == 0 {
+            p.ints.retain(|p| p.id != 99);
+        } else {
+            crate::game_inventory::set(&mut p.ints, 99, i32::from(state.pk_level));
+        }
+    }
     p.ints.retain(|p| p.id != 347);
     if let Some(timestamp) = state.olthoi_loot_timestamp {
         crate::game_inventory::set(&mut p.ints, 347, timestamp);
@@ -93,6 +104,7 @@ pub fn freeze_player_death_state(
         }
     }
     for (id, value) in [
+        (46, state.last_pk_kill),
         (50, state.pk_respite_elapsed),
         (126, state.protection_elapsed),
     ] {

@@ -1,6 +1,15 @@
 use bace_combat::physical::*;
 use bace_gameplay_api::weapon_combat::*;
 
+#[path = "physical/armor_bypass.rs"]
+mod armor_bypass;
+#[path = "physical/evasion.rs"]
+mod evasion;
+#[path = "physical/shield.rs"]
+mod shield;
+#[path = "physical/stance.rs"]
+mod stance;
+
 #[test]
 fn ace_player_stamina_table_and_endurance_costs() {
     // Literal pinned ACE StaminaTable.cs denominations, Player_Melee/Missile
@@ -83,7 +92,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         cleave_targets: 1,
         ignore_magic_armor: false,
         ignore_magic_resistance: false,
-        armor_cleaving: false,
+        armor_cleaving: None,
         resistance_cleaving: None,
         proc_spell: None,
         proc_chance: 0.0,
@@ -94,6 +103,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         armor: [quality(0.0); 8],
     };
     PhysicalCombatProfile {
+        innate_armor_cleaving: None,
         equipment: vec![PhysicalEquipmentStamp {
             entity: if player { 100 } else { 200 },
             revision: 1,
@@ -138,6 +148,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 6,
                 PhysicalSkill {
                     advancement: 2,
+                    base: 100,
                     current: 100,
                 },
             ),
@@ -145,6 +156,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 44,
                 PhysicalSkill {
                     advancement: 3,
+                    base: 300,
                     current: 300,
                 },
             ),
@@ -168,6 +180,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         shield: None,
         shield_skill: PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         },
         ratings: PhysicalRatings::default(),
@@ -200,6 +213,7 @@ fn unchanged_gdle_setup_and_scalar_methods_match_independent_vectors() {
                     49,
                     PhysicalSkill {
                         advancement: 3,
+                        base: 300,
                         current: 300,
                     },
                 ));
@@ -360,11 +374,91 @@ fn hit(
         power,
         target_angle_degrees: 0.0,
         defender_stamina: 100,
+        defender_burden_modifier: 1.0,
+        defender_pose: Default::default(),
         defender_in_combat: true,
         rolls,
     })
     .unwrap()
 }
+#[test]
+fn gdle_unweighted_player_hit_uses_humanoid_part_and_equipped_coverage() {
+    let attacker = prepared(false);
+    let mut defender = prepared(true);
+    defender.armor[0].part = 5;
+    defender.armor[0].hit_weights = [0.0; 12];
+
+    // Pinned WeenieObject.cpp GetRandomBodyPartByDamageQuadrant uses these
+    // low, medium and high partitions with one draw.
+    for (height, roll, expected_part) in [
+        (1, 0.0, 6),
+        (1, 0.25, 7),
+        (1, 0.9, 8),
+        (2, 0.0, 1),
+        (2, 0.2, 2),
+        (2, 0.35, 3),
+        (2, 0.5, 4),
+        (2, 0.8, 5),
+        (2, 0.95, 6),
+        (3, 0.0, 0),
+        (3, 0.5, 1),
+        (3, 0.95, 3),
+    ] {
+        let impact = hit(
+            &attacker,
+            &defender,
+            0.5,
+            height,
+            PhysicalRolls {
+                body_part: roll,
+                ..rolls()
+            },
+        );
+        assert_eq!(impact.body_part, expected_part);
+        assert!(impact.damage > 0);
+    }
+    let unarmored = hit(&attacker, &defender, 0.5, 2, rolls());
+    defender.armor_layers.push(PhysicalArmorLayer {
+        armor: quality(190.0 / 3.0),
+        modifiers: [quality(1.0); 8],
+        clothing: true,
+        coverage: 0x200,
+        shield: false,
+    });
+    let chest = hit(&attacker, &defender, 0.5, 2, rolls());
+    let abdomen = hit(
+        &attacker,
+        &defender,
+        0.5,
+        2,
+        PhysicalRolls {
+            body_part: 0.2,
+            ..rolls()
+        },
+    );
+    assert_eq!(chest.body_part, 1);
+    assert!(chest.damage < unarmored.damage);
+    assert_eq!(abdomen.body_part, 2);
+    assert_eq!(abdomen.damage, unarmored.damage);
+
+    let mut authored_creature = prepared(false);
+    authored_creature.armor[0].part = 16;
+    let authored_hit = hit(&prepared(true), &authored_creature, 0.5, 2, rolls());
+    assert_eq!(authored_hit.body_part, 16);
+}
+
+#[test]
+fn gdle_negative_physical_damage_finishes_as_zero() {
+    let mut attacker = prepared(false);
+    // The authored Academy Sparring Golem has Strength and Coordination 1.
+    // Its negative GDLE attribute bonus can exceed the positive base damage.
+    attacker.strength = 1;
+    attacker.coordination = 1;
+    let impact = hit(&attacker, &prepared(true), 0.5, 2, rolls());
+    assert!(!impact.evaded);
+    assert_eq!(impact.damage, 0);
+}
+
 #[test]
 fn shield_multistrike_thrust_preserves_pierce_even_at_high_power() {
     let mut a = prepared(true);
@@ -383,6 +477,7 @@ fn defense_never_amplifies_and_critical_removes_recklessness() {
         50,
         PhysicalSkill {
             advancement: 3,
+            base: 300,
             current: 300,
         },
     ));
@@ -408,6 +503,7 @@ fn gdle_dirty_fighting_high_medium_low_and_evasion_are_actual_impacts() {
         52,
         PhysicalSkill {
             advancement: 3,
+            base: 300,
             current: 300,
         },
     ));
@@ -464,6 +560,8 @@ fn untrusted_power_and_original_power_are_bounded_at_selection_and_impact() {
                 power: if original { 0.5 } else { invalid },
                 target_angle_degrees: 0.0,
                 defender_stamina: 100,
+                defender_burden_modifier: 1.0,
+                defender_pose: Default::default(),
                 defender_in_combat: true,
                 rolls: rolls(),
             });
@@ -490,6 +588,8 @@ fn proc_phase_cannot_reroll_contact_but_can_change_target_mitigation() {
         power: 0.5,
         target_angle_degrees: 0.0,
         defender_stamina: 100,
+        defender_burden_modifier: 1.0,
+        defender_pose: Default::default(),
         defender_in_combat: true,
         rolls: rolls(),
     };
@@ -514,4 +614,223 @@ fn proc_phase_cannot_reroll_contact_but_can_change_target_mitigation() {
     assert_eq!(after.critical, before.critical);
     assert!(after.damage < before.damage);
     assert!(after.damage >= before.damage / 2);
+}
+
+// GDLE 353cbab5, MeleeAttackEventData::CalculateAtt. The product of
+// 300 and 1.05f is exactly 315f. Widening the operands first loses a point.
+#[test]
+fn melee_offense_and_defense_change_the_evasion_threshold() {
+    let mut attacker = prepared(true);
+    let mut defender = prepared(false);
+    defender.skills[0].1.current = 300;
+    let contact = PhysicalRolls {
+        evade: 0.5,
+        ..rolls()
+    };
+    assert!(!hit(&attacker, &defender, 0.5, 2, contact).evaded);
+    defender.melee_defense_modifier = 1.05;
+    assert!(hit(&attacker, &defender, 0.5, 2, contact).evaded);
+    attacker.main.as_mut().unwrap().offense = f64::from(1.05_f32);
+    assert_eq!(
+        select_melee(&attacker, 2, 0.5, false).unwrap().skill_level,
+        315
+    );
+    assert!(!hit(&attacker, &defender, 0.5, 2, contact).evaded);
+}
+
+#[test]
+fn gdle_melee_damage_range_uses_weapon_variance_and_full_damage_on_crit() {
+    let mut attacker = prepared(true);
+    let defender = prepared(false);
+    // Hollow with strength 55 isolates the base roll from attribute scaling.
+    attacker.strength = 55;
+    let weapon = attacker.main.as_mut().unwrap();
+    weapon.ignore_magic_armor = true;
+    weapon.variance = 0.5;
+    for (variance, critical, expected) in [
+        (0.0, 0.99, 20),
+        (0.5, 0.99, 15),
+        (0.99999994, 0.99, 10),
+        (0.99999994, 0., 40),
+    ] {
+        let impact = hit(
+            &attacker,
+            &defender,
+            0.5,
+            2,
+            PhysicalRolls {
+                variance,
+                critical,
+                ..rolls()
+            },
+        );
+        assert_eq!(impact.damage, expected);
+    }
+    attacker.main.as_mut().unwrap().variance = 1.01;
+    assert!(validate_physical_profile(&attacker).is_err());
+}
+
+#[test]
+fn burden_reduces_effective_evasion_without_spending_stamina() {
+    let a = prepared(true);
+    let mut d = prepared(false);
+    let selected = select_melee(&a, 2, 0.5, false).unwrap();
+    let defense = d.skills.iter_mut().find(|(id, _)| *id == 6).unwrap();
+    defense.1.current = selected.skill_level;
+    let input = PhysicalDamageInput {
+        pk_override: None,
+        rating_override: None,
+        attacker: &a,
+        defender: &d,
+        selected,
+        kind: PhysicalKind::Melee,
+        hook_part: 0,
+        height: 2,
+        original_power: 0.5,
+        power: 0.5,
+        target_angle_degrees: 0.0,
+        defender_stamina: 100,
+        defender_burden_modifier: 1.0,
+        defender_pose: Default::default(),
+        defender_in_combat: false,
+        rolls: PhysicalRolls {
+            evade: 0.75,
+            ..rolls()
+        },
+    };
+    assert!(resolve_physical(input).unwrap().evaded);
+    assert!(
+        !resolve_physical(PhysicalDamageInput {
+            defender_burden_modifier: 0.0,
+            ..input
+        })
+        .unwrap()
+        .evaded
+    );
+}
+
+#[test]
+fn missile_accuracy_changes_gdle_evasion_check() {
+    let mut a = prepared(true);
+    a.launcher = a.main.clone();
+    a.missile = Some(PhysicalMissileSpec {
+        ammunition_count: 1,
+        speed: 20.0,
+        radius: 0.1,
+        gravity: false,
+        tracking: false,
+        attack_motion: 0x4000001e,
+        launch_seconds: 0.0,
+        duration_seconds: 0.5,
+        damage_modifier: 1.0,
+    });
+    let mut d = prepared(false);
+    d.skills.retain(|(id, _)| *id != 7);
+    d.skills.push((
+        7,
+        PhysicalSkill {
+            advancement: 2,
+            base: 200,
+            current: 200,
+        },
+    ));
+    d.skills.sort_by_key(|(id, _)| *id);
+    let mut selected = select_melee(&a, 2, 0.5, false).unwrap();
+    selected.skill_level = 200;
+    let input = PhysicalDamageInput {
+        pk_override: None,
+        rating_override: None,
+        attacker: &a,
+        defender: &d,
+        selected,
+        kind: PhysicalKind::Missile,
+        hook_part: 0,
+        height: 2,
+        original_power: 0.0,
+        power: 0.0,
+        target_angle_degrees: 0.0,
+        defender_stamina: 100,
+        defender_burden_modifier: 1.0,
+        defender_pose: Default::default(),
+        defender_in_combat: true,
+        rolls: PhysicalRolls {
+            evade: 0.5,
+            ..rolls()
+        },
+    };
+    assert!(resolve_physical(input).unwrap().evaded);
+    assert!(
+        !resolve_physical(PhysicalDamageInput {
+            original_power: 1.0,
+            power: 1.0,
+            ..input
+        })
+        .unwrap()
+        .evaded
+    );
+}
+
+// ACE Creature.GetCritRating + WorldObject.GetWeaponCriticalChance add one
+// percentage point for Eye of the Remorseless, independent of critical damage.
+#[test]
+fn critical_expertise_crosses_the_one_percent_boundary() {
+    let mut a = prepared(true);
+    let target = prepared(false);
+    let mut draw = rolls();
+    draw.critical = 0.105;
+    assert!(!hit(&a, &target, 0.5, 2, draw).critical);
+    a.ratings.critical_chance = 1;
+    assert!(hit(&a, &target, 0.5, 2, draw).critical);
+    draw.critical = 0.111;
+    assert!(!hit(&a, &target, 0.5, 2, draw).critical);
+}
+
+// ACE 47edade3 Player_Combat.GetCurrentWeaponSkill limits only the offhand
+// to the lower of Dual Wield and that hand's actual weapon skill.
+#[test]
+fn dual_wield_uses_each_weapon_and_caps_only_the_offhand_skill() {
+    let mut player = prepared(true);
+    player.style = 0x8000_0046;
+    player.maneuvers[0].style = player.style;
+    let mut secondary = player.main.clone().unwrap();
+    secondary.entity = 102;
+    secondary.skill = 45;
+    secondary.attack_time = 70;
+    player.offhand = Some(secondary);
+    player.skills.extend([
+        (
+            45,
+            PhysicalSkill {
+                advancement: 2,
+                base: 230,
+                current: 230,
+            },
+        ),
+        (
+            49,
+            PhysicalSkill {
+                advancement: 2,
+                base: 175,
+                current: 175,
+            },
+        ),
+    ]);
+    let mut secondary = player.maneuvers[0].clone();
+    secondary.attack_type = 0x400;
+    secondary.motion = 0x1000_0187;
+    player.maneuvers.push(secondary);
+    for (dual, skill, expected) in [(175, 49, 175), (230, 45, 230), (290, 45, 230)] {
+        player.skills.last_mut().unwrap().1.current = dual;
+        let main = select_melee(&player, 2, 0.5, false).unwrap();
+        let off = select_melee(&player, 2, 0.5, true).unwrap();
+        assert_eq!(
+            (main.hand, main.skill, main.skill_level),
+            (PhysicalHand::Main, 44, 300)
+        );
+        assert_eq!(
+            (off.hand, off.skill, off.skill_level),
+            (PhysicalHand::Offhand, skill, expected)
+        );
+        assert!(off.speed < main.speed);
+    }
 }

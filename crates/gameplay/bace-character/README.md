@@ -1,5 +1,10 @@
 # bace-character
 
+The Enlightenment owner checks the pinned ACE ceremony requirements and stages
+the progression reset with the next tier's title. The simulation and runtime
+commit it with the certificate and NPC workflow. Characters must remove worn
+gear before the ceremony until automatic unequip can join the same transaction.
+
 `propose_attribute_transfer` follows pinned ACE
 `AttributeTransferDevice.ActOnUse/VerifyRequirements`: any equipped Attrib or
 RawAttrib requirement blocks; the source must exceed 10 and the destination
@@ -286,3 +291,27 @@ Olthoi and untrained actors, max-level/max-skill cases and insufficient pre-awar
 XP. The fixture is not a full action-queue or network capture. Regenerate with
 `python3 oracle/proficiency/generate.py /path/to/dotnet` (SDK 8 or compatible).
 Nonfinite inputs and revision exhaustion reject without partial adoption.
+
+`adopt_kill_rewards` validates the proposed luminance credit and earned XP
+against the same player revision, then advances that revision once for the
+combined mutation. Luminance can advance when XP has already reached its cap.
+NPC Int64 properties 6 and 7 use the same balance and reject negative values
+or maxima below the existing balance. Pinned ACE `Player_Luminance.cs` treats
+absent balances as zero. The simulation tests in
+`kernel/allegiances/tests/rewards.rs` and `tests/native_npc/luminance.rs` cover
+combined rewards and NPC grants.
+
+Stat augmentation purchases use pinned ACE AugmentationDevice.AugProps,
+MaxAugs, VerifyRequirements and DoAugmentation with the default innate
+safety cap. `tests/skills.rs` checks each stat and skill device, shared limits,
+the different Coordination and Quickness attribute IDs and stale proposals.
+Title grants preserve existing entitlements and keep zero reserved for the
+empty display. Bulk grants insert all valid IDs in one character revision.
+
+`PlayerRegeneration` follows ACE 47edade3 `Creature_Vitals.cs` for positive
+player recovery rates. Single-precision attribute and spell modifiers apply
+to double-precision rates before adding each pool’s fractional carry. Health
+alone receives the base Strength and Endurance bonus. Int237 multiplies all
+three pools only while sleeping. The additional sustained KneelState and
+Sit poses share the corresponding crouch and sitting rates. See
+`tests/vital_regeneration.rs` for the stance, rank and cap vectors.

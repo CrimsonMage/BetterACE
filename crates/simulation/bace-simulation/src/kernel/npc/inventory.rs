@@ -1,8 +1,9 @@
 //! Native Give/Take rows use the existing inventory owner and one joint durable
 //! workflow stage. Detached Give timing is established before item preparation.
 use super::Kernel;
+use super::enlightenment::{CEREMONY_VITALS, ceremony_vital_token};
 use crate::{InventoryReceipt, NpcEffect, NpcProposal, npc::NpcInventoryTicket};
-use bace_gameplay_api::{NpcCompletion, NpcFailure as E, NpcOperation};
+use bace_gameplay_api::{NpcCompletion, NpcFailure as E, NpcOperation, NpcRewardKind};
 use bace_inventory::InventoryItem;
 
 impl Kernel {
@@ -21,6 +22,16 @@ impl Kernel {
         expected: &NpcProposal,
         prepared: Vec<InventoryItem>,
         containers: Vec<bace_inventory::InventoryContainer>,
+    ) -> Result<NpcInventoryTicket, E> {
+        self.prepare_npc_inventory_batch_for(expected, prepared, containers, None)
+    }
+
+    pub(super) fn prepare_npc_inventory_batch_for(
+        &mut self,
+        expected: &NpcProposal,
+        prepared: Vec<InventoryItem>,
+        containers: Vec<bace_inventory::InventoryContainer>,
+        enlightenment_credits: Option<u32>,
     ) -> Result<NpcInventoryTicket, E> {
         self.npcs.validate_service(expected)?;
         if self
@@ -45,6 +56,7 @@ impl Kernel {
         }
         self.prepare_inventory_time()
             .map_err(|_| E::DurabilityPending)?;
+        let mut ceremony = None;
         let operation = match &expected.effect {
             NpcEffect::Service(NpcOperation::Give {
                 template, count, ..
@@ -78,6 +90,28 @@ impl Kernel {
                 if prepared.is_empty() && containers.is_empty() =>
             {
                 self.inventory.take_template(actor, *template, *count)
+            }
+            NpcEffect::Service(NpcOperation::Reward {
+                kind: NpcRewardKind::Enlightenment,
+                ..
+            }) if prepared.len() == 1 && containers.is_empty() => {
+                let award = &prepared[0];
+                if !self.npcs.service_detached(expected.ticket)
+                    || award.template != bace_character::ENLIGHTENMENT_CERTIFICATE
+                    || award.stack != 1
+                    || award.is_container
+                    || self.world.contains_identity(award.id)
+                    || self.population.reserves_identity(award.id)
+                    || self.generator_reserves_identity(award.id)
+                    || self.magic.reserves_identity(award.id)
+                {
+                    return Err(E::InvalidInput);
+                }
+                ceremony = Some(self.prepare_npc_enlightenment(
+                    actor,
+                    enlightenment_credits.ok_or(E::MissingContent)?,
+                )?);
+                self.inventory.grant_many(actor, &prepared)
             }
             _ => return Err(E::Unsupported),
         }
@@ -114,13 +148,39 @@ impl Kernel {
                 .map_err(|_| E::Conflict)?;
             return Err(E::InvalidInput);
         }
-        self.inventory.claim(operation).map_err(|_| E::Conflict)?;
+        if ceremony.is_some()
+            && self
+                .world
+                .reserve_vitals(
+                    &CEREMONY_VITALS.map(|vital| (actor, vital)),
+                    ceremony_vital_token(operation),
+                )
+                .is_err()
+        {
+            self.inventory.reject(operation).map_err(|_| E::Conflict)?;
+            self.release_inventory_registries(operation)
+                .map_err(|_| E::Conflict)?;
+            return Err(E::DurabilityPending);
+        }
+        if self.inventory.claim(operation).is_err() {
+            if ceremony.is_some() {
+                self.world.release_vitals(ceremony_vital_token(operation));
+            }
+            self.inventory.reject(operation).map_err(|_| E::Conflict)?;
+            self.release_inventory_registries(operation)
+                .map_err(|_| E::Conflict)?;
+            return Err(E::Conflict);
+        }
         let ticket = NpcInventoryTicket {
             containers,
             character_revision,
             npc: expected.clone(),
             inventory,
+            enlightenment: ceremony.as_ref().map(|hold| hold.snapshot()),
         };
+        if let Some(ceremony) = ceremony {
+            self.npcs.enlightenments.insert(operation, ceremony);
+        }
         self.npcs
             .inventory_services
             .insert(operation, ticket.clone());
@@ -140,11 +200,32 @@ impl Kernel {
             return Err(E::Conflict);
         }
         self.npcs.validate_service(&ticket.npc)?;
+        if let Some(ceremony) = self.npcs.enlightenments.get(&receipt.operation)
+            && self
+                .world
+                .properties(ticket.inventory.actor)
+                .is_none_or(|properties| properties.revision() != ceremony.expected_properties)
+        {
+            return Err(E::Conflict);
+        }
+        if ticket.enlightenment.is_some()
+            && self
+                .characters
+                .get(ticket.inventory.actor)
+                .is_none_or(|character| character.revision() != ticket.character_revision)
+        {
+            return Err(E::Conflict);
+        }
         self.inventory
             .validate_receipt(receipt)
             .map_err(|_| E::Conflict)?;
         self.confirm_inventory_committed_with_containers(receipt, &ticket.containers)
             .map_err(|_| E::DurabilityPending)?;
+        if let Some(ceremony) = self.npcs.enlightenments.remove(&receipt.operation) {
+            self.world
+                .release_vitals(ceremony_vital_token(receipt.operation));
+            self.adopt_npc_enlightenment(ticket.inventory.actor, ceremony)?;
+        }
         // Record adoption before resuming any row: capacity or a later owner
         // error must never cause the inventory effect to run twice.
         self.npcs
@@ -166,6 +247,9 @@ impl Kernel {
         self.release_inventory_registries(operation)
             .map_err(|_| E::Conflict)?;
         self.npcs.inventory_services.remove(&operation);
+        if self.npcs.enlightenments.remove(&operation).is_some() {
+            self.world.release_vitals(ceremony_vital_token(operation));
+        }
         Ok(())
     }
 }

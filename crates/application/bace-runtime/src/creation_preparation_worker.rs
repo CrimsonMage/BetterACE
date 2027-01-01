@@ -1,5 +1,5 @@
 //! One bounded cold creation lane. This thread prepares immutable proposals;
-//! PostgreSQL identity/name uniqueness and simulation entry remain separate gates.
+//! SQLite identity/name uniqueness and simulation entry remain separate gates.
 use crate::{
     character_creation::FrozenCharacterCreation,
     region_activation::{RegionAssetManifest, VerifiedRegionAssets},
@@ -18,8 +18,7 @@ pub struct CreationPreparationRequest {
     pub account: Arc<bace_auth::AccountRecord>,
     pub wire: bace_wire::CharacterCreateRequest,
     pub entity: EntityId,
-    pub item_ids: Vec<u32>,
-    pub slot: u16,
+    pub slot: Option<u16>,
     pub maximum_slots: u16,
     pub generation: Arc<PackGeneration>,
     pub profile: Arc<bace_content::CharacterStartProfileV1>,
@@ -28,19 +27,17 @@ pub struct CreationPreparationRequest {
 pub struct PreparedCharacterCreation {
     pub frozen: FrozenCharacterCreation,
     pub geometry: Arc<bace_physics::GeometryRegion>,
-    pub unused_item_ids: Vec<u32>,
 }
 pub struct CreationPreparationCompletion {
     pub correlation: u64,
     pub key: SessionKey,
     pub account: AccountId,
     pub entity: EntityId,
-    pub slot: u16,
+    pub slot: Option<u16>,
     /// Retains the accepted immutable input generation through caller adoption.
     pub generation: Arc<PackGeneration>,
     pub result: Result<PreparedCharacterCreation, crate::creation_assets::CreationFailure>,
-    /// Retains exact allocated IDs, trusted clock and immutable inputs for retry
-    /// or explicit allocator-gap accounting; failure never fabricates a new job.
+    /// Retains the allocated character ID, trusted clock and immutable inputs for retry.
     pub request: Box<CreationPreparationRequest>,
 }
 pub struct CreationPreparationWorker {
@@ -119,14 +116,15 @@ impl CreationPreparationWorker {
             || request.generation.revision() == 0
             || request.maximum_slots == 0
             || request.maximum_slots > 100
-            || request.slot >= request.maximum_slots
-            || u32::from(request.slot) != request.wire.character_slot
-            || request.wire.skill_advancement_classes.len() != 55
-            || request.item_ids.len() > 1023
             || request
-                .item_ids
-                .iter()
-                .any(|id| *id == 0 || *id == u32::MAX)
+                .slot
+                .is_some_and(|slot| slot >= request.maximum_slots)
+            || request
+                .slot
+                .map(u32::from)
+                .unwrap_or(bace_wire::CharacterCreateRequest::SERVER_ASSIGNED_SLOT)
+                != request.wire.character_slot
+            || request.wire.skill_advancement_classes.len() != 55
             || request.profile.validate().is_err()
             || crate::character_preparation::creation_request(
                 &request.wire,
@@ -196,28 +194,25 @@ fn prepare(
         response: 4,
         message: format!("creation name rejected: {e:?}"),
     })?;
-    let mut character =
-        bace_character::prepare_character(&intent, &closure.creation, &approval, &request.item_ids)
-            .map_err(|e| Failure::corrupt(format!("character factory: {e:?}")))?;
+    let plan = bace_character::plan_character(&intent, &closure.creation, &approval)
+        .map_err(|e| Failure::corrupt(format!("character factory: {e:?}")))?;
+    if plan.possession_count() > 1023 {
+        return Err(Failure::corrupt("starting inventory count"));
+    }
+    // Private ordinals keep the frozen proposal stable across retries. The
+    // SQLite creation transaction replaces them before writing any snapshot.
+    let ordinals: Vec<_> = (1..=plan.possession_count() as u32).collect();
+    let mut character = plan
+        .assign_possession_ids(&ordinals)
+        .map_err(|e| Failure::corrupt(format!("starter ordinals: {e:?}")))?;
     crate::creation_assets::stamp_creation_birth(&mut character, request.now_unix_millis)
         .map_err(Failure::corrupt)?;
     let geometry = assets
         .validate_creation_geometry(&character)
         .map_err(Failure::unavailable)?;
-    let used: BTreeSet<_> = character.possessions.iter().map(|p| p.entity).collect();
-    let unused_item_ids = request
-        .item_ids
-        .iter()
-        .copied()
-        .filter(|id| !used.contains(id))
-        .collect();
     let frozen = crate::character_creation::freeze_creation(character)
         .map_err(|e| Failure::corrupt(e.to_string()))?;
-    Ok(PreparedCharacterCreation {
-        frozen,
-        geometry,
-        unused_item_ids,
-    })
+    Ok(PreparedCharacterCreation { frozen, geometry })
 }
 #[cfg(test)]
 mod tests;

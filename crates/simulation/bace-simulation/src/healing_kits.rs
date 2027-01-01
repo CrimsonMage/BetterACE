@@ -1,8 +1,10 @@
 //! Source-prepared healer use held through one item/player durable receipt.
 use bace_entity::{EntityVital, VitalMutation};
-use bace_gameplay_api::ActionContext;
+use bace_gameplay_api::{ActionContext, CharacterBinding};
+mod scroll;
 use bace_inventory::ActivationRequirements;
 use bace_types::EntityId;
+pub use scroll::PreparedScroll;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::{InventoryReceipt, InventoryTicket};
@@ -10,8 +12,17 @@ use bace_motion::{MotionToken, PreparedMotionChain};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
+pub struct PreparedConsumable {
+    pub sound: u32,
+    pub scroll: Option<Arc<PreparedScroll>>,
+    pub spell: Option<Arc<crate::PreparedMagicDefinition>>,
+}
+
+#[derive(Clone, Debug)]
 pub struct PreparedHealingKit {
-    pub vital: EntityVital,
+    /// None only for a spell-only food or potion.
+    pub vital: Option<EntityVital>,
+    pub consumable: Option<PreparedConsumable>,
     pub boost_value: i32,
     pub healkit_mod: f32,
     pub unlimited_use: bool,
@@ -20,15 +31,55 @@ pub struct PreparedHealingKit {
     pub activation: Option<ActivationRequirements>,
 }
 
+impl PreparedHealingKit {
+    pub fn motion_for(&self, other: bool) -> u32 {
+        if other && self.consumable.is_none() {
+            0x1000_010f
+        } else {
+            self.motion()
+        }
+    }
+    pub fn motion(&self) -> u32 {
+        match &self.consumable {
+            None => 0x1000_010e,
+            Some(food) if food.scroll.is_some() => 0x4000_001c,
+            Some(food) if food.sound == 0x40 => 0x4000_001a,
+            Some(_) => 0x4000_001b,
+        }
+    }
+}
+
+/// Type-22 Key properties prepared from the accepted owned item and its cached
+/// template. The live Structure and Value still come from inventory.
+#[derive(Clone, Debug)]
+pub struct PreparedKey {
+    pub code: Option<String>,
+    pub opens_any_lock: bool,
+    pub unlimited_use: bool,
+    pub max_structure: Option<u32>,
+    pub template_value: Option<i32>,
+    pub template_max_structure: Option<u32>,
+    pub activation: Option<ActivationRequirements>,
+}
+
 #[derive(Clone, Debug)]
 pub enum HealingKitCommand {
+    UseKey {
+        correlation: u64,
+        context: ActionContext,
+        item: EntityId,
+        item_revision: u64,
+        target: EntityId,
+        profile: Box<PreparedKey>,
+    },
     Use {
         correlation: u64,
         context: ActionContext,
         item: EntityId,
         item_revision: u64,
         target: EntityId,
-        profile: PreparedHealingKit,
+        patient: Option<CharacterBinding>,
+        profile: Box<PreparedHealingKit>,
         motion: Arc<PreparedMotionChain>,
     },
     Commit {
@@ -44,12 +95,28 @@ pub enum HealingKitCommand {
 impl HealingKitCommand {
     pub fn valid_bounds(&self) -> bool {
         match self {
+            Self::UseKey {
+                correlation,
+                context,
+                item,
+                item_revision,
+                target,
+                profile,
+            } => {
+                *correlation != 0
+                    && context.actor.0 != 0
+                    && item.0 != 0
+                    && *item_revision != 0
+                    && target.0 != 0
+                    && profile.code.as_ref().is_none_or(|code| code.len() <= 1024)
+            }
             Self::Use {
                 correlation,
                 context,
                 item,
                 item_revision,
                 target,
+                patient,
                 profile,
                 motion,
             } => {
@@ -61,7 +128,12 @@ impl HealingKitCommand {
                     && profile.healkit_mod.is_finite()
                     && (0.0..=1000.0).contains(&profile.healkit_mod)
                     && profile.max_structure.is_none_or(|n| n <= u16::MAX as u32)
-                    && motion.motion == 0x1000_010e
+                    && (if context.actor == *target {
+                        patient.is_none()
+                    } else {
+                        profile.consumable.is_none() && patient.is_some_and(|p| p.actor == *target)
+                    })
+                    && motion.motion == profile.motion_for(*target != context.actor)
                     && motion.speed == 1.0
             }
             Self::Commit {
@@ -84,6 +156,7 @@ impl HealingKitCommand {
     pub fn correlation(&self) -> u64 {
         match self {
             Self::Use { correlation, .. }
+            | Self::UseKey { correlation, .. }
             | Self::Commit { correlation, .. }
             | Self::Reject { correlation, .. } => *correlation,
         }
@@ -95,9 +168,14 @@ pub struct HealingKitTicket {
     pub operation: u64,
     pub context: ActionContext,
     pub target: EntityId,
+    pub patient: Option<(CharacterBinding, u64)>,
+    pub learned_spell: Option<u16>,
+    pub unlock: Option<EntityId>,
     pub inventory: Option<InventoryTicket>,
     pub actor_revision: u64,
     pub vitals: Vec<VitalMutation>,
+    pub spell_change: Option<Arc<crate::ItemExperienceRegistryChange>>,
+    pub proficiency: Option<crate::CraftingProficiency>,
     pub success: bool,
     pub critical: bool,
     pub heal_amount: u32,
@@ -106,6 +184,7 @@ pub struct HealingKitTicket {
 
 #[derive(Clone, Debug)]
 pub enum HealingKitDecision {
+    Approaching,
     MotionStarted {
         actor: EntityId,
         style: u32,
@@ -117,16 +196,23 @@ pub enum HealingKitDecision {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealingKitError {
+    Key(bace_interactions::KeyUseError),
     Ownership,
     UnsupportedTarget,
+    DifferentPk,
+    AlreadyKnown,
+    SchoolUntrained,
+    SchoolTooLow,
     NotTrained,
     FullVital,
     Busy,
+    RecentPk,
     Stale,
     Capacity,
     Content,
     Receipt,
     MotionDisrupted,
+    Airborne,
 }
 #[derive(Clone, Debug)]
 pub struct HealingKitOutcome {
@@ -163,6 +249,13 @@ pub(crate) struct HealingAnimation {
     pub target: EntityId,
     pub profile: PreparedHealingKit,
     pub token: MotionToken,
+    pub read_until: Option<u64>,
+    pub patient: Option<CharacterBinding>,
+    pub approach: Option<(
+        crate::kernel::world_use::WorldApproach,
+        Arc<PreparedMotionChain>,
+    )>,
+    pub missing_vital: Option<u32>,
     pub start_cell: bace_types::CellId,
     pub start_position: bace_geometry::Vec3,
 }

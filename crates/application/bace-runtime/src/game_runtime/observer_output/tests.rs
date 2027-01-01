@@ -129,6 +129,33 @@ fn audience_and_message_limits_reject_before_any_fanout() {
 }
 
 #[test]
+fn transport_pressure_retries_the_same_recipient_and_messages() {
+    let mut router = ObserverOutputRuntime::new();
+    let work = work(2);
+    router
+        .begin(
+            &work,
+            vec![recipient(1, 4), recipient(2, 9)],
+            None,
+            20,
+            2,
+            8,
+        )
+        .unwrap();
+    let (original, end) = router.batch(&work, 8).unwrap().unwrap();
+    let (key, correlation, messages) = fields(&original);
+    router.pending.as_mut().unwrap().inflight = Some(Inflight { correlation, end });
+    assert!(!router.defer(recipient(1, 5).key, correlation));
+    assert!(router.defer(key, correlation));
+    let (retry, retry_end) = router.batch(&work, 8).unwrap().unwrap();
+    let (retry_key, retry_correlation, retry_messages) = fields(&retry);
+    assert_eq!(retry_key, key);
+    assert_eq!(retry_messages, messages);
+    assert_eq!(retry_end, end);
+    assert_ne!(retry_correlation, correlation);
+}
+
+#[test]
 fn closed_generation_discards_only_its_unsent_retry_and_never_redirects_it() {
     let mut router = ObserverOutputRuntime::new();
     let work = work(2);

@@ -362,41 +362,57 @@ impl ObjectProjection {
         &self,
         limits: ObjectCodecLimits,
     ) -> Result<Vec<ReplicationMessage>, Error> {
+        let mut out = vec![self.state_message(), self.position_message()?];
+        out.extend(self.motion_message(limits)?);
+        Ok(out)
+    }
+
+    pub fn state_message(&self) -> ReplicationMessage {
+        let p = &self.description.physics;
+        message(
+            ObjectControl::SetState {
+                object_id: self.view.entity.0,
+                state: p.state,
+                instance_sequence: p.sequences.instance,
+                state_sequence: p.sequences.state,
+            }
+            .encode(),
+        )
+    }
+
+    pub fn position_message(&self) -> Result<ReplicationMessage, Error> {
         let p = &self.description.physics;
         let s = p.sequences;
         let position = p.options.position.ok_or(Error::InvalidProjection)?;
-        let mut out = vec![
-            message(
-                ObjectControl::SetState {
-                    object_id: self.view.entity.0,
-                    state: p.state,
-                    instance_sequence: s.instance,
-                    state_sequence: s.state,
-                }
-                .encode(),
-            ),
-            message(
-                PositionUpdate {
-                    object_id: self.view.entity.0,
-                    pack: PositionPack {
-                        position,
-                        velocity: p.options.velocity,
-                        placement: match p.options.movement {
-                            Some(PhysicsMovement::AnimationFrame(frame)) => Some(frame),
-                            _ => None,
-                        },
-                        grounded: self.view.grounded,
-                        instance_sequence: s.instance,
-                        position_sequence: s.position,
-                        teleport_sequence: s.teleport,
-                        force_position_sequence: s.force_position,
+        Ok(message(
+            PositionUpdate {
+                object_id: self.view.entity.0,
+                pack: PositionPack {
+                    position,
+                    velocity: p.options.velocity,
+                    placement: match p.options.movement {
+                        Some(PhysicsMovement::AnimationFrame(frame)) => Some(frame),
+                        _ => None,
                     },
-                }
-                .encode(),
-            ),
-        ];
+                    grounded: self.view.grounded,
+                    instance_sequence: s.instance,
+                    position_sequence: s.position,
+                    teleport_sequence: s.teleport,
+                    force_position_sequence: s.force_position,
+                },
+            }
+            .encode(),
+        ))
+    }
+
+    pub fn motion_message(
+        &self,
+        limits: ObjectCodecLimits,
+    ) -> Result<Option<ReplicationMessage>, Error> {
+        let p = &self.description.physics;
+        let s = p.sequences;
         if let Some(PhysicsMovement::Motion(m)) = &p.options.movement {
-            out.push(message(
+            return Ok(Some(message(
                 MotionUpdate {
                     object_id: self.view.entity.0,
                     instance_sequence: s.instance,
@@ -408,8 +424,8 @@ impl ObjectProjection {
                     body: m.body.clone(),
                 }
                 .encode(limits.max_motion_commands)?,
-            ));
+            )));
         }
-        Ok(out)
+        Ok(None)
     }
 }

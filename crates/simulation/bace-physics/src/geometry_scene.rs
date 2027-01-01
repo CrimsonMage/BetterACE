@@ -1,5 +1,6 @@
 //! Immutable cell collision data and bounded continuous movement queries.
 //! Prepared from authored DAT polygons, never inferred from visual bounds.
+use crate::dynamic_colliders::{DynamicColliders, MAX_DYNAMIC_COLLIDERS};
 use crate::{BspQueryError, CollisionSphere, GdlePolygon, SweepContact};
 /// ACE PhysicsObj.FindObjCollisions player exemption, with Free interpreted as
 /// impenetrable by WeenieObject.IsImpenetrable. Nonplayers remain physical.
@@ -10,7 +11,10 @@ pub fn players_collide(first: Option<u32>, second: Option<u32>) -> bool {
     }
 }
 use bace_geometry::Vec3;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug)]
 pub struct CollisionFace {
@@ -51,6 +55,7 @@ pub struct CollisionShape {
     spheres: Vec<CollisionSphere>,
     cylinders: Vec<CollisionCylinder>,
     nominal_dimensions: Option<(f32, f32)>,
+    ethereal: bool,
     pub step_up: f32,
     pub step_down: f32,
 }
@@ -78,6 +83,7 @@ impl CollisionShape {
             spheres,
             cylinders: Vec::new(),
             nominal_dimensions: None,
+            ethereal: false,
             step_up,
             step_down,
         })
@@ -125,6 +131,18 @@ impl CollisionShape {
     }
     pub fn cylinders(&self) -> &[CollisionCylinder] {
         &self.cylinders
+    }
+    /// ACE PhysicsObj.FindObjCollisions_Inner: an ethereal body does not
+    /// push other actors. Its shape still gates static placement and sweeps.
+    pub fn set_ethereal(&mut self, ethereal: bool) {
+        self.ethereal = ethereal;
+    }
+    pub fn is_ethereal(&self) -> bool {
+        self.ethereal
+    }
+    pub fn movement_obstacles(&self) -> impl Iterator<Item = (CollisionSphere, Option<f32>)> + '_ {
+        self.obstacles()
+            .take(if self.ethereal { 0 } else { usize::MAX })
     }
     pub fn obstacles(&self) -> impl Iterator<Item = (CollisionSphere, Option<f32>)> + '_ {
         self.cylinders
@@ -198,9 +216,10 @@ impl DynamicSphere {
 pub struct GeometryRegion {
     landblock_metric: Option<(f32, i32)>,
     building_cells: BTreeSet<u32>,
-    cells: std::sync::Arc<BTreeMap<u32, GeometryCell>>,
+    landblocks: Arc<BTreeMap<u16, Arc<LandblockCells>>>,
     disabled: BTreeSet<u32>,
 }
+type LandblockCells = BTreeMap<u32, GeometryCell>;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GeometryMove {
     pub cell: u32,
@@ -254,9 +273,10 @@ impl GeometryRegion {
         if cells.is_empty() || cells.len() > 1024 {
             return Err(GeometryError::Budget);
         }
-        let mut values = BTreeMap::new();
+        let mut landblocks: BTreeMap<u16, LandblockCells> = BTreeMap::new();
         let mut total = 0usize;
         for cell in cells {
+            let local = landblocks.entry((cell.id >> 16) as u16).or_default();
             total = total
                 .checked_add(cell.faces.len() + cell.portals.len())
                 .ok_or(GeometryError::Budget)?;
@@ -273,15 +293,20 @@ impl GeometryRegion {
                     .portals
                     .iter()
                     .any(|p| p.destination == 0 || !p.translation.is_finite())
-                || values.contains_key(&cell.id)
+                || local.contains_key(&cell.id)
             {
                 return Err(GeometryError::Invalid);
             }
-            values.insert(cell.id, cell);
+            local.insert(cell.id, cell);
         }
         Ok(Self {
             landblock_metric: None,
-            cells: std::sync::Arc::new(values),
+            landblocks: Arc::new(
+                landblocks
+                    .into_iter()
+                    .map(|(id, cells)| (id, Arc::new(cells)))
+                    .collect(),
+            ),
             disabled: BTreeSet::new(),
             building_cells: BTreeSet::new(),
         })
@@ -303,7 +328,7 @@ impl GeometryRegion {
     /// GDLE Position::get_offset / LandDefs::get_block_offset. Accepted poses
     /// use global axes inside each landblock; cross-cell velocity needs no rotation.
     pub fn frame_offset(&self, from: u32, to: u32) -> Result<Vec3, GeometryError> {
-        if !self.cells.contains_key(&from) || !self.cells.contains_key(&to) {
+        if self.cell(from).is_none() || self.cell(to).is_none() {
             return Err(GeometryError::MissingCell);
         }
         if from >> 16 == to >> 16 {
@@ -321,7 +346,7 @@ impl GeometryRegion {
             return Err(GeometryError::Budget);
         }
         for &cell in cells {
-            if !self.cells.get(&cell).is_some_and(|c| c.terrain) {
+            if !self.cell(cell).is_some_and(|c| c.terrain) {
                 return Err(GeometryError::MissingCell);
             }
             self.building_cells.insert(cell);
@@ -333,11 +358,11 @@ impl GeometryRegion {
         if !position.is_finite() {
             return None;
         }
-        self.cells
+        self.landblocks
+            .get(&u16::try_from(landblock).ok()?)?
             .values()
             .find(|cell| {
                 !cell.terrain
-                    && cell.id >> 16 == landblock
                     && cell
                         .boundary
                         .iter()
@@ -346,7 +371,7 @@ impl GeometryRegion {
             .map(|cell| cell.id)
     }
     pub fn has_building(&self, cell: u32) -> Result<bool, GeometryError> {
-        if !self.cells.contains_key(&cell) {
+        if self.cell(cell).is_none() {
             return Err(GeometryError::MissingCell);
         }
         Ok(self.building_cells.contains(&cell))
@@ -356,7 +381,7 @@ impl GeometryRegion {
         if !position.is_finite() {
             return Err(GeometryError::Invalid);
         }
-        let geometry = self.cells.get(&cell).ok_or(GeometryError::MissingCell)?;
+        let geometry = self.cell(cell).ok_or(GeometryError::MissingCell)?;
         if !geometry.terrain {
             return Err(GeometryError::Invalid);
         }
@@ -376,39 +401,8 @@ impl GeometryRegion {
         }
         Err(GeometryError::MissingCell)
     }
-    /// Replace one cold-prepared landblock while retaining other active cells.
-    /// The world validates all current actors before installing the candidate.
-    pub fn replace_landblock(
-        &self,
-        landblock: u16,
-        replacement: &Self,
-    ) -> Result<Self, GeometryError> {
-        let base = u32::from(landblock) << 16;
-        if replacement.cells.keys().any(|id| id & 0xffff0000 != base) {
-            return Err(GeometryError::Invalid);
-        }
-        let mut cells: Vec<_> = self
-            .cells
-            .values()
-            .filter(|c| c.id & 0xffff0000 != base)
-            .cloned()
-            .collect();
-        cells.extend(replacement.cells.values().cloned());
-        let mut result = Self::prepare(cells)?;
-        result.building_cells.extend(
-            self.building_cells
-                .iter()
-                .filter(|id| **id & 0xffff0000 != base)
-                .copied(),
-        );
-        result
-            .building_cells
-            .extend(replacement.building_cells.iter().copied());
-        result.disabled = self.disabled.clone();
-        Ok(result)
-    }
     pub fn validate_access(&self, cell: u32, allowed: &[u32]) -> Result<(), GeometryError> {
-        let geometry = self.cells.get(&cell).ok_or(GeometryError::MissingCell)?;
+        let geometry = self.cell(cell).ok_or(GeometryError::MissingCell)?;
         if allowed.len() > 64 {
             return Err(GeometryError::Budget);
         }
@@ -419,12 +413,9 @@ impl GeometryRegion {
         }
         Ok(())
     }
-    pub fn cell(&self, id: u32) -> Option<&GeometryCell> {
-        self.cells.get(&id)
-    }
     pub fn set_object_solid(&mut self, object: u32, solid: bool) -> Result<(), GeometryError> {
         if object == 0
-            || !self.cells.values().any(|c| {
+            || !self.resident_cells().any(|c| {
                 c.faces.iter().any(|f| f.object == Some(object))
                     || c.static_primitives.iter().any(|p| p.object == object)
             })
@@ -455,7 +446,7 @@ impl GeometryRegion {
         {
             return Err(GeometryError::Invalid);
         }
-        let geometry = self.cells.get(&cell).ok_or(GeometryError::MissingCell)?;
+        let geometry = self.cell(cell).ok_or(GeometryError::MissingCell)?;
         let contact = self
             .sweep(
                 cell,
@@ -465,7 +456,7 @@ impl GeometryRegion {
                     center: Vec3::ZERO,
                     radius,
                 }],
-                &[],
+                DynamicColliders::Slice(&[]),
                 0,
                 &mut Budget(262144),
                 None,
@@ -489,8 +480,7 @@ impl GeometryRegion {
                 continue;
             }
             let next = self
-                .cells
-                .get(&portal.destination)
+                .cell(portal.destination)
                 .ok_or(GeometryError::MissingCell)?;
             if next
                 .boundary
@@ -537,7 +527,7 @@ impl GeometryRegion {
                 from,
                 to - from,
                 &spheres,
-                &[],
+                DynamicColliders::Slice(&[]),
                 ignore.unwrap_or(0),
                 &mut Budget(262144),
                 None,
@@ -553,10 +543,23 @@ impl GeometryRegion {
         dynamics: &[DynamicSphere],
         ignore: u32,
     ) -> Result<(), GeometryError> {
-        let status = dynamics
-            .iter()
-            .find(|d| d.object == ignore)
-            .and_then(|d| d.player_status);
+        self.validate_placement_with_colliders(
+            cell,
+            position,
+            shape,
+            DynamicColliders::Slice(dynamics),
+            ignore,
+        )
+    }
+    pub(crate) fn validate_placement_with_colliders(
+        &self,
+        cell: u32,
+        position: Vec3,
+        shape: &CollisionShape,
+        dynamics: DynamicColliders<'_>,
+        ignore: u32,
+    ) -> Result<(), GeometryError> {
+        let status = dynamics.player_status(ignore);
         self.validate_placement_for(cell, position, shape, dynamics, ignore, status)
     }
     /// Source-authored stationary portals can intersect the terrain they are
@@ -569,7 +572,7 @@ impl GeometryRegion {
         shape: &CollisionShape,
     ) -> Result<(), GeometryError> {
         self.validate_cell_center(cell, position, shape)?;
-        let geometry = self.cells.get(&cell).ok_or(GeometryError::MissingCell)?;
+        let geometry = self.cell(cell).ok_or(GeometryError::MissingCell)?;
         if !geometry.terrain {
             return self.validate_placement(cell, position, shape, &[], 0);
         }
@@ -585,14 +588,14 @@ impl GeometryRegion {
         cell: u32,
         position: Vec3,
         shape: &CollisionShape,
-        dynamics: &[DynamicSphere],
+        dynamics: DynamicColliders<'_>,
         ignore: u32,
         player_status: Option<u32>,
     ) -> Result<(), GeometryError> {
-        if !position.is_finite() || dynamics.len() > 65536 {
+        if !position.is_finite() || dynamics.as_slice().len() > MAX_DYNAMIC_COLLIDERS {
             return Err(GeometryError::Invalid);
         }
-        let geometry = self.cells.get(&cell).ok_or(GeometryError::MissingCell)?;
+        let geometry = self.cell(cell).ok_or(GeometryError::MissingCell)?;
         self.validate_cell_center(cell, position, shape)?;
         if geometry.terrain {
             let mut floor = None;
@@ -663,11 +666,10 @@ impl GeometryRegion {
                     return Err(GeometryError::Invalid);
                 }
             }
-            for other in dynamics.iter().filter(|d| {
-                d.cell == cell
-                    && d.object != ignore
-                    && players_collide(player_status, d.player_status)
-            }) {
+            for other in dynamics
+                .in_cell(cell)
+                .filter(|d| d.object != ignore && players_collide(player_status, d.player_status))
+            {
                 budget.spend()?;
                 if other.overlaps(sphere) {
                     return Err(GeometryError::Invalid);
@@ -683,19 +685,19 @@ impl GeometryRegion {
         position: Vec3,
         displacement: Vec3,
         spheres: &[CollisionSphere],
-        dynamics: &[DynamicSphere],
+        dynamics: DynamicColliders<'_>,
         ignore: u32,
         budget: &mut Budget,
         player_status: Option<u32>,
     ) -> Result<Option<Hit>, GeometryError> {
-        let geometry = self.cells.get(&cell).ok_or(GeometryError::MissingCell)?;
+        let geometry = self.cell(cell).ok_or(GeometryError::MissingCell)?;
         let mut hit: Option<Hit> = None;
         for sphere in spheres {
             for (neighbor, offset) in std::iter::once((geometry, Vec3::ZERO)).chain(
                 geometry
                     .portals
                     .iter()
-                    .filter_map(|p| self.cells.get(&p.destination).map(|c| (c, p.translation))),
+                    .filter_map(|p| self.cell(p.destination).map(|c| (c, p.translation))),
             ) {
                 for other in &neighbor.static_primitives {
                     budget.spend()?;
@@ -747,10 +749,8 @@ impl GeometryRegion {
                     .iter()
                     .map(|p| (p.destination, p.translation)),
             ) {
-                for other in dynamics.iter().filter(|d| {
-                    d.cell == cell_id
-                        && d.object != ignore
-                        && crate::players_collide(player_status, d.player_status)
+                for other in dynamics.in_cell(cell_id).filter(|d| {
+                    d.object != ignore && crate::players_collide(player_status, d.player_status)
                 }) {
                     budget.spend()?;
                     if let Some(contact) = other.cast(
@@ -774,13 +774,22 @@ impl GeometryRegion {
     /// Continuous casts against every collision primitive; bounded slide and
     /// stair trials. Query errors return no accepted state to the body owner.
     pub fn move_body(&self, input: GeometryStep<'_>) -> Result<GeometryMove, GeometryError> {
+        let dynamics = DynamicColliders::Slice(input.dynamics);
+        self.move_body_with_landing(input, dynamics)
+            .map(|(movement, _)| movement)
+    }
+    pub(crate) fn move_body_with_landing(
+        &self,
+        input: GeometryStep<'_>,
+        dynamics: DynamicColliders<'_>,
+    ) -> Result<(GeometryMove, Option<f32>), GeometryError> {
         let GeometryStep {
             cell,
             position,
             velocity,
             seconds,
             shape,
-            dynamics,
+            dynamics: _,
             ignore,
             was_grounded,
             player_status,
@@ -790,7 +799,7 @@ impl GeometryRegion {
             || !velocity.is_finite()
             || !seconds.is_finite()
             || !(0.0..=0.1).contains(&seconds)
-            || dynamics.len() > 65536
+            || dynamics.as_slice().len() > MAX_DYNAMIC_COLLIDERS
         {
             return Err(GeometryError::Invalid);
         }
@@ -799,7 +808,32 @@ impl GeometryRegion {
         let mut remaining = velocity * seconds;
         let mut accepted_velocity = velocity;
         let mut grounded = false;
+        let mut landing_speed = None;
         let mut contacted_object = None;
+        let down = Vec3::new(0.0, 0.0, -shape.step_down.max(0.04));
+        let resting = was_grounded && velocity == Vec3::ZERO;
+        if resting
+            && let Some(hit) = self.sweep(
+                cell,
+                current,
+                down,
+                shape.spheres(),
+                dynamics,
+                ignore,
+                &mut budget,
+                player_status,
+            )?
+        {
+            if hit.contact.normal.z >= 0.66417414 {
+                current = current + down * hit.contact.fraction;
+                grounded = true;
+            } else if -down.z * hit.contact.fraction <= 0.001 {
+                // A near side contact can hide adjacent walkable support from
+                // a straight down cast. Use the same short swept slide as
+                // gravity so the walkable contact must actually be reached.
+                remaining.z = -crate::body::GRAVITY * seconds * seconds * 0.5;
+            }
+        }
         for _ in 0..4 {
             if remaining.length_squared() < 0.00000001 {
                 break;
@@ -826,9 +860,12 @@ impl GeometryRegion {
             remaining = remaining * (1.0 - fraction);
             let normal = hit.contact.normal;
             if normal.z >= 0.66417414 {
+                if !was_grounded && !grounded && accepted_velocity.z < 0.0 {
+                    landing_speed = Some(-accepted_velocity.z);
+                }
                 grounded = true;
             }
-            if was_grounded && normal.z < 0.66417414 && shape.step_up > 0.0 {
+            if was_grounded && !resting && normal.z < 0.66417414 && shape.step_up > 0.0 {
                 let up = Vec3::new(0.0, 0.0, shape.step_up);
                 let horizontal = Vec3::new(remaining.x, remaining.y, 0.0);
                 if self
@@ -884,9 +921,10 @@ impl GeometryRegion {
                 accepted_velocity = accepted_velocity - normal * into;
             }
         }
-        if was_grounded && velocity.z <= 0.0 {
-            let down = Vec3::new(0.0, 0.0, -shape.step_down.max(0.04));
-            if let Some(hit) = self.sweep(
+        if was_grounded
+            && !resting
+            && velocity.z <= 0.0
+            && let Some(hit) = self.sweep(
                 cell,
                 current,
                 down,
@@ -895,58 +933,36 @@ impl GeometryRegion {
                 ignore,
                 &mut budget,
                 player_status,
-            )? && hit.contact.normal.z >= 0.66417414
-            {
-                current = current + down * hit.contact.fraction;
-                grounded = true;
-                accepted_velocity.z = 0.0;
-            }
-        }
-        let mut destination = cell;
-        // Same-landblock portals preserve coordinates; outdoor block seams carry
-        // their explicit prepared translation. Destination must already exist.
-        for portal in &self
-            .cells
-            .get(&cell)
-            .ok_or(GeometryError::MissingCell)?
-            .portals
+            )?
+            && hit.contact.normal.z >= 0.66417414
         {
-            budget.spend()?;
-            let plane = portal.polygon.plane();
-            let start = plane.normal.dot(position) + plane.distance;
-            let end = plane.normal.dot(current) + plane.distance;
-            if start * end < 0.0 || start == 0.0 && end < 0.0 {
-                let t = start / (start - end);
-                let point = position + (current - position) * t;
-                if portal.polygon.contains_projection(point, 0.0002) {
-                    let next = self
-                        .cells
-                        .get(&portal.destination)
-                        .ok_or(GeometryError::MissingCell)?;
-                    if !next
-                        .boundary
-                        .iter()
-                        .all(|p| p.normal.dot(current + portal.translation) + p.distance >= -0.0002)
-                    {
-                        continue;
-                    }
-                    destination = portal.destination;
-                    current = current + portal.translation;
-                    break;
-                }
-            }
+            current = current + down * hit.contact.fraction;
+            grounded = true;
+            accepted_velocity.z = 0.0;
         }
+        if grounded
+            && velocity.x == 0.0
+            && velocity.y == 0.0
+            && (current - position).length_squared() < 0.00000001
+        {
+            accepted_velocity = Vec3::ZERO;
+        }
+        let (destination, current) =
+            self.movement_cell(cell, position, current, shape, &mut budget)?;
         if destination != cell && player_status.is_some() {
             self.validate_access(destination, allowed_restrictions)?;
         }
         self.validate_placement_for(destination, current, shape, dynamics, ignore, player_status)?;
-        Ok(GeometryMove {
-            cell: destination,
-            position: current,
-            velocity: accepted_velocity,
-            grounded,
-            contacted_object,
-        })
+        Ok((
+            GeometryMove {
+                cell: destination,
+                position: current,
+                velocity: accepted_velocity,
+                grounded,
+                contacted_object,
+            },
+            landing_speed,
+        ))
     }
 }
 

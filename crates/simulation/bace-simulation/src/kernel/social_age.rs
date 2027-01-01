@@ -10,7 +10,12 @@ impl Kernel {
     pub(in crate::kernel) fn sync_social_age(&mut self) -> Result<(), E> {
         for (actor, (eligibility, at)) in &mut self.social.chat_eligibility {
             let elapsed = self.tick.saturating_sub(*at) / 30;
-            if elapsed == 0 {
+            // These owners fence the character revision outside Characters.
+            if elapsed == 0
+                || self.npcs.reserved(*actor)
+                || self.inventory.reserved(*actor)
+                || self.housing.reserved(*actor)
+            {
                 continue;
             }
             let next = eligibility

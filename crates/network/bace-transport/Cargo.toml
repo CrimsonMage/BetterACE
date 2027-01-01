@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 bace-wire.workspace = true
+socket2.workspace = true

@@ -397,7 +397,7 @@ impl Kernel {
                 after.validate(&item.after)?;
             }
         }
-        if count > self.item_experience.capacity {
+        if count > self.item_experience.row_capacity {
             return Err(E::Capacity);
         }
         ids.clear();

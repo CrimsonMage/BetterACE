@@ -2,6 +2,178 @@ mod magic_common;
 use bace_interactions::{PortalAccess, PortalLinks, PortalPosition};
 use bace_simulation::{PortalServiceEffect, PortalServiceEvent, PortalServiceReceipt};
 use magic_common::*;
+
+#[test]
+fn authored_traversal_checks_quest_receipt_and_recent_crossing() {
+    use bace_interactions::{PortalError, PortalKind, PortalTemplate};
+    use bace_quests::{QuestDefinition, QuestProgress, QuestRegistry};
+    use bace_simulation::{PortalResolution, PortalResolutionCommand, PortalServiceOrigin};
+    let mut k = kernel(64);
+    let binding = CharacterBinding {
+        actor: EntityId(1),
+        account: AccountId(1),
+        session: SessionId(7),
+    };
+    k.register_character_ui(
+        binding,
+        bace_simulation::OwnedUiState {
+            state: Default::default(),
+            known_spells: vec![],
+            component_templates: vec![],
+            entered: true,
+        },
+    )
+    .unwrap();
+    k.configure_npc_services_with_quests(
+        Arc::new(bace_random::RandomRoot::new([4; 32], 1).unwrap()),
+        1_700_000_000,
+        vec![("FLAG".into(), QuestDefinition::new("FLAG", 5, -1))],
+    )
+    .unwrap();
+    k.register_quest_registry(
+        binding.actor,
+        QuestRegistry::restore_snapshot(
+            3,
+            vec![(
+                "FLAG".into(),
+                QuestProgress {
+                    last_completed_seconds: 1_700_000_000,
+                    completions: 1,
+                },
+            )],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    k.register_portal_links(
+        binding.actor,
+        PortalLinks::new(0, &[], &[]).unwrap(),
+        access(),
+    )
+    .unwrap();
+
+    let position = |x| PortalPosition {
+        cell: 1,
+        origin: [x, 0., 0.5],
+        rotation: [1., 0., 0., 0.],
+    };
+    for (id, x, destination, quest) in [
+        (50, 0.2, position(7.), "FLAG"),
+        (51, 0.4, position(8.), "MISSING"),
+        (52, 7.2, position(0.), "FLAG"),
+    ] {
+        let anchor = PortalTemplate {
+            template: 9000 + id,
+            original_template: None,
+            kind: PortalKind::Portal,
+            destination: Some(destination),
+            minimum_level: 0,
+            maximum_level: 0,
+            restrictions: 1,
+            no_tie: false,
+            ignore_pk_timer: false,
+            clears_recall_restriction: false,
+            account_requirement: 0,
+            advocate_only: false,
+            quest_restriction: Some(Arc::from(quest)),
+            use_radius: -0.1,
+        }
+        .instantiate(id, position(x))
+        .unwrap();
+        let body = Body::spawn(
+            k.world().scene(CellId(1)).unwrap(),
+            Vec3::new(x, 0., 0.5),
+            0.5,
+            Capabilities {
+                speed: 0.,
+                jump_impulse: 0.,
+            },
+        )
+        .unwrap();
+        k.register_portal_anchor(
+            anchor,
+            Actor {
+                id: EntityId(id),
+                cell: CellId(1),
+                body,
+            },
+        )
+        .map_err(|(error, _)| error)
+        .unwrap();
+    }
+    let use_portal = |k: &mut Kernel, sequence, portal| {
+        k.apply_portal_resolution(PortalResolutionCommand {
+            correlation: u64::from(sequence),
+            resolution: PortalResolution::Use {
+                context: context(sequence),
+                portal: EntityId(portal),
+            },
+        })
+        .result
+    };
+    let denied =
+        |k: &mut Kernel, expected| {
+            assert!(std::iter::from_fn(|| k.take_portal_event()).any(|event| matches!(event,
+            PortalServiceEvent::TraversalDenied { binding: owner, error, explicit_use: true }
+                if owner == binding && error == expected
+        )));
+        };
+    assert_eq!(use_portal(&mut k, 1, 51), Ok(()));
+    denied(&mut k, PortalError::Quest);
+    assert!(k.take_portal_proposal().is_none());
+    assert_eq!(use_portal(&mut k, 2, 50), Ok(()));
+    assert_eq!(use_portal(&mut k, 2, 50), Err(PortalError::Invalid));
+    step(&mut k);
+    let ticket = k
+        .take_portal_proposal()
+        .expect("active quest admits the crossing");
+    assert_eq!(
+        ticket.origin,
+        PortalServiceOrigin::Traversal {
+            clears_recall_restriction: false,
+            last_portal: Some(9050),
+            explicit_use: true
+        }
+    );
+    assert_eq!(
+        k.world().actor_state(binding.actor).unwrap().1.position().x,
+        0.
+    );
+    let receipt = PortalServiceReceipt {
+        operation: ticket.operation,
+        actor: ticket.actor,
+        after_revision: ticket.after_revision,
+        revisions: ticket
+            .participants
+            .iter()
+            .map(|&(id, _, after)| (id, after))
+            .collect(),
+    };
+    k.confirm_portal_committed(&receipt).unwrap();
+    step(&mut k);
+    step(&mut k);
+    let pose = k.world().actor_state(binding.actor).unwrap().1;
+    assert_eq!(pose.position().x, 7.);
+    let remembered = k.portal_links(binding.actor).unwrap();
+    assert_eq!(remembered.template(47), Some(9050));
+    assert_eq!(
+        remembered.position(9),
+        ticket.traversal_last_portal().map(|(_, position)| position)
+    );
+    k.mark_portal_destination_ready(binding.actor, ticket.operation, pose.epoch())
+        .unwrap();
+    k.acknowledge_portal_ready(context(3), ticket.operation, pose.epoch())
+        .unwrap();
+    assert_eq!(use_portal(&mut k, 4, 52), Ok(()));
+    denied(&mut k, PortalError::RecentTeleport);
+    for _ in 0..150 {
+        step(&mut k);
+    }
+    assert_eq!(use_portal(&mut k, 5, 52), Ok(()));
+    denied(&mut k, PortalError::Quest);
+    assert!(k.take_portal_proposal().is_none());
+    assert_eq!(k.npc_quest(binding.actor, "FLAG").unwrap().completions, 1);
+}
 fn access() -> PortalAccess {
     PortalAccess {
         level: 275,
@@ -11,6 +183,7 @@ fn access() -> PortalAccess {
         vitae: false,
         account_15_days: true,
         entitlement: u32::MAX,
+        advocate: false,
         quest_allowed: true,
         teleporting: false,
         recently_teleported: false,
@@ -123,7 +296,11 @@ fn recall_commits_mana_then_waits_for_delay_and_authenticated_ready_without_anch
             restrictions: 0,
             no_tie: false,
             ignore_pk_timer: false,
+            clears_recall_restriction: false,
             account_requirement: 0,
+            advocate_only: false,
+            quest_restriction: None,
+            use_radius: -0.1,
         },
         Actor {
             id: stone,

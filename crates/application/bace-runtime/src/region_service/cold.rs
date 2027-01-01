@@ -113,7 +113,7 @@ impl Worker {
                                 )?;
                             let mut loadouts = equipment::bind(&prepared, &gear, &ids, &spells)?;
                             loadouts.retain(|id, _| !suppressed.contains(id));
-                            let (items, mut sources) = world_items::prepare(
+                            let (mut items, mut sources) = world_items::prepare(
                                 &snapshots,
                                 &prepared,
                                 assets,
@@ -124,6 +124,7 @@ impl Worker {
                                     tick: clock.tick,
                                 },
                             )?;
+                            dwelling::prepare(&prepared, &mut items, &mut sources)?;
                             for (actor, loadout) in &loadouts {
                                 equipment::retain_sources(
                                     *actor,
@@ -232,10 +233,13 @@ impl Worker {
                                 return Err(format!("region has held roots: {:?}", batch.held));
                             }
                             let bindings = crate::region_activation::prepare_binding_objects(
+                                assets,
                                 &prepared,
                                 &batch.admission,
                             )?;
                             let doors = assets.prepare_doors(&prepared, &batch.admission)?;
+                            let door_switches =
+                                assets.prepare_door_switches(&prepared, &batch.admission)?;
                             let views = assets.prepare_region_visibility(
                                 &prepared,
                                 &encounters,
@@ -272,6 +276,7 @@ impl Worker {
                                     region: batch.admission,
                                     items,
                                     doors,
+                                    door_switches,
                                     bindings,
                                     dungeon,
                                     keep_alive: u32::try_from(keep_alive)

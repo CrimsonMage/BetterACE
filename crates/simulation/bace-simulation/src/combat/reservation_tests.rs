@@ -80,6 +80,196 @@ fn token() -> VitalReservationToken {
         operation: 44,
     }
 }
+
+#[test]
+fn skill_refresh_keeps_rending_base_separate_from_buffed_attack_skill() {
+    let (mut combat, world) = fixture();
+    for (actor, player) in [(EntityId(1), true), (EntityId(2), false)] {
+        combat
+            .register_physical(actor, Arc::new(prepared(player)), &world)
+            .unwrap();
+        for (base, current) in [(300, 365), (300, 245), (300, 300), (301, 366)] {
+            let skill = bace_character::SkillValues {
+                skill: 44,
+                advancement: bace_gameplay_api::SkillAdvancement::Specialized,
+                base,
+                current,
+            };
+            combat
+                .refresh_physical_skills(actor, &[skill], [100; 6], [100; 6])
+                .unwrap();
+            let profile = combat.physical_profile(actor).unwrap();
+            let attack = bace_combat::physical::select_melee(profile, 2, 0.5, false).unwrap();
+            assert_eq!(attack.skill_level, current);
+            assert_eq!(profile.skills[0].1.base, base);
+        }
+        let invalid = bace_character::SkillValues {
+            skill: 44,
+            advancement: bace_gameplay_api::SkillAdvancement::Specialized,
+            base: u32::MAX,
+            current: 300,
+        };
+        assert!(
+            combat
+                .refresh_physical_skills(actor, &[invalid], [100; 6], [100; 6])
+                .is_err()
+        );
+        assert_eq!(
+            combat.physical_profile(actor).unwrap().skills[0].1.base,
+            301
+        );
+    }
+}
+
+#[test]
+fn mode_change_retains_queued_attack_until_terminal_output_has_space() {
+    let (mut combat, mut world) = fixture();
+    let actor = EntityId(1);
+    let target = EntityId(2);
+    for (id, player) in [(actor, true), (target, false)] {
+        combat
+            .register_physical(id, Arc::new(prepared(player)), &world)
+            .unwrap();
+    }
+    combat.enable_physical_driver(actor);
+    combat
+        .apply(&mut world, actor, CombatRequest::ChangeMode(2), 0.0)
+        .unwrap();
+    combat
+        .apply(
+            &mut world,
+            actor,
+            CombatRequest::TargetedMelee {
+                target,
+                height: 2,
+                power: 0.5,
+            },
+            0.0,
+        )
+        .unwrap();
+    let commence = PhysicalCombatEvent::CommenceAttack {
+        actor,
+        actor_incarnation: 0,
+    };
+    combat
+        .physical_events
+        .resize(combat.capacity, commence.clone());
+
+    assert_eq!(
+        combat.apply(&mut world, actor, CombatRequest::ChangeMode(1), 0.0),
+        Err(CombatRejection::Busy)
+    );
+    assert_eq!(world.combatant(actor).unwrap().mode(), 2);
+    assert!(combat.physical_drivers[&actor].has_attack());
+    assert_eq!(combat.take_physical_event(), Some(commence.clone()));
+
+    assert_eq!(
+        combat.apply(&mut world, actor, CombatRequest::ChangeMode(1), 0.0),
+        Ok(CombatChange::Mode(1))
+    );
+    assert_eq!(world.combatant(actor).unwrap().mode(), 1);
+    assert!(!combat.physical_drivers[&actor].has_attack());
+    for _ in 1..combat.capacity {
+        assert_eq!(combat.take_physical_event(), Some(commence.clone()));
+    }
+    assert_eq!(
+        combat.take_physical_event(),
+        Some(PhysicalCombatEvent::AttackCancelled {
+            actor,
+            actor_incarnation: 0
+        })
+    );
+    assert!(combat.take_physical_event().is_none());
+}
+
+fn missile_attack_profile() -> PhysicalCombatProfile {
+    let mut profile = prepared(true);
+    let mut launcher = profile.main.clone().unwrap();
+    launcher.entity = 101;
+    let mut ammo = launcher.clone();
+    ammo.entity = 202;
+    ammo.revision = 5;
+    ammo.damage_type = 2;
+    ammo.damage = 5.;
+    profile.launcher = Some(launcher);
+    profile.ammunition = Some(ammo);
+    profile.missile = Some(PhysicalMissileSpec {
+        ammunition_count: 1,
+        speed: 20.,
+        radius: 0.1,
+        gravity: false,
+        tracking: false,
+        attack_motion: 0x4000001e,
+        launch_seconds: 0.0,
+        duration_seconds: 0.5,
+        damage_modifier: 1.0,
+    });
+    profile
+}
+
+#[test]
+fn missile_fatigue_is_sampled_and_frozen_at_exact_launch_receipt() {
+    for (before, expected_accuracy, skill_divisor) in [(0, 0.0, 2), (1, 0.9, 2), (100, 0.9, 1)] {
+        let (mut combat, mut world) = fixture();
+        let actor = EntityId(1);
+        let mut profile = missile_attack_profile();
+        profile.main.as_mut().unwrap().encumbrance = 1600;
+        combat
+            .register_physical(actor, Arc::new(profile), &world)
+            .unwrap();
+        combat
+            .register_physical(EntityId(2), Arc::new(prepared(false)), &world)
+            .unwrap();
+        combat.supply_missile_id(EntityId(1000), &world).unwrap();
+        combat
+            .apply(&mut world, actor, CombatRequest::ChangeMode(4), 0.0)
+            .unwrap();
+        combat
+            .apply(
+                &mut world,
+                actor,
+                CombatRequest::TargetedMissile {
+                    target: EntityId(2),
+                    height: 2,
+                    accuracy: 0.9,
+                },
+                0.0,
+            )
+            .unwrap();
+        combat.step_internal(&mut world, 0.1, None);
+        let launch = combat.take_launch().unwrap();
+        let initial_skill = combat.missiles[&launch.operation].selected.skill_level;
+        world
+            .combatant_mut(actor)
+            .unwrap()
+            .apply_vital(EntityVital::Stamina, 100, before, None)
+            .unwrap();
+        let mut receipt = PhysicalLaunchReceipt {
+            operation: launch.operation,
+            ammunition: 202,
+            before_revision: 5,
+            after_revision: 7,
+            remaining: 0,
+        };
+        assert!(combat.confirm_launch(receipt, &mut world).is_err());
+        assert_eq!(
+            world.vital(actor, EntityVital::Stamina).unwrap().current,
+            before
+        );
+        receipt.after_revision = 6;
+        combat.confirm_launch(receipt, &mut world).unwrap();
+        let state = &combat.missiles[&launch.operation];
+        assert_eq!(state.power, expected_accuracy);
+        assert_eq!(state.selected.skill_level, initial_skill / skill_divisor);
+        let remaining = world.vital(actor, EntityVital::Stamina).unwrap().current;
+        assert!(remaining < before || before == 0 && remaining == 0);
+        assert!(combat.confirm_launch(receipt, &mut world).is_err());
+        assert_eq!(
+            world.vital(actor, EntityVital::Stamina).unwrap().current,
+            remaining
+        );
+    }
+}
 #[test]
 fn basic_hook_waits_for_reserved_health_and_resumes_once() {
     let (mut combat, mut world) = fixture();
@@ -184,29 +374,8 @@ fn physical_cleave_is_retained_as_one_hook_when_one_target_is_reserved() {
 fn missile_contact_survives_reservation_past_lifetime_and_retirement_pressure() {
     for retired in [false, true] {
         let (mut combat, mut world) = fixture();
-        let mut p = prepared(true);
-        let mut launcher = p.main.clone().unwrap();
-        launcher.entity = 101;
-        let mut ammo = launcher.clone();
-        ammo.entity = 202;
-        ammo.revision = 5;
-        ammo.damage_type = 2;
-        ammo.damage = 5.;
-        p.launcher = Some(launcher);
-        p.ammunition = Some(ammo);
-        p.missile = Some(PhysicalMissileSpec {
-            ammunition_count: 1,
-            speed: 20.,
-            radius: 0.1,
-            gravity: false,
-            tracking: false,
-            attack_motion: 0x4000001e,
-            launch_seconds: 0.0,
-            duration_seconds: 0.5,
-            damage_modifier: 1.0,
-        });
         combat
-            .register_physical(EntityId(1), Arc::new(p), &world)
+            .register_physical(EntityId(1), Arc::new(missile_attack_profile()), &world)
             .unwrap();
         combat
             .register_physical(EntityId(2), Arc::new(prepared(false)), &world)
@@ -296,7 +465,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         cleave_targets: 1,
         ignore_magic_armor: false,
         ignore_magic_resistance: false,
-        armor_cleaving: false,
+        armor_cleaving: None,
         resistance_cleaving: None,
         proc_spell: None,
         proc_chance: 0.0,
@@ -307,6 +476,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         armor: [quality(0.0); 8],
     };
     PhysicalCombatProfile {
+        innate_armor_cleaving: None,
         equipment: vec![PhysicalEquipmentStamp {
             entity: if player { 100 } else { 200 },
             revision: 1,
@@ -351,6 +521,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 6,
                 PhysicalSkill {
                     advancement: 2,
+                    base: 100,
                     current: 100,
                 },
             ),
@@ -358,6 +529,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 44,
                 PhysicalSkill {
                     advancement: 3,
+                    base: 300,
                     current: 300,
                 },
             ),
@@ -381,6 +553,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         shield: None,
         shield_skill: PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         },
         ratings: PhysicalRatings::default(),
@@ -513,6 +686,7 @@ fn evaded_missile_does_not_start_pk_timer() {
         7,
         PhysicalSkill {
             advancement: 2,
+            base: 100000,
             current: 100000,
         },
     ));
@@ -647,3 +821,124 @@ fn retained_impact_freezes_names_and_actual_clamped_damage_at_the_write() {
 mod faults;
 #[path = "proc_tests.rs"]
 mod procs;
+
+#[test]
+fn equipped_deadly_prismatic_ammo_requires_specialization_and_both_base_skills() {
+    use bace_character::SkillValues;
+    use bace_combat::preparation::{PhysicalEquipmentSource, PreparedPhysicalRefreshSource};
+    use bace_content::{Property, SparseProperties, WeenieV1};
+    use bace_gameplay_api::SkillAdvancement::{Specialized, Trained};
+
+    let (mut combat, mut world) = fixture();
+    let actor = EntityId(1);
+    let profile = Arc::new(missile_attack_profile());
+    combat
+        .register_physical(actor, profile.clone(), &world)
+        .unwrap();
+    combat
+        .register_physical(EntityId(2), Arc::new(prepared(false)), &world)
+        .unwrap();
+    combat.supply_missile_id(EntityId(1000), &world).unwrap();
+    combat
+        .apply(&mut world, actor, CombatRequest::ChangeMode(4), 0.)
+        .unwrap();
+    // ACE World v0.9.295, properties saved on a previously equipped stack.
+    let item = Arc::new(WeenieV1 {
+        schema_version: 1,
+        weenie_id: 43951,
+        class_name: "deadlyprismaticarrow".into(),
+        last_modified: None,
+        weenie_type: 5,
+        properties: SparseProperties {
+            ints: [
+                (273, 2),
+                (274, 47),
+                (275, 300),
+                (158, 8),
+                (159, 37),
+                (160, 3),
+                (270, 2),
+                (271, 37),
+                (272, 375),
+            ]
+            .into_iter()
+            .map(|(id, value)| Property { id, value })
+            .collect(),
+            ..Default::default()
+        },
+    });
+    combat.physical_sources.insert(
+        actor,
+        Arc::new(PreparedPhysicalRefreshSource {
+            actor: 1,
+            weenie: item.clone(),
+            equipment: vec![PhysicalEquipmentSource {
+                entity: 202,
+                revision: 5,
+                location: 0x800000,
+                weenie: item,
+            }],
+            qualities: vec![],
+            profile,
+        }),
+    );
+    let fire = |combat: &mut Combat, world: &mut World| {
+        combat.apply(
+            world,
+            actor,
+            CombatRequest::TargetedMissile {
+                target: EntityId(2),
+                height: 2,
+                accuracy: 0.9,
+            },
+            0.,
+        )
+    };
+    assert!(matches!(
+        fire(&mut combat, &mut world),
+        Err(CombatRejection::InvalidRequest)
+    ));
+    for (advancement, fletching, missile, allowed) in [
+        (Trained, 400, 400, false),
+        (Specialized, 374, 300, false),
+        (Specialized, 375, 299, false),
+        (Specialized, 375, 300, true),
+    ] {
+        combat
+            .set_skills(
+                actor,
+                PreparedCharacterSkillInputs {
+                    attack_skill: 47,
+                    inputs: vec![],
+                    shield: None,
+                    attribute_modifiers: Default::default(),
+                },
+                &[
+                    SkillValues {
+                        skill: 37,
+                        advancement,
+                        base: fletching,
+                        current: 500,
+                    },
+                    SkillValues {
+                        skill: 47,
+                        advancement: Trained,
+                        base: missile,
+                        current: 500,
+                    },
+                ],
+                1,
+            )
+            .unwrap();
+        let result = fire(&mut combat, &mut world);
+        if allowed {
+            result.unwrap();
+        } else {
+            assert!(matches!(result, Err(CombatRejection::InvalidRequest)));
+            assert_eq!(combat.missile_ids.front(), Some(&EntityId(1000)));
+            assert!(combat.missiles.is_empty());
+        }
+    }
+    combat.step_internal(&mut world, 0.1, None);
+    assert_eq!(combat.take_launch().unwrap().ammunition, 202);
+}

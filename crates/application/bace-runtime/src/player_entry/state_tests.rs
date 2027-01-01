@@ -82,3 +82,35 @@ fn physics_counter_projection_reads_one_owner_without_advancing_it() {
     assert_eq!(sequences.advance(K::ObjectInstance, 0).unwrap(), 0);
     assert_eq!(physics_sequences(&sequences).instance, 0);
 }
+
+#[test]
+fn ethereal_and_ignore_collisions_resolve_independently_for_authored_objects() {
+    // ACE PhysicsObj.FindObjCollisions, PropertyBool 11 and 13. The first
+    // value is the accepted Slumlord WCID 12461 PhysicsState (0x414).
+    for kind in [1, 7, 20, 26, 55, 56, 57] {
+        let mut source = WeenieV1 {
+            schema_version: 1,
+            weenie_id: 12461,
+            class_name: "fixture".into(),
+            weenie_type: kind,
+            last_modified: None,
+            properties: SparseProperties::default(),
+        };
+        source.properties.ints.push(Property {
+            id: 93,
+            value: 1044,
+        });
+        assert_eq!(initial_physics_state(&source, 0, false) & 0x14, 0x14);
+        source.properties.bools.push(Property {
+            id: 13,
+            value: false,
+        });
+        assert_eq!(initial_physics_state(&source, 0, false) & 0x14, 0x10);
+        source.properties.bools[0].value = true;
+        source.properties.bools.push(Property {
+            id: 11,
+            value: false,
+        });
+        assert_eq!(initial_physics_state(&source, 0, false) & 0x14, 0x04);
+    }
+}

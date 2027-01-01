@@ -21,6 +21,9 @@ fn wand(entity: u32, revision: u64, elemental: f64) -> bace_magic::MagicWand {
     }
 }
 fn damage(magic: &Magic, world: &World) -> u32 {
+    projectile_damage(magic, world, EntityId(90), 4)
+}
+fn projectile_damage(magic: &Magic, world: &World, shot: EntityId, base: u32) -> u32 {
     let flying = &magic.flying[&EntityId(90)];
     let mut random = flying.random.clone();
     let spec = ProjectileSpec {
@@ -37,20 +40,21 @@ fn damage(magic: &Magic, world: &World) -> u32 {
         padding: Vec3::ZERO,
         offset: Vec3::ZERO,
         dimensions: [1, 1, 1],
-        minimum_damage: 4,
-        maximum_damage: 4,
+        minimum_damage: base,
+        maximum_damage: base,
         damage_type: 16,
         enchantment: None,
     };
     magic
-        .resolved_projectile_damage(flying, EntityId(1), EntityId(90), &spec, &mut random, world)
+        .resolved_projectile_damage(flying, EntityId(1), shot, &spec, &mut random, world)
         .unwrap()
 }
 #[test]
 fn current_wand_revision_follows_same_identity_without_switching_to_new_weapon() {
     let (mut magic, _) = super::projectile_tests::fixture(true);
-    let world = super::periodic_tests::world(true, 100);
-    for id in [1, 2, 3, 10] {
+    let mut world = super::periodic_tests::world(true, 100);
+    world.combatant_mut(EntityId(2)).unwrap().set_mode(8);
+    for id in [1, 2, 10] {
         magic
             .register_registry(
                 EntityId(id),
@@ -76,6 +80,12 @@ fn current_wand_revision_follows_same_identity_without_switching_to_new_weapon()
         .refresh_damage_profile(EntityId(2), source.clone())
         .unwrap();
     assert_eq!(damage(&magic, &world), 9);
+    world.combatant_mut(EntityId(2)).unwrap().set_mode(1);
+    assert!(
+        damage(&magic, &world) <= 3,
+        "peace before impact disables the launch wand"
+    );
+    world.combatant_mut(EntityId(2)).unwrap().set_mode(8);
     source.elemental_modifier = 5.;
     source.wand = Some(wand(20, 1, 9.));
     magic.refresh_damage_profile(EntityId(2), source).unwrap();
@@ -88,7 +98,7 @@ fn current_wand_revision_follows_same_identity_without_switching_to_new_weapon()
     new_owner.elemental_modifier = 2.;
     new_owner.wand = Some(wand(10, 2, 3.));
     magic
-        .register_damage_profile(EntityId(3), new_owner)
+        .refresh_damage_profile(EntityId(1), new_owner)
         .unwrap();
     assert_eq!(
         damage(&magic, &world),
@@ -105,4 +115,54 @@ fn current_wand_revision_follows_same_identity_without_switching_to_new_weapon()
         damage(&magic, &world) <= 3,
         "deleted wand cannot buff remaining projectile"
     );
+}
+
+#[test]
+fn native_spell_shield_uses_impact_bearing_and_live_mode() {
+    let (mut magic, mut world) = super::projectile_tests::fixture(true);
+    for id in [1, 2] {
+        magic
+            .register_registry(
+                EntityId(id),
+                EnchantmentRegistry::new(16).unwrap(),
+                false,
+                0.,
+            )
+            .unwrap();
+    }
+    world.combatant_mut(EntityId(2)).unwrap().set_mode(8);
+    let mut source = bace_magic::MagicDamageProfile::neutral(false);
+    source.wand = Some(wand(10, 1, 1.));
+    magic.flying.get_mut(&EntityId(90)).unwrap().launch_wand = source.wand.clone();
+    magic.register_damage_profile(EntityId(2), source).unwrap();
+    magic.damage_spell_levels.insert(123, 4);
+    let mut defender = bace_magic::MagicDamageProfile::neutral(false);
+    let skill = bace_gameplay_api::weapon_combat::PhysicalSkill {
+        advancement: 3,
+        base: 300,
+        current: 400,
+    };
+    defender.shield = Some((skill, 0.5));
+    defender.missile_absorption = true;
+    defender.magic_defense.current = 500;
+    magic
+        .register_damage_profile(EntityId(1), defender)
+        .unwrap();
+    // Caster behind, projectile 90 in front and 91 behind. Monster critical
+    // gives 300. ACE SpellProjectile.GetShieldMod uses base 300 even with
+    // a buff to 400, absorbing 30% in front.
+    for (mode, shot, expected) in [
+        (2, 90, 210),
+        (2, 91, 300),
+        (1, 90, 300),
+        (4, 90, 225),
+        (8, 90, 300),
+    ] {
+        world.combatant_mut(EntityId(1)).unwrap().set_mode(mode);
+        assert_eq!(
+            projectile_damage(&magic, &world, EntityId(shot), 400),
+            expected,
+            "mode {mode}, shot {shot}"
+        );
+    }
 }

@@ -4,8 +4,7 @@ use bace_persistence::{CharacterLease, OwnershipState};
 use bace_runtime::staff_spell_saves::freeze_staff_spell;
 use bace_storage_codec::{EntitySaveV1, PlayerSaveV1, PlayerSaveV2, PlayerSaveV6};
 use bace_types::{AccountId, EntityId};
-#[test]
-fn exact_spellbook_patch_preserves_other_fields_and_existing_probabilities() {
+fn fixture() -> (PlayerSaveV6, StaffSpellTicket, CharacterLease) {
     let mut state = WeenieV1 {
         schema_version: 1,
         weenie_id: 1,
@@ -59,6 +58,12 @@ fn exact_spellbook_patch_preserves_other_fields_and_existing_probabilities() {
         epoch: 2,
         state: OwnershipState::Online,
     };
+    (saved, ticket, lease)
+}
+
+#[test]
+fn exact_spellbook_patch_preserves_other_fields_and_existing_probabilities() {
+    let (saved, ticket, lease) = fixture();
     let pending = freeze_staff_spell([9; 16], &ticket, &saved, 3, lease).unwrap();
     let next = PlayerSaveV6::decode(&pending.operation().snapshots[0].bytes).unwrap();
     assert_eq!(
@@ -84,4 +89,57 @@ fn exact_spellbook_patch_preserves_other_fields_and_existing_probabilities() {
     stale.player.entity.mutation_revision = 5;
     assert!(freeze_staff_spell([9; 16], &ticket, &stale, 3, lease).is_err());
     assert!(freeze_staff_spell([0; 16], &ticket, &saved, 3, lease).is_err());
+}
+
+#[test]
+fn title_grant_preserves_existing_order_selection_and_unrelated_fields() {
+    use bace_gameplay_api::staff::{StaffBookTicket, StaffTitleTicket};
+    use bace_runtime::staff_spell_saves::freeze_staff_book;
+    let (mut saved, spell, lease) = fixture();
+    saved.player.metadata.titles = vec![700, 33];
+    saved.player.entity.state.properties.ints.splice(
+        ..0,
+        [
+            Property {
+                id: 261,
+                value: 700,
+            },
+            Property { id: 262, value: 2 },
+        ],
+    );
+    let ticket = StaffTitleTicket {
+        operation: 1,
+        context: spell.context,
+        title: None,
+        before_revision: 4,
+        after_revision: 5,
+        before: vec![33, 700],
+        after: (1..=894).collect(),
+    };
+    let freeze =
+        |ticket| freeze_staff_book([9; 16], &StaffBookTicket::Titles(ticket), &saved, 3, lease);
+    let pending = freeze(ticket.clone()).unwrap();
+    let next = PlayerSaveV6::decode(&pending.operation().snapshots[0].bytes).unwrap();
+    assert_eq!(next.player.entity.mutation_revision, 5);
+    assert_eq!(
+        next.player.metadata.titles,
+        [700, 33]
+            .into_iter()
+            .chain((1..=894).filter(|x| !matches!(x, 33 | 700)))
+            .collect::<Vec<_>>()
+    );
+    let props = &next.player.entity.state.properties;
+    for (id, value) in [(261, 700), (262, 894), (9999, 123)] {
+        assert!(props.ints.contains(&Property { id, value }));
+    }
+    assert_eq!(
+        props.spell_book,
+        saved.player.entity.state.properties.spell_book
+    );
+    let mut forged = ticket.clone();
+    forged.after.pop();
+    assert!(freeze(forged).is_err());
+    let mut stale = ticket;
+    stale.before_revision += 1;
+    assert!(freeze(stale).is_err());
 }

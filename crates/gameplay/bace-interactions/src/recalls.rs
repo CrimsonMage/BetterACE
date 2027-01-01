@@ -83,6 +83,7 @@ pub enum RecallError {
     WrongHouseType,
     MansionClosed,
     MovedTooFar,
+    NoLanding,
     MissingAssets,
     Invalid,
     Capacity,

@@ -36,12 +36,36 @@ pub fn apply(
     known_spells: &[u32],
     components: &[u32],
 ) -> Result<bool, UiError> {
+    apply_with_titles(state, request, entered, known_spells, components, &[])
+}
+
+pub fn apply_with_titles(
+    state: &mut CharacterUi,
+    request: UiRequest,
+    entered: bool,
+    known_spells: &[u32],
+    components: &[u32],
+    titles: &[u32],
+) -> Result<bool, UiError> {
     if !entered {
         return Err(UiError::BeforeEntry);
     }
     validate(state)?;
     let mut next = state.clone();
     match request {
+        UiRequest::TitleSet(title) => {
+            // The client can clear or display an earned title. Only server rewards
+            // can grant one, unlike ACE's HandleActionSetTitle -> AddTitle.
+            if title > crate::CharacterServiceState::MAX_TITLE
+                || title != 0 && titles.binary_search(&title).is_err()
+            {
+                return Err(UiError::Invalid);
+            }
+            if state.display_title == title {
+                return Err(UiError::TitleUnchanged);
+            }
+            next.display_title = title;
+        }
         UiRequest::Options {
             options1,
             options2,

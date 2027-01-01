@@ -1,6 +1,10 @@
 //! Recipes, salvage and crafting mutations.
 //!
 //! See ARCHITECTURE.md for dependency and implementation contracts.
+mod ammunition;
+pub use ammunition::{CraftOutput, CraftOutput as AmmunitionStack};
+mod keyrings;
+pub use keyrings::{KeyringAction, prepare_keyring_recipe};
 mod chance;
 mod recipe;
 mod salvage;
@@ -24,7 +28,9 @@ pub use types::{
 };
 
 mod native_recipe;
-pub use native_recipe::{NativeRecipe, NativeRecipeRows, prepare_native_recipe};
+pub use native_recipe::{
+    NativeRecipe, NativeRecipeRows, prepare_ammunition_recipe, prepare_native_recipe,
+};
 
 mod confirmation;
 pub use confirmation::propose_confirmed_craft;

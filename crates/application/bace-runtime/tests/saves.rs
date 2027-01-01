@@ -599,6 +599,8 @@ async fn owned_item_batches_keep_original_age_and_reserved_routine_service_under
         ],
         participants: vec![1, 7, 8],
         leases: vec![],
+        actor_identity: None,
+        item_identities: Vec::new(),
     };
     let due = worker.handle.try_owned_batch(&batch, age).unwrap();
     let mut critical_tickets = Vec::new();

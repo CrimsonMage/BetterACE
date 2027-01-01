@@ -1,12 +1,13 @@
-//! One simulation-owned default Shop Buy reservation. The runtime Buy route
-//! remains closed until it can freeze and deliver the joined durable operation.
+//! Simulation-owned Shop commerce reservations and exact receipt admission.
 use super::*;
+use crate::ResidentVendorOrder;
 use bace_economy::{
     VendorBuyQuote, VendorBuyQuoteError, VendorBuyRequest, VendorDefaultOffer, quote_default_buy,
 };
 use bace_gameplay_api::{ActionContext, InventoryRejection};
 use bace_inventory::{
-    InventoryItem, InventoryView, propose_vendor_purchase, select_vendor_currency_debits,
+    InventoryItem, InventoryView, propose_vendor_purchase, propose_vendor_sale,
+    select_vendor_currency_debits,
 };
 use std::collections::BTreeSet;
 
@@ -35,6 +36,7 @@ pub struct VendorBuyReservation {
     pub operation_id: String,
     pub quote: VendorBuyQuote,
     pub inventory: crate::InventoryTicket,
+    pub resident: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +82,28 @@ impl Kernel {
         prepared: &[InventoryItem],
         operation_id: String,
     ) -> Result<VendorBuyReservation, VendorBuyError> {
+        self.reserve_vendor_trade(
+            context,
+            vendor,
+            source,
+            requests,
+            prepared,
+            operation_id,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reserve_vendor_trade(
+        &mut self,
+        context: ActionContext,
+        vendor: EntityId,
+        source: VendorBuySource,
+        requests: &[VendorBuyRequest],
+        prepared: &[InventoryItem],
+        operation_id: String,
+        trade: Option<ResidentVendorOrder>,
+    ) -> Result<VendorBuyReservation, VendorBuyError> {
         if vendor.0 == 0
             || source.vendor_expected_version <= 0
             || source.revision == 0
@@ -115,38 +139,65 @@ impl Kernel {
         {
             return Err(VendorBuyError::Stale);
         }
-        let requested: BTreeSet<_> = requests.iter().map(|request| request.stock_id).collect();
-        let offers = owner
-            .stock
-            .items()
-            .iter()
-            .filter(|stock| requested.contains(&stock.id))
-            .map(|stock| {
-                offer(
-                    stock,
-                    owner.items.get(&stock.id),
-                    owner.contents.get(&stock.id),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let quote = quote_default_buy(&owner.stock, requests, &offers, source.sell_rate, 1024)
-            .map_err(VendorBuyError::Quote)?;
-        if quote.lines.is_empty() || quote.total_cost == 0 {
-            return Err(VendorBuyError::Unsupported);
-        }
-        let expected: Vec<_> = quote
-            .lines
-            .iter()
-            .flat_map(|line| line.stacks.iter().map(|&stack| (line.template, stack)))
-            .collect();
-        if expected.len() != prepared.len()
-            || expected
+        let sale = trade.as_ref().and_then(|order| order.sale.as_ref());
+        let currency = trade
+            .as_ref()
+            .map_or(PYREAL_TEMPLATE, |order| order.currency);
+        let quote = if let Some((rows, payout)) = sale {
+            if currency != PYREAL_TEMPLATE
+                || rows.is_empty()
+                || requests.len() != rows.len()
+                || *payout == 0
+                || prepared.iter().try_fold(0u32, |sum, item| {
+                    (item.template == PYREAL_TEMPLATE && item.unit_value == 1)
+                        .then(|| sum.checked_add(item.stack))
+                        .flatten()
+                }) != Some(*payout)
+            {
+                return Err(VendorBuyError::Invalid);
+            }
+            VendorBuyQuote {
+                stock_revision: owner.stock.revision(),
+                lines: vec![],
+                total_cost: *payout,
+            }
+        } else {
+            let requested: BTreeSet<_> = requests.iter().map(|request| request.stock_id).collect();
+            let offers = owner
+                .stock
+                .items()
                 .iter()
-                .zip(prepared)
-                .any(|(&(template, stack), item)| item.template != template || item.stack != stack)
-        {
-            return Err(VendorBuyError::Invalid);
-        }
+                .filter(|stock| requested.contains(&stock.id))
+                .map(|stock| {
+                    offer(
+                        stock,
+                        owner.items.get(&stock.id),
+                        owner.contents.get(&stock.id),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let quote = quote_default_buy(&owner.stock, requests, &offers, source.sell_rate, 1024)
+                .map_err(VendorBuyError::Quote)?;
+            if quote.lines.is_empty() || quote.total_cost == 0 {
+                return Err(VendorBuyError::Unsupported);
+            }
+            let expected: Vec<_> = quote
+                .lines
+                .iter()
+                .flat_map(|line| line.stacks.iter().map(|&stack| (line.template, stack)))
+                .collect();
+            if expected.len() != prepared.len()
+                || expected
+                    .iter()
+                    .zip(prepared)
+                    .any(|(&(template, stack), item)| {
+                        item.template != template || item.stack != stack
+                    })
+            {
+                return Err(VendorBuyError::Invalid);
+            }
+            quote
+        };
         let mut fresh_ids = BTreeSet::new();
         if prepared
             .iter()
@@ -167,20 +218,43 @@ impl Kernel {
                     items: &items,
                     containers: &containers,
                 };
-                let debits = select_vendor_currency_debits(
-                    context.actor,
-                    PYREAL_TEMPLATE,
-                    quote.total_cost,
-                    view(),
-                )?;
-                let proposal = propose_vendor_purchase(
-                    context.actor,
-                    PYREAL_TEMPLATE,
-                    quote.total_cost,
-                    &debits,
-                    prepared,
-                    view(),
-                )?;
+                let proposal = if let Some((rows, _)) = sale {
+                    let debits = rows
+                        .iter()
+                        .zip(requests)
+                        .map(|(row, request)| {
+                            let current = inventory
+                                .item(row.item)
+                                .ok_or(InventoryRejection::InvalidState)?;
+                            if row.item.0 != request.stock_id
+                                || row.stack as i32 != request.amount
+                                || current.revision != row.revision
+                                || current.stack != row.stack
+                                || current.unit_value != row.unit_value
+                                || current.template == PYREAL_TEMPLATE
+                            {
+                                return Err(InventoryRejection::InvalidState);
+                            }
+                            Ok((row.item, row.stack))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    propose_vendor_sale(context.actor, &debits, prepared, view())?
+                } else {
+                    let debits = select_vendor_currency_debits(
+                        context.actor,
+                        currency,
+                        quote.total_cost,
+                        view(),
+                    )?;
+                    propose_vendor_purchase(
+                        context.actor,
+                        currency,
+                        quote.total_cost,
+                        &debits,
+                        prepared,
+                        view(),
+                    )?
+                };
                 inventory.reserve(context.actor, proposal)
             })
             .map_err(VendorBuyError::Inventory)?;
@@ -220,6 +294,7 @@ impl Kernel {
             operation_id,
             quote,
             inventory,
+            resident: trade.is_some(),
         };
         let Some(owner) = self.generated_vendors.get_mut(&vendor) else {
             self.reject_inventory_inner(operation)
@@ -301,8 +376,14 @@ impl Kernel {
             || receipt.vendor != ticket.vendor
             || receipt.marker != ticket.marker
             || receipt.operation_id != ticket.operation_id
-            || Some(receipt.marker_version) != ticket.marker_expected_version.checked_add(1)
-            || Some(receipt.marker_stock_revision) != ticket.marker_stock_revision.checked_add(1)
+            || Some(receipt.marker_version)
+                != ticket
+                    .marker_expected_version
+                    .checked_add(i64::from(!ticket.resident))
+            || Some(receipt.marker_stock_revision)
+                != ticket
+                    .marker_stock_revision
+                    .checked_add(u64::from(!ticket.resident))
             || receipt.inventory.operation != ticket.inventory.operation
             || self.characters.vendor_buy_operation(ticket.inventory.actor)
                 != Some(ticket.inventory.operation)

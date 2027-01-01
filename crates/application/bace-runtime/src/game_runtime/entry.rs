@@ -1,8 +1,11 @@
 //! Publish only accepted snapshot state using the canonical session counters.
 use super::*;
+use bace_simulation::Command;
 impl GameRuntime {
     pub(super) fn poll_durability(&mut self, elapsed: Duration, unix: u64) -> Result<(), String> {
         self.online_saves.poll_writes(self.limits.work_per_poll)?;
+        self.online_saves
+            .poll_item_identities(&self.bootstrap.store)?;
         if let Some(outcome) = ready(&mut self.resolution) {
             self.online_saves.accept_resolution(outcome)?;
         }
@@ -19,11 +22,7 @@ impl GameRuntime {
             let Ok(outcome) = self.simulation.player_snapshot_outcomes().try_recv() else {
                 break;
             };
-            if self
-                .snapshot
-                .is_some_and(|(token, _)| token == outcome.correlation)
-            {
-                let (_, key) = self.snapshot.take().expect("matched snapshot");
+            if let Some(key) = self.entry_snapshots.remove(&outcome.correlation) {
                 let session = self
                     .sessions
                     .get_mut(&key)
@@ -31,7 +30,9 @@ impl GameRuntime {
                 match outcome.result {
                     Ok(snapshot) => {
                         let loading = session.loading.as_mut().ok_or("snapshot loading missing")?;
-                        if snapshot.binding() != loading.loaded.binding {
+                        if snapshot.binding() != loading.loaded.binding
+                            || snapshot.identity() != Some(loading.loaded.identity)
+                        {
                             return Err("entry snapshot identity mismatch".into());
                         }
                         loading.snapshot = Some(snapshot);
@@ -85,6 +86,8 @@ impl GameRuntime {
                     self.unexpected_snapshot = Some(outcome);
                     return Err("unmatched pet Use capture retained".into());
                 }
+            } else if self.housing.owns_capture(&outcome) {
+                self.housing.accept_capture(outcome, unix)?;
             } else if self.vendors.buy_owns_capture(&outcome) {
                 if let Err(outcome) = self.vendors.accept_buy_capture(outcome, unix) {
                     self.unexpected_snapshot = Some(outcome);
@@ -148,7 +151,9 @@ impl GameRuntime {
             } else if !self.online_saves.owns_capture(outcome.correlation) {
                 self.unexpected_snapshot = Some(outcome);
                 return Err("unrelated snapshot outcome retained".into());
-            } else if let Err((error, outcome)) = self.online_saves.accept_capture(outcome, unix) {
+            } else if let Err((error, outcome)) =
+                self.online_saves.accept_capture(outcome, elapsed, unix)
+            {
                 // A capture owned by this controller may defer on valuable holds;
                 // it retains dirty age. Only truly unrelated tokens are retained.
                 if outcome.result.is_ok() {
@@ -163,14 +168,62 @@ impl GameRuntime {
             self.draining,
             self.limits.work_per_poll,
         )?;
-        if self.snapshot.is_none() {
+        Ok(())
+    }
+
+    // A write may have waited longer than the capture interval. Let logout
+    // claim the now-free baseline before another capture can reserve it.
+    // Blocked detachments still get normal save service on this same turn.
+    pub(super) fn refill_routine_captures(&mut self, elapsed: Duration) -> Result<(), String> {
+        if self.unexpected_snapshot.is_some() {
+            return Ok(());
+        }
+        let input = self.simulation.input();
+        for _ in 0..self
+            .limits
+            .work_per_poll
+            .min(self.online_saves.routine_capture_limit())
+        {
             let token = self.token()?;
-            self.online_saves.request_capture(
-                &self.simulation.input(),
-                token,
-                elapsed,
-                self.draining,
-            )?;
+            if !self
+                .online_saves
+                .request_capture(&input, token, elapsed, self.draining)?
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn request_entry_snapshot(&mut self, key: SessionKey) -> Result<(), String> {
+        if self.entry_snapshots.len() >= self.limits.loading
+            || self.entry_snapshots.values().any(|pending| *pending == key)
+        {
+            return Ok(());
+        }
+        let binding = self.sessions[&key]
+            .loading
+            .as_ref()
+            .ok_or("snapshot loading missing")?
+            .loaded
+            .binding;
+        let correlation = self.token()?;
+        let request = bace_simulation::PlayerSnapshotRequest {
+            correlation,
+            binding,
+            operation: None,
+        };
+        match self
+            .simulation
+            .input()
+            .try_submit(Command::PlayerSnapshot(request))
+        {
+            Ok(()) => {
+                self.entry_snapshots.insert(correlation, key);
+            }
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                return Err("entry snapshot ingress closed".into());
+            }
         }
         Ok(())
     }
@@ -194,6 +247,7 @@ impl GameRuntime {
             let tick = loading.snapshot.as_ref().expect("entry snapshot").tick();
             loading.first_settle_tick.get_or_insert(tick);
             if loading.settle_attempts >= 300 {
+                loading.phase = lifecycle::Phase::EntryFailed;
                 return Err(format!(
                     "entry physics did not settle after 300 accepted snapshots: first tick {:?}, last tick {}, grounded {}, position {:?}, velocity {:?}, saved PlayerStatus {:?}",
                     loading.first_settle_tick,
@@ -342,7 +396,7 @@ impl GameRuntime {
         Ok(())
     }
 }
-fn entry_limits(bytes: usize) -> bace_replication::LoginProjectionLimits {
+pub(super) fn entry_limits(bytes: usize) -> bace_replication::LoginProjectionLimits {
     bace_replication::LoginProjectionLimits {
         batch: bace_replication::BatchLimits {
             max_messages: 4096,
@@ -370,7 +424,7 @@ fn entry_limits(bytes: usize) -> bace_replication::LoginProjectionLimits {
             max_filters: 1024,
             max_string_bytes: 4096,
         },
-        max_titles: 1024,
+        max_titles: 4096,
         max_container_items: 1024,
     }
 }

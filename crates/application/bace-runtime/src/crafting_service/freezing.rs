@@ -81,6 +81,7 @@ pub(super) fn freeze(
                 })
                 .collect::<Vec<_>>();
             crafting_saves::freeze_craft(CraftFreezeInput {
+                ammunition: &work.generated,
                 proposal,
                 player: &player,
                 source,

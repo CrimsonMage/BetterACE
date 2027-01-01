@@ -27,6 +27,8 @@ pub struct MagicProcPolicy {
     pub cloak_tenth: f32,
     pub cloak_level: f32,
     pub sigil_rates: [f32; 3],
+    /// Per-equipped-sigil ACE LumAugSurgeChanceRating contribution, after combat mode.
+    pub sigil_bonus: f32,
 }
 impl Default for MagicProcPolicy {
     fn default() -> Self {
@@ -37,6 +39,7 @@ impl Default for MagicProcPolicy {
             cloak_tenth: 0.025,
             cloak_level: 0.01,
             sigil_rates: [0.005, 0.0075, 0.01],
+            sigil_bonus: 0.,
         }
     }
 }
@@ -140,7 +143,8 @@ pub fn magic_sigil_procs(
     policy: MagicProcPolicy,
     flags: impl Fn(u32) -> Option<u32>,
 ) -> Result<Vec<MagicItemProc>, E> {
-    if sigils.len() > 3 || owner == 0 {
+    if sigils.len() > 3 || owner == 0 || !policy.sigil_bonus.is_finite() || policy.sigil_bonus < 0.
+    {
         return Err(E::InvalidState);
     }
     let mut slots = [None; 3];
@@ -161,7 +165,8 @@ pub fn magic_sigil_procs(
     for (slot, sigil) in slots.into_iter().enumerate() {
         if let Some(sigil) = sigil {
             caster = sigil.item;
-            let rate = f64::from(policy.sigil_rates[slot] * sigil.level as f32);
+            let rate =
+                f64::from(policy.sigil_rates[slot] * sigil.level as f32 + policy.sigil_bonus);
             if !rate.is_finite() || rate < 0.0 {
                 return Err(E::InvalidState);
             }

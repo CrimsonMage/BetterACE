@@ -44,6 +44,13 @@ impl World {
     pub fn is_anchor(&self, id: EntityId) -> bool {
         self.anchors.contains(&id)
     }
+
+    /// Register a static portal after the same-owner authored-region insert.
+    pub fn mark_authored_portal(&mut self, id: EntityId) {
+        assert!(self.actors[&id].body.is_authored_static());
+        self.anchors.insert(id);
+    }
+
     pub fn remove_anchor(&mut self, id: EntityId) -> Option<Actor> {
         if self.anchors.contains(&id) {
             self.remove(id)

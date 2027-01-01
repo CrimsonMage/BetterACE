@@ -183,8 +183,7 @@ impl GameRuntime {
                         .collect(),
                 });
             self.crafting.failures.insert(key, error);
-            self.crafting.quotes.remove(&key);
-            self.crafting.pending = None;
+            self.crafting.finish_pending();
             return Ok(());
         }
         if matches!(p.phase, Phase::Done) {
@@ -213,8 +212,7 @@ impl GameRuntime {
                         .map(|m| (m.queue, m.bytes))
                         .collect(),
                 });
-            self.crafting.quotes.remove(&key);
-            self.crafting.pending = None;
+            self.crafting.finish_pending();
             return Ok(());
         }
         let Some(completion) = &p.completion else {
@@ -359,6 +357,53 @@ impl GameRuntime {
                 });
             }
         }
+        let mut created = Vec::new();
+        let mut sequences = Vec::new();
+        for (slot, stack) in decision.ammunition.iter().enumerate() {
+            let id = bace_types::EntityId(stack.id);
+            let saved = self
+                .online_saves
+                .inventory_baseline(binding.actor.0, stack.id)
+                .ok_or("committed ammunition baseline missing")?;
+            if replica.item_properties.contains_key(&id)
+                || !matches!(saved.placement,
+                bace_storage_codec::ItemPlacementV2::Contained {container,slot:at,equipped:0,..} if container==binding.actor.0 && at==slot as u32)
+            {
+                return Err("ammunition placement or sequence collision".into());
+            }
+            let seq = bace_replication::Sequences::new(256)
+                .map_err(|e| format!("ammunition counters: {e:?}"))?;
+            created.push(crate::player_entry::prepare_entry_object(
+                stack.id,
+                &saved.entity.state,
+                crate::player_entry::prepare_item_model(
+                    &saved.entity.state,
+                    &appearance.borrowed(character.char_gen()),
+                )?,
+                super::super::inventory::output::committed_state(saved, &seq)?,
+            )?);
+            sequences.push((id, seq));
+        }
+        for (slot, object) in created.iter().enumerate() {
+            steps.push(InventoryProjection::Create(object));
+            steps.push(InventoryProjection::Event(
+                bace_wire::InventoryEvent::PutInContainer {
+                    object_id: decision.ammunition[slot].id,
+                    container_id: binding.actor.0,
+                    placement: slot as i32,
+                    container_type: 0,
+                },
+            ));
+        }
+        if native.recipe.keyring.is_some() || !native.recipe.ammunition.is_empty() {
+            steps.push(InventoryProjection::PrivateProperty {
+                property: 5,
+                value: bace_wire::PropertyValue::Int(
+                    i32::try_from(completion.work.ticket.inventory.actor_burden)
+                        .map_err(|_| "ammunition burden overflow")?,
+                ),
+            });
+        }
         for update in &decision.property_updates {
             let item = bace_types::EntityId(match update.participant {
                 bace_crafting::Participant::Source => input.source.id,
@@ -385,33 +430,49 @@ impl GameRuntime {
                 value,
             });
         }
-        let text = bace_crafting::tinker_result_text(
-            &input.context,
-            &input.source,
-            &input.target,
-            &p.assets.as_ref().expect("validated assets").materials,
-            decision.success,
-        )
-        .map_err(|e| format!("tinkering result text: {e:?}"))?;
-        steps.push(InventoryProjection::System {
-            text: &text,
-            chat_type: 0x18,
-        });
+        let authored = native.recipe.keyring.is_some() || !native.recipe.ammunition.is_empty();
+        let text = if authored {
+            if decision.success {
+                native.source.success_message.clone()
+            } else {
+                native.source.fail_message.clone()
+            }
+        } else {
+            Some(
+                bace_crafting::tinker_result_text(
+                    &input.context,
+                    &input.source,
+                    &input.target,
+                    &p.assets.as_ref().expect("validated assets").materials,
+                    decision.success,
+                )
+                .map_err(|e| format!("tinkering result text: {e:?}"))?,
+            )
+        };
+        if let Some(text) = text.as_deref().filter(|text| !text.is_empty()) {
+            steps.push(InventoryProjection::System {
+                text,
+                chat_type: 0x18,
+            });
+        }
         for id in [input.source.id, input.target.id] {
             if let Some(object) = updated.get(&bace_types::EntityId(id)) {
                 steps.push(InventoryProjection::Update(object));
             }
         }
-        let mut observer_messages = vec![(
-            binding.actor,
-            9,
-            bace_wire::ChatMessage::System {
-                text: &text,
-                chat_type: 0x18,
-            }
-            .encode()
-            .map_err(|e| e.to_string())?,
-        )];
+        let mut observer_messages = Vec::new();
+        if !authored && let Some(text) = text.as_deref() {
+            observer_messages.push((
+                binding.actor,
+                9,
+                bace_wire::ChatMessage::System {
+                    text,
+                    chat_type: 0x18,
+                }
+                .encode()
+                .map_err(|e| e.to_string())?,
+            ));
+        }
         for id in [input.source.id, input.target.id] {
             if let Some(object) = updated.get(&bace_types::EntityId(id)) {
                 observer_messages.push((
@@ -455,6 +516,9 @@ impl GameRuntime {
                 .map(|m| (binding.actor, m.queue, m.bytes)),
         );
         let batch = batch.owner;
+        for (id, seq) in sequences {
+            replica.item_properties.insert(id, seq);
+        }
         for change in &completion.work.ticket.inventory.changes {
             if change.after.place == bace_inventory::ItemPlace::Removed {
                 replica.item_properties.remove(&change.after.id);
@@ -480,8 +544,7 @@ impl GameRuntime {
                 })
                 .collect(),
         )?;
-        self.crafting.quotes.remove(&key);
-        self.crafting.pending = None;
+        self.crafting.finish_pending();
         Ok(())
     }
 }

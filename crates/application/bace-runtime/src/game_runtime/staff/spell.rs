@@ -1,21 +1,21 @@
-//! Valuable staff spellbook changes share routine-save barriers and snapshots.
+//! Valuable staff spellbook and title changes share routine-save barriers and snapshots.
 use super::*;
-use crate::staff_spell_saves::{PendingStaffSpellSave, StaffSpellResolution};
-use bace_gameplay_api::staff::{StaffAction, StaffSpellTicket};
+use crate::staff_spell_saves::{PendingStaffBookSave, StaffBookResolution};
+use bace_gameplay_api::staff::{StaffAction, StaffBookTicket};
 use bace_simulation::{
     Command, PlayerSnapshotOperation, PlayerSnapshotOutcome, PlayerSnapshotRequest,
 };
-pub(super) struct SpellPending {
-    pub ticket: StaffSpellTicket,
-    phase: SpellPhase,
+pub(super) struct BookPending {
+    pub ticket: StaffBookTicket,
+    phase: BookPhase,
 }
-enum SpellPhase {
+enum BookPhase {
     Barrier,
     CaptureReady,
     Capturing(u64),
     Captured(Arc<bace_simulation::PlayerReadSnapshot>, u64),
     Saving {
-        save: Box<PendingStaffSpellSave>,
+        save: Box<PendingStaffBookSave<StaffBookTicket>>,
         submitted: bool,
     },
     Owner {
@@ -23,55 +23,59 @@ enum SpellPhase {
         queued: bool,
     },
 }
-impl SpellPending {
-    pub(super) fn new(ticket: StaffSpellTicket) -> Self {
+impl BookPending {
+    pub(super) fn new(ticket: StaffBookTicket) -> Self {
         Self {
             ticket,
-            phase: SpellPhase::Barrier,
+            phase: BookPhase::Barrier,
         }
     }
     pub(super) fn owns_capture(&self, outcome: &PlayerSnapshotOutcome) -> bool {
-        matches!(self.phase,SpellPhase::Capturing(c) if c==outcome.correlation)
+        matches!(self.phase,BookPhase::Capturing(c) if c==outcome.correlation)
     }
 }
 impl GameRuntime {
-    pub(in crate::game_runtime::staff) fn accept_staff_spell_capture(
+    pub(in crate::game_runtime::staff) fn accept_staff_book_capture(
         &mut self,
         outcome: PlayerSnapshotOutcome,
         unix: u64,
     ) -> Result<(), String> {
         let p = self
             .staff
-            .spell
+            .book
             .as_mut()
-            .ok_or("missing staff spell capture")?;
+            .ok_or("missing staff book capture")?;
         if !p.owns_capture(&outcome) {
-            return Err("staff spell capture correlation".into());
+            return Err("staff book capture correlation".into());
         }
         match outcome.result {
-            Ok(snapshot) => p.phase = SpellPhase::Captured(snapshot, unix),
+            Ok(snapshot) => p.phase = BookPhase::Captured(snapshot, unix),
             Err(error) => {
-                p.phase = SpellPhase::CaptureReady;
-                return Err(format!("staff spell capture: {error:?}"));
+                p.phase = BookPhase::CaptureReady;
+                return Err(format!("staff book capture: {error:?}"));
             }
         }
         Ok(())
     }
-    pub(in crate::game_runtime::staff) fn poll_staff_spell(&mut self) -> Result<(), String> {
+    pub(in crate::game_runtime::staff) fn poll_staff_book(&mut self) -> Result<(), String> {
         let correlation = self.token()?;
-        let Some(p) = &mut self.staff.spell else {
+        let Some(p) = &mut self.staff.book else {
             return Ok(());
         };
-        let actor = p.ticket.context.actor.0;
+        let actor = p.ticket.context().actor.0;
+        let operation = match &p.ticket {
+            StaffBookTicket::Spell(t) => PlayerSnapshotOperation::StaffSpell(t.operation),
+            StaffBookTicket::Titles(t) => PlayerSnapshotOperation::StaffTitles(t.operation),
+        };
         match &mut p.phase {
-            SpellPhase::Barrier => {
+            BookPhase::Barrier => {
                 if self.online_saves.critical_ready(&[actor])? {
                     self.online_saves.begin_critical(&[actor])?;
-                    p.phase = SpellPhase::CaptureReady;
+                    p.phase = BookPhase::CaptureReady;
                 }
             }
-            SpellPhase::CaptureReady => {
-                let c = p.ticket.context;
+            BookPhase::CaptureReady => {
+                let c = p.ticket.context();
                 if self
                     .simulation
                     .input()
@@ -82,34 +86,31 @@ impl GameRuntime {
                             account: c.account,
                             session: c.session,
                         },
-                        operation: Some((
-                            PlayerSnapshotOperation::StaffSpell(p.ticket.operation),
-                            p.ticket.before_revision,
-                        )),
+                        operation: Some((operation, p.ticket.before_revision())),
                     }))
                     .is_ok()
                 {
-                    p.phase = SpellPhase::Capturing(correlation);
+                    p.phase = BookPhase::Capturing(correlation);
                 }
             }
-            SpellPhase::Capturing(_) => {}
-            SpellPhase::Captured(snapshot, unix) => {
+            BookPhase::Capturing(_) => {}
+            BookPhase::Captured(snapshot, unix) => {
                 let (baseline, version, lease) = self
                     .online_saves
                     .baseline(actor)
-                    .ok_or("staff spell baseline missing")?;
+                    .ok_or("staff book baseline missing")?;
                 let saved = crate::player_saves::freeze_player_operation_baseline(
                     baseline,
                     snapshot,
-                    PlayerSnapshotOperation::StaffSpell(p.ticket.operation),
-                    p.ticket.before_revision,
+                    operation,
+                    p.ticket.before_revision(),
                     *unix,
                 )
                 .map_err(|e| e.to_string())?;
                 let mut id = [0; 16];
                 id[..8].copy_from_slice(&self.bootstrap.world_owner.epoch().to_le_bytes());
-                id[8..].copy_from_slice(&p.ticket.operation.to_le_bytes());
-                let mut save = crate::staff_spell_saves::freeze_staff_spell(
+                id[8..].copy_from_slice(&p.ticket.operation().to_le_bytes());
+                let mut save = crate::staff_spell_saves::freeze_staff_book(
                     id, &p.ticket, &saved, version, lease,
                 )
                 .map_err(|e| e.to_string())?;
@@ -117,12 +118,12 @@ impl GameRuntime {
                     self.online_saves.operation_inventory_changes(snapshot)?,
                 )
                 .map_err(|e| e.to_string())?;
-                p.phase = SpellPhase::Saving {
+                p.phase = BookPhase::Saving {
                     save: Box::new(save),
                     submitted: false,
                 };
             }
-            SpellPhase::Saving { save, submitted } => {
+            BookPhase::Saving { save, submitted } => {
                 if !*submitted {
                     match save.submit(&self.saves.handle) {
                         Ok(()) => *submitted = true,
@@ -134,19 +135,19 @@ impl GameRuntime {
                 if let Some(result) = save.poll() {
                     *submitted = false;
                     match result {
-                        StaffSpellResolution::Uncertain(error) => return Err(error),
-                        StaffSpellResolution::Rejected { .. } => {
-                            p.phase = SpellPhase::Owner {
+                        StaffBookResolution::Uncertain(error) => return Err(error),
+                        StaffBookResolution::Rejected { .. } => {
+                            p.phase = BookPhase::Owner {
                                 rows: None,
                                 queued: false,
                             }
                         }
-                        StaffSpellResolution::Committed { .. } => {
+                        StaffBookResolution::Committed { .. } => {
                             let mut rows = save.operation().snapshots.clone();
                             for row in &mut rows {
                                 row.expected_version += 1;
                             }
-                            p.phase = SpellPhase::Owner {
+                            p.phase = BookPhase::Owner {
                                 rows: Some(rows),
                                 queued: false,
                             };
@@ -154,18 +155,23 @@ impl GameRuntime {
                     }
                 }
             }
-            SpellPhase::Owner { rows, queued } => {
+            BookPhase::Owner { rows, queued } => {
                 if !*queued {
-                    let action = if rows.is_some() {
-                        StaffAction::SpellCommitted(p.ticket.clone())
-                    } else {
-                        StaffAction::SpellRejected(p.ticket.clone())
+                    let action = match &p.ticket {
+                        StaffBookTicket::Spell(t) if rows.is_some() => {
+                            StaffAction::SpellCommitted(t.clone())
+                        }
+                        StaffBookTicket::Spell(t) => StaffAction::SpellRejected(t.clone()),
+                        StaffBookTicket::Titles(t) => StaffAction::TitlesResolved {
+                            ticket: t.clone(),
+                            committed: rows.is_some(),
+                        },
                     };
                     if self
                         .simulation
                         .input()
                         .try_submit(Command::Staff(StaffCommand {
-                            token: p.ticket.operation,
+                            token: p.ticket.operation(),
                             action,
                         }))
                         .is_ok()
@@ -177,36 +183,39 @@ impl GameRuntime {
         }
         Ok(())
     }
-    pub(in crate::game_runtime::staff) fn finish_staff_spell(
+    pub(in crate::game_runtime::staff) fn finish_staff_book(
         &mut self,
         token: u64,
         result: Result<(), bace_gameplay_api::staff::StaffError>,
     ) -> Result<bool, String> {
-        let Some(p) = &mut self.staff.spell else {
+        let Some(p) = &mut self.staff.book else {
             return Ok(true);
         };
-        let SpellPhase::Owner { rows, queued } = &mut p.phase else {
-            return Err("staff spell outcome before durable result".into());
+        let BookPhase::Owner { rows, queued } = &mut p.phase else {
+            return Err("staff book outcome before durable result".into());
         };
-        if token != p.ticket.operation || !*queued {
-            return Err("staff spell receipt correlation".into());
+        if token != p.ticket.operation() || !*queued {
+            return Err("staff book receipt correlation".into());
         }
         if rows.is_some() && result.is_err()
             || rows.is_none() && result != Err(bace_gameplay_api::staff::StaffError::Stale)
         {
             *queued = false;
             self.staff.failure = Some(format!(
-                "staff spell owner rejected durable commit: {result:?}"
+                "staff book owner rejected durable commit: {result:?}"
             ));
             return Ok(false);
         }
         if let Some(rows) = rows {
             self.online_saves.finish_critical(rows)?;
+            if let StaffBookTicket::Titles(t) = &p.ticket {
+                self.staff.titles = Some(titles::Delivery::new(t));
+            }
         } else {
             self.online_saves
-                .cancel_critical(&[p.ticket.context.actor.0])?;
+                .cancel_critical(&[p.ticket.context().actor.0])?;
         }
-        self.staff.spell = None;
+        self.staff.book = None;
         Ok(true)
     }
 }

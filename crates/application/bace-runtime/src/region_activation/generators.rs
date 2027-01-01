@@ -2,9 +2,14 @@
 //! explicit held roots; the valid immutable batch is admitted by one owner command.
 use super::*;
 use bace_gameplay_api::{GeneratorIdentity, GeneratorLink, GeneratorLocation};
+use bace_geometry::Vec3;
+use bace_physics::GeometryError;
 use bace_simulation::{PreparedGeneratorRegion, PreparedGeneratorRoot};
 use bace_types::EntityId;
 use sha2::{Digest, Sha256};
+
+#[cfg(test)]
+mod tests;
 
 pub struct PreparedGeneratorActivation {
     pub admission: PreparedGeneratorRegion,
@@ -110,12 +115,18 @@ impl PreparedRegionActivation {
                 admission.creatures.push((id, c.clone()));
             }
         }
-        for instance in self
-            .content
-            .instances
-            .iter()
-            .filter(|i| !i.source.is_link_child)
-        {
+        for instance in self.content.instances.iter().filter(|i| {
+            !i.source.is_link_child
+                || self.door_switches.contains_key(&EntityId(i.source.guid))
+                || i.template.weenie_type == 55
+                    && self.content.instances.iter().any(|parent| {
+                        parent.template.weenie_type == 53
+                            && parent
+                                .links
+                                .iter()
+                                .any(|link| link.child_guid == i.source.guid)
+                    })
+        }) {
             let source = &instance.source;
             let location = GeneratorLocation {
                 cell: source.obj_cell_id,
@@ -267,8 +278,7 @@ impl PreparedRegionActivation {
                 &visible,
             )
             .map_err(|error| format!("root {:#x} cell {:#x}: {error}", entity.0, location.cell))?;
-        let position =
-            bace_geometry::Vec3::new(location.origin[0], location.origin[1], location.origin[2]);
+        let position = Vec3::new(location.origin[0], location.origin[1], location.origin[2]);
         let authored_static = template.weenie_type == 7;
         if authored_static {
             self.geometry.validate_authored_static_placement(
@@ -277,15 +287,34 @@ impl PreparedRegionActivation {
                 &physical.shape,
             )
         } else {
-            self.geometry.validate_placement(
+            let can_settle = template.weenie_type == 19
+                || (creature.is_some() && (1..=64).contains(&(location.cell & 0xffff)));
+            checked_root_position(
+                &self.geometry,
                 location.cell,
                 position,
                 &physical.shape,
-                &[],
-                entity.0,
+                entity,
+                can_settle,
             )
+            .map(|accepted| location.origin[2] = accepted.z)
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| format!("root {:#x} cell {:#x}: {error}", entity.0, location.cell))?;
+        let portal = authored_static
+            .then(|| {
+                crate::portal_preparation::prepare_portal_anchor(
+                    entity.0,
+                    template,
+                    bace_interactions::PortalPosition {
+                        cell: location.cell,
+                        origin: location.origin,
+                        rotation: [q[3], q[0], q[1], q[2]],
+                    },
+                )
+                .map(Arc::new)
+                .map_err(|error| format!("authored portal template: {error:?}"))
+            })
+            .transpose()?;
         let definition = if template.properties.generators.is_empty() && template.weenie_type != 12
         {
             None
@@ -306,6 +335,10 @@ impl PreparedRegionActivation {
                 .find(|p| p.id == id)
                 .map(|p| p.value)
         };
+        // ACE PhysicsObj.FindObjCollisions and FindObjCollisions_Inner.
+        // The stationary body remains usable and visible. Doors use the live
+        // motion hook for solidity, and a mobile creature must never be pinned.
+        let authored_ethereal = creature.is_none() && physical.shape.is_ethereal();
         let container = if crate::generator_preparation::is_container_template(template.weenie_type)
             && loadout.is_none()
         {
@@ -334,12 +367,42 @@ impl PreparedRegionActivation {
         } else {
             None
         };
+        // Pinned ACE Chest.SetEphemeralValues starts closed. Keep only the
+        // lock of a physically placed chest, never a future generator child.
+        let chest = if template.weenie_type == 20 {
+            let properties = &template.properties;
+            let use_radius = properties
+                .floats
+                .iter()
+                .find(|p| p.id == 54)
+                .map_or(0., |p| p.value as f32);
+            let code = properties
+                .strings
+                .iter()
+                .find(|p| p.id == 12)
+                .map(|p| p.value.as_str());
+            if !(0.0..=192.0).contains(&use_radius)
+                || code.is_some_and(|s| s.len() > 256 || s.contains('\0'))
+            {
+                return Err("unsupported chest lock data".into());
+            }
+            Some(bace_simulation::PreparedChest {
+                locked: properties.bools.iter().any(|p| p.id == 3 && p.value),
+                code: code.map(Arc::from),
+                use_radius,
+            })
+        } else {
+            None
+        };
         batch.roots.push(PreparedGeneratorRoot {
+            chest,
             script: None,
             entity,
             location,
             shape: physical.shape.clone(),
             authored_static,
+            authored_ethereal,
+            portal,
             creature,
             loadout: loadout.cloned(),
         });
@@ -352,6 +415,35 @@ impl PreparedRegionActivation {
         Ok(())
     }
 }
+
+/// ACE PhysicsObj.enter_world and GDLE CPhysicsObj::enter_world both try
+/// placement with sliding. Cold roots only recover shallow floor contacts
+/// straight up in their resolved cell, using their unchanged collision shape.
+fn checked_root_position(
+    geometry: &GeometryRegion,
+    cell: u32,
+    position: Vec3,
+    shape: &CollisionShape,
+    entity: EntityId,
+    can_settle: bool,
+) -> Result<Vec3, GeometryError> {
+    let validate = |candidate| geometry.validate_placement(cell, candidate, shape, &[], entity.0);
+    match validate(position) {
+        Ok(()) => return Ok(position),
+        Err(GeometryError::Invalid) if can_settle => {}
+        Err(error) => return Err(error),
+    }
+    for step in 1_u16..=20 {
+        let candidate = position + Vec3::new(0.0, 0.0, f32::from(step) * 0.005);
+        match validate(candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(GeometryError::Invalid) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(GeometryError::Invalid)
+}
+
 pub(crate) fn identity(entity: EntityId, epoch: u64, revision: u64) -> GeneratorIdentity {
     let mut h = Sha256::new();
     h.update(b"BetterACE generator activation v1");

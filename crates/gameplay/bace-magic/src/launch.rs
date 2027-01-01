@@ -15,6 +15,20 @@ pub struct ProjectileLaunch {
     pub position: Vec3,
     pub velocity: Vec3,
 }
+impl ProjectileLaunch {
+    /// Rotate an authored local setup center through the same source frame
+    /// as the launch offset. The caster and visual origin are unchanged.
+    pub fn collision_offset(self, local: Vec3) -> Result<Vec3, E> {
+        if !local.is_finite() || local.length_squared() > 400. || !self.velocity.is_finite() {
+            return Err(E::InvalidGeometry);
+        }
+        if local == Vec3::ZERO {
+            return Ok(local);
+        }
+        unit(self.velocity).ok_or(E::InvalidGeometry)?;
+        Ok(heading_frame(self.velocity, local))
+    }
+}
 pub(super) fn valid(a: ProjectileActorFrame) -> bool {
     a.position.is_finite()
         && a.velocity.is_finite()

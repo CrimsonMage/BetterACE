@@ -14,7 +14,7 @@ pub use isaac::{ClientKeys, Isaac};
 pub use optional::OptionalHeaders;
 pub use primitives::{Reader, Writer};
 mod handshake;
-pub use handshake::{ConnectRequest, decode_connect_response};
+pub use handshake::{ConnectRequest, decode_connect_response, encode_connectless_login_failure};
 mod login;
 pub use login::{LoginCredential, LoginRequest, NetAuthType};
 

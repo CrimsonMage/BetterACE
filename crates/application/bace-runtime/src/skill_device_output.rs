@@ -184,6 +184,8 @@ fn confirmation_kind(device: PreparedSkillDevice) -> SkillDeviceConfirmationType
         PreparedSkillDevice::Specialize(_) | PreparedSkillDevice::Lower(_) => {
             SkillDeviceConfirmationType::AlterSkill
         }
-        PreparedSkillDevice::Augment { .. } => SkillDeviceConfirmationType::Augmentation,
+        PreparedSkillDevice::Stat { .. } | PreparedSkillDevice::Augment { .. } => {
+            SkillDeviceConfirmationType::Augmentation
+        }
     }
 }

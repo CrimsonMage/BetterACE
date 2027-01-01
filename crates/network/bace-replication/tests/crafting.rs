@@ -244,6 +244,7 @@ fn proficiency_spend_precedes_usedone_and_queued_grant_with_atomic_counters() {
         maximum_level: 275,
         update_properties: true,
         quest_amount: None,
+        available_luminance: None,
         next_credit_level: None,
         vitals: vec![],
     };

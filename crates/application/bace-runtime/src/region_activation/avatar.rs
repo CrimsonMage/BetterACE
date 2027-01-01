@@ -49,9 +49,10 @@ impl VerifiedRegionAssets {
             &mut budget,
         )?)
         .map_err(|e| e.to_string())?;
-        let spells =
-            bace_dat::SpellTable::decode(&read(&mut self.portal, 0x0e00000e, &mut budget)?)
-                .map_err(|e| e.to_string())?;
+        let spells = self
+            .portal
+            .read_spell_table(&mut budget)
+            .map_err(|e| e.to_string())?;
         let quality_filter = Arc::new(
             bace_dat::QualityFilter::decode(&read(
                 &mut self.portal,
@@ -107,7 +108,7 @@ impl VerifiedRegionAssets {
             ),
             quality_filter,
             vitals,
-            spells: Arc::new(spells),
+            spells,
             shape,
             locomotion,
             motions,

@@ -1,8 +1,17 @@
 use bace_inventory::{WieldCriterion, WieldPolicy, WieldValues, check_wield_requirements};
-struct Values;
+#[derive(Default)]
+struct Values {
+    fletching: Option<(u32, u32, u32)>,
+    missile: Option<(u32, u32, u32)>,
+}
 impl WieldValues for Values {
     fn skill(&self, key: i32) -> Option<(u32, u32, u32)> {
-        (key == 1).then_some((50, 100, 2))
+        match key {
+            1 => Some((50, 100, 2)),
+            37 => self.fletching,
+            47 => self.missile,
+            _ => None,
+        }
     }
     fn attribute(&self, key: i32) -> Option<(u32, u32)> {
         (key == 1).then_some((50, 100))
@@ -63,7 +72,7 @@ fn original_ace_wield_requirements_all_kinds_slots_heritages_and_bypass() {
             }
             _ => panic!("unexpected fixture"),
         };
-        let actual = check_wield_requirements(p, &Values)
+        let actual = check_wield_requirements(p, &Values::default())
             .err()
             .map_or(0, |e| e.weenie_error().unwrap());
         assert_eq!(i64::from(actual), expected, "{row}");
@@ -80,7 +89,60 @@ fn missing_owned_stat_fails_closed_without_panicking() {
         difficulty: 1,
     };
     assert_eq!(
-        check_wield_requirements(p, &Values),
+        check_wield_requirements(p, &Values::default()),
         Err(bace_inventory::WieldFailure::MissingValue)
     );
+}
+
+#[test]
+fn prismatic_ammunition_applies_training_and_base_thresholds_independently() {
+    // ACE World v0.9.295. Verified against the nine actual result templates
+    // in bace-runtime's complete_recipe_tables.
+    let mut p = policy();
+    p.valid_locations = 0x800000;
+    for (fletching, missile, specialized) in
+        [(250, 250, false), (350, 290, false), (375, 300, true)]
+    {
+        let mut rows = vec![
+            (158, 2),
+            (159, 37),
+            (160, fletching),
+            (270, 2),
+            (271, 47),
+            (272, missile),
+        ];
+        if specialized {
+            rows = vec![
+                (158, 8),
+                (159, 37),
+                (160, 3),
+                (270, 2),
+                (271, 37),
+                (272, fletching),
+                (273, 2),
+                (274, 47),
+                (275, missile),
+            ];
+        }
+        p.criteria = WieldCriterion::from_ints(rows.into_iter().rev());
+        for (training, base, weapons, allowed) in [
+            (2, fletching, missile, !specialized),
+            (3, fletching, missile, true),
+            (3, fletching - 1, missile, false),
+            (3, fletching, missile - 1, false),
+        ] {
+            let values = Values {
+                fletching: Some((base as u32, 500, training)),
+                missile: Some((weapons as u32, 500, 2)),
+            };
+            assert_eq!(
+                check_wield_requirements(p, &values),
+                if allowed {
+                    Ok(())
+                } else {
+                    Err(bace_inventory::WieldFailure::SkillTooLow)
+                }
+            );
+        }
+    }
 }

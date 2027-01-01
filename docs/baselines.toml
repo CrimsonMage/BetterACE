@@ -6,6 +6,12 @@ commit = "47edade3bd3f6044b676d4eb877c4965c7eda62b"
 client_version = "1802"
 local_forks_are_reference = false
 
+[retail_client_reference]
+repository = "https://github.com/CrimsonMage/retail_client_source"
+commit = "da50a01324b658ff3b9bbc0ccc69094671865cff"
+index = "INDEX/acclient_source_index.csv"
+scope = "Indexed client input, motion, item inspection and combat review. This source cannot establish server-only rules or stock-client playback."
+
 [world_base]
 repository = "https://github.com/ACEmulator/ACE-World-16PY"
 commit = "8bcf8f5f3f71dde51c9ebdbacdaf553dd8308aa5"

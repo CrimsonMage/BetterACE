@@ -16,7 +16,9 @@ struct FrozenInput {
     power: f32,
     angle: f64,
     stamina: u32,
+    burden_modifier: f64,
     in_combat: bool,
+    pose: bace_combat::physical::DefensePose,
     rolls: PhysicalRolls,
 }
 impl FrozenInput {
@@ -30,7 +32,9 @@ impl FrozenInput {
             power: i.power,
             angle: i.target_angle_degrees,
             stamina: i.defender_stamina,
+            burden_modifier: i.defender_burden_modifier,
             in_combat: i.defender_in_combat,
+            pose: i.defender_pose,
             rolls: i.rolls,
         }
     }
@@ -43,7 +47,9 @@ impl FrozenInput {
         i.power = self.power;
         i.target_angle_degrees = self.angle;
         i.defender_stamina = self.stamina;
+        i.defender_burden_modifier = self.burden_modifier;
         i.defender_in_combat = self.in_combat;
+        i.defender_pose = self.pose;
         i.rolls = self.rolls;
         i
     }
@@ -181,7 +187,7 @@ impl Combat {
     pub(crate) fn resume_physical_procs(
         &mut self,
         world: &mut World,
-        inventory: &crate::inventory::Inventory,
+        inventory: &mut crate::inventory::Inventory,
     ) {
         let now = self.simulation_tick as f64 / 30.0;
         self.step_physical(world, now, Some(inventory), true);
@@ -219,10 +225,9 @@ impl Combat {
         self.physical_attacks.iter().any(|(source, attack)| {
             attack.hook_cost.is_some()
                 && (*source == actor
-                    || attack
-                        .pending_targets
-                        .as_ref()
-                        .is_some_and(|targets| targets.0[..targets.1].contains(&Some(actor))))
+                    || attack.pending_targets.as_ref().is_some_and(|targets| {
+                        targets.aliases[..targets.count].contains(&Some(actor))
+                    }))
         }) || self
             .physical_hits
             .keys()

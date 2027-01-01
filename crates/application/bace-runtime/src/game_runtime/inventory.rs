@@ -1,5 +1,6 @@
-//! One retained valuable inventory action across cold preparation, owner proposal,
-//! immutable save, owner receipt and canonical reliable output admission.
+//! Retained inventory actions across owner proposal, immutable save, owner
+//! receipt and canonical reliable output admission.
+mod carried;
 mod cold;
 mod equipment;
 mod equipment_output;
@@ -71,6 +72,10 @@ pub(super) enum InventoryIngress {
 }
 struct Pending {
     key: SessionKey,
+    // Keep the original source and ordered request after submission, including
+    // while a fresh split item is the focus of a prepared equipment action.
+    action: InventoryRequest,
+    sequence: u32,
     item: EntityId,
     rejected: bool,
     binding: CharacterBinding,
@@ -83,36 +88,104 @@ struct Pending {
     motions: VecDeque<bace_simulation::InventoryMotion>,
     completion: Option<InventoryCompletion>,
 }
-pub(super) struct InventoryRuntime {
-    pub(super) service: InventoryService,
+const MAX_PARALLEL_INVENTORY_LANES: usize = 16;
+
+fn inventory_lane_budget(sessions: usize, occupied: usize) -> usize {
+    (sessions.div_ceil(100).max(1) * 4)
+        .min(MAX_PARALLEL_INVENTORY_LANES)
+        .saturating_sub(occupied)
+}
+
+#[derive(Clone, Copy)]
+struct EquipmentIntent {
+    key: SessionKey,
+    binding: CharacterBinding,
+    context: ActionContext,
+    request: InventoryRequest,
+}
+
+#[derive(Clone, Copy)]
+enum LaneOwner {
+    World,
+    Equipment(usize),
+}
+
+#[derive(Default)]
+struct InventoryLane {
+    service: InventoryService,
     pending: Option<Pending>,
     cold: Option<Job<Result<cold::Prepared, String>>>,
     unexpected: Option<Box<InventoryOutcome>>,
     unexpected_completion: Option<InventoryCompletion>,
-    failures: BTreeMap<SessionKey, String>,
     equipment: Option<equipment::EquipmentRuntime>,
-    avatar_dat: Option<(AvatarKey, Arc<crate::player_assets::PreparedAvatarDat>)>,
 }
-impl InventoryRuntime {
-    pub(super) fn new() -> Self {
-        Self {
-            service: InventoryService::new(),
-            pending: None,
-            cold: None,
-            unexpected: None,
-            unexpected_completion: None,
-            failures: BTreeMap::new(),
-            equipment: None,
-            avatar_dat: None,
-        }
-    }
-    pub(super) fn has_pending(&self) -> bool {
+
+impl InventoryLane {
+    fn has_pending(&self) -> bool {
         self.pending.is_some()
             || self.cold.is_some()
             || self.service.requires_drain()
             || self.unexpected.is_some()
             || self.unexpected_completion.is_some()
     }
+
+    fn contains(&self, key: SessionKey) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.key == key)
+    }
+
+    fn owns_outcome(&self, outcome: &InventoryOutcome) -> bool {
+        self.service.owns_response(outcome.correlation)
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.correlation == outcome.correlation && p.request.is_none())
+    }
+}
+
+pub(super) struct InventoryRuntime {
+    world: InventoryLane,
+    equipment_lanes: [Option<Box<InventoryLane>>; MAX_PARALLEL_INVENTORY_LANES],
+    equipment_queue: VecDeque<EquipmentIntent>,
+    carried: carried::CarriedMoves,
+    unexpected: Option<Box<InventoryOutcome>>,
+    failures: BTreeMap<SessionKey, String>,
+    avatar_dat: Option<(AvatarKey, Arc<crate::player_assets::PreparedAvatarDat>)>,
+}
+
+impl InventoryRuntime {
+    pub(super) fn new() -> Self {
+        Self {
+            world: InventoryLane::default(),
+            equipment_lanes: Default::default(),
+            equipment_queue: VecDeque::new(),
+            carried: Default::default(),
+            unexpected: None,
+            failures: BTreeMap::new(),
+            avatar_dat: None,
+        }
+    }
+
+    fn lanes(&self) -> impl Iterator<Item = (LaneOwner, &InventoryLane)> {
+        std::iter::once((LaneOwner::World, &self.world)).chain(
+            self.equipment_lanes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, lane)| Some((LaneOwner::Equipment(index), lane.as_deref()?))),
+        )
+    }
+
+    pub(super) fn has_pending(&self) -> bool {
+        self.carried.has_pending()
+            || !self.equipment_queue.is_empty()
+            || self.unexpected.is_some()
+            || self.lanes().any(|(_, lane)| lane.has_pending())
+    }
+
+    #[cfg(test)]
+    pub(super) fn action_active(&self, key: SessionKey) -> bool {
+        self.carried.contains_active(key) || self.lanes().any(|(_, lane)| lane.contains(key))
+    }
+
     #[cfg(test)]
     pub(super) fn cached_avatar_dat(
         &self,
@@ -120,41 +193,86 @@ impl InventoryRuntime {
         self.avatar_dat.as_ref().map(|(_, dat)| dat)
     }
 }
+
 impl GameRuntime {
+    fn with_inventory_lane<T>(
+        &mut self,
+        owner: LaneOwner,
+        run: impl FnOnce(&mut Self, &mut InventoryLane) -> T,
+    ) -> T {
+        match owner {
+            LaneOwner::World => {
+                let mut lane = std::mem::take(&mut self.inventory.world);
+                let result = run(self, &mut lane);
+                self.inventory.world = lane;
+                result
+            }
+            LaneOwner::Equipment(index) => {
+                let mut lane = self.inventory.equipment_lanes[index]
+                    .take()
+                    .expect("active equipment owner");
+                let result = run(self, &mut lane);
+                if lane.has_pending() {
+                    self.inventory.equipment_lanes[index] = Some(lane);
+                }
+                result
+            }
+        }
+    }
+
     pub fn inventory_failure(&self, key: SessionKey) -> Option<&str> {
         self.inventory
             .failures
             .get(&key)
             .map(String::as_str)
+            .or_else(|| self.inventory.carried.failure(key))
             .or_else(|| {
-                self.inventory_ingress_blocked(key)
-                    .then(|| self.inventory.service.blocked())
-                    .flatten()
+                self.inventory
+                    .lanes()
+                    .find(|(_, lane)| lane.contains(key))?
+                    .1
+                    .service
+                    .blocked()
             })
     }
+
     pub(super) fn inventory_ingress_blocked(&self, key: SessionKey) -> bool {
-        self.inventory
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.key == key)
-    }
-    pub(super) fn retry_inventory(&mut self, key: SessionKey) -> bool {
-        if self.inventory_ingress_blocked(key)
-            && self
+        self.inventory.carried.contains(key)
+            || self.inventory.lanes().any(|(_, lane)| lane.contains(key))
+            || self
                 .inventory
+                .equipment_queue
+                .iter()
+                .any(|intent| intent.key == key)
+    }
+
+    pub(super) fn retry_inventory(&mut self, key: SessionKey) -> bool {
+        if self.inventory.carried.contains(key) {
+            return self.inventory.carried.retry(key);
+        }
+        let owner = self
+            .inventory
+            .lanes()
+            .find(|(_, lane)| lane.contains(key))
+            .map(|(owner, _)| owner);
+        let Some(owner) = owner else {
+            return false;
+        };
+        self.with_inventory_lane(owner, |runtime, lane| {
+            if lane
                 .equipment
                 .as_mut()
-                .is_some_and(|p| p.failure.take().is_some())
-        {
-            self.inventory.failures.remove(&key);
-            true
-        } else if self.inventory_ingress_blocked(key) && self.inventory.service.blocked().is_some()
-        {
-            self.inventory.service.retry();
-            true
-        } else {
-            false
-        }
+                .is_some_and(|gear| gear.failure.take().is_some())
+            {
+                runtime.inventory.failures.remove(&key);
+                true
+            } else if lane.service.blocked().is_some() {
+                lane.service.retry();
+                true
+            } else {
+                false
+            }
+        })
     }
     pub(super) fn forget_inventory_session(&mut self, key: SessionKey) -> Result<(), String> {
         if self.inventory_ingress_blocked(key) {
@@ -206,7 +324,7 @@ impl GameRuntime {
         // Characters has one cursor shared with other gameplay actions, whose
         // contexts use the ordered message sequence. Mixing the two counters
         // rejects valid retail inventory requests after unrelated actions.
-        if self.inventory.has_pending() {
+        if self.inventory_ingress_blocked(key) {
             return Ok(InventoryIngress::Blocked);
         }
         if !self.players.entered(binding.actor) || session.terminated || session.disconnected {
@@ -215,29 +333,59 @@ impl GameRuntime {
         if binding.account != session.account.id || binding.session.0 != key.generation {
             return Err("inventory authenticated binding mismatch".into());
         }
-        let equipped_source = self.online_saves.inventory_baseline(binding.actor.0,item_id(decoded.request).0).is_some_and(|i|matches!(i.placement,bace_storage_codec::ItemPlacementV2::Contained{equipped,..}if equipped!=0));
+        let source_row = self
+            .online_saves
+            .inventory_baseline(binding.actor.0, item_id(decoded.request).0);
+        let split = matches!(
+            decoded.request,
+            InventoryRequest::SplitToContainer { .. }
+                | InventoryRequest::SplitToWorld { .. }
+                | InventoryRequest::SplitToWield { .. }
+        );
+        let missing_wield_source = matches!(decoded.request, InventoryRequest::SplitToWield { .. })
+            && source_row.is_none();
+        if missing_wield_source
+            || (split && self.online_saves.inventory_count(binding.actor.0) >= 1023)
+        {
+            // Rejections retain output on the world lane. Never replace a
+            // different player's in-flight physical request.
+            if self.inventory.world.has_pending() || self.inventory.unexpected.is_some() {
+                return Ok(InventoryIngress::Blocked);
+            }
+            self.reject_inventory_ingress(
+                key,
+                binding,
+                context.sequence,
+                decoded.request,
+                if missing_wield_source {
+                    "split-to-wield source missing"
+                } else {
+                    "player inventory snapshot capacity"
+                }
+                .into(),
+            );
+            return Ok(InventoryIngress::Accepted);
+        }
+        let equipped_source = source_row.is_some_and(|source| {
+            matches!(source.placement, bace_storage_codec::ItemPlacementV2::Contained {
+                equipped, ..
+            } if equipped != 0)
+        });
         if matches!(
             decoded.request,
             InventoryRequest::Equip { .. } | InventoryRequest::SplitToWield { .. }
         ) || equipped_source && matches!(decoded.request, InventoryRequest::Move { .. })
         {
-            self.diagnostic(
-                "info",
-                "game.equip_request",
-                &format!(
-                    "session {} generation {}: {:?}",
-                    key.id, key.generation, decoded.request
-                ),
-            );
-            self.begin_inventory_equipment(key, binding, context, decoded.request)
-                .map_err(|error| {
-                    self.diagnostic(
-                        "error",
-                        "game.equip_failure",
-                        &format!("session {} generation {}: {error}", key.id, key.generation),
-                    );
-                    error
-                })?;
+            if self.inventory.equipment_queue.len() >= self.limits.sessions {
+                return Ok(InventoryIngress::Blocked);
+            }
+            self.inventory.failures.remove(&key);
+            self.inventory.equipment_queue.push_back(EquipmentIntent {
+                key,
+                binding,
+                context,
+                request: decoded.request,
+            });
             return Ok(InventoryIngress::Accepted);
         }
         let source = cold::owned_source(binding.actor, decoded.request, |id| {
@@ -245,6 +393,13 @@ impl GameRuntime {
                 .inventory_baseline(binding.actor.0, id)
                 .map(|row| (&row.entity.state, &row.placement))
         });
+        let carried = source.is_ok() && matches!(decoded.request, InventoryRequest::Move { .. });
+        if (carried && self.inventory.carried.queue_full(self.limits.sessions))
+            || (!carried
+                && (self.inventory.world.has_pending() || self.inventory.unexpected.is_some()))
+        {
+            return Ok(InventoryIngress::Blocked);
+        }
         if let InventoryRequest::Move {
             item,
             container,
@@ -264,17 +419,18 @@ impl GameRuntime {
                 ),
             );
         }
-        if matches!(
-            decoded.request,
-            InventoryRequest::SplitToContainer { .. } | InventoryRequest::SplitToWorld { .. }
-        ) && self.online_saves.inventory_count(binding.actor.0) >= 1023
-        {
-            self.reject_inventory_ingress(
-                key,
-                binding,
-                decoded.request,
-                "player inventory snapshot capacity".into(),
-            );
+        if carried {
+            self.inventory.carried.enqueue(
+                carried::CarriedIntent {
+                    key,
+                    binding,
+                    context,
+                    request: decoded.request,
+                    accepted_at: self.last_elapsed,
+                },
+                self.limits.sessions,
+            )?;
+            self.inventory.failures.remove(&key);
             return Ok(InventoryIngress::Accepted);
         }
         if source.is_err()
@@ -284,9 +440,11 @@ impl GameRuntime {
             )
         {
             let correlation = self.token()?;
-            self.inventory.pending = Some(Pending {
+            self.inventory.world.pending = Some(Pending {
                 key,
                 item: item_id(decoded.request),
+                action: decoded.request,
+                sequence: context.sequence,
                 rejected: false,
                 binding,
                 correlation,
@@ -306,7 +464,8 @@ impl GameRuntime {
             });
             return Ok(InventoryIngress::Accepted);
         }
-        let source = source.expect("owned source checked");
+        let source = matches!(decoded.request, InventoryRequest::SplitToContainer { .. })
+            .then(|| source.expect("owned source checked").clone());
         let correlation = self.token()?;
         let authority = cold::authority(binding.actor);
         let request = InventoryPreparedRequest {
@@ -316,7 +475,7 @@ impl GameRuntime {
             split: None,
             drop: None,
         };
-        let split = matches!(decoded.request, InventoryRequest::SplitToContainer { .. });
+        let split = source.is_some();
         let prepared = (!split).then(cold::Prepared::ordinary);
         let command = (!split).then(|| {
             Box::new(InventoryCommand {
@@ -324,11 +483,11 @@ impl GameRuntime {
                 kind: InventoryCommandKind::ProposeOwned(Box::new(request)),
             })
         });
-        if split {
+        if let Some(source) = source {
             let store = self.bootstrap.store.clone();
             let generation = self.bootstrap.pack.generation.clone();
             let manifest = self.bootstrap.assets.clone();
-            self.inventory.cold = Some(Box::pin(cold::prepare_split(
+            self.inventory.world.cold = Some(Box::pin(cold::prepare_split(
                 store,
                 generation,
                 manifest,
@@ -338,9 +497,11 @@ impl GameRuntime {
             )));
         }
         self.inventory.failures.remove(&key);
-        self.inventory.pending = Some(Pending {
+        self.inventory.world.pending = Some(Pending {
             key,
             item: item_id(decoded.request),
+            action: decoded.request,
+            sequence: context.sequence,
             rejected: false,
             binding,
             correlation,
@@ -358,13 +519,16 @@ impl GameRuntime {
         &mut self,
         key: SessionKey,
         binding: CharacterBinding,
+        sequence: u32,
         request: InventoryRequest,
         reason: String,
     ) {
         self.inventory.failures.insert(key, reason);
-        self.inventory.pending = Some(Pending {
+        self.inventory.world.pending = Some(Pending {
             key,
             item: item_id(request),
+            action: request,
+            sequence,
             rejected: true,
             binding,
             correlation: 0,
@@ -378,21 +542,228 @@ impl GameRuntime {
         });
     }
     pub(super) fn poll_inventory(&mut self) -> Result<(), String> {
-        self.poll_inventory_equipment()?;
-        if self.inventory.unexpected.is_some() || self.inventory.unexpected_completion.is_some() {
+        let received = self.poll_inventory_outcomes();
+        let world = self.with_inventory_lane(LaneOwner::World, Self::poll_inventory_lane);
+        let carried = self.poll_carried_inventory();
+        let equipment = self.poll_equipment_lanes();
+        received.and(world).and(carried).and(equipment)
+    }
+
+    fn poll_equipment_lanes(&mut self) -> Result<(), String> {
+        let mut first_error = None;
+        let occupied = self.inventory.equipment_lanes.iter().flatten().count();
+        let mut admissions = inventory_lane_budget(self.sessions.len(), occupied);
+        for index in 0..MAX_PARALLEL_INVENTORY_LANES {
+            if admissions != 0
+                && self.inventory.equipment_lanes[index].is_none()
+                && let Some(intent) = self.inventory.equipment_queue.front().copied()
+            {
+                let correlation = self.token()?;
+                self.inventory.equipment_lanes[index] =
+                    Some(Box::new(equipment::new_lane(intent, correlation)));
+                self.inventory.equipment_queue.pop_front();
+                admissions -= 1;
+                self.diagnostic(
+                    "info",
+                    "game.equip_request",
+                    &format!(
+                        "session {} generation {}: {:?}",
+                        intent.key.id, intent.key.generation, intent.request
+                    ),
+                );
+            }
+            if self.inventory.equipment_lanes[index].is_some() {
+                let result =
+                    self.with_inventory_lane(LaneOwner::Equipment(index), |runtime, lane| {
+                        let equipment = runtime.poll_inventory_equipment(lane);
+                        let work = runtime.poll_inventory_lane(lane);
+                        equipment.and(work)
+                    });
+                if let Err(error) = result {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    fn poll_inventory_outcomes(&mut self) -> Result<(), String> {
+        if self.inventory.unexpected.is_some() {
             return Err("uncorrelated inventory outcome retained".into());
         }
-        if let Some(done) = ready(&mut self.inventory.cold) {
-            let pending = self
+        let mut first_error = None;
+        for _ in 0..self.limits.work_per_poll {
+            if self
                 .inventory
+                .world
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.motions.len() >= 8)
+            {
+                break;
+            }
+            let Ok(outcome) = self.simulation.inventory_outcomes().try_recv() else {
+                break;
+            };
+            let outcome = match self
+                .inventory
+                .carried
+                .route_outcome(outcome, self.bootstrap.world_owner.epoch())
+            {
+                Ok(()) => continue,
+                Err(value) => value,
+            };
+            let owner = self
+                .inventory
+                .lanes()
+                .find(|(_, lane)| lane.owns_outcome(&outcome))
+                .map(|(owner, _)| owner);
+            let Some(owner) = owner else {
+                self.inventory.unexpected = Some(Box::new(outcome));
+                return Err("uncorrelated inventory proposal retained".into());
+            };
+            if let Err(error) = self.with_inventory_lane(owner, |runtime, lane| {
+                runtime.accept_inventory_outcome(lane, outcome)
+            }) {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    fn accept_inventory_outcome(
+        &mut self,
+        lane: &mut InventoryLane,
+        outcome: InventoryOutcome,
+    ) -> Result<(), String> {
+        let outcome = match lane.service.accept_outcome(outcome) {
+            Ok(()) => return Ok(()),
+            Err(value) => *value,
+        };
+        let retry_token = if matches!(outcome.result, Err(InventoryRejection::StaleSnapshot)) {
+            Some(self.token()?)
+        } else {
+            None
+        };
+        // A late response to inspection or motion must never turn a saving
+        // operation back into a rejection and release its session early.
+        let Some(pending) = lane.pending.as_mut().filter(|p| {
+            p.correlation == outcome.correlation
+                && !p.saving
+                && !p.rejected
+                && p.request.is_none()
+                && p.inspection.is_none()
+                && lane.cold.is_none()
+        }) else {
+            lane.unexpected = Some(Box::new(outcome));
+            return Err("uncorrelated inventory proposal retained".into());
+        };
+        match outcome.result {
+            Ok(InventoryDecision::Inspected(evidence))
+                if evidence.request == pending.action
+                    && evidence.context.actor == pending.binding.actor
+                    && evidence.context.account == pending.binding.account
+                    && evidence.context.session == pending.binding.session
+                    && evidence.context.sequence == pending.sequence
+                    && pending.prepared.is_none() =>
+            {
+                pending.inspection = Some(evidence);
+            }
+            Ok(InventoryDecision::MotionStarted) => {}
+            Ok(InventoryDecision::Motion(motion)) if motion.actor == pending.binding.actor => {
+                pending.motions.push_back(motion);
+            }
+            Ok(InventoryDecision::Proposed(operation))
+                if operation.binding == pending.binding
+                    && operation.request == pending.action
+                    && pending.prepared.as_ref().is_some_and(|prepared| {
+                        operation
+                            .ticket
+                            .proposal
+                            .validate_transfer_quantities(
+                                pending.action,
+                                prepared.fresh.as_ref().map(|stack| stack.item.id),
+                            )
+                            .is_ok()
+                    }) =>
+            {
+                let prepared = pending
+                    .prepared
+                    .as_mut()
+                    .ok_or("inventory proposal missing cold inputs")?;
+                let work = InventoryWork {
+                    binding: pending.binding,
+                    storage_views: operation
+                        .storage_fence
+                        .into_iter()
+                        .map(|view| bace_persistence::StorageViewFence {
+                            actor: view.binding.actor.0,
+                            house: view.container.house.0,
+                            generation: view.access_generation,
+                            purpose: bace_persistence::StorageViewPurpose::Storage,
+                        })
+                        .collect(),
+                    operation: *operation,
+                    fresh: prepared.fresh.take(),
+                    external: std::mem::take(&mut prepared.external),
+                    world_epoch: self.bootstrap.world_owner.epoch(),
+                };
+                if let Err(work) = lane.service.stage(work) {
+                    // Never lose a successfully reserved proposal on adapter failure.
+                    prepared.fresh = work.fresh;
+                    prepared.external = work.external;
+                    lane.unexpected = Some(Box::new(InventoryOutcome {
+                        correlation: outcome.correlation,
+                        result: Ok(InventoryDecision::Proposed(Box::new(work.operation))),
+                    }));
+                    return Err(
+                        "inventory service staging rejected; exact proposal retained".into(),
+                    );
+                }
+                pending.saving = true;
+            }
+            Err(error) => {
+                if error == InventoryRejection::StaleSnapshot
+                    && let Some(attempt) = lane.equipment.as_mut().and_then(|gear| {
+                        gear.restart_stale(pending, retry_token.expect("stale token"))
+                    })
+                {
+                    let detail = format!(
+                        "session {} generation {} item {:#010x}: recapturing accepted player revision (attempt {attempt}/2)",
+                        pending.key.id, pending.key.generation, pending.item.0
+                    );
+                    self.diagnostic("info", "game.equipment_snapshot_stale", &detail);
+                    return Ok(());
+                }
+                self.inventory
+                    .failures
+                    .insert(pending.key, format!("inventory rejected: {error:?}"));
+                pending.rejected = true;
+            }
+            Ok(result) => {
+                lane.unexpected = Some(Box::new(InventoryOutcome {
+                    correlation: outcome.correlation,
+                    result: Ok(result),
+                }));
+                return Err("unexpected inventory proposal response retained".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn poll_inventory_lane(&mut self, lane: &mut InventoryLane) -> Result<(), String> {
+        if lane.unexpected.is_some() || lane.unexpected_completion.is_some() {
+            return Err("uncorrelated lane inventory outcome retained".into());
+        }
+        if let Some(done) = ready(&mut lane.cold) {
+            let pending = lane
                 .pending
                 .as_mut()
                 .ok_or("inventory cold completion has no owner")?;
             match done {
                 Ok(mut prepared) => {
                     if let Some(dat) = prepared.equipment_dat.as_ref()
-                        && let Some(key) = self
-                            .inventory
+                        && let Some(key) = lane
                             .equipment
                             .as_ref()
                             .and_then(equipment::EquipmentRuntime::avatar_key)
@@ -418,111 +789,14 @@ impl GameRuntime {
                 }
             }
         }
-        for _ in 0..self.limits.work_per_poll {
-            if self
-                .inventory
-                .pending
-                .as_ref()
-                .is_some_and(|p| p.motions.len() >= 8)
-            {
-                break;
-            }
-            let Ok(outcome) = self.simulation.inventory_outcomes().try_recv() else {
-                break;
-            };
-            let outcome = match self.inventory.service.accept_outcome(outcome) {
-                Ok(()) => continue,
-                Err(value) => *value,
-            };
-            let retry_token = if matches!(outcome.result, Err(InventoryRejection::StaleSnapshot)) {
-                Some(self.token()?)
-            } else {
-                None
-            };
-            let Some(pending) = self
-                .inventory
-                .pending
-                .as_mut()
-                .filter(|p| p.correlation == outcome.correlation && p.request.is_none())
-            else {
-                self.inventory.unexpected = Some(Box::new(outcome));
-                return Err("uncorrelated inventory proposal retained".into());
-            };
-            match outcome.result {
-                Ok(InventoryDecision::Inspected(evidence)) => {
-                    pending.inspection = Some(evidence);
-                }
-                Ok(InventoryDecision::MotionStarted) => {}
-                Ok(InventoryDecision::Motion(motion)) => {
-                    pending.motions.push_back(motion);
-                }
-                Ok(InventoryDecision::Proposed(operation)) => {
-                    let prepared = pending
-                        .prepared
-                        .as_mut()
-                        .ok_or("inventory proposal missing cold inputs")?;
-                    let work = InventoryWork {
-                        binding: pending.binding,
-                        operation: *operation,
-                        fresh: prepared.fresh.take(),
-                        external: std::mem::take(&mut prepared.external),
-                        storage_views: vec![],
-                        world_epoch: self.bootstrap.world_owner.epoch(),
-                    };
-                    if let Err(work) = self.inventory.service.stage(work) {
-                        // Never lose a successfully reserved proposal on adapter failure.
-                        prepared.fresh = work.fresh;
-                        prepared.external = work.external;
-                        self.inventory.unexpected = Some(Box::new(InventoryOutcome {
-                            correlation: outcome.correlation,
-                            result: Ok(InventoryDecision::Proposed(Box::new(work.operation))),
-                        }));
-                        return Err(
-                            "inventory service staging rejected; exact proposal retained".into(),
-                        );
-                    }
-                    pending.saving = true;
-                }
-                Err(error) => {
-                    if error == InventoryRejection::StaleSnapshot
-                        && let Some(attempt) = self.inventory.equipment.as_mut().and_then(|gear| {
-                            gear.restart_stale(pending, retry_token.expect("stale token"))
-                        })
-                    {
-                        let detail = format!(
-                            "session {} generation {} item {:#010x}: recapturing accepted player revision (attempt {attempt}/2)",
-                            pending.key.id, pending.key.generation, pending.item.0
-                        );
-                        self.diagnostic("info", "game.equipment_snapshot_stale", &detail);
-                        continue;
-                    }
-                    self.inventory
-                        .failures
-                        .insert(pending.key, format!("inventory rejected: {error:?}"));
-                    pending.rejected = true;
-                }
-                Ok(result) => {
-                    self.inventory.unexpected = Some(Box::new(InventoryOutcome {
-                        correlation: outcome.correlation,
-                        result: Ok(result),
-                    }));
-                    return Err("unexpected inventory proposal response retained".into());
-                }
-            }
-        }
-        if self.inventory.cold.is_none()
-            && self
-                .inventory
+        if lane.cold.is_none()
+            && lane
                 .pending
                 .as_ref()
                 .is_some_and(|p| p.inspection.is_some())
             && self.world.is_some()
         {
-            let p = self
-                .inventory
-                .pending
-                .as_ref()
-                .expect("inspected operation");
+            let p = lane.pending.as_ref().expect("inspected operation");
             let actor = self
                 .online_saves
                 .baseline(p.binding.actor.0)
@@ -583,27 +857,22 @@ impl GameRuntime {
                 > 1023
             {
                 let key = p.key;
-                let pending = self
-                    .inventory
-                    .pending
-                    .as_mut()
-                    .expect("inspected operation");
+                let pending = lane.pending.as_mut().expect("inspected operation");
                 pending.inspection = None;
                 pending.rejected = true;
                 self.inventory
                     .failures
                     .insert(key, "inventory acquisition capacity".into());
-                return self.project_inventory();
+                return self.project_inventory(lane);
             }
-            let evidence = *self
-                .inventory
+            let evidence = *lane
                 .pending
                 .as_mut()
                 .expect("inspected operation")
                 .inspection
                 .take()
                 .expect("inspected operation");
-            self.inventory.cold = Some(Box::pin(physical::prepare(
+            lane.cold = Some(Box::pin(physical::prepare(
                 self.bootstrap.store.clone(),
                 self.bootstrap.pack.generation.clone(),
                 self.bootstrap.assets.clone(),
@@ -613,7 +882,11 @@ impl GameRuntime {
                 owned,
             )));
         }
-        if let Some(pending) = &mut self.inventory.pending
+        if lane
+            .equipment
+            .as_ref()
+            .is_none_or(|gear| gear.revision_verified)
+            && let Some(pending) = &mut lane.pending
             && let Some(command) = pending.request.take()
         {
             match self
@@ -633,25 +906,25 @@ impl GameRuntime {
             }
         }
         let correlation = self.token()?;
-        let durable = self.inventory.service.poll(
+        let durable = lane.service.poll(
             &self.simulation.input(),
             &mut self.online_saves,
             &self.saves.handle,
             correlation,
         );
-        if let Some(completion) = self.inventory.service.take_completion() {
-            let Some(pending) = self.inventory.pending.as_mut().filter(|p| {
+        if let Some(completion) = lane.service.take_completion() {
+            let Some(pending) = lane.pending.as_mut().filter(|p| {
                 p.binding == completion.work.binding && p.saving && p.completion.is_none()
             }) else {
-                self.inventory.unexpected_completion = Some(completion);
+                lane.unexpected_completion = Some(completion);
                 return Err(
                     "inventory completion ownership mismatch; exact result retained".into(),
                 );
             };
             pending.completion = Some(completion);
         }
-        if self.register_inventory_world_sources()? {
-            self.project_inventory()?;
+        if self.register_inventory_world_sources(lane)? {
+            self.project_inventory(lane)?;
         }
         durable
     }

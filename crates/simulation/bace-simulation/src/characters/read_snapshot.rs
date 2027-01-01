@@ -67,6 +67,8 @@ impl Characters {
             crate::PlayerSnapshotOperation::VendorBuy(operation) => {
                 operation != 0 && entry.vendor_buy == Some(operation)
             }
+            // The kernel checks the exact housing participant reservation.
+            crate::PlayerSnapshotOperation::Housing(operation) => operation != 0,
             // Kernel verifies the exact pending pet ticket and inventory hold.
             crate::PlayerSnapshotOperation::Pet(operation) => {
                 operation != 0 && entry.equipment.is_none()
@@ -95,10 +97,11 @@ impl Characters {
             }
             crate::PlayerSnapshotOperation::StaffSpell(id) => {
                 id != 0
-                    && entry
-                        .staff_spell
-                        .as_ref()
-                        .is_some_and(|t| t.operation == id)
+                    && matches!(&entry.staff_book, Some(bace_gameplay_api::staff::StaffBookTicket::Spell(t)) if t.operation == id)
+            }
+            crate::PlayerSnapshotOperation::StaffTitles(id) => {
+                id != 0
+                    && matches!(&entry.staff_book, Some(bace_gameplay_api::staff::StaffBookTicket::Titles(t)) if t.operation == id)
             }
         };
         if !owned || entry.progression.revision() != revision {

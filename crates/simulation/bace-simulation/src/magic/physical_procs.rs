@@ -85,7 +85,7 @@ impl Magic {
                     key.attacker.0,
                     sigil_target.map(|target| target.0),
                     sigil_rolls,
-                    bace_magic::MagicProcPolicy::default(),
+                    Self::sigil_policy(world, key.attacker)?,
                     |spell| self.damage_spell_flags.get(&spell).copied(),
                 )
                 .map_err(|_| CastRejection::InvalidState)?,

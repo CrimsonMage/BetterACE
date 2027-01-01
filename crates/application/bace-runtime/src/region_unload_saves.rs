@@ -176,16 +176,7 @@ pub fn freeze_region_unload(
                 .map_err(|e| e.to_string())?;
             let mut before = captured.item.clone();
             before.revision = saved.entity.mutation_revision;
-            before.structure = saved
-                .entity
-                .state
-                .properties
-                .ints
-                .iter()
-                .find(|v| v.id == 92)
-                .map(|v| u32::try_from(v.value))
-                .transpose()
-                .map_err(|_| "negative saved structure")?;
+            before.structure = crate::game_inventory::structure(&saved.entity.state)?;
             before.stack = saved
                 .entity
                 .state

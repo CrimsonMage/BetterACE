@@ -45,6 +45,7 @@ impl Kernel {
         if source.0 < 0x80000000 || source_item.place == ItemPlace::Removed {
             return Err(E::AccessDenied);
         }
+        source_item.transfer_amount(request)?;
         let mut rows = BTreeSet::new();
         let source_root = self.inventory_live_root(context.actor, source, &mut rows)?;
         let destination_root = match destination {
@@ -55,6 +56,19 @@ impl Kernel {
             return Err(E::AccessDenied);
         }
         let target = source_root.or(destination_root);
+        let house_view = target
+            .map(|id| self.checked_house_view(context, id))
+            .transpose()?
+            .flatten();
+        if let Some(view) = house_view
+            && destination_root.is_some()
+            && matches!(view.container.kind, HouseContainerKind::Hook { .. })
+            && (source_item.is_container
+                || !matches!(request,
+                InventoryRequest::Move { container, .. } if container == view.container.id))
+        {
+            return Err(E::AccessDenied);
+        }
         // Corpse admission is an explicit Open transaction. Even the victim
         // and killer must own the live viewer before moving its contents.
         if let Some(corpse) = target.filter(|id| self.world.corpse(*id).is_some())
@@ -79,7 +93,7 @@ impl Kernel {
         ) {
             return Err(E::InvalidEquip);
         }
-        if let Some(root) = source_root {
+        if let Some(root) = source_root.or(destination_root.filter(|_| house_view.is_some())) {
             for id in self.inventory.world_tree(root)? {
                 rows.insert(id);
             }
@@ -88,6 +102,7 @@ impl Kernel {
             return Err(E::Capacity);
         }
         Ok(InventoryInspection {
+            house_view,
             context,
             request,
             epoch: body.accepted().epoch(),
@@ -152,7 +167,7 @@ impl Kernel {
     pub(in crate::kernel) fn start_inventory_live(
         &mut self,
         correlation: u64,
-        prepared: Box<InventoryLivePrepared>,
+        mut prepared: Box<InventoryLivePrepared>,
     ) -> Result<InventoryDecision, E> {
         if self.inventory_commands.capacity < 2
             || self.inventory_commands.live.len() >= self.inventory_commands.capacity.min(64)
@@ -162,7 +177,8 @@ impl Kernel {
         }
         let current =
             self.inspect_inventory_live(prepared.evidence.context, prepared.evidence.request)?;
-        if current.epoch != prepared.evidence.epoch
+        if current.house_view != prepared.evidence.house_view
+            || current.epoch != prepared.evidence.epoch
             || current.target != prepared.evidence.target
             || current.motion != prepared.evidence.motion
             || current.rows != prepared.evidence.rows
@@ -206,6 +222,20 @@ impl Kernel {
         };
         if prepared.constructed_acquisition != constructed_source {
             return Err(E::InvalidState);
+        }
+        // Bind the open source view while this owner accepts the approach.
+        // Reopening a container must not authorize an earlier pickup.
+        prepared.request.authority.source_view = self.inventory_live_source_view(
+            current.context.actor,
+            current.request,
+            current.target,
+        )?;
+        if let Some(view) = current.house_view
+            && self
+                .inventory
+                .owned(current.context.actor, ids(current.request).0)
+        {
+            prepared.request.authority.destination_view = Some(view.view_generation);
         }
         self.inventory_commands.live.insert(
             correlation,
@@ -310,7 +340,7 @@ impl Kernel {
                         return Ok(true);
                     }
                 }
-                return Ok(self.world.source_motion_token(actor) != Some(token));
+                return Ok(!self.world.has_pending_motion_token(actor, token));
             }
             _ => {}
         }
@@ -326,6 +356,7 @@ impl Kernel {
                 if !self.inventory_live_approach(live)? {
                     return Ok(false);
                 }
+                self.recheck_inventory_source(&live.prepared)?;
                 let motion = self.inventory_live_pickup(live)?;
                 let chain = live
                     .prepared
@@ -377,11 +408,7 @@ impl Kernel {
                 if !self.inventory_live_in_range(live)? {
                     return Err(E::OutOfRange);
                 }
-                for before in &live.prepared.evidence.rows {
-                    if self.inventory.item(before.id) != Some(before) {
-                        return Err(E::InvalidState);
-                    }
-                }
+                self.recheck_inventory_source(&live.prepared)?;
                 if self.characters.reserved(actor)
                     || self.magic.busy(actor)
                     || self.portals.reserved(actor)
@@ -396,11 +423,6 @@ impl Kernel {
                 live.prepared.request.authority.geometry_ready = true;
                 live.prepared.request.authority.in_range = true;
                 live.prepared.request.authority.clear_path = true;
-                live.prepared.request.authority.source_view = self.inventory_live_source_view(
-                    actor,
-                    live.prepared.evidence.request,
-                    live.prepared.evidence.target,
-                )?;
                 // Move out the prepared operation only once all fallible cold/physical gates passed.
                 let request = InventoryPreparedRequest {
                     context: live.prepared.request.context,
@@ -419,6 +441,17 @@ impl Kernel {
                     .style;
                 let operation = if live.prepared.constructed_acquisition {
                     self.prepare_constructed_inventory_operation(request)?
+                } else if let Some(root) = live.prepared.evidence.target
+                    && (live.prepared.evidence.house_view.is_some()
+                        || !self.inventory.owned(actor, ids(request.request).0))
+                {
+                    self.prepare_inventory_operation_kind(
+                        request,
+                        ProposalScope::Pickup {
+                            root,
+                            inspected: &live.prepared.evidence.rows,
+                        },
+                    )?
                 } else {
                     self.prepare_inventory_operation(request)?
                 };
@@ -447,6 +480,34 @@ impl Kernel {
             _ => {}
         }
         Ok(false)
+    }
+    // Pinned ACE Player_Inventory.cs:2354–2403,3010–3042 checks the container
+    // and quantity after approach and again after the pickup animation.
+    fn recheck_inventory_source(&self, prepared: &InventoryLivePrepared) -> Result<(), E> {
+        let evidence = &prepared.evidence;
+        if evidence
+            .target
+            .map(|id| self.checked_house_view(evidence.context, id))
+            .transpose()?
+            .flatten()
+            != evidence.house_view
+        {
+            return Err(E::StaleView);
+        }
+        for before in &evidence.rows {
+            if self.inventory.item(before.id) != Some(before) {
+                return Err(E::InvalidState);
+            }
+        }
+        if self.inventory_live_source_view(
+            evidence.context.actor,
+            evidence.request,
+            evidence.target,
+        )? != prepared.request.authority.source_view
+        {
+            return Err(E::StaleView);
+        }
+        Ok(())
     }
     fn inventory_live_source_view(
         &self,

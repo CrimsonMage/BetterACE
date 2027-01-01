@@ -2,6 +2,8 @@ use super::*;
 use bace_motion::{ExecutionClip, MotionPhysics, PreparedMotionChain, RootFrame};
 #[path = "tests/allegiance.rs"]
 mod allegiance;
+#[path = "tests/pk.rs"]
+mod pk;
 
 fn use_message(object: EntityId, sequence: u32) -> bace_transport::ReceivedMessage {
     bace_transport::ReceivedMessage {
@@ -272,7 +274,7 @@ async fn disconnect_during_binding_motion_preparation_drains_exact_completion() 
 }
 
 #[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn native_entered_lifestone_use_keeps_stone_stationary_and_commits_sanctuary() {
     let mut fixture = Box::pin(crate::game_runtime::tests::entered::fixture()).await;
     let cell = fixture.runtime.sessions[&fixture.key]

@@ -94,6 +94,9 @@ impl crate::CharacterProgression {
     }
 }
 impl CharacterServiceState {
+    // Pinned ACE.Entity/Enum/CharacterTitle.cs is contiguous through LastManStanding.
+    pub const MAX_TITLE: u32 = 894;
+
     pub fn validate(&self) -> Result<(), CharacterServiceError> {
         if self.level == 0
             || self.level > 10000
@@ -119,15 +122,30 @@ impl CharacterServiceState {
         revision: u64,
         title: u32,
     ) -> Result<CharacterServiceChange, CharacterServiceError> {
+        self.propose_titles(revision, Some(title))
+    }
+
+    /// ACE's addalltitles walks CharacterTitle in numeric order. Commit the
+    /// entire set in one revision. Zero is reserved for clearing the display.
+    pub fn propose_titles(
+        &self,
+        revision: u64,
+        requested: Option<u32>,
+    ) -> Result<CharacterServiceChange, CharacterServiceError> {
         self.validate()?;
         let mut after = self.clone();
-        if title != 0
-            && let Err(index) = after.titles.binary_search(&title)
-        {
-            if after.titles.len() == 4096 {
-                return Err(CharacterServiceError::Capacity);
+        if let Some(title) = requested {
+            if (1..=Self::MAX_TITLE).contains(&title)
+                && let Err(index) = after.titles.binary_search(&title)
+            {
+                after.titles.insert(index, title);
             }
-            after.titles.insert(index, title);
+        } else {
+            let known = self.titles.partition_point(|id| *id <= Self::MAX_TITLE);
+            after.titles.splice(..known, 1..=Self::MAX_TITLE);
+        }
+        if after.titles.len() > 4096 {
+            return Err(CharacterServiceError::Capacity);
         }
         self.change(revision, after)
     }
@@ -365,6 +383,7 @@ impl CharacterServiceState {
         match (family, stat) {
             (F::Int, 23) => self.total_skill_credits.map(V::Int),
             (F::Int, 25) => Some(V::Int(self.level as i32)),
+            (F::Int, 262) => Some(V::Int(self.titles.len() as i32)),
             (F::Int, 390) => i32::try_from(self.enlightenment).ok().map(V::Int),
             (F::Int64, 1) => Some(V::Int64(self.total_experience as i64)),
             _ => None,

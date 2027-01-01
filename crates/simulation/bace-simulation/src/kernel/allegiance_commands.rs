@@ -131,16 +131,13 @@ impl Kernel {
                         patron,
                         revision: self.allegiances.registry.revision(),
                     },
-                    1,
-                    format!(
-                        "{} wishes to swear allegiance to you.",
-                        self.social
-                            .directory
-                            .presence(actor)
-                            .ok_or(E::Missing)?
-                            .identity
-                            .name
-                    ),
+                    self.social
+                        .directory
+                        .presence(actor)
+                        .ok_or(E::Missing)?
+                        .identity
+                        .name
+                        .clone(),
                 )?;
                 Ok(())
             }
@@ -202,13 +199,15 @@ impl Kernel {
                 Ok(())
             }
             R::Update { enabled } => {
+                // ACE GameActionAllegianceUpdateRequest replies even when the
+                // panel is closed. Stage the reply before changing listeners.
+                self.emit_allegiance(actor)?;
                 if enabled {
                     self.allegiances.listeners.insert(actor);
-                    self.emit_allegiance(actor)
                 } else {
                     self.allegiances.listeners.remove(&actor);
-                    Ok(())
                 }
+                Ok(())
             }
             R::Info(name) => {
                 if self.allegiances.registry.permission(actor) < 2 {

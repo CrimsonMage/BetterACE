@@ -103,10 +103,11 @@ impl GameRuntime {
                 actor,
                 cast,
                 consumed,
+                item_mana,
                 ..
             } => {
-                if !consumed.is_empty() {
-                    return self.queue_magic_resources(*actor, *cast);
+                if *item_mana || !consumed.is_empty() {
+                    return self.queue_magic_resources(*actor, *cast, consumed);
                 }
             }
             MagicEvent::PortalRequired { .. } => {
@@ -357,14 +358,28 @@ impl GameRuntime {
         if replica.key != key || replica.binding != done.binding {
             return Err("component replication binding mismatch".into());
         }
-        let steps: Vec<_> = done
+        let mut steps: Vec<_> = done
             .ticket
             .inventory
             .proposal
             .changes
             .iter()
+            .filter(|c| {
+                done.ticket.resources.item_mana.is_some()
+                    || c.before
+                        .as_ref()
+                        .is_some_and(|before| c.after.stack < before.stack)
+            })
             .map(|c| {
-                if c.after.place == bace_inventory::ItemPlace::Removed {
+                if let Some(change) = done.ticket.resources.item_mana {
+                    Ok(InventoryProjection::Property {
+                        item: change.item,
+                        property: 107,
+                        value: bace_wire::PropertyValue::Int(
+                            change.after.current.ok_or("item mana projection")?,
+                        ),
+                    })
+                } else if c.after.place == bace_inventory::ItemPlace::Removed {
                     Ok(InventoryProjection::Remove(c.after.id))
                 } else {
                     Ok(InventoryProjection::Stack {
@@ -379,6 +394,9 @@ impl GameRuntime {
                 }
             })
             .collect::<Result<_, String>>()?;
+        if let Some(text) = done.notice.as_deref() {
+            steps.push(InventoryProjection::System { text, chat_type: 7 });
+        }
         let objects = bace_wire::ObjectCodecLimits {
             max_message_bytes: self.limits.message_bytes,
             max_model_entries: 255,

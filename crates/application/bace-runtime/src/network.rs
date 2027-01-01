@@ -10,17 +10,20 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     thread,
 };
 pub use types::{
     NetworkCommand, NetworkEvent, NetworkStopReason, NetworkThreadConfig, NetworkThreadError,
+    ReliableBatchResult,
 };
 
 pub struct NetworkThread {
     commands: SyncSender<NetworkCommand>,
     events: Receiver<NetworkEvent>,
+    command_results: Option<Receiver<NetworkEvent>>,
+    activity: Arc<tokio::sync::Notify>,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<Result<(), NetworkThreadError>>>,
     pub client_address: std::net::SocketAddr,
@@ -35,10 +38,32 @@ impl NetworkThread {
     }
 
     pub fn spawn(config: NetworkThreadConfig) -> Result<Self, NetworkThreadError> {
+        Self::spawn_inner(config, false)
+    }
+
+    pub(crate) fn spawn_with_command_results(
+        config: NetworkThreadConfig,
+    ) -> Result<Self, NetworkThreadError> {
+        Self::spawn_inner(config, true)
+    }
+
+    fn spawn_inner(
+        config: NetworkThreadConfig,
+        separate_results: bool,
+    ) -> Result<Self, NetworkThreadError> {
         config.validate()?;
         let (commands, receive_commands) = mpsc::sync_channel(config.command_capacity);
         let (send_events, events) = mpsc::sync_channel(config.event_capacity);
+        let (send_results, command_results) = if separate_results {
+            let capacity = config.command_capacity.min(config.event_capacity);
+            let (sender, receiver) = mpsc::sync_channel(capacity);
+            (sender, Some(receiver))
+        } else {
+            (send_events.clone(), None)
+        };
         let (ready, start) = mpsc::sync_channel(1);
+        let activity = Arc::new(tokio::sync::Notify::new());
+        let worker_activity = activity.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_worker = stop.clone();
         let max_message_bytes = config.peer.max_outgoing_message_bytes;
@@ -46,8 +71,14 @@ impl NetworkThread {
         let worker = thread::Builder::new()
             .name("bace-network".into())
             .spawn(move || {
-                let engine =
-                    engine::Engine::new(config, receive_commands, send_events, stop_worker);
+                let engine = engine::Engine::new(
+                    config,
+                    receive_commands,
+                    send_events,
+                    send_results,
+                    stop_worker,
+                    worker_activity,
+                );
                 match engine {
                     Ok(mut engine) => {
                         if ready.send(Ok(engine.addresses())).is_err() {
@@ -65,6 +96,8 @@ impl NetworkThread {
             Ok(Ok((client_address, server_address))) => Ok(Self {
                 commands,
                 events,
+                command_results,
+                activity,
                 stop,
                 worker: Some(worker),
                 client_address,
@@ -128,6 +161,15 @@ impl NetworkThread {
     }
     pub fn events(&self) -> &Receiver<NetworkEvent> {
         &self.events
+    }
+    pub(crate) fn try_command_result(&self) -> Result<NetworkEvent, TryRecvError> {
+        self.command_results
+            .as_ref()
+            .ok_or(TryRecvError::Empty)?
+            .try_recv()
+    }
+    pub(crate) fn activity(&self) -> Arc<tokio::sync::Notify> {
+        self.activity.clone()
     }
     pub fn terminate(&self, key: SessionKey) -> Result<(), TrySendError<NetworkCommand>> {
         self.try_send(NetworkCommand::Terminate { key })

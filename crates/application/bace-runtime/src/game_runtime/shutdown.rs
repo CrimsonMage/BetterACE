@@ -22,6 +22,14 @@ struct Finished {
     _bootstrap: Option<GameBootstrap>,
     _recovery: Recovery,
     failure: Option<String>,
+    #[cfg(test)]
+    measurements: ShutdownMeasurements,
+}
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct ShutdownMeasurements {
+    pub simulation: Option<crate::simulation::SimulationReport>,
+    pub saves: Option<crate::saves::SaveWorkerSummary>,
 }
 #[must_use = "retain shutdown until every owner drains and the world lease closes"]
 pub struct GameRuntimeShutdown {
@@ -49,6 +57,12 @@ impl GameRuntime {
     }
 }
 impl GameRuntimeShutdown {
+    #[cfg(test)]
+    pub(super) fn measurements(&self) -> Option<&ShutdownMeasurements> {
+        self.finished
+            .as_ref()
+            .map(|finished| &finished.measurements)
+    }
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
     }
@@ -105,6 +119,8 @@ async fn stop(runtime: Box<GameRuntime>, threads: Vec<std::thread::JoinHandle<()
     } = *runtime;
     let mut recovery = Recovery::default();
     let mut failures = Vec::new();
+    #[cfg(test)]
+    let mut measurements = ShutdownMeasurements::default();
     if let Some(dat) = dat {
         match tokio::task::spawn_blocking(move || dat.shutdown()).await {
             Ok(Ok(())) => {}
@@ -138,6 +154,11 @@ async fn stop(runtime: Box<GameRuntime>, threads: Vec<std::thread::JoinHandle<()
                 if let Err(error) = exit.prepare_durable_shutdown() {
                     failures.push(error);
                     recovery._simulation = Some(Box::new(exit));
+                } else {
+                    #[cfg(test)]
+                    {
+                        measurements.simulation = Some(exit.report);
+                    }
                 }
             }
             Ok(Err(error)) => {
@@ -151,7 +172,12 @@ async fn stop(runtime: Box<GameRuntime>, threads: Vec<std::thread::JoinHandle<()
     // preflight already required zero pending transactions and offline leases.
     saves.handle.close();
     match saves.task.await {
-        Ok(summary) if !summary.shutdown_timed_out => {}
+        Ok(_summary) if !_summary.shutdown_timed_out => {
+            #[cfg(test)]
+            {
+                measurements.saves = Some(_summary);
+            }
+        }
         _ => failures.push("save worker did not confirm close".into()),
     }
     let auth = authentication.shutdown().await;
@@ -253,6 +279,8 @@ async fn stop(runtime: Box<GameRuntime>, threads: Vec<std::thread::JoinHandle<()
             _bootstrap: Some(bootstrap),
             _recovery: recovery,
             failure: Some(failures.join("; ")),
+            #[cfg(test)]
+            measurements,
         };
     }
     let mut failure = bootstrap
@@ -271,5 +299,7 @@ async fn stop(runtime: Box<GameRuntime>, threads: Vec<std::thread::JoinHandle<()
         _bootstrap: None,
         _recovery: recovery,
         failure,
+        #[cfg(test)]
+        measurements,
     }
 }

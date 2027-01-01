@@ -23,7 +23,7 @@ use std::{
 pub struct CraftingWork {
     pub binding: CharacterBinding,
     pub ticket: CraftingTicket,
-    /// Exact accepted source templates for newly allocated salvage bags only.
+    /// Exact accepted source templates for newly allocated salvage bags or ammunition.
     pub generated: Vec<EntitySaveV1>,
 }
 pub struct CraftingCompletion {
@@ -386,7 +386,12 @@ fn valid(work: &CraftingWork) -> bool {
     }
     match &ticket.decision {
         CraftingDecision::Tinker(p) => {
-            p.actor == ticket.actor.0 && p.operation_id != [0; 16] && work.generated.is_empty()
+            p.actor == ticket.actor.0
+                && p.operation_id != [0; 16]
+                && p.ammunition.len() == work.generated.len()
+                && p.ammunition.iter().zip(&work.generated).all(|(a, entity)| {
+                    p.success && a.id == entity.object_id && a.template == entity.state.weenie_id
+                })
         }
         CraftingDecision::Salvage(p) => {
             p.actor == ticket.actor.0

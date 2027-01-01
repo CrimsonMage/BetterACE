@@ -2,8 +2,8 @@
 //! packet acknowledgements and client timestamps never complete these motions.
 use super::*;
 use bace_motion::{
-    MotionDomain, MotionExecutionEvent, MotionPlayback, MotionToken, PreparedMotionChain,
-    RootFrame, TimelineError,
+    MotionDomain, MotionExecutionEvent, MotionPlayback, MotionPlaybackEvent, MotionToken,
+    PreparedMotionChain, RootFrame, TimelineError,
 };
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldMotionEvent {
@@ -16,6 +16,18 @@ pub(super) struct OwnedMotion {
     pub(super) playback: MotionPlayback,
     pub(super) epoch: u16,
     pub(super) ending: bool,
+}
+impl OwnedMotion {
+    pub(super) fn releases_locomotion(&self) -> bool {
+        (self.ending || self.playback.requested_chain().motion == 0x41000003)
+            && self.playback.cursor().completed
+            && self.playback.chain().cyclic_is_rootless()
+            && self
+                .playback
+                .chain()
+                .source_transition()
+                .is_some_and(|transition| transition.after.substate == 0x41000003)
+    }
 }
 pub(super) struct CompletedCallback {
     token: MotionToken,
@@ -43,6 +55,17 @@ fn queue_cancellation(
         events.extend(owned.playback.pending_tokens().map(event));
     }
     true
+}
+
+fn requires_motion_callback(event: &MotionPlaybackEvent) -> bool {
+    match event.token.domain {
+        // The death owner reads completion from the trusted playback cursor.
+        MotionDomain::Death => false,
+        // Inventory effects use completion/cancellation. Its authored visual
+        // hooks also run in Ready after the inventory action owner leaves.
+        MotionDomain::Inventory => !matches!(event.event, MotionExecutionEvent::Hook { .. }),
+        _ => true,
+    }
 }
 impl World {
     pub(super) fn reserve_motion_buffers(&mut self) {
@@ -83,7 +106,10 @@ impl World {
             .ok_or(WorldError::InvalidMotion)?;
         if style.motion & 0x80000000 == 0
             || style.motion != before.after.style
-            || action.motion & 0x10000000 == 0
+            || (action.motion & 0x10000000 == 0
+                && !(action_token.domain == MotionDomain::Interaction
+                    && style.motion == 0x8000_003d
+                    && action.motion == 0x4000_001c))
             || action.motion & 0x80000000 != 0
             || before.after != after.before
             || after.before.style != after.after.style
@@ -218,6 +244,7 @@ impl World {
             (token, playback)
         };
         self.reserve_motion_buffers();
+        self.body_mut(actor)?.leave_rest();
         if let Some(style) = style_asset {
             self.body_mut(actor)?
                 .adopt_animated_style(style, clear_modifiers)
@@ -344,7 +371,7 @@ impl World {
         self.motions
             .get(&actor)
             .is_none_or(|m| m.playback.cursor().completed)
-            && !self.motion_events.iter().any(|event| event.actor == actor)
+            && self.pending_actor_motion_event(actor).is_none()
     }
     pub fn retire_actor_motion(&mut self, actor: EntityId) -> Result<(), WorldError> {
         if self.retirement_held(actor) {
@@ -357,11 +384,30 @@ impl World {
         {
             return Err(WorldError::MotionBusy);
         }
-        if self.motion_events.iter().any(|event| event.actor == actor) {
+        if self.pending_actor_motion_event(actor).is_some() {
             return Err(WorldError::MotionBackpressure);
         }
         self.retire_removed_actor_motion(actor);
         Ok(())
+    }
+    pub fn pending_actor_motion_event(&self, actor: EntityId) -> Option<WorldMotionEvent> {
+        self.motion_events
+            .iter()
+            .find(|event| event.actor == actor)
+            .copied()
+    }
+    /// Appending a stance changes the newest token without replacing an
+    /// earlier link's exact completion.
+    pub fn has_pending_motion_token(&self, actor: EntityId, token: MotionToken) -> bool {
+        self.motions.get(&actor).is_some_and(|motion| {
+            motion
+                .playback
+                .pending_tokens()
+                .any(|pending| pending == token)
+        }) || self
+            .motion_events
+            .iter()
+            .any(|event| event.actor == actor && event.token == token)
     }
     pub fn take_motion_event(&mut self) -> Option<WorldMotionEvent> {
         let event = self.motion_events.pop_front()?;
@@ -467,7 +513,11 @@ impl World {
         self.motion_callback_budget -= 1;
         self.motion_callbacks.remove(&actor);
         let count = self.motion_scratch.len();
-        for event in self.motion_scratch.drain(..) {
+        for event in self
+            .motion_scratch
+            .drain(..)
+            .filter(requires_motion_callback)
+        {
             self.motion_events.push_back(WorldMotionEvent {
                 actor,
                 epoch,
@@ -480,6 +530,11 @@ impl World {
     }
     pub fn has_motion_state(&self) -> bool {
         !self.motions.is_empty() || !self.motion_events.is_empty()
+    }
+    pub fn permits_manual_rest(&self, actor: EntityId) -> bool {
+        self.motions
+            .get(&actor)
+            .is_none_or(OwnedMotion::releases_locomotion)
     }
     pub fn motion_busy(&self, actor: EntityId) -> bool {
         self.motions
@@ -500,11 +555,7 @@ impl World {
         let source = motion
             .and_then(|m| m.playback.chain().source_transition())
             .map(|s| s.after);
-        let released = motion.is_none_or(|m| {
-            (m.ending || m.playback.requested_chain().motion == 0x41000003)
-                && m.playback.cursor().completed
-                && m.playback.chain().cyclic_is_rootless()
-        });
+        let released = motion.is_none_or(OwnedMotion::releases_locomotion);
         if released
             && let Some((style, drive)) = self
                 .actors
@@ -513,7 +564,14 @@ impl World {
         {
             return Some(bace_motion::SourceMotionState {
                 style,
-                substate: drive.forward_motion,
+                // Retained rest uses stationary manual locomotion. Server
+                // action chains start at Ready and clear rest only on commit.
+                substate: if bace_motion::LocomotionAxes::REST_POSES.contains(&drive.forward_motion)
+                {
+                    0x4100_0003
+                } else {
+                    drive.forward_motion
+                },
                 speed: drive.forward_rate,
             });
         }
@@ -534,25 +592,17 @@ impl World {
             if self.retirement_holds.contains_key(id) {
                 continue;
             }
-            if owned.playback.token.domain != MotionDomain::Death
-                && self.actors.get(id).is_some_and(|actor| {
-                    self.dormant_landblocks
-                        .contains(&((actor.cell.0 >> 16) as u16))
-                })
-            {
+            let domain = owned.playback.token.domain;
+            let dormant = self.actors.get(id).is_some_and(|actor| {
+                self.dormant_landblocks
+                    .contains(&((actor.cell.0 >> 16) as u16))
+            });
+            if dormant && !matches!(domain, MotionDomain::Death | MotionDomain::Physical) {
                 continue;
             }
-            let player_cast = owned.playback.token.domain == MotionDomain::Casting
+            let player_cast = domain == MotionDomain::Casting
                 && self.combatants.get(id).is_some_and(|c| c.profile().player);
-            let ready_released = (owned.ending
-                || owned.playback.requested_chain().motion == 0x41000003)
-                && owned.playback.cursor().completed
-                && owned
-                    .playback
-                    .chain()
-                    .source_transition()
-                    .is_some_and(|s| s.after.substate == 0x41000003)
-                && owned.playback.chain().cyclic_is_rootless();
+            let ready_released = owned.releases_locomotion();
             let unsupported_slide = player_cast
                 && !ready_released
                 && !owned.playback.chain().is_rootless()
@@ -561,15 +611,22 @@ impl World {
                 && self.actors.get(id).is_some_and(|a| {
                     a.body.accepted().grounded() && a.body.has_locomotion_intent()
                 });
-            let invalid = unsupported_slide
+            // A dormant physical action cannot advance, and its actor cannot
+            // retire until the combat owner consumes the pending callbacks.
+            let dormant_attack = dormant && domain == MotionDomain::Physical;
+            let invalid = dormant_attack
+                || unsupported_slide
                 || self
                     .actors
                     .get(id)
                     .is_none_or(|a| a.body.accepted().epoch() != owned.epoch)
                 || self.portal_transit.contains_key(id)
                 || self.combatants.get(id).is_some_and(|c| c.health() == 0)
-                    && owned.playback.token.domain != MotionDomain::Death;
+                    && domain != MotionDomain::Death;
             if invalid {
+                if dormant_attack && let Some(actor) = self.actors.get_mut(id) {
+                    actor.body.clear_motion_root();
+                }
                 if queue_cancellation(&mut self.motion_events, *id, owned) {
                     self.motion_retired.push(*id);
                 } else {
@@ -595,12 +652,11 @@ impl World {
                             .expect("validated finite motion root");
                     }
                     self.motion_blocked.remove(id);
-                    for event in self.motion_scratch.drain(..) {
-                        // Death completion is read from this trusted cursor by
-                        // the lifecycle owner; client visual hooks stay visual.
-                        if event.token.domain == MotionDomain::Death {
-                            continue;
-                        }
+                    for event in self
+                        .motion_scratch
+                        .drain(..)
+                        .filter(requires_motion_callback)
+                    {
                         self.motion_events.push_back(WorldMotionEvent {
                             actor: *id,
                             epoch: owned.epoch,

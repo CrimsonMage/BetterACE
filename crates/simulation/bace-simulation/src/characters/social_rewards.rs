@@ -28,34 +28,58 @@ impl Characters {
     }
     pub(crate) fn validate_social_rewards(
         &self,
-        operation: u64,
-        changes: &[(EntityId, EarnedExperienceChange)],
+        ticket: &crate::AllegianceTicket,
         table: &CharacterLevelTable,
     ) -> Result<(), ()> {
-        for (actor, change) in changes {
+        let mut matched = 0;
+        for (actor, change) in &ticket.player_changes {
             let entry = self.entries.get(actor).ok_or(())?;
-            if entry.social_reward != Some(operation)
+            if entry.social_reward != Some(ticket.operation)
                 || self.earned_experience(*actor, table, change.credited)? != *change
             {
                 return Err(());
             }
+            if let Some(credit) = ticket.luminance.get(actor) {
+                let expected = entry
+                    .progression
+                    .propose_luminance(
+                        credit.requested,
+                        false,
+                        bace_character::LuminanceModifiers {
+                            is_quest: false,
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|_| ())?;
+                if expected != *credit {
+                    return Err(());
+                }
+                matched += 1;
+            }
         }
-        Ok(())
+        (matched == ticket.luminance.len()).then_some(()).ok_or(())
     }
     pub(crate) fn adopt_social_rewards(
         &mut self,
-        operation: u64,
-        changes: &[(EntityId, EarnedExperienceChange)],
+        ticket: &crate::AllegianceTicket,
         table: &CharacterLevelTable,
     ) -> Result<(), ()> {
-        self.validate_social_rewards(operation, changes, table)?;
-        for (actor, change) in changes {
-            self.adopt_earned_experience(*actor, change.clone())
-                .expect("validated same-owner earned XP");
-            self.entries
-                .get_mut(actor)
-                .expect("validated actor")
-                .social_reward = None;
+        self.validate_social_rewards(ticket, table)?;
+        for (actor, change) in &ticket.player_changes {
+            let entry = self.entries.get_mut(actor).expect("validated actor");
+            let services = entry.native_services.as_mut().expect("validated services");
+            if let Some(credit) = ticket.luminance.get(actor) {
+                entry
+                    .progression
+                    .adopt_kill_rewards(services, change.clone(), *credit)
+                    .expect("validated same-owner XP and luminance");
+            } else {
+                entry
+                    .progression
+                    .adopt_earned_experience(services, change.clone())
+                    .expect("validated same-owner earned XP");
+            }
+            entry.social_reward = None;
         }
         Ok(())
     }
@@ -118,5 +142,64 @@ impl Characters {
         }
         e.progression.touch_revision().map_err(|_| ())?;
         Ok(())
+    }
+}
+
+impl Characters {
+    pub(crate) fn luminance_property(
+        &self,
+        actor: EntityId,
+        stat: u32,
+        after: Option<bace_entity::PropertyValue>,
+    ) -> Result<Option<bace_entity::PropertyChange>, ()> {
+        let player = self.get(actor).ok_or(())?;
+        let next = player
+            .propose_luminance_property(stat, luminance_value(&after)?)
+            .map_err(|_| ())?;
+        if next == player.luminance() {
+            return Ok(None);
+        }
+        Ok(Some(bace_entity::PropertyChange {
+            family: bace_entity::PropertyFamily::Int64,
+            stat,
+            before: player.luminance().map(|v| {
+                bace_entity::PropertyValue::Int64(if stat == 6 { v.available } else { v.maximum })
+            }),
+            after,
+            before_revision: player.revision(),
+            after_revision: player.revision().checked_add(1).ok_or(())?,
+        }))
+    }
+
+    pub(crate) fn adopt_luminance_property(
+        &mut self,
+        actor: EntityId,
+        change: &bace_entity::PropertyChange,
+    ) -> Result<(), ()> {
+        if self
+            .luminance_property(actor, change.stat, change.after.clone())?
+            .as_ref()
+            != Some(change)
+        {
+            return Err(());
+        }
+        self.entries
+            .get_mut(&actor)
+            .ok_or(())?
+            .progression
+            .adopt_luminance_property(
+                change.before_revision,
+                change.stat,
+                luminance_value(&change.after)?,
+            )
+            .map_err(|_| ())
+    }
+}
+
+fn luminance_value(value: &Option<bace_entity::PropertyValue>) -> Result<Option<i64>, ()> {
+    match value {
+        None => Ok(None),
+        Some(bace_entity::PropertyValue::Int64(amount)) => Ok(Some(*amount)),
+        _ => Err(()),
     }
 }

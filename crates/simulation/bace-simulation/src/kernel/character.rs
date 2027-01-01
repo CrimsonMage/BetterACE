@@ -23,6 +23,8 @@ impl Kernel {
             || self.pets.reserved(binding.actor)
             || self.pets.owner_has_active(binding.actor)
             || self.combat.active(binding.actor)
+            || self.pending_fall_damage.contains_key(&binding.actor)
+            || self.combat.has_queued_lethal_damage_for(binding.actor)
             || self.combat.dirty_involves(binding.actor)
             || self.npcs.pending_participant(binding.actor)
             || self.inventory.reserved(binding.actor)
@@ -43,7 +45,7 @@ impl Kernel {
         self.sync_social_age()
             .map_err(|_| CharacterRegistrationError::DurabilityPending)?;
         let chat_age = self.social_player_age(binding.actor);
-        self.sync_player_world()
+        self.sync_player_world_actor(binding.actor)
             .map_err(|_| CharacterRegistrationError::DurabilityPending)?;
         let world = Some(
             self.player_world_snapshot(binding.actor)
@@ -137,6 +139,7 @@ impl Kernel {
                 .remove(binding)
                 .expect("accepted character/staff binding");
         }
+        self.close_viewer_house_containers(binding);
         self.skill_devices.confirmations.remove(&binding.actor);
         self.attribute_transfers
             .confirmations
@@ -144,6 +147,7 @@ impl Kernel {
         self.crafting.cancel_quote(binding.actor);
         self.avatar_locomotion.remove(&binding.actor);
         self.vital_inputs.remove(&binding.actor);
+        self.vital_recovery.remove(&binding.actor);
         self.combat.skills.remove(&binding.actor);
         let physical_recovery = self.capture_physical_recovery(binding.actor);
         self.combat.cancel(binding.actor);
@@ -181,6 +185,7 @@ impl Kernel {
             item_experience,
             death: {
                 self.player_deaths.timers.remove(&binding.actor);
+                self.player_deaths.pk_login_notices.remove(&binding.actor);
                 self.player_deaths.states.remove(&binding.actor)
             },
             social,
@@ -224,12 +229,14 @@ impl Kernel {
         let revision =
             self.characters
                 .apply_ui(context, request, self.world.body(context.actor).is_ok())?;
-        if let Some(ui) = self.characters.ui(context.actor)
-            && self.combat.physical_profile(context.actor).is_some()
-        {
-            self.combat
-                .set_physical_options(context.actor, ui.options1, ui.options2)
-                .map_err(|_| bace_gameplay_api::UiError::Invalid)?;
+        if let Some(ui) = self.characters.ui(context.actor) {
+            let (options1, options2) = (ui.options1, ui.options2);
+            if self.combat.physical_profile(context.actor).is_some() {
+                self.combat
+                    .set_physical_options(context.actor, options1, options2)
+                    .map_err(|_| bace_gameplay_api::UiError::Invalid)?;
+            }
+            self.sync_fellowship_options(context.actor, options1);
         }
         Ok(revision)
     }
@@ -290,7 +297,7 @@ impl Kernel {
             .skill_devices
             .pending
             .values()
-            .any(|device| device.skill == ticket)
+            .any(|device| device.skill == ticket.into())
         {
             return Err(crate::SkillActionError::Busy);
         }
@@ -315,7 +322,7 @@ impl Kernel {
             .skill_devices
             .pending
             .values()
-            .any(|device| device.skill == ticket)
+            .any(|device| device.skill == ticket.into())
         {
             return Err(crate::SkillActionError::Busy);
         }
@@ -428,6 +435,7 @@ impl Kernel {
         self.world
             .retire_actor_motion(binding.actor)
             .expect("single-owner motion retirement preflight");
+        self.close_viewer_house_containers(binding);
         self.skill_devices.confirmations.remove(&binding.actor);
         self.attribute_transfers
             .confirmations
@@ -435,6 +443,7 @@ impl Kernel {
         self.crafting.cancel_quote(binding.actor);
         self.avatar_locomotion.remove(&binding.actor);
         self.vital_inputs.remove(&binding.actor);
+        self.vital_recovery.remove(&binding.actor);
         self.combat.skills.remove(&binding.actor);
         self.combat.cancel(binding.actor);
         self.player_world_seen.remove(&binding.actor);
@@ -517,6 +526,7 @@ impl Kernel {
         self.world
             .retire_actor_motion(binding.actor)
             .expect("single-owner motion retirement preflight");
+        self.close_viewer_house_containers(binding);
         self.skill_devices.confirmations.remove(&binding.actor);
         self.attribute_transfers
             .confirmations
@@ -524,6 +534,7 @@ impl Kernel {
         self.crafting.cancel_quote(binding.actor);
         self.avatar_locomotion.remove(&binding.actor);
         self.vital_inputs.remove(&binding.actor);
+        self.vital_recovery.remove(&binding.actor);
         self.combat.skills.remove(&binding.actor);
         self.combat.cancel(binding.actor);
         self.player_world_seen.remove(&binding.actor);

@@ -32,6 +32,7 @@ pub fn has_required_components(
             .iter()
             .filter(|i| {
                 i.template == id
+                    && !i.is_container
                     && !i.trade_reserved
                     && !i.active_pet
                     && matches!(i.place, ItemPlace::Contained { equipped: 0, .. })
@@ -77,6 +78,9 @@ pub fn propose_component_use(
             .iter()
             .filter(|i| {
                 i.template == template
+                    && !i.trade_reserved
+                    && !i.active_pet
+                    && !i.is_container
                     && matches!(i.place, ItemPlace::Contained { equipped: 0, .. })
                     && view.owner(i).ok() == Some(Some(actor))
             })
@@ -87,9 +91,6 @@ pub fn propose_component_use(
         for item in items {
             if reserve == 0 && burn == 0 {
                 break;
-            }
-            if item.trade_reserved || item.active_pet || item.is_container {
-                return Err(Error::Busy);
             }
             let take = burn.min(item.stack);
             burn -= take;

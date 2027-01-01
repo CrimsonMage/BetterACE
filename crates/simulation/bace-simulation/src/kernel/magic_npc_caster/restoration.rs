@@ -69,6 +69,7 @@ impl Kernel {
                     s.skill,
                     PhysicalSkill {
                         advancement: s.advancement as u32,
+                        base: s.base,
                         current: s.current,
                     },
                 )

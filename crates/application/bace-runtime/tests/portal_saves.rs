@@ -68,7 +68,7 @@ fn input(saved: &PlayerSaveV6) -> PortalSavePlayer<'_> {
         saved,
         version: 5,
         lease: CharacterLease {
-            character_id: ACTOR.0,
+            character_id: saved.player.entity.object_id,
             epoch: 3,
             state: OwnershipState::Online,
         },
@@ -143,4 +143,149 @@ fn resource_free_world_source_checkpoints_only_actual_player_participants() {
         freeze_portal_service(4, &t, &[input(&saved)]).is_err(),
         "player source cannot omit its resource ownership"
     );
+}
+
+#[test]
+fn sentinel_return_point_survives_restart_until_the_return_receipt() {
+    // ACE PositionType.TeleportedCharacter (27) is independent of Sanctuary
+    // and LastPortal. Set and consume it with the respective placement rows.
+    use bace_gameplay_api::{ActionContext, SessionId};
+    use bace_interactions::PortalPosition;
+    use bace_types::AccountId;
+    let prior = PortalPosition {
+        cell: 0x860201ad,
+        origin: [12.3199, -28.482, 0.005],
+        rotation: [1., 0., 0., 0.],
+    };
+    let issuer = ActionContext {
+        account: AccountId(1),
+        actor: ACTOR,
+        session: SessionId(3),
+        sequence: 4,
+    };
+    let mut t = ticket();
+    t.cast = 0;
+    t.mana.as_mut().unwrap().after = 100;
+    let target = EntityId(ACTOR.0 + 1);
+    t.participants.push((target, 7, 8));
+    if let PortalServiceEffect::Teleport(targets) = &mut t.effect {
+        targets[0].actor = target;
+    }
+    t.origin = PortalServiceOrigin::StaffMove {
+        issuer,
+        target,
+        saved: Some(prior),
+    };
+    let staff = saved();
+    let mut original = saved();
+    original.player.entity.object_id = target.0;
+    original.player.account_id = 2;
+    original.player.name = "Visitor".into();
+    let moved = freeze_portal_service(4, &t, &[input(&staff), input(&original)]).unwrap();
+    let unchanged = PlayerSaveV6::decode(&moved.operation.snapshots[0].bytes).unwrap();
+    assert_eq!(unchanged.player.entity.state, staff.player.entity.state);
+    let moved = PlayerSaveV6::decode(&moved.operation.snapshots[1].bytes).unwrap();
+    let links = |p: &PlayerSaveV6| {
+        bace_runtime::portal_preparation::prepare_portal_links(
+            &p.player.entity.state,
+            p.player.entity.mutation_revision,
+        )
+        .unwrap()
+    };
+    assert_eq!(links(&moved).position(27), Some(prior));
+    assert!(links(&moved).position(9).is_none());
+    assert!(links(&original).position(27).is_none());
+    t.origin = PortalServiceOrigin::StaffMove {
+        issuer,
+        target,
+        saved: None,
+    };
+    assert!(freeze_portal_service(4, &t, &[input(&staff), input(&original)]).is_err());
+    t.operation += 1;
+    t.before_revision = 8;
+    t.after_revision = 9;
+    t.participants = vec![(ACTOR, 8, 9), (target, 8, 9)];
+    if let PortalServiceEffect::Teleport(targets) = &mut t.effect {
+        targets[0].destination = CellId(prior.cell);
+        targets[0].position = bace_geometry::Vec3::new(12.3199, -28.482, 0.010);
+        targets[0].heading = 0.;
+    }
+    let returned = freeze_portal_service(4, &t, &[input(&unchanged), input(&moved)]).unwrap();
+    let returned = PlayerSaveV6::decode(&returned.operation.snapshots[1].bytes).unwrap();
+    assert!(links(&returned).position(27).is_none());
+    assert_eq!(
+        returned
+            .player
+            .entity
+            .state
+            .properties
+            .positions
+            .iter()
+            .find(|p| p.id == 1)
+            .unwrap()
+            .value
+            .obj_cell_id,
+        prior.cell
+    );
+}
+
+#[test]
+fn only_an_authored_academy_exit_clears_recalls_disabled_in_the_teleport_checkpoint() {
+    use bace_runtime::portal_preparation::prepare_portal_template;
+    let mut player = saved();
+    player.player.entity.state.properties.bools.push(Property {
+        id: 107,
+        value: true,
+    });
+    let mut exit = player.player.entity.state.clone();
+    exit.weenie_type = 7;
+    exit.weenie_id = 29338;
+    let mut ticket = ticket();
+    ticket.cast = 0;
+    // Player traversal keeps its mana ownership even at zero cost.
+    let mana = ticket.mana.as_mut().unwrap();
+    mana.after = mana.before;
+    // ACE-World v0.9.295 WCIDs 29337–29340. Portal category 4,
+    // SetBoolStat 69, PropertyBool.RecallsDisabled 107, amount zero.
+    for (category, probability, amount, delay, should_clear) in [
+        (4, 1., 0, 0., true),
+        (4, 0.5, 0, 0., false),
+        (4, 1., 1, 0., false),
+        (4, 1., 0, 0.25, false),
+        (22, 1., 0, 0., false),
+    ] {
+        exit.properties.emotes = vec![bace_content::Emote {
+            category,
+            probability,
+            actions: vec![bace_content::EmoteAction {
+                r#type: 69,
+                stat: Some(107),
+                amount: Some(amount),
+                delay,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        let prepared = prepare_portal_template(&exit).unwrap();
+        assert_eq!(prepared.clears_recall_restriction, should_clear);
+        ticket.origin = PortalServiceOrigin::Traversal {
+            last_portal: None,
+            explicit_use: false,
+            clears_recall_restriction: prepared.clears_recall_restriction,
+        };
+        let result = freeze_portal_service(4, &ticket, &[input(&player)]).unwrap();
+        let restored = PlayerSaveV6::decode(&result.operation.snapshots[0].bytes).unwrap();
+        let props = &restored.player.entity.state.properties;
+        assert_eq!(props.secondary_attributes[0].value.current_level, 100);
+        assert_eq!(
+            props.bools.iter().any(|p| p.id == 107 && p.value),
+            !should_clear
+        );
+        assert!(
+            props
+                .positions
+                .iter()
+                .any(|p| p.id == 1 && p.value.obj_cell_id == 0x12340001)
+        );
+    }
 }

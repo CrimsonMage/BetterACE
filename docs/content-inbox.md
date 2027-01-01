@@ -3,20 +3,16 @@
 The authenticated BetterACE host console can import native TOML while the host
 process is running. Set `pack_directory` to the directory holding the accepted
 `.bace` generation and `content_inbox_directory` to a writable staging folder.
-PostgreSQL must be reachable through `database_url_env`. The inbox is scanned
+Set the SQLite file in `database_url` or the variable named by `database_url_env`. The inbox is scanned
 **only** when an operator clicks **Review inbox**. It never downloads ACE data or
 imports files just because they appear in the folder.
 Grant the assisting team write access to this staging folder through the host
 operating system; only the host operator needs dashboard credentials.
 
-For this checkout, the ignored `.local/server.toml` points at
-`.local/content-inbox` and `.local/world-packs`. The local PostgreSQL database
-has the mapped-content migration applied. From the repository root, load the
-ignored `.local/server.env` into the shell and start
-`bace-server host --config .local/server.toml`. If the host operator has not
-been provisioned, run `bace-cli host-init --state-directory state/host` first;
-it reads a password from standard input and refuses to overwrite an operator.
-Use the printed loopback dashboard URL. No ACE import is run by these steps.
+The default SQLite file is `.local/betterace.sqlite3`. Initialize it and
+activate an accepted world pack before processing inbox items. Provision the
+host operator with `bace-cli host-init --state-directory state/host`, then
+start `bace-server host` and open its printed loopback dashboard URL.
 
 Place complete native TOML documents directly in these folders:
 
@@ -62,7 +58,7 @@ publish request rechecks the source files and accepted manifest; if either
 changed, review again. A batch is limited to 4,096 records and 16 MiB of source
 and compiled payload. Split larger work into reviewed batches.
 
-Confirmation commits one immutable candidate revision to PostgreSQL. The game
+Confirmation commits one immutable candidate revision to SQLite. The game
 child's pack worker validates the complete revision, writes an immutable delta `.bace`, and
 atomically changes the accepted manifest. At most two deltas remain active before
 compaction. A rejected revision leaves the last accepted generation intact.

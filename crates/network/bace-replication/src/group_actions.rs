@@ -88,7 +88,15 @@ impl EventSequencer {
         let mut messages = Vec::new();
         let mut total = 0;
         crate::session_output::push(&mut messages, &mut total, 9, bytes, limits)?;
-        self.next = self.next.wrapping_add(1);
+        // Pinned ACE sends Update and UpdateDone together. Neither the
+        // counter nor a partial reply may escape if the second push fails.
+        let mut next = self.next.wrapping_add(1);
+        if matches!(event, GroupEvent::Allegiance { .. }) {
+            let done = GroupEvent::AllegianceDone(0).encode(binding.actor.0, next, wire_limits)?;
+            crate::session_output::push(&mut messages, &mut total, 9, done, limits)?;
+            next = next.wrapping_add(1);
+        }
+        self.next = next;
         Ok(SessionBatch { binding, messages })
     }
 }

@@ -1,8 +1,10 @@
 //! Cast/inventory correlation stays with the simulation owner across worker retries.
 use super::*;
 pub(crate) struct PendingComponents {
+    pub item: Option<(Box<ItemActivation>, u32)>,
     pub actor: EntityId,
     pub cast: u64,
+    pub optional: bool,
     pub required: Vec<(u32, u32)>,
     pub consumed: Vec<(u32, u32)>,
 }
@@ -18,13 +20,28 @@ impl Magic {
             {
                 return None;
             }
+            let resources = attempt.resources.as_ref()?;
             Some(PendingComponents {
+                item: attempt
+                    .item_cast
+                    .as_ref()
+                    .map(|i| (i.source.clone(), resources.cost)),
                 actor,
                 cast: attempt.cast,
+                optional: !self.casters.get(&actor)?.components_required,
                 required: attempt.prepared.components.clone(),
-                consumed: attempt.resources.as_ref()?.consumed.clone(),
+                consumed: resources.consumed.clone(),
             })
         })
+    }
+    pub(crate) fn publish_component_debit(&mut self, pending: PendingComponents) {
+        self.events.push_back(MagicEvent::ComponentsRequired {
+            actor: pending.actor,
+            cast: pending.cast,
+            requirements: pending.required,
+            consumed: pending.consumed,
+            item_mana: false,
+        });
     }
     pub(crate) fn bind_component_operation(
         &mut self,
@@ -106,6 +123,7 @@ impl Magic {
 /// components; recovery is the pre-effect checkpoint, not a fabricated future success.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MagicResourceCommit {
+    pub item_mana: Option<bace_inventory::ManaChange>,
     pub operation: u64,
     pub actor: EntityId,
     pub cast: u64,
@@ -136,6 +154,7 @@ impl Magic {
             .as_ref()
             .ok_or(CastRejection::InvalidState)?
             .cost;
+        let cost = if attempt.item_cast.is_some() { 0 } else { cost };
         let before = world
             .vital(actor, EntityVital::Mana)
             .map_err(|_| CastRejection::MissingActor)?
@@ -158,6 +177,7 @@ impl Magic {
             .snapshot(now)
             .map_err(rejection)?;
         Ok(MagicResourceCommit {
+            item_mana: None,
             operation: 0,
             actor,
             cast,

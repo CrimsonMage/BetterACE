@@ -2,6 +2,8 @@
 mod bindings;
 #[allow(dead_code, unused_imports, reason = "shared full magic owner fixture")]
 mod magic_common;
+#[path = "recall_destinations/pk.rs"]
+mod pk;
 #[path = "recall_destinations/recall_motion.rs"]
 mod recall_motion;
 use bace_interactions::{PortalAccess, PortalLinks, PortalPosition, RecallError, RecallKind};
@@ -49,6 +51,7 @@ fn prepared_in_mode(mode: u32) -> Kernel {
             vitae: false,
             account_15_days: true,
             entitlement: u32::MAX,
+            advocate: false,
             quest_allowed: true,
             teleporting: false,
             recently_teleported: false,

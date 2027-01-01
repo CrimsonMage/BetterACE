@@ -143,6 +143,7 @@ pub fn freeze_housing(
     house.rent_period_start = after.period_start;
     house.rent_due_at = after.rent_due;
     house.open_to_all = after.open;
+    set(&mut house.entity.state.properties.bools, 2, after.open);
     house.storage_open = false;
     house.hooks_visible = after.hooks_visible;
     house.maintenance_free = after.maintenance_free;
@@ -170,7 +171,9 @@ pub fn freeze_housing(
         .properties
         .instance_ids
         .retain(|p| p.id != 32);
-    house.entity.state.properties.strings.retain(|p| p.id != 36);
+    if before.owner != after.owner {
+        house.entity.state.properties.strings.retain(|p| p.id != 36);
+    }
     house.entity.state.properties.ints.retain(|p| p.id != 141);
     if after.open {
         set(&mut house.entity.state.properties.ints, 141, 1)
@@ -182,19 +185,35 @@ pub fn freeze_housing(
     );
     if let Some(owner) = after.owner {
         set(&mut house.entity.state.properties.instance_ids, 32, owner.0);
-        let player = input
+        if let Some(player) = input
             .players
             .iter()
             .find(|p| p.player.player.entity.object_id == owner.0)
-            .ok_or(HousingFreezeError::Identity)?;
-        set(
-            &mut house.entity.state.properties.strings,
-            36,
-            player.player.player.name.clone(),
-        );
+        {
+            set(
+                &mut house.entity.state.properties.strings,
+                36,
+                player.player.player.name.clone(),
+            );
+        } else if before.owner != after.owner {
+            return Err(HousingFreezeError::Identity);
+        }
     }
     let owners: BTreeSet<_> = [before.owner, after.owner].into_iter().flatten().collect();
     for owner in owners {
+        // A third-party rent payment or an account roommate's permissions
+        // change leaves the owner's character untouched, under their lease.
+        if matches!(
+            input.proposal.reason,
+            HousingReason::RentPayment | HousingReason::Permissions
+        ) && before.owner == after.owner
+            && !input
+                .players
+                .iter()
+                .any(|p| p.player.player.entity.object_id == owner.0)
+        {
+            continue;
+        }
         let source = input
             .players
             .iter()

@@ -23,6 +23,7 @@ impl PortalRuntime {
         self.deliveries.iter().any(|d| match &d.work {
             PortalDeliveryWork::Completed(c) => c.work.bindings.iter().any(|b| b.actor == actor),
             PortalDeliveryWork::Event(e) => match e {
+                PortalServiceEvent::TraversalDenied { binding, .. } => binding.actor == actor,
                 PortalServiceEvent::Hidden { actors, .. }
                 | PortalServiceEvent::Teleported { actors, .. } => actors.contains(&actor),
                 PortalServiceEvent::Materialized { actor: a, .. }
@@ -82,7 +83,7 @@ impl GameRuntime {
         let Some(session) = self.sessions.get(&key) else {
             return false;
         };
-        if !(session.terminated || self.draining) {
+        if !(session.terminated || self.draining || self.logoff_requested.contains(&key)) {
             return false;
         }
         let Some(loading) = &session.loading else {

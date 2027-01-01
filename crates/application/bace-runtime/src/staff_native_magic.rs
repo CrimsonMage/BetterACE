@@ -32,7 +32,7 @@ pub struct StaffNativeMagicResult {
 }
 pub struct StaffNativeMagicAssets {
     portal: DatArchive,
-    spells: SpellTable,
+    spells: Arc<SpellTable>,
     components: SpellComponents,
     mapper: DualDidMapper,
     generation: Arc<PackGeneration>,
@@ -48,7 +48,8 @@ impl StaffNativeMagicAssets {
             return Err("native magic DAT dataset".into());
         }
         let mut budget = 64 * 1024 * 1024;
-        let spells = SpellTable::decode(&read(&mut portal, SpellTable::RECORD_ID, &mut budget)?)
+        let spells = portal
+            .read_spell_table(&mut budget)
             .map_err(|e| e.to_string())?;
         let components =
             SpellComponents::decode(&read(&mut portal, SpellComponents::RECORD_ID, &mut budget)?)
@@ -67,6 +68,15 @@ impl StaffNativeMagicAssets {
     pub fn prepare(
         &mut self,
         work: &StaffNativeMagicWork,
+    ) -> Result<bace_simulation::PreparedActorMagicProgram, String> {
+        self.prepare_cast(work, None)
+    }
+    /// Some(0) uses ACE SpellFormula.CastGesture (final talisman). Other
+    /// item overrides are UseUserAnimation, not a player formula wind-up.
+    pub fn prepare_cast(
+        &mut self,
+        work: &StaffNativeMagicWork,
+        item_gesture: Option<u32>,
     ) -> Result<bace_simulation::PreparedActorMagicProgram, String> {
         if work.token == 0
             || work.binding.actor.0 == 0
@@ -133,15 +143,21 @@ impl StaffNativeMagicAssets {
                 .iter()
                 .any(|p| p.id == id && p.value > 0)
         });
-        let plan = prepare_component_plan(
-            base,
-            &self.components,
-            &self.mapper,
-            &work.account_cp1252,
-            infused,
-            &work.top_level_templates,
-        )
-        .map_err(|e| format!("native components: {e:?}"))?;
+        let plan = if item_gesture.is_none() {
+            Some(
+                prepare_component_plan(
+                    base,
+                    &self.components,
+                    &self.mapper,
+                    &work.account_cp1252,
+                    infused,
+                    &work.top_level_templates,
+                )
+                .map_err(|e| format!("native components: {e:?}"))?,
+            )
+        } else {
+            None
+        };
         let projectile = if let Some(id) = work
             .row
             .wcid
@@ -176,27 +192,76 @@ impl StaffNativeMagicAssets {
         let (_, motions, animations) = self.motions.as_ref().expect("prepared motion closure");
         // GDLE casting enters Motion_Magic, starts from its Ready substate and
         // prepares the source gestures at speed 2, including the Ready suffix.
-        let prepared = prepare_native_magic_spell(NativeMagicPreparation {
-            id: work.row.id,
-            base,
-            row: &work.row,
-            components: &self.components,
-            component_plan: &plan,
-            motion_table: motions,
-            animations,
-            motion_context: MotionChainRequest {
-                style: 0x80000049,
-                current_motion: 0x41000003,
-                current_speed: 1.0,
-                action: 0,
-                action_speed: 2.0,
-                scale: scale(&work.source)?,
-                modifiers: &[],
-            },
-            projectile: projectile
-                .as_ref()
-                .map(|(source, shape)| (source, shape.clone())),
-        })?;
+        let projectile = projectile
+            .as_ref()
+            .map(|(source, shape)| (source, shape.clone()));
+        let motion_context = MotionChainRequest {
+            style: 0x80000049,
+            current_motion: 0x41000003,
+            current_speed: 1.,
+            action: 0,
+            action_speed: 2.,
+            scale: scale(&work.source)?,
+            modifiers: &[],
+        };
+        let prepared = if let Some(gesture) = item_gesture {
+            let mut prepared = crate::native_magic_assets::prepare_instant_native_magic_spell(
+                work.row.id,
+                base,
+                &work.row,
+                projectile,
+            )?;
+            let action = if gesture != 0 {
+                gesture
+            } else {
+                let formula = base
+                    .formula_for_account(&work.account_cp1252)
+                    .map_err(|_| "item spell formula")?;
+                formula
+                    .last()
+                    .and_then(|id| self.components.components.get(id))
+                    .filter(|c| c.category == 5 && c.gesture != 0)
+                    // ACE Player_Magic.DoCastGesture falls back to Ready
+                    // when a built-in spell has no final talisman.
+                    .map_or(0x41000003, |c| c.gesture)
+            };
+            let chain = crate::world_admission::prepare_motion_chain(
+                motions,
+                animations,
+                MotionChainRequest {
+                    action,
+                    ..motion_context
+                },
+            )?;
+            if !chain.is_rootless() || chain.stop_chain().is_none() {
+                return Err("item cast requires a stationary gesture with a stop".into());
+            }
+            prepared
+                .definition
+                .spell
+                .gestures
+                .push(bace_simulation::PreparedCastGesture {
+                    gesture: bace_magic::CastGesture {
+                        motion: action,
+                        minimum_seconds: 0.,
+                    },
+                    duration_seconds: 0.,
+                    motion_chain: Some(chain),
+                });
+            prepared
+        } else {
+            prepare_native_magic_spell(NativeMagicPreparation {
+                id: work.row.id,
+                base,
+                row: &work.row,
+                components: &self.components,
+                component_plan: &plan.expect("ordinary spell component plan"),
+                motion_table: motions,
+                animations,
+                motion_context,
+                projectile,
+            })?
+        };
         let (portal_templates, destination_cells) = self.prepare_portals(
             &work.source,
             &prepared.definition.spell.spell.effect,

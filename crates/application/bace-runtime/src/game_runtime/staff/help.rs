@@ -12,16 +12,26 @@ pub(super) fn live_in_world_name(name: &str) -> bool {
     matches!(
         name,
         "time"
+            | "teleto"
+            | "teletome"
+            | "telereturn"
+            | "telepoi"
+            | "teledungeon"
+            | "teleloc"
+            | "telexyz"
             | "listplayers"
             | "ban"
             | "unban"
             | "banlist"
             | "boot"
             | "grantxp"
+            | "grantluminance"
             | "acecommands"
             | "acehelp"
             | "myiid"
             | "whoami"
+            | "pk"
+            | "pktimer"
             | "myloc"
             | "gps"
             | "targetloc"
@@ -45,6 +55,8 @@ pub(super) fn live_in_world_name(name: &str) -> bool {
             | "fellowbuff"
             | "removespell"
             | "addspell"
+            | "addtitle"
+            | "addalltitles"
             | "regen"
             | "cancel-shutdown"
             | "set-shutdown-interval"
@@ -60,8 +72,9 @@ fn status(spec: &CommandSpec) -> String {
             format!("intentionally incompatible: {reason}")
         }
         CommandCompatibility::NativeOwnerRequired => match spec.name {
-            "teleto" | "teletome" | "telereturn" | "telepoi" | "teledungeon" | "telexyz"
-            | "teledist" | "teleloc" => "parsed only; live owner route unavailable".into(),
+            "teledist" => "parsed only; live owner route unavailable".into(),
+            "teleto" | "teletome" | "telereturn" | "teleloc" | "telexyz" | "telepoi"
+            | "teledungeon" => "native authorized teleport through the portal service".into(),
             "regen" => {
                 "native selected-generator route; generator lifecycle retains effects".into()
             }
@@ -73,6 +86,8 @@ fn status(spec: &CommandSpec) -> String {
             }
             "myloc" => "native authoritative three-line self-position route".into(),
             "gps" => "native authoritative one-line Developer GPS route".into(),
+            "pk" => "native Developer self PK status and level route".into(),
+            "pktimer" => "native Developer self PK activity timer route".into(),
             "whoami" => "native private Developer GUID inspection route".into(),
             "listplayers" => {
                 "native entered-session Developer listing; host Console route unavailable".into()
@@ -91,11 +106,14 @@ fn status(spec: &CommandSpec) -> String {
             | "acehelp"
             | "myiid"
             | "grantxp"
+            | "grantluminance"
             | "run"
             | "castspell"
             | "buff"
             | "fellowbuff"
             | "addspell"
+            | "addtitle"
+            | "addalltitles"
             | "removespell"
             | "accountcreate"
             | "accountget"
@@ -231,7 +249,7 @@ mod tests {
             ("time", "native in-world route"),
             ("targetloc", "selected-target four-line route"),
             ("getenchantments", "selected-target route"),
-            ("teleloc", "parsed only"),
+            ("teleloc", "native authorized teleport"),
             ("regen", "native selected-generator route"),
         ] {
             assert!(status(bace_admin::command_catalog::command(name).unwrap()).contains(expected));
@@ -239,10 +257,28 @@ mod tests {
     }
     #[test]
     fn live_ingress_audit_excludes_parsed_and_catalog_only_commands() {
-        for name in ["teleloc", "teleto", "forcegc", "deaf", "show-allegiances"] {
+        for name in ["teledist", "forcegc", "deaf", "show-allegiances"] {
             assert!(!live_in_world_name(name), "{name}");
         }
-        for name in ["ban", "boot", "targetloc", "regen", "world", "heal"] {
+        for name in [
+            "teleto",
+            "teletome",
+            "telereturn",
+            "telepoi",
+            "teledungeon",
+            "teleloc",
+            "telexyz",
+            "ban",
+            "boot",
+            "targetloc",
+            "regen",
+            "world",
+            "heal",
+            "pk",
+            "pktimer",
+            "addtitle",
+            "addalltitles",
+        ] {
             assert!(live_in_world_name(name), "{name}");
         }
         for spec in commands().filter(|spec| live_in_world_name(spec.name)) {

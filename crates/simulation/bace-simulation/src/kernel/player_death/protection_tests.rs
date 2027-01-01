@@ -66,6 +66,7 @@ fn protection_notice_freezes_entered_binding_at_source_transition() {
         Some(PlayerDeathEvent::PkStatus {
             actor: ACTOR,
             status: 4,
+            origin: crate::PkStatusOrigin::Restored,
             recipient: Some(binding),
         })
     );

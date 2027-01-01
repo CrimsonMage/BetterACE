@@ -17,6 +17,7 @@ pub struct CreatureAdmissionAssets<'a> {
     pub maneuvers: Option<&'a CombatManeuverTable>,
     pub animations: &'a BTreeMap<u32, Animation>,
     pub skills: &'a SkillTable,
+    pub spell_table: Option<&'a bace_dat::SpellTable>,
     pub quality_filter: &'a bace_dat::QualityFilter,
     pub vitals: &'a VitalTable,
     pub physical: &'a crate::region_activation::PreparedPhysicalTemplate,
@@ -37,8 +38,9 @@ pub fn prepare_creature(
         && props.attributes.is_empty()
         && props.body_parts.is_empty()
         && props.bools.iter().any(|p| p.id == 19 && !p.value);
+    let passive_npc = zero_vital_controller || is_passive_npc(template);
     let stationary_npc = zero_vital_controller
-        || is_passive_npc(template) && (assets.physical.stationary || props.body_parts.is_empty());
+        || passive_npc && (assets.physical.stationary || props.body_parts.is_empty());
     if !crate::generator_preparation::is_creature_template(template.weenie_type)
         || policy.corpse_template == 0
         || policy.think_interval == 0
@@ -134,6 +136,8 @@ pub fn prepare_creature(
             id,
             PhysicalSkill {
                 advancement: row.value.sac,
+                // Creature templates have no active modifiers at cold preparation.
+                base: current,
                 current,
             },
         ));
@@ -177,7 +181,7 @@ pub fn prepare_creature(
     }
     armor.sort_by_key(|b| b.part);
     attacks.sort_by_key(|b| b.part);
-    let maneuvers = if stationary_npc {
+    let maneuvers = if passive_npc {
         Vec::new()
     } else {
         match assets.maneuvers {
@@ -243,7 +247,7 @@ pub fn prepare_creature(
         .filter(|m| requires_equipment || m.style == 0x8000003c)
         .collect();
     let first = unarmed.first().copied();
-    if !stationary_npc && assets.maneuvers.is_some() && first.is_none() {
+    if !passive_npc && assets.maneuvers.is_some() && first.is_none() {
         return Err("creature lacks unarmed CMT maneuvers".into());
     }
     let current = *assets
@@ -251,7 +255,7 @@ pub fn prepare_creature(
         .style_defaults
         .get(&0x8000003d)
         .ok_or("missing creature noncombat motion")?;
-    let death = if stationary_npc {
+    let death = if passive_npc {
         0.0
     } else {
         let motion = crate::world_admission::transition_data(
@@ -303,9 +307,7 @@ pub fn prepare_creature(
     let maximum_speed = if stationary_npc {
         0.0
     } else {
-        (locomotion.profile.run.velocity * run_rate)
-            .length_squared()
-            .sqrt()
+        locomotion.server_run_speed() * run_rate
     };
     let mut range = 0.0f32;
     for maneuver in &unarmed {
@@ -375,9 +377,14 @@ pub fn prepare_creature(
         shield_placement: false,
         armor_layers: vec![],
         ignore_shield: 0.0,
+        innate_armor_cleaving: bace_combat::preparation::armor_cleaving_level(template, |id| {
+            crate::generator_equipment::spell_level(assets.spell_table, id)
+        })
+        .map_err(|e| format!("creature armor cleaving: {e:?}"))?,
         shield: None,
         shield_skill: PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         },
         ratings: PhysicalRatings::default(),
@@ -428,7 +435,7 @@ pub fn prepare_creature(
         corpse_decay_ticks: policy.corpse_decay_ticks,
     };
     let profile = Arc::new(profile);
-    let (combat_assets, physical_motions, locomotion_styles, death_motions) = if stationary_npc {
+    let (combat_assets, physical_motions, locomotion_styles, death_motions) = if passive_npc {
         (
             None,
             Vec::new(),

@@ -15,17 +15,7 @@ impl Inventory {
         if matches!(request, InventoryRequest::SplitToWield { .. }) != split.is_some() {
             return Err(Error::InvalidState);
         }
-        let mut items = Vec::new();
-        for item in self
-            .items
-            .values()
-            .filter(|i| self.owned(authority.actor, i.id))
-        {
-            if items.len() == 1023 {
-                return Err(Error::Capacity);
-            }
-            items.push(item.clone());
-        }
+        let (mut items, containers) = self.carried_graph(authority.actor)?;
         if split.is_none() {
             let item = items
                 .iter_mut()
@@ -33,16 +23,6 @@ impl Inventory {
                 .ok_or(Error::OwnershipMismatch)?;
             // The Kernel has just evaluated the actual accepted requirements.
             item.wield_requirements_met = true;
-        }
-        let mut containers = vec![
-            *self
-                .container(authority.actor)
-                .ok_or(Error::MissingContainer)?,
-        ];
-        for item in &items {
-            if item.is_container {
-                containers.push(*self.container(item.id).ok_or(Error::MissingContainer)?);
-            }
         }
         let view = InventoryView {
             items: &items,

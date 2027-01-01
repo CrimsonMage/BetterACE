@@ -1,6 +1,6 @@
 //! Startup-only randomness admission. Never initialize or reseed a missing key
 //! during a game restart: provisioning is a separate fresh-install operation.
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_random::RandomRoot;
 use std::{path::Path, sync::Arc};
 pub struct BoundGameplayRandom {
@@ -21,6 +21,9 @@ impl BoundGameplayRandom {
         if execution_epoch == 0 || unix_seconds > i64::MAX as u64 || kernel.ticks() != 0 {
             return Err("randomness composition requires a fresh owner and durable epoch".into());
         }
+        kernel
+            .bind_transient_epoch(execution_epoch)
+            .map_err(|e| format!("transient world identity epoch: {e:?}"))?;
         kernel
             .configure_native_loot(self.root(), unix_seconds)
             .map_err(|e| format!("native randomness: {e:?}"))?;
@@ -45,19 +48,16 @@ impl BoundGameplayRandom {
         kernel
             .configure_player_death_random(self.root(), execution_epoch)
             .map_err(|e| format!("death randomness: {e:?}"))?;
-        kernel
-            .configure_npc_services_without_catalogs(
-                self.root(),
-                u32::try_from(execution_epoch).map_err(|_| "NPC execution epoch overflow")?,
-            )
-            .map_err(|e| format!("NPC randomness: {e:?}"))?;
         Ok(())
     }
     pub fn version(&self) -> u32 {
         self.root.key_version()
     }
 }
-pub async fn load_and_bind(store: &PgStore, path: &Path) -> Result<BoundGameplayRandom, String> {
+pub async fn load_and_bind(
+    store: &SqliteStore,
+    path: &Path,
+) -> Result<BoundGameplayRandom, String> {
     let path = path.to_owned();
     let key = tokio::task::spawn_blocking(move || crate::random_keys::load_random_key(&path))
         .await

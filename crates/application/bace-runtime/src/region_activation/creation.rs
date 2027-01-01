@@ -193,12 +193,10 @@ impl VerifiedRegionAssets {
             |id| spell_rows.get(&id).cloned(),
         )?;
         let (gear, spells) = crate::creation_profile::starter_rules(profile)?;
-        let spell_table = bace_dat::SpellTable::decode(&read(
-            &mut self.portal,
-            bace_dat::SpellTable::RECORD_ID,
-            &mut budget,
-        )?)
-        .map_err(|e| e.to_string())?;
+        let spell_table = self
+            .portal
+            .read_spell_table(&mut budget)
+            .map_err(|e| e.to_string())?;
         if spells
             .iter()
             .any(|s| !spell_table.spells.contains_key(&s.spell))

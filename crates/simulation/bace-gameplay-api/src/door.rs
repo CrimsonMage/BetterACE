@@ -14,7 +14,10 @@ pub enum DoorChange {
         animation_sequence: u16,
     },
     Busy,
-    Locked,
+    /// The authoritative locked door, including a switch's linked target.
+    Locked {
+        door: EntityId,
+    },
     Unchanged,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

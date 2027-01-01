@@ -21,9 +21,44 @@ pub fn prepare_split_stack(
     destination: ItemPlace,
     wield_requirements_met: bool,
 ) -> Result<PreparedStack, String> {
+    if !bace_loot::is_stackable(template.weenie_type) {
+        return Err("non-stackable split template".into());
+    }
+    prepare_new_item(
+        template,
+        template_revision,
+        id,
+        amount,
+        destination,
+        wield_requirements_met,
+    )
+}
+
+/// Keyring extraction creates one fresh non-stackable key. This is not a
+/// player split and does not relax the split eligibility check above.
+pub(crate) fn prepare_craft_output(
+    template: &WeenieV1,
+    revision: u64,
+    id: EntityId,
+    amount: u32,
+    destination: ItemPlace,
+) -> Result<PreparedStack, String> {
+    if template.weenie_type != 5 && !(template.weenie_type == 22 && amount == 1) {
+        return Err("unsupported crafting result".into());
+    }
+    prepare_new_item(template, revision, id, amount, destination, false)
+}
+
+fn prepare_new_item(
+    template: &WeenieV1,
+    template_revision: u64,
+    id: EntityId,
+    amount: u32,
+    destination: ItemPlace,
+    wield_requirements_met: bool,
+) -> Result<PreparedStack, String> {
     if !(0x80000000..=0xfffffffe).contains(&id.0)
         || template_revision == 0
-        || !bace_loot::is_stackable(template.weenie_type)
         || destination == ItemPlace::Removed
     {
         return Err("invalid fresh split identity/template/destination".into());
@@ -70,10 +105,7 @@ pub fn prepare_split_stack(
     let bytes = bace_content_tools::compile_template(&identity).map_err(|e| e.to_string())?;
     let hash = Sha256::digest(bytes);
     let item = InventoryItem {
-        structure: int(92)
-            .map(u32::try_from)
-            .transpose()
-            .map_err(|_| "negative structure")?,
+        structure: crate::game_inventory::structure(template)?,
         id,
         revision: 0,
         template: template.weenie_id,

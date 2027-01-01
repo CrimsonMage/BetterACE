@@ -162,6 +162,16 @@ pub struct GeneratorItemSpellAssets<'a> {
     pub table: &'a bace_dat::SpellTable,
     pub rows: &'a BTreeMap<u32, bace_content::SpellRowV1>,
 }
+enum LoadoutSpells<'a> {
+    New(Option<GeneratorItemSpellAssets<'a>>),
+    Restored(&'a bace_dat::SpellTable),
+}
+
+pub(crate) fn spell_level(table: Option<&bace_dat::SpellTable>, id: u32) -> Option<u32> {
+    let spell = table?.spells.get(&id)?;
+    Some(bace_magic::spell_formula_level(&spell.formula))
+}
+
 pub fn prepare_creature_loadout_with_enchantments(
     actor: EntityId,
     source: &WeenieV1,
@@ -176,8 +186,7 @@ pub fn prepare_creature_loadout_with_enchantments(
         items,
         prepared,
         projectile_shapes,
-        spells,
-        true,
+        LoadoutSpells::New(spells),
     )
 }
 /// Restore existing custody without replaying source TryWieldObject spell casts.
@@ -188,6 +197,7 @@ pub fn prepare_restored_creature_loadout(
     items: &[(EntityId, PreparedCreatureEquipment)],
     prepared: &bace_simulation::GeneratedNpcTemplate,
     projectile_shapes: &BTreeMap<u32, Arc<bace_physics::CollisionShape>>,
+    table: &bace_dat::SpellTable,
 ) -> Result<PreparedNpcLoadout, String> {
     prepare_creature_loadout_impl(
         actor,
@@ -195,8 +205,7 @@ pub fn prepare_restored_creature_loadout(
         items,
         prepared,
         projectile_shapes,
-        None,
-        false,
+        LoadoutSpells::Restored(table),
     )
 }
 fn prepare_creature_loadout_impl(
@@ -205,8 +214,7 @@ fn prepare_creature_loadout_impl(
     items: &[(EntityId, PreparedCreatureEquipment)],
     prepared: &bace_simulation::GeneratedNpcTemplate,
     projectile_shapes: &BTreeMap<u32, Arc<bace_physics::CollisionShape>>,
-    spells: Option<GeneratorItemSpellAssets<'_>>,
-    replay_enchantments: bool,
+    spells: LoadoutSpells<'_>,
 ) -> Result<PreparedNpcLoadout, String> {
     let base = prepared
         .physical
@@ -278,14 +286,7 @@ fn prepare_creature_loadout_impl(
             return Err("unsupported multiple unique creature item bound".into());
         }
         projected.push(InventoryItem {
-            structure: w
-                .properties
-                .ints
-                .iter()
-                .find(|p| p.id == 92)
-                .map(|p| u32::try_from(p.value))
-                .transpose()
-                .map_err(|_| "invalid item structure")?,
+            structure: crate::game_inventory::structure(w)?,
             id: *id,
             revision: 1,
             template: w.weenie_id,
@@ -342,7 +343,7 @@ fn prepare_creature_loadout_impl(
         }
     }
     let mut enchantments = Vec::new();
-    if replay_enchantments
+    if let LoadoutSpells::New(assets) = &spells
         && source
             .properties
             .bools
@@ -356,7 +357,7 @@ fn prepare_creature_loadout_impl(
             .collect();
         equipped.sort_by_key(|(_, i)| i.equip_order);
         for (id, item) in equipped {
-            let assets = spells.ok_or("missing prepared generated item spell assets")?;
+            let assets = assets.ok_or("missing prepared generated item spell assets")?;
             enchantments.extend(
                 crate::generator_enchantments::prepare_generator_item_enchantments(
                     actor,
@@ -383,8 +384,12 @@ fn prepare_creature_loadout_impl(
             })
             .ok_or("creature attribute overflow")?;
     }
-    let mut profile =
-        bace_combat::preparation::prepare_physical(bace_combat::preparation::PhysicalPreparation {
+    let table = match spells {
+        LoadoutSpells::New(assets) => assets.map(|s| s.table),
+        LoadoutSpells::Restored(table) => Some(table),
+    };
+    let mut profile = bace_combat::preparation::prepare_physical_with_spell_levels(
+        bace_combat::preparation::PhysicalPreparation {
             actor: actor.0,
             revision: base.revision,
             content_hash: base.content_hash,
@@ -405,8 +410,10 @@ fn prepare_creature_loadout_impl(
             )?,
             melee_defense_modifier: base.melee_defense_modifier,
             missile_defense_modifier: base.missile_defense_modifier,
-        })
-        .map_err(|e| format!("creature combat equipment: {e:?}"))?;
+        },
+        |id| spell_level(table, id),
+    )
+    .map_err(|e| format!("creature combat equipment: {e:?}"))?;
     profile.range = base.range;
     Ok(PreparedNpcLoadout {
         combat_assets: None,
@@ -422,3 +429,6 @@ fn prepare_creature_loadout_impl(
         enchantments,
     })
 }
+
+#[cfg(test)]
+mod tests;

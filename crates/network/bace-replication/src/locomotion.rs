@@ -1,4 +1,4 @@
-//! Owner-confirmed jump stamina and source tiredness error use the same canonical
+//! Owner-confirmed jump stamina and rejection errors use the same canonical
 //! session/property counters as all other private player output.
 use crate::{
     BatchLimits, EventSequencer, SequenceKind, Sequences, SessionBatch, SessionProjectionError as E,
@@ -45,13 +45,17 @@ impl EventSequencer {
                     vital = true;
                 }
             }
-            Err(LocomotionRejection::TooTired) => {
-                // Source jump stamina failure, documented in the character oracle.
+            Err(reason @ (LocomotionRejection::TooTired | LocomotionRejection::TooEncumbered)) => {
+                let error = if *reason == LocomotionRejection::TooTired {
+                    0x3e
+                } else {
+                    bace_wire::WeenieError::CantJumpLoadedDown as u32
+                };
                 crate::session_output::push(
                     &mut messages,
                     &mut bytes,
                     9,
-                    bace_wire::SimpleGameEvent::WeenieError(0x3e)
+                    bace_wire::SimpleGameEvent::WeenieError(error)
                         .encode(binding.actor.0, self.next),
                     limits,
                 )?;

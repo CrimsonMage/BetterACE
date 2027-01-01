@@ -70,11 +70,7 @@ pub fn tinker_chance(input: ChanceInput) -> Result<TinkerChance, CraftError> {
         return Err(CraftError::Overflow);
     }
     let difficulty = floor as i32;
-    let difference = effective_skill
-        .checked_sub(difficulty)
-        .ok_or(CraftError::Overflow)?;
-    let exponent = 0.03_f32 * difference as f32;
-    let base = (1.0 - 1.0 / (1.0 + f64::from(exponent).exp())).clamp(0.0, 1.0);
+    let base = skill_chance(effective_skill, difficulty)?;
     let probability = if input.foolproof {
         1.0
     } else if input.imbue {
@@ -88,4 +84,13 @@ pub fn tinker_chance(input: ChanceInput) -> Result<TinkerChance, CraftError> {
         effective_skill,
         probability,
     })
+}
+
+pub(super) fn skill_chance(effective_skill: i32, difficulty: i32) -> Result<f64, CraftError> {
+    let difference = effective_skill
+        .checked_sub(difficulty)
+        .ok_or(CraftError::Overflow)?;
+    let exponent = 0.03_f32 * difference as f32;
+    let base = (1.0 - 1.0 / (1.0 + f64::from(exponent).exp())).clamp(0.0, 1.0);
+    Ok(base)
 }

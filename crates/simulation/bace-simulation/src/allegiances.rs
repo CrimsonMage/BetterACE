@@ -9,6 +9,7 @@ pub struct AllegianceTicket {
     pub patch: AllegiancePatch,
     pub credits: Vec<AllegianceCredit>,
     pub player_changes: Vec<(EntityId, bace_character::EarnedExperienceChange)>,
+    pub luminance: std::collections::BTreeMap<EntityId, bace_character::LuminanceCredit>,
     pub rare: Option<bace_gameplay_api::RareDecision>,
     pub npc: Option<crate::NpcProposal>,
     pub item_experience: Vec<(crate::ItemExperienceReward, Option<crate::InventoryTicket>)>,
@@ -79,6 +80,7 @@ impl Allegiances {
             patch,
             credits,
             player_changes: Vec::new(),
+            luminance: Default::default(),
             rare: None,
             npc: None,
             item_experience: Vec::new(),
@@ -148,6 +150,10 @@ impl AllegianceTicket {
             .rare
             .as_ref()
             .is_some_and(|r| r.character == actor.0 && r.previous != r.next)
+            || self
+                .luminance
+                .get(&actor)
+                .is_some_and(|c| c.before != c.after)
             || self.vitae.iter().any(|p| {
                 p.actor == actor
                     && (p.before != p.after

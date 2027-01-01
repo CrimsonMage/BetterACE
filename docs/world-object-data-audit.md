@@ -1,0 +1,86 @@
+# BetterACE world object data audit
+
+The approved world pack preserves all 43,913 template identities and every checked numeric and spellbook value. A correction to optional death trophies removes a common regional admission failure. Eleven blocks still fail the content preparation checks below. Full gameplay coverage remains unverified.
+
+## Evidence and scope
+
+The source is ACE-World-16PY-Patches v0.9.295 from [the baseline pins](baselines.toml). The object model and behavior references in official ACE at `47edade3bd3f6044b676d4eb877c4965c7eda62b` are `Source/ACE.Database/Models/World/Weenie.cs`, `Source/ACE.Entity/Models/Weenie.cs`, `Source/ACE.Entity/Enum/WeenieType.cs`, `Source/ACE.Server/Factories/WorldObjectFactory.cs` and `Source/ACE.Server/WorldObjects/Monster_Magic.cs`.
+
+| Artifact | SHA-256 or identifier |
+| --- | --- |
+| Release archive | `fd35cff8b2cea8408ae13839b9b1862c30452a1013f43eb62ec83c25349bd148` |
+| Uncompressed SQL | `98caa038a27d2620bc4b644e62150aa4eec7754251c6313aaa959c3b11f784a8` |
+| Accepted manifest filename | `9e13cd054bc6c25935d5c912d38fd91c02e762ed0cc36e088f9bf3c0fd20b784.manifest` |
+| Pack | `508e54fa6e006f9ba99b39bc6c8aec062da4d98b91d271e4ab92d8f01a45bac9` |
+
+These are results of one-off, read-only local probes. The committed import regression is `bace-import/tests/complete_world.rs::unchanged_pinned_complete_release_extracts_every_table_and_builds_one_pack`. The audit used the existing accepted generation and import report without rerunning MariaDB extraction. No private assets are included.
+
+## Source to pack
+
+1. Scan the manifest generation in key order. Decode namespace 1 with `bace_content_tools::decode`, check WCID against the key and recompile. All 43,913 records recompiled byte identically. Independently parse the SQL inserts and match each WCID, class name and type. No missing, extra or different identities were found.
+2. Decode all 915,050 world records in namespaces 16 through 45 and check record identity. The remaining entries in the 1,011,980 record pack are 38,152 regional indexes, 14,862 link indexes and three aggregates. The 54 reconstructed table counts match the import report, totaling 2,827,409 source rows including 1,868,446 template property rows.
+3. Independently compare SQL properties keyed by WCID and property or spell ID. Normalize MySQL booleans and compare floating point values at the stored width (f64 properties and f32 spell weights). All 1,266,346 keys and values matched with zero extras.
+
+| Property | Rows compared |
+| --- | ---: |
+| Integer | 505,423 |
+| Float | 311,562 |
+| Data ID | 224,081 |
+| Boolean | 179,632 |
+| Spellbook | 45,045 |
+| Instance ID | 249 |
+| Integer64 | 354 |
+
+The other 602,100 property rows were counted and structurally decoded. Field comparisons remain open for strings, book pages, attributes, skills, body parts, emotes, generators, create lists and other structured fields. The scan also leaves individual index relations and world row values to be compared against SQL.
+
+## Regional admission
+
+`bace_content::inspect_world_references` reported 171 unresolved references in 1,254,236 checks. They comprise 116 generator, 19 create list, 9 emote, 19 child GUID, 5 wielded treasure and 3 static placement references. A generator can reference a treasure table, so this count alone cannot establish region impact.
+
+A second pass reproduced the dependency walk in `bace-runtime/src/world_content.rs`. Group all 365,195 static placements and 165,465 encounters by landblock. For each block, follow create lists and generators recursively, excluding generators with `where_create & 0x40 != 0` and skipping child IDs 0 and 3666. Deduplicate WCIDs per block. The graph reached 29,366 distinct IDs from 19,362 distinct roots, with at most 1,570 IDs per block.
+
+**24 missing template IDs were reachable in 12,214 of 38,152 blocks.** Four are optional death trophies. The remaining 20 are required in 11 blocks under BetterACE's current admission rules. Block 1A73 occurs in both groups.
+
+| Absent WCIDs | Blocks in the dependency walk (hex) |
+| --- | --- |
+| 34081, 34198, 39107, 39109 | 12,204 blocks each, including 0972 and 0978 |
+| 36576 | 00A3, 00D5, 00DB, 00E9 |
+| 39896 and 44514 | 00B7 |
+| 39897 and 44515 | 00B8 |
+| 39895 and 44554 | 00B9 |
+| 45498, 45499, 45500 | C6A9 |
+| 47238, 47257, 47276, 47314, 47333, 47352, 47371, 47409 | 1A73 |
+| 71372, 71375 | 8765, 8966 |
+
+### Harvest Reaper death trophies
+
+For example, encounter generator 1960 in block 0972 reaches 87049, which can spawn Harvest Reaper 36443. Its create-list rows 58333, 58337, 58339 and 58345 request the absent trophies 39107, 39109, 34198 and 34081. All four rows have destination 9 (`ContainTreasure`) with weight 0.4.
+
+At the official ACE pin, `WorldObjects/Creature_Death.cs::GenerateTreasure` calls `WorldObjects/Creature_Equipment.cs::CreateListSelect` before creating the selected objects. `Factories/WorldObjectFactory.cs::CreateNewWorldObject` returns null on a missing WCID. The caller awards nothing for that selection. Deleting the row before selection would change the chances of other drops.
+
+BetterACE's `world_content::prepared_death_source` resolves missing probabilistic creature trophies to the selector's empty WCID 0. This applies only to type 10, destination 9 and weights strictly between 0 and 1. The world content walk, generator catalog and prepared death policy use the same rule. The authored template and hash are retained. Explicit tombstones and lookup errors still fail. This change introduces no simulation I/O or geometry exceptions.
+
+The committed `bace-runtime/src/world_content.rs` tests exercise the default-rate selection order, draw count, empty result, strict required references, original Harvest Reaper rows, block 0972 and its complete generator catalog. The original ACE selection vectors are in `bace-loot/tests/fixtures/create-list.csv`. Both runtime tests passed against the local build, including the opt-in accepted pack test.
+
+The read-only probes invoked the actual `world_content::prepare` on the same accepted generation before and after the change. A systematic sample of every 61st affected block in ascending order (200 blocks) and a separate early-block sample (247 blocks) covered 443 distinct blocks. All 443 previously failed on 39107 and now pass this step. The full generator catalog also prepared for 0972, 0978, 0979, 097A and 097B using default treasure assets. These checks stop before DAT geometry, simulation admission and client entry.
+
+### Remaining failures
+
+The 11 blocks in the remaining table rows all reproduced a required-template failure after the trophy correction. Missing dependencies include three static placements (39896, 39897 and 39895), six vendor stock items, nine wielded items and two generator children. The pinned ACE factory skips missing direct placements, `WorldObjects/Vendor.cs::LoadInventoryItem` and `Creature_Equipment.cs::GenerateWieldList` skip null objects, and `Entity/GeneratorProfile.cs::Spawn` warns and returns null. BetterACE still fails closed for these paths. Changing them requires separate checks of links, stock identity, equipment and generator scheduling. The audit did not start every region or measure player traffic.
+
+## Monsters and NPCs
+
+The runtime's `generator_preparation::is_creature_template` accepts 9,327 templates comprising 7,831 creatures, 1,179 vendors, 17 cows, 12 game pieces, 29 pets and 259 combat pets. Of these, 4,625 meet the passive NPC property predicate. The remaining 4,702 include controllers and templates that may never spawn. The runtime separately handles zero-vital controllers. Among all 9,327 templates, 6,964 have emotes, 2,646 have spellbooks and 5,726 have create lists.
+
+* The portal DAT probe decoded collision setups for all 43,913 templates (3,909 unique setups) and every nonzero actor combat maneuver table (7,210 actors, 63 tables). The actor motion check failed for 43 creature templates. Four WCIDs 4262 through 4265 point to missing DAT record `0x09000085`. Another 39 lack a usable motion ID. Of the 43, 38 occur in the regional graph, including 27 direct roots. `region_activation.rs` requires motion data when preparing creatures. These checks leave individual animation chains, physical placement and geometry unverified.
+* Across the pack, 45,045 spellbook rows (2,356 distinct spells) and 3,907 nonzero SpellDID properties (2,736 spells) resolve in both DAT and server data. In the approved run of `bace-runtime/tests/monster_magic.rs::generated_monster_spellbooks_and_cast_motions`, 1,139 of 1,140 distinct type 10 spells with a book weight of at least 2 prepared. Spell 5370 lacks required damage-over-time inputs. Lower weights are outside this preparation count. The test exercises selection and cast motions on two generated creatures.
+* Of 7,723 templates with emotes, 7,720 pass `bace_emotes::NativeProgram::prepare` with default limits. Three have out-of-range probabilities. WCID 31290 has 100 in set 51651 (block 2581). WCIDs 48821 and 48822 have 8 and 16 in sets 62613 and 62614 (block 5863). The scan found 71,756 emote sets and 154,306 actions across 103 action codes. One of 7,392 positive action spell references fails the combined DAT and server check, spell 8185 on WCID 34952, action 174239, type 19 (block 0062). Successful program preparation leaves runtime triggers, target selection and individual action effects unproven.
+
+## Items
+
+An explicit weapon subset comprises 746 missile launchers, 201 ammunition templates, 2,948 melee weapons and 423 casters. Of these 4,318 templates, 2,710 have spellbooks. Generic objects have several uses, so this subset avoids estimating total player inventory from type alone.
+
+* `bace-runtime/tests/item_activation.rs` checks 133 targeted caster sources. 129 meet the current preparation checks. Target masks exclude WCIDs 36229, 37540, 53332 and 53334. All 86 distinct shared spell effects prepare in isolation. Effect preparation alone does not validate payment or activation.
+* `game_runtime/healing_kits/scroll.rs::accepted_scrolls_resolve_their_own_ace_school_and_power` checks 2,513 scrolls covering 2,413 spells. The entered-session scroll regression covers a known spell and learning Strength Other I from WCID 1557 with persistence on reentry.
+
+The remaining evidence needed includes field-level comparisons of structured properties, live preparation of affected regions, execution of emote actions and per-type checks of spawned equipment, item mutations, appraisal and persistence. No upstream data was changed by this audit.

@@ -64,6 +64,7 @@ fn paired_udp_ports_receive_and_send_on_correct_source_port() {
 #[test]
 fn oversized_udp_input_is_consumed_and_output_is_rejected() {
     let endpoints = endpoints();
+    endpoints.reserve_receive_burst(1000).unwrap();
     let client = UdpSocket::bind("127.0.0.1:0").unwrap();
     client
         .send_to(&[0; 2048], endpoints.local_address(EndpointKind::Client))

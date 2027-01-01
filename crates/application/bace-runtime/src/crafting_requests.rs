@@ -66,7 +66,7 @@ impl CraftingConfirmations {
             || input.context.actor != binding.actor.0
             || expires_at <= issued_at
             || expires_at - issued_at > 1800
-            || bace_crafting::tinker_chance(input.context.chance).ok() != Some(chance)
+            || input.recipe.chance(input.context.chance).ok() != Some(chance)
         {
             return Err(CraftingRequestError::InvalidQuote);
         }

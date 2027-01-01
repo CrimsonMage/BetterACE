@@ -177,6 +177,9 @@ impl Kernel {
             },
         )
         .map_err(|_| PetError::Requirements)?;
+        self.world
+            .stamp_nonplayer(&mut combatant)
+            .map_err(|_| PetError::Capacity)?;
         let operation = self
             .stage_inventory(owner, |inventory| inventory.reserve(owner, proposal))
             .map_err(|_| PetError::Durability)?;

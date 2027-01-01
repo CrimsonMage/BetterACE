@@ -23,6 +23,7 @@ fn event() -> ExperienceEvent {
         },
         maximum_level: 275,
         quest_amount: None,
+        available_luminance: None,
         next_credit_level: None,
         vitals: vec![],
     }

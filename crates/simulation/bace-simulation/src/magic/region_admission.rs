@@ -5,7 +5,7 @@ impl Magic {
         registries: &[(EntityId, EnchantmentRegistry)],
         now: f64,
     ) -> Result<(), CastRejection> {
-        if registries.len() > 4096usize.saturating_sub(self.registries.len()) {
+        if !self.registry_room(registries.len()) {
             return Err(CastRejection::Capacity);
         }
         if !now.is_finite() || now < self.current_time || now + 5.0 <= now {

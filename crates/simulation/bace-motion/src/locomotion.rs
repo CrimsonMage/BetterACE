@@ -25,6 +25,7 @@ pub struct LocomotionControls {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocomotionAxes {
+    pub rest: Option<u32>,
     pub forward: f32,
     pub sidestep: f32,
     pub turn: f32,
@@ -33,9 +34,23 @@ pub struct LocomotionAxes {
     pub sidestep_run: bool,
     pub turn_run: bool,
 }
+impl LocomotionAxes {
+    /// ACE 47edade3 MotionCommand. Kneel (0x13000092) is an action,
+    /// distinct from the retained KneelState substate.
+    pub const REST_POSES: [u32; 7] = [
+        0x4100_0012,
+        0x4100_0013,
+        0x4100_0014,
+        0x4300_00f7,
+        0x4300_013d,
+        0x4300_013e,
+        0x4300_013f,
+    ];
+}
 impl Default for LocomotionAxes {
     fn default() -> Self {
         Self {
+            rest: None,
             forward: 0.0,
             sidestep: 0.0,
             turn: 0.0,
@@ -49,6 +64,7 @@ impl Default for LocomotionAxes {
 impl From<LocomotionControls> for LocomotionAxes {
     fn from(c: LocomotionControls) -> Self {
         Self {
+            rest: None,
             forward: c.forward,
             sidestep: c.sidestep,
             turn: c.turn,
@@ -96,6 +112,24 @@ impl LocomotionProfile {
         }
         if ![0.65, 1.0].contains(&controls.forward_scale) {
             return Err(MotionError::Capabilities);
+        }
+        if let Some(forward_motion) = controls.rest {
+            if self.style != 0x8000_003d
+                || !LocomotionAxes::REST_POSES.contains(&forward_motion)
+                || controls.forward != 0.0
+                || controls.sidestep != 0.0
+                || controls.turn != 0.0
+            {
+                return Err(MotionError::Capabilities);
+            }
+            return Ok(MotionDrive {
+                local_velocity: Vec3::ZERO,
+                angular_velocity: 0.0,
+                forward_motion,
+                forward_rate: 1.0,
+                side_rate: 0.0,
+                turn_rate: 0.0,
+            });
         }
         let forward = controls.forward * controls.forward_scale;
         let forward_rate = if forward == 0.0 {

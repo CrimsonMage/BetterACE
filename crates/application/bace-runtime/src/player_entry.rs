@@ -11,8 +11,8 @@ mod object;
 pub use appearance::{
     EntryAppearanceAssets, PlayerAppearanceOptions, prepare_item_model, prepare_player_model,
 };
-pub(crate) use object::prepare_vendor_game_data;
 pub use object::{EntryObjectState, PreparedEntryModel, prepare_entry_object};
+pub(crate) use object::{prepare_vendor_game_data, set_pk_flags};
 
 mod appearance_assets;
 pub use appearance_assets::PreparedEntryAppearanceAssets;

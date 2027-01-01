@@ -28,7 +28,9 @@ impl PortalRuntime {
             return Ok(None);
         }
         if let Err(error) = outcome.result {
-            if let PortalResolution::ClientReady { context, .. } = outcome.resolution {
+            if let PortalResolution::ClientReady { context, .. }
+            | PortalResolution::Use { context, .. } = outcome.resolution
+            {
                 self.controls.remove(&outcome.correlation);
                 self.retry_controls.remove(&outcome.correlation);
                 return Ok(Some((context, error)));

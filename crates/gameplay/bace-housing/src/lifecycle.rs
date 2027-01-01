@@ -406,10 +406,32 @@ pub enum PermissionChange {
     StorageOpen(bool),
     HooksVisible(bool),
     Guest { player: EntityId, storage: bool },
+    AllegianceGuest { monarch: EntityId, enabled: bool },
+    AllegianceStorage { monarch: EntityId, enabled: bool },
     RemoveGuest(EntityId),
     ClearGuests,
     ClearStorage,
 }
+/// ACE 47edade3 House.MaxGuests. Frozen legacy rows have a separate decode bound.
+pub const MAX_GUESTS: usize = 128;
+
+fn set_guest(state: &mut HousingState, player: EntityId, storage: bool) -> Result<(), Error> {
+    if player.0 == 0 {
+        return Err(Error::Requirements);
+    }
+    if let Some(guest) = state.guests.iter_mut().find(|g| g.player == player) {
+        guest.storage = storage;
+    } else {
+        // Pinned ACE House.MaxGuests. Larger legacy lists may still be reduced.
+        if state.guests.len() >= MAX_GUESTS {
+            return Err(Error::Capacity);
+        }
+        state.guests.push(HouseGuest { player, storage });
+        state.guests.sort_by_key(|g| g.player);
+    }
+    Ok(())
+}
+
 pub fn propose_permission(
     state: &HousingState,
     actor: EntityId,
@@ -429,21 +451,48 @@ pub fn propose_permission(
         }
         PermissionChange::HooksVisible(value) => p.after.hooks_visible = value,
         PermissionChange::Guest { player, storage } => {
-            if player.0 == 0 {
+            if player == actor || state.allegiance_monarch == Some(player) {
                 return Err(Error::Requirements);
             }
-            if let Some(g) = p.after.guests.iter_mut().find(|g| g.player == player) {
-                g.storage = storage
-            } else {
-                if p.after.guests.len() == 4096 {
-                    return Err(Error::Capacity);
+            set_guest(&mut p.after, player, storage)?;
+        }
+        // ACE stores a single guest row keyed by the allegiance monarch.
+        // Revoking storage downgrades that row, revoking guest removes it.
+        PermissionChange::AllegianceGuest { monarch, enabled } => {
+            if enabled {
+                if state.allegiance_monarch.is_some() {
+                    return Err(Error::Requirements);
                 }
-                p.after.guests.push(HouseGuest { player, storage });
-                p.after.guests.sort_by_key(|g| g.player);
+                set_guest(&mut p.after, monarch, false)?;
+                p.after.allegiance_monarch = Some(monarch);
+            } else {
+                let old = state.allegiance_monarch.ok_or(Error::Requirements)?;
+                p.after.allegiance_monarch = None;
+                p.after.guests.retain(|g| g.player != old);
             }
         }
-        PermissionChange::RemoveGuest(id) => p.after.guests.retain(|g| g.player != id),
-        PermissionChange::ClearGuests => p.after.guests.clear(),
+        PermissionChange::AllegianceStorage { monarch, enabled } => {
+            if !enabled && state.allegiance_monarch != Some(monarch) {
+                return Err(Error::Requirements);
+            }
+            if let Some(old) = state.allegiance_monarch
+                && old != monarch
+            {
+                p.after.guests.retain(|g| g.player != old);
+            }
+            set_guest(&mut p.after, monarch, enabled)?;
+            p.after.allegiance_monarch = Some(monarch);
+        }
+        PermissionChange::RemoveGuest(id) => {
+            if state.allegiance_monarch == Some(id) {
+                return Err(Error::Requirements);
+            }
+            p.after.guests.retain(|g| g.player != id);
+        }
+        PermissionChange::ClearGuests => {
+            p.after.allegiance_monarch = None;
+            p.after.guests.clear();
+        }
         PermissionChange::ClearStorage => {
             p.after.storage_open = false;
             for g in &mut p.after.guests {

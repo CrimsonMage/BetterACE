@@ -1,11 +1,13 @@
 //! Single simulation-owner housing lifecycle reservations. Content-derived rules
 //! and frozen payment item views are supplied by the owning authoritative services.
+mod barriers;
 use bace_gameplay_api::{HousingRejection as Error, HousingRequest};
 use bace_housing::{
     HousingActor, HousingProposal, HousingState, PaymentItem, PermissionChange, PurchaseRules,
     RentScheduler,
 };
 use bace_types::EntityId;
+pub use barriers::HouseBarrier;
 use std::collections::{BTreeMap, VecDeque};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HousingRegistration {
@@ -34,6 +36,7 @@ struct Pending {
     submitted: bool,
 }
 pub(crate) struct Housing {
+    barriers: BTreeMap<EntityId, HouseBarrier>,
     houses: BTreeMap<EntityId, HousingRegistration>,
     slumlords: BTreeMap<EntityId, EntityId>,
     pending: BTreeMap<u64, Pending>,
@@ -47,6 +50,7 @@ impl Housing {
     pub(crate) fn new(capacity: usize) -> Self {
         let capacity = capacity.clamp(1, 4096);
         Self {
+            barriers: BTreeMap::new(),
             houses: BTreeMap::new(),
             slumlords: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -110,6 +114,17 @@ impl Housing {
     pub(crate) fn state(&self, id: EntityId) -> Option<&HousingState> {
         self.houses.get(&id).map(|r| &r.state)
     }
+    pub(crate) fn unregister(&mut self, house: EntityId) -> Result<(), Error> {
+        if self.reserved(house) {
+            return Err(Error::DurabilityPending);
+        }
+        let registration = self.houses.remove(&house).ok_or(Error::MissingHouse)?;
+        self.slumlords.remove(&registration.slumlord);
+        if registration.state.owner.is_some() {
+            self.rent.acknowledge((registration.state.rent_due, house));
+        }
+        Ok(())
+    }
     pub(crate) fn reserved(&self, id: EntityId) -> bool {
         self.reserved.contains_key(&id)
     }
@@ -137,6 +152,7 @@ impl Housing {
         actor: HousingActor,
         items: &[PaymentItem],
         now: i64,
+        monarch: Option<EntityId>,
     ) -> Result<u64, Error> {
         if !self.can_accept() {
             return Err(Error::Capacity);
@@ -169,9 +185,6 @@ impl Housing {
                 if !actor.in_range {
                     return Err(Error::OutOfRange);
                 }
-                if registered.owner_account != Some(actor.account) {
-                    return Err(Error::NotOwner);
-                }
                 bace_housing::propose_rent(
                     &registered.state,
                     registered.state.owner.ok_or(Error::NotOwner)?,
@@ -193,6 +206,18 @@ impl Housing {
                     },
                     HousingRequest::RemoveGuest(id) => PermissionChange::RemoveGuest(id),
                     HousingRequest::ClearGuests => PermissionChange::ClearGuests,
+                    HousingRequest::SetAllegianceGuest(enabled)
+                    | HousingRequest::SetAllegianceStorage(enabled) => {
+                        if registered.state.owner != Some(actor.actor) {
+                            return Err(Error::NotOwner);
+                        }
+                        let monarch = monarch.ok_or(Error::AccessDenied)?;
+                        if matches!(other, HousingRequest::SetAllegianceGuest(_)) {
+                            PermissionChange::AllegianceGuest { monarch, enabled }
+                        } else {
+                            PermissionChange::AllegianceStorage { monarch, enabled }
+                        }
+                    }
                     HousingRequest::ClearStorageGuests => PermissionChange::ClearStorage,
                     _ => return Err(Error::Requirements),
                 };
@@ -364,6 +389,15 @@ impl Housing {
         } else {
             registration.owner_account
         };
+        let barrier = HouseBarrier {
+            house: after.house,
+            generation: after.generation,
+            owner_account: registration.owner_account,
+            open: after.open,
+            guests: after.guests.iter().map(|g| g.player).collect(),
+            monarch: after.allegiance_monarch,
+        };
+        self.install_barrier(barrier);
         self.reserved
             .retain(|_, operation| *operation != receipt.operation);
         self.outbox

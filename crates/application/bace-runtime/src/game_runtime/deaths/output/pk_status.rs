@@ -1,16 +1,23 @@
-//! Pinned ACE Player_Death.cs PK_DeathTick broadcasts PropertyInt 134, then
-//! sends the restored PK/PKLite error privately. Other status transitions have
-//! different source effects and remain retained by this projector.
+//! Pinned ACE Player_Death, Player_Networking and AdminCommands.HandlePk.
+//! A single ordered lane preserves status transitions from every owner.
 use super::*;
 use bace_gameplay_api::CharacterBinding;
 use bace_replication::{EventSequencer, InventoryProjection as P};
+use bace_simulation::PkStatusOrigin as Origin;
 use bace_wire::{ObjectCodecLimits, PropertyValue, SimpleGameEvent};
 use std::collections::BTreeMap;
 
-fn steps(actor: EntityId, status: u32) -> Option<[P<'static>; 2]> {
-    let error = match status {
-        4 => 0x04F1,  // YouArePKAgain
-        64 => 0x0508, // YouAreNowPKLite
+fn steps(actor: EntityId, status: u32, origin: Origin, reply: &str) -> Option<[P<'_>; 2]> {
+    let error = |code| P::Simple(SimpleGameEvent::WeenieError(code));
+    let private = match (origin, status) {
+        (Origin::Restored, 4) => error(0x04F1),  // YouArePKAgain
+        (Origin::Restored, 64) => error(0x0508), // YouAreNowPKLite
+        (Origin::Death, 2) => error(0x04F2),     // YouAreTemporarilyNoLongerPK
+        (Origin::LiteDeath | Origin::Login, 2) => error(0x0504), // YouAreNonPKAgain
+        (Origin::Staff(_), 2 | 4 | 32 | 64) => P::System {
+            text: reply,
+            chat_type: 0,
+        },
         _ => return None,
     };
     Some([
@@ -19,7 +26,7 @@ fn steps(actor: EntityId, status: u32) -> Option<[P<'static>; 2]> {
             property: 134, // PlayerKillerStatus
             value: PropertyValue::Int(status as i32),
         },
-        P::Simple(SimpleGameEvent::WeenieError(error)),
+        private,
     ])
 }
 
@@ -28,10 +35,21 @@ impl GameRuntime {
         &mut self,
         actor: EntityId,
         status: u32,
+        origin: Origin,
         recipient: Option<CharacterBinding>,
     ) -> Result<bool, String> {
-        let Some(steps) = steps(actor, status) else {
+        let reply = match origin {
+            Origin::Staff(name) => format!("Your current PK state is now set to: {name}"),
+            _ => String::new(),
+        };
+        let Some(pair) = steps(actor, status, origin, &reply) else {
             return Ok(false);
+        };
+        // Login already sent the corrected status in the player description.
+        let steps = if origin == Origin::Login {
+            &pair[1..]
+        } else {
+            &pair[..]
         };
         let room = self.network_output.len() < self.limits.messages;
         let key = match self.death_private_admission(actor, recipient, room)? {
@@ -70,7 +88,7 @@ impl GameRuntime {
             events
                 .project_inventory_with_actor(
                     binding,
-                    &steps,
+                    steps,
                     &mut BTreeMap::new(),
                     Some(&mut counters),
                     objects,
@@ -78,14 +96,24 @@ impl GameRuntime {
                 )
                 .map_err(|error| format!("PK respite preflight: {error:?}"))?
         };
-        let [public, _private] = preview.messages.as_slice() else {
-            return Err("PK respite projection count".into());
-        };
-        if !self.observer_room(1, public.bytes.len()) {
+        if origin != Origin::Login && !self.observer_room(1, preview.messages[0].bytes.len()) {
             return Ok(false);
         }
         crate::game_messages::session_batch_command(key, preview)
             .map_err(|error| format!("PK respite batch preflight: {error}"))?;
+        if origin != Origin::Login {
+            match self
+                .visibility
+                .service
+                .replace_player_pk_status(actor, key.generation, status)
+            {
+                Ok(()) => (),
+                Err(crate::visibility_service::VisibilityServiceError::Capacity) => {
+                    return Ok(false);
+                }
+                Err(error) => return Err(format!("PK visibility projection: {error:?}")),
+            }
+        }
         let replica = self
             .players
             .replication(actor)
@@ -94,15 +122,17 @@ impl GameRuntime {
             .events
             .project_inventory_with_actor(
                 binding,
-                &steps,
+                steps,
                 &mut replica.item_properties,
                 Some(&mut replica.properties),
                 objects,
                 limits,
             )
             .map_err(|error| format!("PK respite projection: {error:?}"))?;
-        let public = batch.messages[0].clone();
-        self.retain_observer_messages(vec![(actor, vec![public])])?;
+        if origin != Origin::Login {
+            let public = batch.messages[0].clone();
+            self.retain_observer_messages(vec![(actor, vec![public])])?;
+        }
         self.network_output.push_back(
             crate::game_messages::session_batch_command(key, batch)
                 .map_err(|error| error.to_string())?,
@@ -134,13 +164,18 @@ mod tests {
             max_motion_commands: 32,
             max_string_bytes: 4096,
         };
-        for (status, error) in [(4u32, 0x04F1u32), (64, 0x0508)] {
+        for (origin, status, error) in [
+            (Origin::Restored, 4u32, 0x04F1u32),
+            (Origin::Restored, 64, 0x0508),
+            (Origin::Death, 2, 0x04F2),
+            (Origin::LiteDeath, 2, 0x0504),
+        ] {
             let mut events = EventSequencer::new(binding, 12);
             let mut actor_sequences = Sequences::new(256).unwrap();
             let batch = events
                 .project_inventory_with_actor(
                     binding,
-                    &steps(actor, status).unwrap(),
+                    &steps(actor, status, origin, "").unwrap(),
                     &mut BTreeMap::new(),
                     Some(&mut actor_sequences),
                     objects,
@@ -165,14 +200,14 @@ mod tests {
             assert_eq!(&batch.messages[1].bytes[16..20], &error.to_le_bytes());
             assert_eq!(events.next_sequence(), 13);
         }
-        assert!(steps(actor, 2).is_none());
+        assert!(steps(actor, 2, Origin::Restored, "").is_none());
         let mut events = EventSequencer::new(binding, 12);
         let mut actor_sequences = Sequences::new(256).unwrap();
         assert!(
             events
                 .project_inventory_with_actor(
                     binding,
-                    &steps(actor, 4).unwrap(),
+                    &steps(actor, 4, Origin::Restored, "").unwrap(),
                     &mut BTreeMap::new(),
                     Some(&mut actor_sequences),
                     objects,

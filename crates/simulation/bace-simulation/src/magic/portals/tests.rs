@@ -34,6 +34,8 @@ fn pending() -> Magic {
     magic.attempts.insert(
         EntityId(1),
         Attempt {
+            player_mana_cost: 0,
+            item_cast: None,
             item_target: None,
             cast_skill: 100,
             pending_direct: None,
@@ -71,7 +73,7 @@ fn pending() -> Magic {
                 .unwrap(),
             resources: None,
             motion: None,
-            turn_target: None,
+            turn_heading: None,
             turn_control: None,
             cast: 1,
             components_confirmed: true,

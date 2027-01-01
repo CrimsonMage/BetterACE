@@ -2,6 +2,10 @@
 
 Casting, spells and enchantments.
 
+Creature Magic Defense and component consumption use [diminishing returns
+above 99.5%](../../../docs/combat-probabilities.md). Item resistance,
+mana conversion and spell success retain separate checks.
+
 Status: connected foundation. Authoritative owner integration and synthetic tests
 are implemented; this is not complete five-school gameplay or stock-client
 playability. Verification of real motion/geometry assets remains a separate gate.
@@ -20,6 +24,81 @@ Only one controlled cast runs per actor. Independent server item/emote effects u
 explicit `CastOrigin`, never forged player sessions. `Release` remains a request
 until the owning effect/resource operation resolves it. Client pose, timestamps
 and motion acknowledgements cannot authorize completion.
+
+### Held spell costs and direct item use
+
+Retail client review at `da50a01324b658ff3b9bbc0ccc69094671865cff` used the
+indexed gameplay, client core, cleanup and protocol manifests. In pack 09,
+`ClientMagicSystem.cpp:82–91` sends a spell ID and optional target for a
+spellbook cast. Pack 17 `ItemHolder.cpp:1463,1627` and pack 07
+`CM_Inventory.cpp:933` send `UseWithTarget` (0x35) with the source item ID
+followed by the target ID. Pack 09 `ItemExamineUI.cpp:4084–4104` displays
+the item pool (integer properties 107 and 108), the periodic drain rate
+(float 5) or the use cost (integer 117). Positive use costs display a Mana
+Conversion hint. Server code determines which pool pays.
+
+Pinned ACE `Creature_Magic.CalculateManaUsage` starts with spell base mana.
+A matching equipped wand's SpellDID selects its ItemManaCost, defaulting to
+zero when absent. A contained item alone cannot override the price. Trained
+conversion applies its one-point minimum unless the spell ignores conversion.
+For an ordinary learned cast, `Player_Magic.DoCastSpell_Inner` charges player
+mana even if the held wand provided the price. See `tests/native.rs`,
+`tests/mana.rs` and `bace-simulation/tests/magic_mana.rs`.
+
+Targeted built-in spells follow pinned ACE `Player_Use.HandleActionUseWithTarget`,
+`RecipeManager.VerifyUse` and `Player_Magic.CreatePlayerSpell`. The item supplies
+SpellDID and ItemSpellcraft. ACE `DoCastGesture` uses the item override,
+then the final talisman gesture, with Ready for an absent gesture. The actor
+must own the source and be in magic mode. A wield-only wand must still be
+held. The active item's current mana covers the normal Mana Conversion quote,
+including the held price override when applicable. A contained wand cannot
+override the base price. As in `GetCastingPreCheckStatus`, weapon spells
+skip the skill fizzle roll. They retain school recovery checks and never
+burn player components. The weapon exception in `EnchantmentManager.BuildEntry`
+also excludes them from the Int238 duration bonus.
+
+The simulation checks the current item balance at admission and release.
+Its magic resource transaction changes the source item revision and Int107
+together. Effect release waits for the exact durable receipt. Failed saves
+drop the pending effect without debiting either pool. An uncertain save
+retries the same operation. Movement and peace disruptions before the debit
+cancel the item spell without taking personal mana. The pre-effect checkpoint
+does not replay an already paid spell after a process interruption.
+
+The approved pack test `bace-runtime/tests/item_activation.rs` finds 133
+targeted casting templates. Of these, 95 require a wielded source for a
+remote target, 25 permit a contained source for a remote target and 13 a
+wielded source for self or a contained target. All specify Creature target
+type. The direct cast preparation check expects 129 matching spell masks
+including seven Avalanche sources. WCIDs 36229, 37540, 53332 and 53334
+have non-creature or empty spell masks, so targeted activation rejects
+them. Preparation does not prove every effect reaches a target. See
+`kernel/item_activation/tests.rs` for ownership, resource, receipt and
+stale-target checks. The approved UDP and SQLite test
+`targeted_wand_debits_the_owned_item_through_real_udp_and_sqlite` uses a
+private starter-item override for an unlearned Life boost. It changes stance,
+then sends 0x35 with an independent GameAction counter. Activation uses
+the reliable transport sequence shared with combat. The test compares the
+reduced item pool in SQLite and the live inventory baseline.
+
+### Food and potion spells
+
+Pinned ACE `Food.ApplyConsumable`, `Food.CastSpell` and
+`WorldObject_Magic.HandleCastSpell` treat the consumable as the source.
+The player receives the effect without a resist check, player mana cost,
+component burn or a player spell-duration bonus. BetterACE prepares the
+native spell on the cold worker and stages the registry change with the
+exact item consumption. Only the committed operation publishes the change.
+
+The approved-pack test `every_food_with_a_spell_resolves_and_can_be_projected`
+checks 18 sources with SpellDID, including 14 distinct timed enchantments and
+two sources for Chewy Center (4206). Pinned ACE `EnchantmentManager.SelectDispel`
+and `ThreadSafeRandom.Next(int, int)` give this consumable an inclusive count
+of one through three harmful spells up to power 335. An active PK timer rejects
+the use before consumption, as in `WorldObject_Magic.VerifyDispelPKStatus`.
+See `tests/native.rs` and the simulation `healing_kits::food_magic` receipt tests.
+
+### Cast animation and release
 
 Production gestures now carry `Arc<PreparedMotionChain>`. The World owner advances
 the GDLE double cursor, applies root motion through collision, and emits
@@ -131,7 +210,7 @@ Reviewed GDLE quirks are explicit: non-self fan rotation uses the already-update
 X when calculating Y; War bonus's skill interval uses integer division; projectile
 critical setup precedes setting isPvP (PK imbue settings are therefore not used
 on that path); the monster half-damage rule is upstream-labelled unconfirmed;
-shield absorption has neither ACE's facing gate nor ACE's shield PvP reduction;
+native shield absorption retains GDLE's amount without ACE's shield PvP reduction;
 cloak health thresholds use integer division; the Aetheria self-target expression
 has a precedence defect. Stored critical-frequency/multiplier qualities receive
 the source's two enchantment passes; absent qualities receive only the explicit
@@ -146,6 +225,17 @@ distinct school fallback and cloak Life-projectile skill overrides have separate
 compiled-original vectors. Accepted casts freeze their source skill while live
 owner skill/attribute/defense refresh proceeds during windup.
 
+The pinned ACE `SpellProperties` supplies a zero cap for a missing transfer cap.
+The native path follows GDLE `SpellcastingManager.cpp` (`DoTransferSpell`) and
+`Qualities.cpp` (`EnchantFloat`). Signed loss scales the gain after the capped
+drain. The reviewed table spans losses down to −10. The player-only natural
+resistance limit applies to an external source. Casting costs precede the room
+calculation. Self-transfers across pools remain valid. A same-pool self-target
+is rejected before reserving a cast to prevent a net gain.
+`oracle/vital_generate.py` compiles the pinned arithmetic, including signed-loss
+cases. See `tests/vitals.rs`, simulation `tests/magic_drains.rs` and runtime
+`tests/drain_spells.rs` for the scalar, live-pool and full DAT/pack checks.
+
 Complete native damage profiles select GDLE aggregate periodic policy: base DoT
 bypasses specialized defense, Nether uses live augmentation/DoT ratings, and HoT
 repeats the full aggregate for the source's qualifying registry entries. Missing
@@ -156,8 +246,20 @@ work under registry/vital/output pressure and never turn an enchantment projecti
 into extra direct damage. Cloak descendants use a bounded depth16 continuation;
 excess recursion fails observably and unwinds existing damage instead of deadlocking.
 
-Cached projectile wand identity resolves current accepted item qualities and the
-current wielder's aura at impact. Full profile/raw-wand refresh preserves active
+BetterACE uses pinned ACE `SpellProjectile.GetAbsorbMod` and `GetShieldMod`
+to select the active defense. A trained melee shield covers the incoming
+projectile's front hemisphere, including both 90-degree edges. Sneak Attack
+uses the caster's separate bearing. Launcher absorption requires missile mode.
+The native profile regression in `magic/damage_refresh_tests.rs` checks
+front and rear impacts with the caster behind the target and switches modes.
+Spell resist checks use `Creature_Magic.GetEffectiveMagicDefense` with the
+weapon multiplier, tinkering correction and one imbue per item. The native
+equipment test in `tests/native.rs` checks the combined rounding and peace mode.
+
+In peace mode, weapon modifiers and shield absorption are inactive. A projectile
+can use a wand only when its caster is in combat at both launch and impact.
+Cached wand identity resolves current accepted item qualities and the current
+wielder's aura while that wielder is in combat. Full profile/raw-wand refresh preserves active
 cast snapshots and rejects stale raw revisions; unequipping, changing wielder and
 durable item retirement are covered by a connected owner regression. Source
 collision response and stock-client playback remain separate evidence gates.
@@ -167,7 +269,7 @@ server rows, component plans and prepared projectile geometry, then atomically
 publishes definitions, flags, formula levels, target masks and shape indexes.
 Actual inventory-target casts validate type masks, containment, foreign wielding,
 stack limits and item resistance; geometry and PK use the actual owning actor.
-Unsupported variable-dispel selection, harmful fellowship boosts and non-yaw
+Unsupported harmful fellowship boosts and non-yaw
 portal destinations fail explicitly before definition publication.
 Damage immunity is not physics pass-through. The current one-impact body holds
 blocked contacts pending expiry; source collision normals, post-impact gravity,
@@ -267,5 +369,93 @@ five-mana fizzle, source visual intensity and successful EndCast; release checks
 the skill roll first and burns no components on the successful-roll movement
 branch. The owner retains an admitted resource plan across durability delays, so
 it cannot reroll movement or charge a second fizzle. Normal skill fizzles emit the
-native effect and explicit 1026 result. Authentic animated State/Jump integration
-regressions exercise slide, displacement, stamina, cancellation and these costs.
+native effect and explicit 1026 result. The synthetic motion regressions cover
+accepted slide and displacement costs separately from authenticated inputs.
+
+Retail client source `da50a013` (indexed packs 09 `ClientMagicSystem.cpp`
+82–91 and 08 `CommandInterpreter.cpp` 784–808) calls `MaybeStopCompletely`
+before casting, clearing manual commands and autorun. Pinned ACE
+`Player_Magic.cs` checks `IsJumping` for targeted and untargeted spells.
+BetterACE stops an existing run before choosing the cast animation and
+rejects manual translation and jumps during windup. Release rechecks
+walkable contact and pending jumps before payment. Authored cast turns and
+fresh manual heading changes remain available. See the authenticated
+`player_admission::magic_locomotion` cases and the independent
+`magic_motion::losing_contact_after_admission_prevents_release_and_payment`
+regression.
+
+### Casting across cells and ordered turns
+
+GDLEnhanced `353cbab52ef7da2b7063bc3e3f008461d8531693` uses
+`Position::distance` in `Source/SpellcastingManager.cpp` at both displacement
+checks. Accepted movement can cross EnvCells and landblocks during a cast.
+The server includes elevation and applies the six-metre cutoff in the same
+frame as ordinary movement corrections. GDLE `Source/ClientEvents.cpp` uses
+10 metres for MoveToState and 25 metres for AutonomousPosition. BetterACE
+uses these distances only for deciding when to send authoritative corrections.
+All translation continues through server physics and swept collision.
+
+GDLE `Source/PhatSDK/Movement.cpp` and `MovementManager.cpp` establish the
+default stop and the TurnToObject heading snapshot. Independent local
+movement tests at `a8b6e6cf261d3ab2cb18834f6d727c68d3899834` also cover
+these paths in `movement_manager_move_to_parity_tests.rs` and
+`motion_ingress/f74c_spell_turn_tests.rs`. BetterACE limits the final
+turn step to the remaining angle. A fresh manual press can reclaim control.
+The driver still checks the live target heading before windup or release.
+Coverage includes `tests/casting.rs` and the simulation tests
+`magic_motion.rs` and `player_admission/magic_locomotion.rs`.
+
+## Native casting and radial contacts
+
+The pinned GDLE `353cbab52ef7da2b7063bc3e3f008461d8531693` files
+`Source/SpellcastingManager.cpp`, `Source/SpellProjectile.cpp` and
+`Source/PhatSDK/PhatSDK.h` define the multishot layout and dispel bounds.
+A count of -1 removes all eligible effects. For ordinary casts, positive counts with nonzero
+variance use the inclusive GDLE bounds with F_EPSILON. Fellowship recipients
+share the count roll and select effects independently. ACE uses a different
+upper bound in EnchantmentManager. BetterACE keeps a fixed count for zero
+variance to avoid division by zero.
+
+For null native fields, official ACE
+`47edade3bd3f6044b676d4eb877c4965c7eda62b` provides the defaults in
+`Source/ACE.Server/WorldObjects/WorldObject_Magic.cs` and
+`Source/ACE.Server/Entity/SpellProperties.cs`. The default layout is
+(NumProjectiles, 1, 1). A life or enchantment projectile may omit direct
+intensity. A single offset setup sphere retains its authored center in the
+launch frame. The visual origin and nominal setup dimensions remain unchanged.
+`tests/native.rs` checks these branches. The pinned full release test in
+`bace-runtime/tests/monster_magic.rs` checks native spell preparation and
+two generated creature loadouts. Preparation does not establish that every
+effect has been exercised against a retail client.
+
+BetterACE extends collision for self-centered horizontal 360-degree rings.
+GDLE's launch positions, number of projectiles, speed and angles remain intact.
+The world sweeps each ray's angular sector from the accepted release center to
+its first moving front, then between successive fronts. Accepted sphere and
+cylinder contacts retain the projectile's vertical radius. Solid geometry is
+checked along the center ray and the chosen contact line. The simulation limits
+each target incarnation to one contact per ring through the existing damage,
+permission and resistance path. Other multishot layouts keep their original
+collision behavior. `bace-simulation/tests/magic_rings.rs` exercises the
+source launch gap, sector boundaries, travel time, range and occlusion.
+
+### Partial monster projectile grids
+
+ACE `WorldObject_Magic.CalculateProjectileOrigins` stops at the declared count
+or the end of the z/y/x grid. Three reviewed spell and projectile-template
+pairs use this behavior. Avalanche (1836) fills nine lower and three upper
+origins. Flame Chain (4096) starts the first five shots in its eight-row
+grid. Dark Vortex (3931) fills all nine available cells. BetterACE spreads
+those nine rays over the entire circle and sweeps their intervening sectors.
+Unknown count mismatches still fail preparation. Pinned ACE
+`Monster_Magic.CastSpell` clears the launch target for untargeted spells.
+`Player_Magic` and `LandblockId.Indoors` supply the location checks, including
+Avalanche's outdoor requirement. See `tests/native.rs`,
+`bace-simulation/src/magic/target_geometry_tests.rs` and
+`bace-runtime/tests/monster_magic.rs`.
+
+The approved monster spellbook scan tests preparation separately from combat.
+Spell 5370 remains unsupported. The DAT selects a projectile enchantment
+(meta type 15), but the approved row lacks both its duration and stat modifier.
+ACE `SpellProjectile` and GDLE `SpellProjectile.cpp` select the enchantment
+path. The row's base intensity cannot supply the missing enchantment.

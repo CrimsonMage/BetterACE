@@ -255,7 +255,13 @@ impl CastDriver {
         CastSignal::Finished { cast, error }
     }
     fn displaced(&self, o: CastObservation) -> bool {
-        o.cell != self.cell || (o.position - self.origin).length_squared() >= 36.0
+        // SpellcastingManager::Update and LaunchSpellEffect measure the
+        // initial position in the current accepted frame across cell changes.
+        o.position
+            .retail_offset_to(o.cell, self.cell, self.origin)
+            .length_squared()
+            .sqrt()
+            >= 6.0
     }
     fn advance(&mut self, now: f64, o: CastObservation) -> Result<CastSignal, CastError> {
         let p = self

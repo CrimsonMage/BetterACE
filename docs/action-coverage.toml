@@ -5,7 +5,7 @@
 version = 1
 ace_commit = "47edade3bd3f6044b676d4eb877c4965c7eda62b"
 gdle_commit = "353cbab52ef7da2b7063bc3e3f008461d8531693"
-summary = { working = 92, decoded_closed = 38, missing = 31, total = 161 }
+summary = { working = 94, decoded_closed = 38, missing = 29, total = 161 }
 
 [[actions]]
 opcode = "0x0005"
@@ -198,12 +198,12 @@ notes = "Recall pipeline; destination kernel/recalls.rs:458-477; pk_status 4 gat
 opcode = "0x002C"
 name = "TitleSet"
 family = "character-title"
-status = "missing"
-bace_decoder = ""
-bace_route = ""
+status = "working"
+bace_decoder = "crates/network/bace-wire/src/ui_input.rs:44"
+bace_route = "crates/application/bace-runtime/src/game_runtime/progression.rs:685"
 ace_handler = "Source/ACE.Server/Network/GameAction/Actions/GameActionSetTitle.cs"
 gdle_handler = "Source/ClientEvents.cpp:2473"
-notes = "No inbound decoder; only outbound CharacterTitle encoder in bace-wire character_title.rs."
+notes = "Entered characters can select an earned title or clear the display. The accepted Int261 change sends GameEventUpdateTitle and enters routine save. See game_runtime/progression/tests/titles.rs for the UDP and SQLite test."
 
 [[actions]]
 opcode = "0x0030"
@@ -255,10 +255,10 @@ name = "UseWithTarget"
 family = "use"
 status = "decoded-closed"
 bace_decoder = "crates/network/bace-wire/src/inventory_input.rs:108"
-bace_route = "crates/application/bace-runtime/src/game_runtime/healing_kits.rs:149"
+bace_route = "crates/application/bace-runtime/src/game_runtime/healing_kits.rs:152"
 ace_handler = "Source/ACE.Server/Network/GameAction/Actions/GameActionUseWithTarget.cs"
 gdle_handler = "Source/ClientEvents.cpp:2545"
-notes = "Handled: healing kits (healing_kits.rs), mana stones (mana_stones.rs:97), tinkering/craft targets (crafting.rs:192; decoder crafting.rs:37). Missing vs ACE generic TargetType matching (ACE Player_Use.cs:139): keys/lockpicks vs locks, dye, salvage, gem and PKModifier item-on-item paths; unmatched pairs are ignored."
+notes = "Self-target healing kits commit charges, vital changes and eligible proficiency together (healing_kits.rs). Other routes include mana stones (mana_stones.rs:97), tinkering and Fletching ammunition (game_runtime/crafting.rs). Direct SpellDID item activation is unsupported. Missing vs ACE generic TargetType matching (ACE Player_Use.cs:139): keys/lockpicks vs locks, dye, salvage, gem and PKModifier item-on-item paths; unmatched pairs are ignored."
 
 [[actions]]
 opcode = "0x0036"
@@ -269,7 +269,7 @@ bace_decoder = "crates/network/bace-wire/src/inventory_input.rs:107"
 bace_route = "crates/application/bace-runtime/src/game_runtime/doors.rs:22"
 ace_handler = "Source/ACE.Server/Network/GameAction/Actions/GameActionUseItem.cs"
 gdle_handler = "Source/ClientEvents.cpp:2553"
-notes = "Handled: authored active doors (doors.rs:22), lifestone/bindstone weenie 25 and allegiance stone 65 (recalls/bindings.rs:239), first-Use vendors (vendors.rs:441), coordinator-bound NPCs (npc/handin.rs:138), corpses (deaths/access.rs:76), skill devices (skill_devices.rs:201), attribute transfer devices (attribute_transfer.rs:211), pet devices (pets/use_action.rs:146). Missing vs ACE WorldObjects ActOnUse overrides: Container/Chest (non-corpse ViewContents), Book, Portal and HousePortal, Food, Scroll, Gem, CraftTool, LightSource, PKModifier, Hook/Hooker, SlumLord, Switch, PressurePlate, Game, Cow, GenericObject, Stackable, Ammunition, AugmentationDevice, AdvocateFane, Chess and house paths. Unhandled Use is warned and ignored (ingress.rs:754)."
+notes = "Food and potions with signed boosts or a prepared self spell use healing_kits.rs. Items with neither effect are unsupported. Other supported actions include authored active doors (doors.rs:22), lifestone/bindstone weenie 25 and allegiance stone 65 (recalls/bindings.rs:239), first-Use vendors (vendors.rs:441), coordinator-bound NPCs (npc/handin.rs:138), corpses (deaths/access.rs:76), skill and XP augmentation devices (skill_devices.rs), PK altars (recalls/bindings/pk.rs), attribute transfer devices (attribute_transfer.rs:211), pet devices (pets/use_action.rs:146). Missing vs ACE WorldObjects ActOnUse overrides: Container/Chest (non-corpse ViewContents), Book, Portal and HousePortal, Scroll, Gem, CraftTool, LightSource, Hook/Hooker, SlumLord, Switch, PressurePlate, Game, Cow, GenericObject, Stackable, Ammunition, AdvocateFane, Chess and house paths. Unhandled Use is warned and ignored (ingress.rs:754)."
 
 [[actions]]
 opcode = "0x003B"
@@ -1380,7 +1380,7 @@ bace_decoder = "crates/network/bace-wire/src/group_input.rs:134"
 bace_route = "crates/application/bace-runtime/src/game_runtime/social.rs:160"
 ace_handler = "Source/ACE.Server/Network/GameAction/Actions/GameActionConfirmationResponse.cs"
 gdle_handler = "Source/ClientEvents.cpp:2479"
-notes = "Kinds 1 (allegiance) and 4 (fellowship) route via social. Kinds 2,3,5,6 (skill/attribute device, craft, augment) hit the social decoder first: session social_actions.rs:150 returns InvalidTarget, social.rs:219 makes it a session failure (ingress.rs:784-787), so crafting.rs:192 and skill_devices.rs:201 never see them. Code reading only; no test reproduces it."
+notes = "Allegiance (1) and fellowship (4) use the social owner. Social dispatch passes other kinds through to the skill (2), attribute (3), crafting (5) and augmentation (6) handlers. See bace-session tests/social_actions.rs, tests/crafting.rs and tests/skill_devices.rs. Generic yes/no confirmations remain partial."
 
 [[actions]]
 opcode = "0x0277"
@@ -1463,12 +1463,12 @@ notes = "Recall pipeline; marketplace destination kernel/recalls.rs:452; timing 
 opcode = "0x028F"
 name = "EnterPkLite"
 family = "pk"
-status = "missing"
-bace_decoder = ""
-bace_route = ""
+status = "working"
+bace_decoder = "crates/application/bace-runtime/src/game_runtime/recalls/bindings.rs:271"
+bace_route = "crates/simulation/bace-simulation/src/kernel/recalls/pk.rs"
 ace_handler = "Source/ACE.Server/Network/GameAction/Actions/GameActionEnterPkLite.cs"
 gdle_handler = "Source/ClientEvents.cpp:3670"
-notes = "No decoder (enum only, opcode_action.rs:143). GDLE PKLiteEnable at ClientEvents.cpp:2118."
+notes = "Empty body only. The bound character enters PKLite after the server motion and durable status receipt. See game_runtime/recalls/bindings/tests/pk.rs."
 
 [[actions]]
 opcode = "0x0290"

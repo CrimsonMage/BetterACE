@@ -99,6 +99,7 @@ impl Combat {
                     v.skill,
                     bace_gameplay_api::weapon_combat::PhysicalSkill {
                         advancement: v.advancement as u32,
+                        base: v.base,
                         current: v.current,
                     },
                 )
@@ -329,18 +330,37 @@ pub(super) fn accepted_angle(
     attacker: EntityId,
     target: EntityId,
 ) -> Result<f32, CombatRejection> {
-    let source = world
-        .body(attacker)
-        .map_err(|_| CombatRejection::MissingActor)?
-        .accepted();
-    let target = world
-        .body(target)
-        .map_err(|_| CombatRejection::MissingActor)?
-        .accepted();
-    let delta = source.position() - target.position();
-    let bearing = (-delta.x).atan2(delta.y);
-    let angle = (bearing - target.heading_radians() + std::f32::consts::PI)
-        .rem_euclid(std::f32::consts::TAU)
-        - std::f32::consts::PI;
-    Ok(angle.to_degrees())
+    let (to, target) = world
+        .actor_state(target)
+        .map_err(|_| CombatRejection::MissingActor)?;
+    let (source, _) = world
+        .actor_in_frame(attacker, to)
+        .map_err(|_| CombatRejection::MissingActor)?;
+    let delta = source - target.position();
+    Ok(relative_bearing(delta, target.heading_radians()))
+}
+
+pub(crate) fn relative_bearing(delta: bace_geometry::Vec3, heading: f32) -> f32 {
+    if delta.x == 0. && delta.y == 0. {
+        return 180.; // No bearing to establish front coverage.
+    }
+    // Avoid adding PI before wrapping. That loses the inclusive +90 degree
+    // boundary for a defender facing north.
+    let angle = ((-delta.x).atan2(delta.y) - heading)
+        .to_degrees()
+        .rem_euclid(360.);
+    if angle >= 180. { angle - 360. } else { angle }
+}
+
+#[test]
+fn shield_bearing_includes_both_side_edges_and_uses_the_retail_block_offset() {
+    use bace_geometry::Vec3;
+    for x in [-1., 1.] {
+        assert_eq!(relative_bearing(Vec3::new(x, 0., 0.), 0.).abs(), 90.);
+        assert!(relative_bearing(Vec3::new(x, -0.001, 0.), 0.).abs() > 90.);
+    }
+    let north =
+        Vec3::new(1., 191., 0.).retail_offset_to(0x01010001, 0x01020001, Vec3::new(1., 1., 0.));
+    assert_eq!(relative_bearing(north, 0.), 0.);
+    assert_eq!(relative_bearing(north, std::f32::consts::PI).abs(), 180.);
 }

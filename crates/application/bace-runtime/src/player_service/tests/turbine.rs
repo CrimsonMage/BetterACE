@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn turbine_roster_capability_requires_the_composed_social_owner() {
     let cluster = cluster::Cluster::start();
-    let store = bace_db_postgres::PgStore::connect(&cluster.url(), 2)
+    let store = bace_db_sqlite::SqliteStore::connect(&cluster.url(), 2)
         .await
         .unwrap();
     store.migrate().await.unwrap();

@@ -68,8 +68,24 @@ pub(super) fn freeze(
             .iter_mut()
             .find(|i| i.entity.object_id == change.after.id.0)
             .ok_or("inventory participant baseline missing")?;
+        // Owned rows already reflect the held simulation snapshot. External
+        // rows are the accepted storage view. Do not replace either quantity
+        // with the proposal's claim before comparing them. A fresh split has
+        // a separately prepared template carrying its exact credited quantity.
+        let units = source
+            .entity
+            .state
+            .properties
+            .ints
+            .iter()
+            .find(|property| property.id == 12)
+            .map_or(1, |property| property.value);
+        let expected = change.before.as_ref().unwrap_or(&change.after);
+        if units <= 0 || u32::try_from(units) != Ok(expected.stack) {
+            return Err("inventory stack baseline mismatch".into());
+        }
         if let Some(before) = &change.before {
-            // Only immutable registry/placement/stack projections are overlaid.
+            // Only immutable registry and placement projections are overlaid.
             // Instance property mutations must already be present in this source.
             if source.entity.mutation_revision > before.revision
                 || source.entity.state.weenie_id != before.template
@@ -98,16 +114,12 @@ pub(super) fn freeze(
                     return Err("inventory participant already removed".into());
                 }
             });
-            crate::game_inventory::set(
-                &mut source.entity.state.properties.ints,
-                12,
-                i32::try_from(before.stack).map_err(|_| "inventory stack overflow")?,
-            );
             match before.structure {
                 Some(n) => crate::game_inventory::set(
                     &mut source.entity.state.properties.ints,
                     92,
-                    i32::try_from(n).map_err(|_| "inventory structure overflow")?,
+                    crate::game_inventory::stored_structure(n)
+                        .map_err(|_| "inventory structure overflow")?,
                 ),
                 None => source.entity.state.properties.ints.retain(|p| p.id != 92),
             }

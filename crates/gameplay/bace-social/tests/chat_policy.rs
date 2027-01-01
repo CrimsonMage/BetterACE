@@ -224,3 +224,38 @@ fn adjusted_public_type_retains_original_listener_channel() {
         vec![EntityId(2)]
     );
 }
+
+#[test]
+fn audit_requires_live_access_and_preserves_explicit_channel_opt_out() {
+    use bace_gameplay_api::social::SocialRequest;
+    let actor = EntityId(1);
+    let mut directory = SocialDirectory::new(2).unwrap();
+    let mut staff = presence(1);
+    staff.access = 2;
+    directory
+        .register(staff.clone(), SocialPreferences::default())
+        .unwrap();
+    assert!(directory.receives_audit(actor));
+    for (channel, active) in [(4, false), (4, true)] {
+        let before = directory.preferences(actor).unwrap().clone();
+        let request = if active {
+            SocialRequest::AddChannel(channel)
+        } else {
+            SocialRequest::RemoveChannel(channel)
+        };
+        let after = directory.propose_preferences(actor, &request).unwrap();
+        directory.adopt_preferences(actor, &before, after).unwrap();
+        assert_eq!(directory.receives_audit(actor), active);
+        let settings = directory.unregister(actor).unwrap();
+        assert!(!directory.receives_audit(actor));
+        directory.register(staff.clone(), settings).unwrap();
+        assert_eq!(directory.receives_audit(actor), active);
+    }
+    staff.access = 1;
+    directory.update_presence(staff).unwrap();
+    assert!(!directory.receives_audit(actor));
+    assert_eq!(
+        directory.propose_preferences(actor, &SocialRequest::AddChannel(4)),
+        Err(SocialError::Forbidden)
+    );
+}

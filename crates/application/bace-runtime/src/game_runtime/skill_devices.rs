@@ -239,7 +239,10 @@ impl GameRuntime {
                 let Some(q) = self.skill_devices.quotes.get(&key) else {
                     return Ok(I::Unsupported);
                 };
-                let expected = if matches!(q.quote.device, PreparedSkillDevice::Augment { .. }) {
+                let expected = if matches!(
+                    q.quote.device,
+                    PreparedSkillDevice::Augment { .. } | PreparedSkillDevice::Stat { .. }
+                ) {
                     6
                 } else {
                     2
@@ -468,26 +471,6 @@ impl GameRuntime {
                 ));
             }
         }
-        let skill = match device {
-            PreparedSkillDevice::Specialize(s)
-            | PreparedSkillDevice::Lower(s)
-            | PreparedSkillDevice::Augment { skill: s, .. } => s,
-        };
-        let assets = self
-            .character_assets
-            .as_ref()
-            .ok_or("skill device DAT definitions missing")?;
-        let definition = assets
-            .skill_table()
-            .skills
-            .get(&skill)
-            .ok_or("skill definition missing")?;
-        let class = snapshot
-            .skill_values()
-            .iter()
-            .find(|s| s.skill == skill)
-            .ok_or("skill values missing")?
-            .advancement;
         let name = row
             .entity
             .state
@@ -497,7 +480,32 @@ impl GameRuntime {
             .find(|v| v.id == 1)
             .map(|v| v.value.clone())
             .ok_or("device source name missing")?;
-        let prompt = preparation::prompt(device, &name, definition, class)?;
+        let prompt = match device {
+            PreparedSkillDevice::Stat {
+                experience_cost, ..
+            } => bace_replication::skill_devices::augmentation_prompt(&name, experience_cost)
+                .map_err(|e| format!("augmentation prompt: {e:?}"))?,
+            PreparedSkillDevice::Specialize(skill)
+            | PreparedSkillDevice::Lower(skill)
+            | PreparedSkillDevice::Augment { skill, .. } => {
+                let assets = self
+                    .character_assets
+                    .as_ref()
+                    .ok_or("skill device DAT definitions missing")?;
+                let definition = assets
+                    .skill_table()
+                    .skills
+                    .get(&skill)
+                    .ok_or("skill definition missing")?;
+                let class = snapshot
+                    .skill_values()
+                    .iter()
+                    .find(|s| s.skill == skill)
+                    .ok_or("skill values missing")?
+                    .advancement;
+                preparation::prompt(device, &name, definition, class)?
+            }
+        };
         let activation_talk =
             activation_response::talk(&row.entity.state, self.limits.message_bytes)?;
         let revision = row.entity.mutation_revision;

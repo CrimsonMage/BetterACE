@@ -36,7 +36,7 @@ pub fn shield_armor_cap(skill: CombatSkill) -> u32 {
     if skill.advancement == SkillAdvancement::Specialized {
         skill.current
     } else {
-        (skill.current as f32 / 2.0).round_ties_even() as u32
+        skill.current / 2
     }
 }
 /// Pinned Creature_Combat shield cap followed by SkillFormula.CalcArmorMod.

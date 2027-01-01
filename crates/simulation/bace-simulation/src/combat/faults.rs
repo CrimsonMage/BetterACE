@@ -46,21 +46,32 @@ impl Combat {
                 operation,
                 EntityId(state.proposal.projectile),
                 state.launched,
+                state.guid,
                 state.motion.as_ref().map(|m| m.token.owner),
             ))
         });
-        if let Some((actor, operation, projectile, launched, owner)) = missile
-            && (!launched || self.physical_events.len() < self.capacity.max(2))
+        if let Some((actor, operation, projectile, launched, guid, owner)) = missile
+            && (!launched
+                || (self.physical_events.len() < self.capacity.max(2)
+                    && guid.is_some()
+                    && world.projectile_identity(projectile).map(|i| i.guid) == guid))
             && owner.is_none_or(|owner| end_if_owned(world, actor, owner).is_ok())
         {
             self.physical_hits
                 .retain(|key, _| key.attacker != actor || key.operation != operation);
-            self.missiles.remove(&operation);
+            if let Some(state) = self.missiles.remove(&operation) {
+                super::ammunition_pool::return_windup(&mut self.missile_ids, self.capacity, state);
+            }
             self.launches.retain(|p| p.operation != operation);
             if launched {
-                world.remove_projectile(projectile);
+                let guid = guid.expect("launched identity checked");
+                world.retire_projectile(bace_types::ObjectIdentity {
+                    alias: projectile,
+                    guid,
+                });
                 self.physical_events
                     .push_back(PhysicalCombatEvent::ProjectileRemoved {
+                        guid,
                         actor: projectile,
                         tick: self.simulation_tick,
                     });

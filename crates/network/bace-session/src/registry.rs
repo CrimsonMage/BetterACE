@@ -60,6 +60,8 @@ pub struct SessionRegistry {
     max_per_ip: usize,
     last_ms: u64,
     auth_timeout_ms: u64,
+    /// A lower bound on the earliest live deadline. Activity can extend it.
+    next_deadline_ms: Option<u64>,
 }
 impl SessionRegistry {
     pub fn new(max_sessions: usize, max_per_ip: usize) -> Result<Self, AdmissionError> {
@@ -81,6 +83,7 @@ impl SessionRegistry {
             max_per_ip,
             last_ms: 0,
             auth_timeout_ms,
+            next_deadline_ms: None,
         })
     }
     pub fn admit(
@@ -116,6 +119,7 @@ impl SessionRegistry {
             id: index as u16,
             generation,
         };
+        self.note_deadline(lifecycle.deadline_ms());
         self.slots[index] = Some(RegisteredSession {
             key,
             endpoint,
@@ -169,6 +173,9 @@ impl SessionRegistry {
             .lifecycle
             .begin_verified_login(challenge, now_ms, timeout_ms)?;
         session.cookie = Some(challenge.cookie);
+        let deadline = session.lifecycle.deadline_ms();
+        // The authenticated timeout can be shorter than the initial one.
+        self.note_deadline(deadline);
         Ok(())
     }
     /// Companion-port connect responses are located by cookie and original IP.
@@ -227,16 +234,32 @@ impl SessionRegistry {
     }
     pub fn expired(&mut self, now_ms: u64) -> Result<Vec<SessionKey>, AdmissionError> {
         self.clock(now_ms)?;
-        Ok(self
-            .slots
-            .iter()
-            .flatten()
-            .filter(|s| {
-                s.lifecycle.state() != SessionState::TerminationStarted
-                    && now_ms >= s.lifecycle.deadline_ms()
-            })
-            .map(|s| s.key)
-            .collect())
+        if self
+            .next_deadline_ms
+            .is_none_or(|deadline| now_ms < deadline)
+        {
+            return Ok(Vec::new());
+        }
+        let mut expired = Vec::new();
+        let mut next = None::<u64>;
+        for session in self.slots.iter().flatten() {
+            if session.lifecycle.state() == SessionState::TerminationStarted {
+                continue;
+            }
+            let deadline = session.lifecycle.deadline_ms();
+            if now_ms >= deadline {
+                expired.push(session.key);
+            }
+            next = Some(next.map_or(deadline, |earliest| earliest.min(deadline)));
+        }
+        self.next_deadline_ms = next;
+        Ok(expired)
+    }
+    fn note_deadline(&mut self, deadline: u64) {
+        self.next_deadline_ms = Some(
+            self.next_deadline_ms
+                .map_or(deadline, |old| deadline.min(old)),
+        );
     }
     pub fn len(&self) -> usize {
         self.slots.iter().flatten().count()

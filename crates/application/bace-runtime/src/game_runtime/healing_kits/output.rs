@@ -5,9 +5,15 @@ use bace_wire::{PropertyValue, SimpleGameEvent};
 
 impl GameRuntime {
     pub(super) fn project_healing_kit_output(&mut self) -> Result<(), String> {
+        if !self.publish_unlock()? {
+            return Ok(());
+        }
         let Some(p) = self.healing_kits.pending.as_ref() else {
             return Ok(());
         };
+        if matches!(p.phase, Phase::Finished) && p.patient.is_some() && !p.patient_delivered {
+            return self.project_healing_patient();
+        }
         let key = p.key;
         if self
             .sessions
@@ -27,7 +33,9 @@ impl GameRuntime {
             account: p.context.account,
             session: p.context.session,
         };
-        if let Some((style, command)) = p.motion {
+        let terminal = matches!(p.phase, Phase::Rejected(_) | Phase::Finished);
+        let ready = p.return_style.filter(|_| terminal).map(|style| (style, 3));
+        if let Some((style, command)) = p.motion.or(ready) {
             if !self.observer_room(1, 4096) {
                 return Ok(());
             }
@@ -35,6 +43,25 @@ impl GameRuntime {
                 .players
                 .replication(binding.actor)
                 .ok_or("healing motion counters missing")?;
+            let mut messages = Vec::new();
+            if command == 0x4000_001c && p.scroll.as_ref().is_some_and(|s| s.stance.is_some()) {
+                let max = self.limits.message_bytes;
+                let batch = replica
+                    .events
+                    .project_inventory_with_actor(
+                        binding,
+                        &[P::PrivateProperty {
+                            property: 40,
+                            value: PropertyValue::Int(1),
+                        }],
+                        &mut replica.item_properties,
+                        Some(&mut replica.properties),
+                        objects(max),
+                        limits(max),
+                    )
+                    .map_err(|e| format!("scroll stance projection: {e:?}"))?;
+                messages.extend(batch.messages.into_iter().map(|m| (m.queue, m.bytes)));
+            }
             let view = bace_wire::MovementDescription {
                 autonomous: false,
                 motion_flags: 0,
@@ -42,13 +69,17 @@ impl GameRuntime {
                 body: bace_wire::MotionBody::State {
                     state: bace_wire::InterpretedMotion {
                         current_style: Some(style as u16),
-                        forward_command: Some(3),
-                        commands: vec![bace_wire::MotionCommandItem {
-                            raw_command: command as u16,
-                            sequence: 0,
-                            autonomous: false,
-                            speed: 1.0,
-                        }],
+                        forward_command: Some(if p.food.is_some() { command as u16 } else { 3 }),
+                        commands: if p.food.is_some() {
+                            Vec::new()
+                        } else {
+                            vec![bace_wire::MotionCommandItem {
+                                raw_command: command as u16,
+                                sequence: 0,
+                                autonomous: false,
+                                speed: 1.0,
+                            }]
+                        },
                         ..Default::default()
                     },
                     sticky_object: None,
@@ -61,29 +92,63 @@ impl GameRuntime {
                 limits(self.limits.message_bytes),
             )
             .map_err(|error| format!("healing motion projection: {error:?}"))?;
+            messages.push((motion.queue, motion.bytes.clone()));
             self.network_output
-                .push_back(NetworkCommand::SendOrderedBatch {
-                    key,
-                    messages: vec![(motion.queue, motion.bytes.clone())],
-                });
+                .push_back(NetworkCommand::SendOrderedBatch { key, messages });
             self.retain_observer_messages(vec![(binding.actor, vec![motion])])?;
-            self.healing_kits
+            let pending = self
+                .healing_kits
                 .pending
                 .as_mut()
-                .expect("retained healing motion")
-                .motion = None;
+                .expect("retained healing motion");
+            // Eat/Drink/Reading are forward substate motions. Explicitly return to Ready
+            // after the server completes or interrupts the action.
+            pending.motion = None;
+            pending.return_style = (pending.food.is_some() && command != 3).then_some(style);
             return Ok(());
         }
+        if !terminal || !self.observer_room(6, 64 * 1024) {
+            return Ok(());
+        }
+        let mut food_output = super::food_magic::Output::default();
+        let mut effect_index = None;
+        let mut proficiency = None;
+        let mut use_done = false;
         let mut text = String::new();
+        let scroll_text;
         let mut steps = Vec::new();
         match p.phase {
             Phase::Rejected(error) => {
                 let code = match error {
+                    bace_simulation::HealingKitError::Key(code) => code as u32,
                     bace_simulation::HealingKitError::NotTrained => 0x04fc,
                     bace_simulation::HealingKitError::FullVital => 0,
+                    bace_simulation::HealingKitError::DifferentPk => {
+                        steps.push(P::Group(bace_wire::GroupEvent::ErrorWithString {
+                            code: 0x0053,
+                            text: &p.target_name,
+                        }));
+                        0
+                    }
                     bace_simulation::HealingKitError::Busy => 0x001d,
+                    bace_simulation::HealingKitError::RecentPk => 0x04cc,
+                    bace_simulation::HealingKitError::Airborne => 0x04eb,
                     bace_simulation::HealingKitError::UnsupportedTarget => 0x04fe,
                     _ => 0x0036,
+                };
+                let code = if let Some(message) = p
+                    .scroll
+                    .as_deref()
+                    .and_then(|s| scroll::rejection(s, error))
+                {
+                    scroll_text = message;
+                    steps.push(P::System {
+                        text: &scroll_text,
+                        chat_type: 0,
+                    });
+                    0
+                } else {
+                    code
                 };
                 if matches!(error, bace_simulation::HealingKitError::FullVital) {
                     match p.vital {
@@ -104,6 +169,14 @@ impl GameRuntime {
                         None => return Err("healing full-vital result without source vital".into()),
                     }
                 }
+                if matches!(error, bace_simulation::HealingKitError::MotionDisrupted)
+                    && p.weenie_type == 28
+                {
+                    steps.push(P::System {
+                        text: "Your movement disrupted healing!",
+                        chat_type: 0,
+                    });
+                }
                 steps.push(P::Simple(SimpleGameEvent::UseDone(code)));
             }
             Phase::Finished => {
@@ -112,85 +185,177 @@ impl GameRuntime {
                     steps.push(P::Simple(SimpleGameEvent::UseDone(0x0036)));
                 } else {
                     let ticket = &completion.ticket;
-                    if let Some(inventory) = &ticket.inventory {
-                        let item = inventory
-                            .proposal
-                            .changes
-                            .iter()
-                            .find(|c| c.after.id == p.item)
-                            .ok_or("healing kit charge missing")?;
-                        let remaining = item
-                            .after
-                            .structure
-                            .ok_or("healing kit charge Structure missing")?;
-                        steps.push(P::Property {
-                            item: p.item,
-                            property: 92,
-                            value: PropertyValue::Int(
-                                i32::try_from(remaining)
-                                    .map_err(|_| "healing Structure overflow")?,
-                            ),
-                        });
-                        if !matches!(item.after.place, ItemPlace::Removed) {
+                    use_done = true;
+                    if let Some((sound, boost)) = p.food {
+                        append_vitals(&mut steps, ticket, binding.actor);
+                        if let Some(vital) = p.vital {
+                            let verb = if boost < 0 { "takes" } else { "restores" };
+                            text = format!(
+                                "The {} {verb} {} points of your {}.",
+                                p.name,
+                                ticket.heal_amount,
+                                vital_name(vital)
+                            );
+                            steps.push(P::System {
+                                text: &text,
+                                chat_type: 0,
+                            });
+                        }
+                        if p.scroll.is_none() {
+                            food_output.append(ticket, &mut steps)?;
+                            effect_index = Some(steps.len());
+                            steps.push(P::Effect(bace_wire::CombatEffect::Sound {
+                                object_id: binding.actor.0,
+                                sound_id: sound,
+                                volume: 1.,
+                            }));
+                        }
+                        if let Some(inventory) = &ticket.inventory {
+                            let item = &inventory
+                                .proposal
+                                .changes
+                                .iter()
+                                .find(|c| c.after.id == p.item)
+                                .ok_or("consumable stack missing")?
+                                .after;
+                            let change = if matches!(item.place, ItemPlace::Removed) {
+                                P::Remove(p.item)
+                            } else {
+                                P::Stack {
+                                    item: p.item,
+                                    quantity: item.stack,
+                                    value: item
+                                        .unit_value
+                                        .checked_mul(item.stack)
+                                        .ok_or("food value overflow")?,
+                                }
+                            };
+                            append_consumption(
+                                &mut steps,
+                                change,
+                                inventory.proposal.actor_burden,
+                            )?;
+                        }
+                        if let Some(scroll) = &p.scroll {
+                            if ticket.learned_spell != Some(scroll.spell) {
+                                return Err("committed scroll spell mismatch".into());
+                            }
+                            steps.push(P::Magic(bace_wire::MagicEvent::UpdateSpell {
+                                spell: scroll.spell,
+                                layer: 0,
+                            }));
+                            effect_index = Some(steps.len());
+                            steps.push(P::Effect(bace_wire::CombatEffect::Script {
+                                object_id: binding.actor.0,
+                                script_id: 0x1c,
+                                speed: 1.,
+                            }));
+                            scroll_text = format!("You learn the {} spell.\n", scroll.name);
+                            steps.push(P::System {
+                                text: &scroll_text,
+                                chat_type: 0,
+                            });
+                            steps.push(P::System {
+                                text: "The scroll is destroyed.",
+                                chat_type: 0,
+                            });
+                        }
+                    } else {
+                        if let Some(inventory) = &ticket.inventory {
+                            let item = inventory
+                                .proposal
+                                .changes
+                                .iter()
+                                .find(|c| c.after.id == p.item)
+                                .ok_or("healing kit charge missing")?;
+                            let remaining = item
+                                .after
+                                .structure
+                                .ok_or("healing kit charge Structure missing")?;
                             steps.push(P::Property {
                                 item: p.item,
-                                property: 19,
+                                property: 92,
                                 value: PropertyValue::Int(
-                                    i32::try_from(item.after.unit_value)
-                                        .map_err(|_| "healing Value overflow")?,
+                                    i32::try_from(remaining)
+                                        .map_err(|_| "healing Structure overflow")?,
                                 ),
                             });
-                        }
-                        text = if remaining == 0 {
-                            format!(" Your {} is used up.", p.name)
-                        } else {
-                            format!(
-                                " Your {} has {remaining} use{} left.",
-                                p.name,
-                                if remaining == 1 { "" } else { "s" }
-                            )
-                        };
-                        if matches!(item.after.place, ItemPlace::Removed) {
-                            steps.push(P::Remove(p.item));
-                        }
-                    }
-                    if ticket.success {
-                        for mutation in &ticket.vitals {
-                            let vital = match mutation.vital {
-                                bace_entity::EntityVital::Health => 2,
-                                bace_entity::EntityVital::Stamina => 4,
-                                bace_entity::EntityVital::Mana => 6,
+                            if !matches!(item.after.place, ItemPlace::Removed) {
+                                steps.push(P::Property {
+                                    item: p.item,
+                                    property: 19,
+                                    value: PropertyValue::Int(
+                                        i32::try_from(item.after.unit_value)
+                                            .map_err(|_| "healing Value overflow")?,
+                                    ),
+                                });
+                            }
+                            let name = if ticket.unlock.is_some() {
+                                "key"
+                            } else {
+                                &p.name
                             };
-                            steps.push(P::Vital {
-                                vital,
-                                current: mutation.after,
-                            });
+                            text = if remaining == 0 {
+                                format!(" Your {name} is used up.")
+                            } else {
+                                format!(
+                                    " Your {} has {remaining} use{} left.",
+                                    name,
+                                    if remaining == 1 { "" } else { "s" }
+                                )
+                            };
+                            if matches!(item.after.place, ItemPlace::Removed) {
+                                append_consumption(
+                                    &mut steps,
+                                    P::Remove(p.item),
+                                    inventory.proposal.actor_burden,
+                                )?;
+                            }
                         }
-                        let target_vital = ticket
-                            .vitals
-                            .iter()
-                            .find(|m| m.after > m.before)
-                            .map(|m| match m.vital {
-                                bace_entity::EntityVital::Health => "MaxHealth",
-                                bace_entity::EntityVital::Stamina => "MaxStamina",
-                                bace_entity::EntityVital::Mana => "MaxMana",
-                            })
-                            .unwrap_or("MaxHealth");
-                        text = format!(
-                            "You {}heal yourself for {} {} points.{}",
-                            if ticket.critical { "expertly " } else { "" },
-                            ticket.heal_amount,
-                            target_vital,
-                            text
-                        );
-                    } else {
-                        text = format!("You fail to heal yourself.{text}");
+                        let subject = if p.patient.is_some() {
+                            p.target_name.as_str()
+                        } else {
+                            "yourself"
+                        };
+                        if ticket.unlock.is_some() {
+                            text = format!(
+                                "The {} has been unlocked.\n{}",
+                                p.target_name,
+                                text.trim_start()
+                            );
+                        } else if ticket.success {
+                            append_vitals(&mut steps, ticket, binding.actor);
+                            let target_vital = vital_name(p.vital.ok_or("missing healing vital")?);
+                            text = format!(
+                                "You {}heal {subject} for {} {} points.{}",
+                                if ticket.critical { "expertly " } else { "" },
+                                ticket.heal_amount,
+                                target_vital,
+                                text
+                            );
+                        } else {
+                            text = format!("You fail to heal {subject}.{text}");
+                        }
+                        steps.push(P::System {
+                            text: &text,
+                            chat_type: 0,
+                        });
+                        proficiency = ticket.proficiency.as_ref().map(|p| {
+                            bace_replication::CraftingProficiencyProjection {
+                                skill: (p.change.spent > 0).then(|| {
+                                    bace_replication::CraftingSkillSpend {
+                                        after: p.change.after,
+                                        available: p.change.earned.experience.before_available
+                                            - u64::from(p.change.spent),
+                                        rank_changed: p.change.before.ranks != p.change.after.ranks,
+                                        base: p.skill_base,
+                                        maximum: p.skill_maximum,
+                                    }
+                                }),
+                                experience: p.experience.as_ref(),
+                            }
+                        });
                     }
-                    steps.push(P::System {
-                        text: &text,
-                        chat_type: 0,
-                    });
-                    steps.push(P::Simple(SimpleGameEvent::UseDone(0)));
                 }
             }
             _ => return Ok(()),
@@ -203,17 +368,30 @@ impl GameRuntime {
             return Err("healing output binding mismatch".into());
         }
         let max = self.limits.message_bytes;
-        let batch = replica
-            .events
-            .project_inventory_with_actor(
-                binding,
-                &steps,
-                &mut replica.item_properties,
-                Some(&mut replica.properties),
-                objects(max),
-                limits(max),
-            )
-            .map_err(|e| format!("healing output projection: {e:?}"))?;
+        let mut batch = bace_replication::project_crafting_commit(
+            &mut replica.events,
+            binding,
+            &steps,
+            &mut replica.item_properties,
+            &mut replica.properties,
+            proficiency,
+            use_done,
+            objects(max),
+            limits(max),
+        )
+        .map_err(|e| format!("healing output projection: {e:?}"))?;
+        if let Some(i) = effect_index {
+            batch.observers.push(
+                batch
+                    .owner
+                    .messages
+                    .get(i)
+                    .ok_or("missing consumable visual or sound")?
+                    .clone(),
+            );
+        }
+        let observers = batch.observers;
+        let batch = batch.owner;
         self.network_output
             .push_back(NetworkCommand::SendOrderedBatch {
                 key,
@@ -223,6 +401,9 @@ impl GameRuntime {
                     .map(|m| (m.queue, m.bytes))
                     .collect(),
             });
+        if !observers.is_empty() {
+            self.retain_observer_messages(vec![(binding.actor, observers)])?;
+        }
         self.healing_kits.pending = None;
         Ok(())
     }
@@ -244,5 +425,142 @@ fn limits(max: usize) -> bace_replication::BatchLimits {
         max_message_bytes: max,
         max_bytes: 64 * 1024 * 1024,
         max_string_bytes: 4096,
+    }
+}
+
+fn vital_name(vital: bace_entity::EntityVital) -> &'static str {
+    match vital {
+        bace_entity::EntityVital::Health => "Health",
+        bace_entity::EntityVital::Stamina => "Stamina",
+        bace_entity::EntityVital::Mana => "Mana",
+    }
+}
+// Pinned ACE Player_Inventory.TryConsumeFromInventoryWithNetworking
+// reports the new carried burden after the stack change or final removal.
+fn append_consumption<'a>(
+    steps: &mut Vec<P<'a>>,
+    change: P<'a>,
+    burden: u64,
+) -> Result<(), String> {
+    let burden = i32::try_from(burden).map_err(|_| "consumable burden overflow")?;
+    steps.push(change);
+    steps.push(P::PrivateProperty {
+        property: 5,
+        value: PropertyValue::Int(burden),
+    });
+    Ok(())
+}
+
+fn append_vitals(steps: &mut Vec<P<'_>>, ticket: &HealingKitTicket, actor: EntityId) {
+    for mutation in ticket.vitals.iter().filter(|m| m.actor == actor) {
+        let vital = match mutation.vital {
+            bace_entity::EntityVital::Health => 2,
+            bace_entity::EntityVital::Stamina => 4,
+            bace_entity::EntityVital::Mana => 6,
+        };
+        steps.push(P::Vital {
+            vital,
+            current: mutation.after,
+        });
+    }
+}
+
+impl GameRuntime {
+    // The patient's private receipt has its own sequence owner. Retain delivery
+    // independently so a blocked healer cannot duplicate these messages.
+    fn project_healing_patient(&mut self) -> Result<(), String> {
+        let p = self
+            .healing_kits
+            .pending
+            .as_mut()
+            .ok_or("healing output missing")?;
+        let (key, binding) = p.patient.ok_or("healing target missing")?;
+        let completed = p.completion.as_ref().ok_or("healing completion missing")?;
+        if !completed.committed
+            || self
+                .sessions
+                .get(&key)
+                .is_none_or(|s| s.disconnected || s.terminated)
+        {
+            p.patient_delivered = true;
+            return Ok(());
+        }
+        if self.network_output.len() >= self.limits.messages {
+            return Ok(());
+        }
+        let ticket = &completed.ticket;
+        let replica = self
+            .players
+            .replication(binding.actor)
+            .ok_or("patient replication missing")?;
+        if replica.key != key
+            || replica.binding != binding
+            || ticket.patient.map(|(b, _)| b) != Some(binding)
+        {
+            return Err("healing patient binding mismatch".into());
+        }
+        let mut steps = Vec::new();
+        append_vitals(&mut steps, ticket, binding.actor);
+        let text = if ticket.success {
+            format!(
+                "{} heals you for {} {} points.",
+                p.healer_name,
+                ticket.heal_amount,
+                vital_name(p.vital.ok_or("healing vital missing")?)
+            )
+        } else {
+            format!("{} fails to heal you.", p.healer_name)
+        };
+        steps.push(P::System {
+            text: &text,
+            chat_type: 0,
+        });
+        let max = self.limits.message_bytes;
+        let batch = replica
+            .events
+            .project_inventory_with_actor(
+                binding,
+                &steps,
+                &mut replica.item_properties,
+                Some(&mut replica.properties),
+                objects(max),
+                limits(max),
+            )
+            .map_err(|e| format!("healing patient projection: {e:?}"))?;
+        self.network_output
+            .push_back(NetworkCommand::SendOrderedBatch {
+                key,
+                messages: batch
+                    .messages
+                    .into_iter()
+                    .map(|m| (m.queue, m.bytes))
+                    .collect(),
+            });
+        p.patient_delivered = true;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_charge_removes_the_kit_then_corrects_the_owners_burden() {
+        let mut steps = vec![];
+        append_consumption(&mut steps, P::Remove(EntityId(42)), 81).unwrap();
+        assert!(matches!(
+            steps.as_slice(),
+            [
+                P::Remove(EntityId(42)),
+                P::PrivateProperty {
+                    property: 5,
+                    value: PropertyValue::Int(81)
+                }
+            ]
+        ));
+        steps.clear();
+        assert!(append_consumption(&mut steps, P::Remove(EntityId(42)), u64::MAX).is_err());
+        assert!(steps.is_empty());
     }
 }

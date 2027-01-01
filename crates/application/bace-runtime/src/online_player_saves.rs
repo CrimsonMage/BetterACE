@@ -10,8 +10,12 @@ use bace_persistence::{
 };
 use bace_simulation::{Command, PlayerSnapshotOutcome, PlayerSnapshotRequest};
 use bace_storage_codec::PlayerSaveV6;
+use bace_types::ObjectIdentity;
 use std::{collections::BTreeMap, sync::mpsc::TrySendError, time::Duration};
 use tokio::time::Instant;
+#[cfg(test)]
+pub(crate) mod age_evidence;
+mod identities;
 mod inventory;
 mod resolution;
 pub use resolution::{RoutineResolutionOutcome, RoutineResolutionRequest};
@@ -20,13 +24,16 @@ use bace_persistence::OwnedSaveBatch;
 use bace_storage_codec::ItemSaveV4;
 struct Item {
     owner: u32,
+    identity: Option<ObjectIdentity>,
     saved: ItemSaveV4,
     source_destination: Option<u8>,
     version: i64,
 }
 struct Player {
     detached: bool,
+    detach_pending: bool,
     binding: CharacterBinding,
+    identity: Option<ObjectIdentity>,
     lease: CharacterLease,
     saved: PlayerSaveV6,
     version: i64,
@@ -40,10 +47,20 @@ struct Player {
     critical_notice: u64,
     drain_at: Option<Duration>,
 }
+const MIN_ROUTINE_CAPTURES: usize = 3;
+const MAX_ROUTINE_CAPTURES: usize = bace_simulation::PLAYER_SNAPSHOT_BATCH - 3;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PendingCapture {
+    correlation: u64,
+    actor: u32,
+    requested: Duration,
+}
 struct PendingWrite {
     batch: OwnedSaveBatch,
     ticket: Option<SaveTicket>,
     uncertain: bool,
+    #[cfg(test)]
+    submitted_at: Instant,
 }
 /// One application owner; methods never run on the simulation thread. Retain this
 /// value through shutdown until `requires_drain` is false.
@@ -51,13 +68,16 @@ pub struct OnlinePlayerSaveService {
     players: BTreeMap<u32, Player>,
     dirty: DirtySaves,
     items: BTreeMap<u32, Item>,
+    acquisitions: identities::Acquisitions,
     writes: BTreeMap<u32, PendingWrite>,
-    capture: Option<(u64, u32, Duration)>,
+    captures: Vec<PendingCapture>,
     next: u64,
     origin: Instant,
     capacity: usize,
     byte_limit: usize,
     degraded: Option<String>,
+    #[cfg(test)]
+    routine_write_evidence: age_evidence::RoutineWriteEvidence,
     drain_at: Option<Duration>,
     poll_cursor: u32,
 }
@@ -70,13 +90,16 @@ impl OnlinePlayerSaveService {
             players: BTreeMap::new(),
             dirty: DirtySaves::with_byte_limit(65536, byte_limit),
             items: BTreeMap::new(),
+            acquisitions: Default::default(),
             writes: BTreeMap::new(),
-            capture: None,
+            captures: Vec::with_capacity(MIN_ROUTINE_CAPTURES),
             next: 0,
             origin,
             capacity,
             byte_limit,
             degraded: None,
+            #[cfg(test)]
+            routine_write_evidence: Default::default(),
             drain_at: None,
             poll_cursor: 0,
         })
@@ -115,7 +138,9 @@ impl OnlinePlayerSaveService {
             id,
             Player {
                 detached: false,
+                detach_pending: false,
                 binding,
+                identity: None,
                 lease,
                 saved,
                 version,
@@ -151,8 +176,14 @@ impl OnlinePlayerSaveService {
             .get(&actor)
             .map(|p| (&p.saved, p.version, p.lease))
     }
-    /// Oldest pending capture first. A single outstanding capture bounds immutable
-    /// snapshots and leaves the common output lane available for critical captures.
+    pub(crate) fn routine_capture_limit(&self) -> usize {
+        // Five seconds offer 150 simulation turns. Plan at 120 captures per
+        // slot with an extra slot for delayed turns and retries, and keep
+        // three shared slots available for operation and entry snapshots.
+        (self.players.len().div_ceil(120) + 1).clamp(MIN_ROUTINE_CAPTURES, MAX_ROUTINE_CAPTURES)
+    }
+    /// Oldest eligible actor first, with at most one capture per actor.
+    /// Caller stops refilling on the first full slot or blocked submission.
     pub fn request_capture(
         &mut self,
         input: &SimulationInput,
@@ -160,7 +191,7 @@ impl OnlinePlayerSaveService {
         now: Duration,
         draining: bool,
     ) -> Result<bool, String> {
-        if self.capture.is_some() {
+        if self.captures.len() >= self.routine_capture_limit() {
             return Ok(false);
         }
         if draining {
@@ -169,7 +200,9 @@ impl OnlinePlayerSaveService {
         let selected = self
             .players
             .iter()
-            .filter(|(id, p)| !p.detached && !p.reserved && !self.writes.contains_key(id))
+            .filter(|(id, p)| {
+                !p.detached && !p.detach_pending && !p.reserved && !self.routine_work_pending(**id)
+            })
             .filter(|(_, p)| {
                 now >= p.next_attempt
                     && (self
@@ -198,7 +231,11 @@ impl OnlinePlayerSaveService {
                 let p = self.players.get_mut(&id).expect("selected player");
                 p.requested_notice = p.notice;
                 self.next = correlation;
-                self.capture = Some((correlation, id, now));
+                self.captures.push(PendingCapture {
+                    correlation,
+                    actor: id,
+                    requested: now,
+                });
                 Ok(true)
             }
             Err(TrySendError::Full(_)) => Ok(false),
@@ -209,61 +246,98 @@ impl OnlinePlayerSaveService {
     pub fn accept_capture(
         &mut self,
         outcome: PlayerSnapshotOutcome,
+        elapsed: Duration,
         unix_millis: u64,
     ) -> Result<(), (String, PlayerSnapshotOutcome)> {
-        let Some((token, id, now)) = self.capture else {
-            return Err(("no routine capture pending".into(), outcome));
-        };
-        if token != outcome.correlation {
+        let Some(index) = self
+            .captures
+            .iter()
+            .position(|capture| capture.correlation == outcome.correlation)
+        else {
             return Err(("unrelated snapshot correlation".into(), outcome));
+        };
+        let PendingCapture {
+            actor: id,
+            requested,
+            ..
+        } = self.captures.swap_remove(index);
+        let player = self.players.get_mut(&id).expect("pending player");
+        // A delayed rejection must still leave a turn for the other due actors.
+        player.next_attempt = elapsed.saturating_add(Duration::from_millis(100));
+        if matches!(
+            &outcome.result,
+            Err(bace_simulation::CharacterRegistrationError::DurabilityPending)
+        ) {
+            // A valuable operation holds the actor. No snapshot or write was
+            // accepted. Keep the original age and retry without a DB alarm.
+            player.first_dirty.get_or_insert(player.last_capture);
+            return Ok(());
         }
         let result = (|| -> Result<(), String> {
-            let p = self.players.get_mut(&id).ok_or("capture actor missing")?;
             let snapshot = outcome
                 .result
                 .as_ref()
                 .map_err(|e| format!("routine capture deferred: {e:?}"))?;
-            if snapshot.binding() != p.binding || snapshot.operation().is_some() {
-                return Err("routine capture identity".into());
-            }
-            let mut requests = Vec::new();
-            if snapshot.character().progression().revision()
-                != p.saved.player.entity.mutation_revision
-            {
-                let next =
-                    crate::player_saves::freeze_player_snapshot(&p.saved, snapshot, unix_millis)
-                        .map_err(|e| e.to_string())?;
-                requests.push(SaveSnapshot {
-                    object_id: id,
-                    mutation_revision: next.player.entity.mutation_revision,
-                    expected_version: p.version,
-                    bytes: next.encode().map_err(|e| e.to_string())?,
-                });
-            }
-            requests.extend(inventory::freeze_items(id, &self.items, snapshot)?);
-            let since = p.first_dirty.unwrap_or(p.last_capture);
-            if requests.is_empty() && p.notice == p.requested_notice {
-                p.first_dirty = None;
-            }
-            // The capture is immutable and all rows are validated before admission.
-            self.dirty
-                .mark_batch_at(requests, since)
-                .map_err(|e| e.to_string())?;
-            p.last_capture = now;
-            p.captured_notice = p.requested_notice;
-            Ok(())
+            self.stage_capture(id, snapshot, requested, unix_millis)
         })();
-        self.capture = None;
-        self.players
-            .get_mut(&id)
-            .expect("pending player")
-            .next_attempt = now.saturating_add(Duration::from_millis(100));
         if let Err(error) = result {
             let p = self.players.get_mut(&id).expect("pending player");
             p.first_dirty.get_or_insert(p.last_capture);
             self.degraded = Some(error.clone());
             return Err((error, outcome));
         }
+        Ok(())
+    }
+
+    fn stage_capture(
+        &mut self,
+        id: u32,
+        snapshot: &bace_simulation::PlayerReadSnapshot,
+        now: Duration,
+        unix_millis: u64,
+    ) -> Result<(), String> {
+        let p = self.players.get_mut(&id).ok_or("capture actor missing")?;
+        if snapshot.binding() != p.binding
+            || snapshot.operation().is_some()
+            || (p.identity.is_some() && snapshot.identity() != p.identity)
+        {
+            return Err("routine capture identity".into());
+        }
+        let mut requests = Vec::new();
+        let revision = snapshot.character().progression().revision();
+        if let Some(queued) = self
+            .dirty
+            .pending_snapshot(id)
+            .filter(|queued| queued.mutation_revision == revision)
+        {
+            // Recovery clocks can advance between two captures of one
+            // revision. Check that history and gameplay state still match
+            // the queued payload, then keep the exact original write.
+            let saved = PlayerSaveV6::decode(&queued.bytes).map_err(|e| e.to_string())?;
+            crate::player_saves::freeze_player_snapshot(&saved, snapshot, unix_millis)
+                .map_err(|e| e.to_string())?;
+        } else if revision != p.saved.player.entity.mutation_revision {
+            let next = crate::player_saves::freeze_player_snapshot(&p.saved, snapshot, unix_millis)
+                .map_err(|e| e.to_string())?;
+            requests.push(SaveSnapshot {
+                object_id: id,
+                mutation_revision: next.player.entity.mutation_revision,
+                expected_version: p.version,
+                bytes: next.encode().map_err(|e| e.to_string())?,
+            });
+        }
+        requests.extend(inventory::freeze_items(id, &self.items, snapshot)?);
+        let since = p.first_dirty.unwrap_or(p.last_capture);
+        let unchanged = requests.is_empty() && p.notice == p.requested_notice;
+        // The capture is immutable and all rows are validated before admission.
+        self.dirty
+            .mark_batch_at(requests, since)
+            .map_err(|e| e.to_string())?;
+        if unchanged {
+            p.first_dirty = None;
+        }
+        p.last_capture = now;
+        p.captured_notice = p.requested_notice;
         Ok(())
     }
     /// Reserve all participants together only after previous routine outcomes are known.
@@ -286,9 +360,14 @@ impl OnlinePlayerSaveService {
                 return Err("player already reserved for critical operation".into());
             }
         }
-        Ok(!actors.iter().any(|id| {
-            self.writes.contains_key(id) || self.capture.is_some_and(|(_, actor, _)| actor == *id)
-        }))
+        Ok(!actors
+            .iter()
+            .any(|id| self.players[id].detach_pending || self.routine_work_pending(*id)))
+    }
+
+    fn routine_work_pending(&self, actor: u32) -> bool {
+        self.writes.contains_key(&actor)
+            || self.captures.iter().any(|capture| capture.actor == actor)
     }
     pub fn begin_critical(&mut self, actors: &[u32]) -> Result<(), String> {
         if !self.critical_ready(actors)? {
@@ -377,8 +456,7 @@ impl OnlinePlayerSaveService {
         self.players.get(&actor).is_some_and(|p| {
             p.first_dirty.is_none()
                 && !p.reserved
-                && self.capture.is_none_or(|(_, id, _)| id != actor)
-                && !self.writes.contains_key(&actor)
+                && !self.routine_work_pending(actor)
                 && p.drain_at
                     .or(self.drain_at)
                     .is_none_or(|target| p.last_capture >= target)
@@ -406,12 +484,13 @@ impl OnlinePlayerSaveService {
             .map_err(|e| e.to_string())?;
         for id in ids {
             self.items.remove(&id);
+            self.acquisitions.pending.remove(&id);
         }
         self.players.remove(&actor);
         Ok(())
     }
     pub fn requires_drain(&self) -> bool {
-        self.capture.is_some()
+        !self.captures.is_empty()
             || !self.writes.is_empty()
             || !self.dirty.is_clean()
             || self.players.values().any(|p| {

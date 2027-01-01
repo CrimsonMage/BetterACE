@@ -65,3 +65,60 @@ fn between_tick_teleport_cannot_escape_through_character_only_transfer() {
         2.0
     );
 }
+
+#[test]
+fn capture_synchronizes_only_its_players_world_revision() {
+    use bace_character::{CharacterProgression, ProgressionTables, RankTable, TraitProgress};
+    use bace_gameplay_api::{AttributeId, ProgressionTarget, SkillAdvancement};
+
+    let mut k = legacy_kernel();
+    let first = binding();
+    let second = CharacterBinding {
+        actor: EntityId(2),
+        account: AccountId(2),
+        session: SessionId(8),
+    };
+    let ranks = RankTable::new(&[0, 10, 100]).unwrap();
+    let progression = CharacterProgression::new(
+        &[TraitProgress {
+            target: ProgressionTarget::Attribute(AttributeId::Strength),
+            experience_spent: 0,
+            advancement: SkillAdvancement::Inactive,
+        }],
+        std::sync::Arc::new(ProgressionTables {
+            attributes: ranks.clone(),
+            vitals: ranks.clone(),
+            trained_skills: ranks.clone(),
+            specialized_skills: ranks,
+        }),
+        100,
+        0,
+    )
+    .unwrap();
+    k.register_character(second, progression).unwrap();
+    k.world
+        .apply_vital_batch(
+            &[(first.actor, 95), (second.actor, 90)].map(|(actor, after)| {
+                bace_entity::VitalMutation {
+                    actor,
+                    vital: EntityVital::Mana,
+                    before: 100,
+                    after,
+                }
+            }),
+            None,
+        )
+        .unwrap();
+
+    let first_snapshot = k.read_player_snapshot(first).unwrap();
+    assert_eq!(first_snapshot.world().vitals[2].unwrap().current, 95);
+    assert_eq!(first_snapshot.character().progression().revision(), 1);
+    assert!(k.player_world_dirty_since(second.actor).is_none());
+    assert_eq!(k.characters.get(second.actor).unwrap().revision(), 0);
+
+    k.step().unwrap();
+    assert!(k.player_world_dirty_since(second.actor).is_some());
+    let second_snapshot = k.read_player_snapshot(second).unwrap();
+    assert_eq!(second_snapshot.world().vitals[2].unwrap().current, 90);
+    assert_eq!(second_snapshot.character().progression().revision(), 1);
+}

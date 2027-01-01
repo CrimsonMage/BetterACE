@@ -8,8 +8,8 @@ impl Inventory {
         containers: &[InventoryContainer],
         transient: &std::collections::BTreeSet<EntityId>,
     ) -> Result<PreparedRegionInventory, Error> {
-        if items.len() > self.capacity.saturating_sub(self.items.len())
-            || containers.len() > self.capacity.saturating_sub(self.containers.len())
+        if items.len() > self.row_capacity.saturating_sub(self.items.len())
+            || containers.len() > self.row_capacity.saturating_sub(self.containers.len())
         {
             return Err(Error::Capacity);
         }
@@ -70,6 +70,18 @@ impl Inventory {
         self.containers.extend(staged.containers);
         self.equipped.extend(staged.equipped);
         self.transient.extend(staged.transient);
+    }
+
+    pub(crate) fn adopt_contained_forest(
+        &mut self,
+        prepared: PreparedRegionInventory,
+        roots: &[EntityId],
+    ) {
+        self.adopt_region_admission(prepared);
+        for root in roots {
+            let place = self.items.get(root).expect("adopted contained root").place;
+            self.invalidate_burden_place(place);
+        }
     }
 }
 impl PreparedRegionInventory {

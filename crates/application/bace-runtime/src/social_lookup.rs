@@ -1,6 +1,6 @@
 //! Bounded cold identity resolution. Keep subsequent actions for a pending session
 //! behind this ingress barrier until `flush` admits its exact resolved command.
-use bace_db_postgres::{PgStore, PlayerIdentity, PlayerIdentityQuery};
+use bace_db_sqlite::{PlayerIdentity, PlayerIdentityQuery, SqliteStore};
 use bace_gameplay_api::{
     ActionContext, SessionId,
     social::{SocialIdentity, SocialRequest},
@@ -58,11 +58,11 @@ pub struct SocialLookupService {
     next: u64,
 }
 impl SocialLookupService {
-    pub fn start(store: PgStore, capacity: usize) -> Result<Self, String> {
+    pub fn start(store: SqliteStore, capacity: usize) -> Result<Self, String> {
         Self::start_with_pressure(store, capacity, Arc::new(AtomicBool::new(false)))
     }
     pub fn start_with_pressure(
-        store: PgStore,
+        store: SqliteStore,
         capacity: usize,
         save_pressure: Arc<AtomicBool>,
     ) -> Result<Self, String> {

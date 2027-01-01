@@ -44,7 +44,7 @@ pub(super) fn owned_source<'a>(
     actor: EntityId,
     request: InventoryRequest,
     mut get: impl FnMut(u32) -> Option<(&'a WeenieV1, &'a ItemPlacementV2)>,
-) -> Result<WeenieV1, String> {
+) -> Result<&'a WeenieV1, String> {
     let (source, destination) = match request {
         InventoryRequest::Move {
             item, container, ..
@@ -82,17 +82,18 @@ pub(super) fn owned_source<'a>(
         }
     }
     get(source.0)
-        .map(|(state, _)| state.clone())
+        .map(|(state, _)| state)
         .ok_or("source item baseline missing".into())
 }
 pub(super) async fn prepare_split(
-    store: bace_db_postgres::PgStore,
+    store: bace_db_sqlite::SqliteStore,
     generation: Arc<PackGeneration>,
     manifest: crate::region_activation::RegionAssetManifest,
     context: ActionContext,
     request: InventoryRequest,
     source: WeenieV1,
 ) -> Result<Prepared, String> {
+    check_split_source(request, &source, None)?;
     let ids = store
         .allocate_dynamic_ids(1)
         .await
@@ -144,4 +145,45 @@ pub(super) async fn prepare_split(
     })
     .await
     .map_err(|e| format!("split cold preparation: {e}"))?
+}
+
+/// A split always leaves a remainder. Filter impossible requests before
+/// reserving another durable alias. The simulation owner still rechecks the
+/// live stack, access and destination at proposal time.
+pub(super) fn check_split_source(
+    request: InventoryRequest,
+    source: &WeenieV1,
+    inspected_stack: Option<u32>,
+) -> Result<(), String> {
+    let amount = match request {
+        InventoryRequest::SplitToContainer {
+            item,
+            container,
+            placement,
+            amount,
+        } if item != container && placement >= 0 => amount,
+        InventoryRequest::SplitToWield {
+            location, amount, ..
+        } if location != 0 => amount,
+        InventoryRequest::SplitToWorld { amount, .. } => amount,
+        _ => return Err("invalid split destination".into()),
+    };
+    let count = inspected_stack
+        .or_else(|| {
+            source
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == 12)
+                .and_then(|p| u32::try_from(p.value).ok())
+        })
+        .unwrap_or(1);
+    if amount <= 0
+        || amount as u32 >= count
+        || !bace_loot::is_stackable(source.weenie_type)
+        || source.properties.bools.iter().any(|p| p.id == 1 && p.value)
+    {
+        return Err("invalid split source or quantity".into());
+    }
+    Ok(())
 }

@@ -83,11 +83,27 @@ pub struct ProjectileSpec {
     pub damage_type: u32,
     pub enchantment: Option<EnchantmentSpec>,
 }
+impl ProjectileSpec {
+    /// Accept only complete grids and the two reviewed short z/y/x traversals.
+    /// Dark Vortex already fills its nine cells after native preparation.
+    pub fn valid_grid_count(&self) -> bool {
+        let [x, y, z] = self.dimensions.map(u64::from);
+        x * y * z == u64::from(self.count)
+            || (self.gravity == 0.0
+                && self.spread_degrees == 0.0
+                && matches!(
+                    (self.shape, self.template, self.count, self.dimensions),
+                    (ProjectileShape::Strike, 7304, 12, [3, 3, 2])
+                        | (ProjectileShape::Group, 1499, 5, [1, 8, 1])
+                ))
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct DispelSpec {
     pub minimum_power: u32,
     pub maximum_power: u32,
-    pub count: u32,
+    pub minimum_count: u32,
+    pub maximum_count: u32,
     pub harmful: bool,
     pub beneficial: bool,
     pub school: Option<MagicSchool>,
@@ -217,6 +233,13 @@ pub fn boost(
         delta: i64::from(after) - i64::from(state.current),
     })
 }
+/// Transfer loss is signed. The pinned world spans Drain Health I (-1,
+/// double return) through Martyr (-10, elevenfold). Bound authored rates
+/// before admission and again in both scalar paths.
+pub fn valid_transfer_rates(proportion: f32, loss: f32) -> bool {
+    (0.0..=1.0).contains(&proportion) && (-10.0..=1.0).contains(&loss)
+}
+
 /// ACE HandleCastSpell_Transfer, before optional cloak mitigation/procs. f32
 /// multiplication boundaries and ties-to-even rounding retain the source order.
 pub fn transfer(
@@ -230,10 +253,7 @@ pub fn transfer(
 ) -> Result<TransferChange, EffectError> {
     validate(source)?;
     validate(destination)?;
-    if !proportion.is_finite()
-        || !(0.0..=1.0).contains(&proportion)
-        || !loss.is_finite()
-        || !(0.0..=1.0).contains(&loss)
+    if !valid_transfer_rates(proportion, loss)
         || [drain_modifier, boost_modifier]
             .iter()
             .any(|v| !v.is_finite() || *v < 0.0)

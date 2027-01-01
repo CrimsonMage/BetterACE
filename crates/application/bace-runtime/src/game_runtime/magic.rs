@@ -1,5 +1,6 @@
 //! Ordinary authenticated spell ingress. Cold account formula/motion preparation
 //! must be acknowledged by the actor owner before the original cast is submitted.
+mod activation;
 mod expiry;
 mod identity_pools;
 mod output;
@@ -15,6 +16,7 @@ use bace_gameplay_api::{
 use bace_simulation::{Command, PlayerSnapshotOutcome, PlayerSnapshotRequest};
 use std::sync::mpsc::TrySendError;
 struct Pending {
+    activation: Option<Box<bace_simulation::ItemActivation>>,
     context: ActionContext,
     request: CastRequest,
     token: u64,
@@ -151,7 +153,7 @@ impl GameRuntime {
                 .values()
                 .filter(|p| !matches!(p.phase, Phase::Active(_) | Phase::Terminal(_)))
                 .count()
-                >= self.limits.loading
+                >= self.limits.loading.min(STANDARD_PLAYER_LOADING)
             || !self.players.entered(binding.actor)
             || session.terminated
             || session.disconnected
@@ -165,6 +167,7 @@ impl GameRuntime {
         self.magic.pending.insert(
             key,
             Pending {
+                activation: None,
                 context,
                 request,
                 token,
@@ -401,10 +404,37 @@ impl GameRuntime {
                     .native
                     .as_mut()
                     .expect("worker")
-                    .submit_generation(work.clone(), self.bootstrap.pack.generation.clone())
+                    .submit_cast(
+                        work.clone(),
+                        self.bootstrap.pack.generation.clone(),
+                        p.activation.as_ref().map(|a| a.gesture),
+                    )
                     .is_ok()
                 {
                     p.phase = Phase::Preparing(work.clone());
+                }
+            }
+            Phase::Program(program) if p.activation.is_some() => {
+                let command = Command::ActivateItem {
+                    context: p.context,
+                    request: p.request,
+                    activation: p.activation.take().expect("item activation"),
+                    program: program.take().ok_or("item spell program missing")?,
+                };
+                match self.simulation.input().try_submit(command) {
+                    Ok(()) => p.phase = Phase::AwaitingCast,
+                    Err(TrySendError::Full(command) | TrySendError::Disconnected(command)) => {
+                        let Command::ActivateItem {
+                            program: retained,
+                            activation,
+                            ..
+                        } = command
+                        else {
+                            unreachable!()
+                        };
+                        *program = Some(retained);
+                        p.activation = Some(activation);
+                    }
                 }
             }
             Phase::Program(program) => {

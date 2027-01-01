@@ -131,6 +131,7 @@ pub fn prepare_instant_native_magic_spell(
 
     Ok(PreparedNativeMagicSpell {
         definition: PreparedMagicDefinition {
+            mana_modifier: base.mana_modifier,
             spell: PreparedMagicSpell {
                 spell: definition.spell,
                 gestures: Vec::new(),

@@ -1,7 +1,7 @@
 //! Bounded character lifecycle composition. All accepted world ownership and
 //! database leases survive output pressure and uncertain online completion.
 use crate::{
-    game_login::{GameLoginService, LoadedPlayer},
+    game_login::{GameLoginService, LoadedPlayer, StarterIds},
     network::{NetworkCommand, NetworkThread},
     simulation::SimulationInput,
 };
@@ -33,7 +33,12 @@ pub struct SessionReplication {
 }
 struct Session {
     loaded: Option<Arc<LoadedPlayer>>,
-    creation: Option<(crate::character_creation::FrozenCharacterCreation, u16)>,
+    selection_sequence: Option<u32>,
+    creation: Option<(
+        crate::character_creation::FrozenCharacterCreation,
+        Option<u16>,
+        StarterIds,
+    )>,
     admission: Option<PlayerAdmissionRequest>,
     outstanding: Option<u64>,
     held: bool,
@@ -68,10 +73,9 @@ impl PlayerService {
         loaded: Arc<LoadedPlayer>,
     ) -> Result<(), String> {
         let binding = loaded.binding;
-        if loaded.key != key
+        if !loaded.matches_binding(key, binding)
             || binding.actor.0 != loaded.player.player.entity.object_id
             || binding.account.0 != loaded.player.player.account_id
-            || loaded.lease.character_id != binding.actor.0
             || self.actors.contains_key(&binding.actor)
         {
             return Err("test replication fixture identity mismatch".into());
@@ -211,6 +215,7 @@ impl PlayerService {
             key,
             Session {
                 loaded: None,
+                selection_sequence: None,
                 creation: None,
                 admission: None,
                 outstanding: None,
@@ -230,9 +235,10 @@ impl PlayerService {
         if self.network.len() + usize::from(self.io_network_slot) >= self.capacity {
             return Err("player network backpressure".into());
         }
-        let packet = crate::game_messages::roster_command(
-            self.login.as_ref().ok_or("lifecycle I/O pending")?,
+        let packet = crate::game_messages::publish_roster(
+            self.login.as_mut().ok_or("lifecycle I/O pending")?,
             key,
+            false,
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -256,7 +262,20 @@ impl PlayerService {
         &mut self,
         key: SessionKey,
         creation: crate::character_creation::FrozenCharacterCreation,
-        slot: u16,
+        slot: impl Into<Option<u16>>,
+    ) -> Result<(), (String, crate::character_creation::FrozenCharacterCreation)> {
+        self.stage_creation_with_ids(key, creation, slot.into(), StarterIds::Assigned)
+    }
+    #[expect(
+        clippy::result_large_err,
+        reason = "returns the frozen request to its owner on backpressure"
+    )]
+    pub(crate) fn stage_creation_with_ids(
+        &mut self,
+        key: SessionKey,
+        creation: crate::character_creation::FrozenCharacterCreation,
+        slot: Option<u16>,
+        ids: StarterIds,
     ) -> Result<(), (String, crate::character_creation::FrozenCharacterCreation)> {
         let Some(s) = self.sessions.get_mut(&key) else {
             return Err(("unknown player session".into(), creation));
@@ -264,18 +283,18 @@ impl PlayerService {
         if self.io_pending.is_some_and(|(_, pending)| pending == key)
             || s.creation.is_some()
             || s.loaded.is_some()
-            || slot >= self.maximum_slots
+            || slot.is_some_and(|slot| slot >= self.maximum_slots)
         {
             return Err(("player creation already pending".into(), creation));
         }
-        s.creation = Some((creation, slot));
+        s.creation = Some((creation, slot, ids));
         Ok(())
     }
     pub async fn commit_creation(&mut self, key: SessionKey) -> Result<(), String> {
         if self.network.len() + usize::from(self.io_network_slot) >= self.capacity {
             return Err("player network backpressure".into());
         }
-        let (creation, slot) = self
+        let (creation, slot, ids) = self
             .sessions
             .get(&key)
             .and_then(|s| s.creation.as_ref())
@@ -295,13 +314,13 @@ impl PlayerService {
             self.login
                 .as_mut()
                 .ok_or("lifecycle I/O pending")?
-                .create_prepared(key, input)
+                .create_prepared_with_ids(key, input, *ids)
                 .await
         } else {
             self.login
                 .as_mut()
                 .ok_or("lifecycle I/O pending")?
-                .retry_creation(key, input)
+                .retry_creation_with_ids(key, input, *ids)
                 .await
         }
         .map_err(|e| e.to_string())?;
@@ -343,6 +362,18 @@ impl PlayerService {
         s.held = false;
         Ok(())
     }
+    pub(crate) fn loading_lease_for_abort(&self, key: SessionKey) -> Option<CharacterLease> {
+        let session = self.sessions.get(&key)?;
+        if session.accepted || session.outstanding.is_some() {
+            return None;
+        }
+        match (&session.loaded, &session.admission) {
+            (None, None) => {}
+            (Some(_), Some(_)) if session.held => {}
+            _ => return None,
+        }
+        self.login.as_ref()?.loading_lease_for_abort(key)
+    }
     pub fn loaded(&self, key: SessionKey) -> Option<&Arc<LoadedPlayer>> {
         self.sessions.get(&key)?.loaded.as_ref()
     }
@@ -357,7 +388,8 @@ impl PlayerService {
             if s.accepted
                 || s.outstanding.is_some()
                 || s.admission.is_some()
-                || prepared.binding != loaded.binding
+                || !loaded.matches_binding(key, prepared.binding)
+                || prepared.identity != Some(loaded.identity)
                 || self.actors.contains_key(&prepared.binding.actor)
             {
                 return Err("stale/duplicate admission");

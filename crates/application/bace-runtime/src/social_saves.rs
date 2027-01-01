@@ -34,6 +34,7 @@ pub fn freeze_social(value: &SocialPreferences) -> Result<SocialSaveV1, SaveCode
 pub fn restore_social(value: &SocialSaveV1) -> Result<SocialPreferences, SaveCodecError> {
     value.validate()?;
     let state = SocialPreferences {
+        active_channels: None,
         friends: value.friends.iter().copied().map(EntityId).collect(),
         squelches: value
             .squelches

@@ -1,6 +1,6 @@
 use super::Cluster;
 use bace_content::{LandblockInstanceRowV1, QuestRowV1, WorldRecordV1};
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_persistence::{MappedContentCandidate, MappedGeneration};
 use bace_runtime::{
     PublicationResult,
@@ -13,7 +13,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 #[tokio::test]
 async fn world_row_move_and_explicit_removal_publish_as_small_deltas() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
     store.migrate().await.unwrap();
     let directory = tempfile::tempdir().unwrap();
     let template = bace_content_tools::parse(

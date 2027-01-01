@@ -155,6 +155,39 @@ fn fixture() -> (CharacterCreateRequest, PreparedCreationAssets) {
     (request, assets)
 }
 #[test]
+fn title_book_excludes_the_invalid_zero_sentinel_and_tracks_the_initial_count() {
+    let (request, mut assets) = fixture();
+    let approved = NamePolicy::prepare(&[], &[])
+        .unwrap()
+        .approve(&request.name)
+        .unwrap();
+    for title in [0, 1, 894, 895] {
+        assets.templates[0].title = title;
+        let result = prepare_character(&request, &assets, &approved, &[200, 201, 202]);
+        if title == 895 {
+            assert!(matches!(result, Err(FactoryError::InvalidContent)));
+            continue;
+        }
+        let result = result.unwrap();
+        let count = if title == 0 { 0 } else { 1 };
+        assert_eq!(result.metadata.titles.len(), count);
+        assert_eq!(result.metadata.current_title, title);
+        for (id, expected) in [(261, title), (262, count as u32)] {
+            assert_eq!(
+                result
+                    .state
+                    .properties
+                    .ints
+                    .iter()
+                    .find(|p| p.id == id)
+                    .unwrap()
+                    .value,
+                expected as i32
+            );
+        }
+    }
+}
+#[test]
 fn creation_proposes_complete_humanoid_snapshot_and_owned_starting_clothing() {
     let (request, assets) = fixture();
     let result = prepare_character(
@@ -447,5 +480,35 @@ fn starting_clothing_uses_original_coverage_overlap_not_wield_locations() {
         let name = policy.approve(&request.name).unwrap();
         let result = prepare_character(&request, &assets, &name, &[101, 102, 103]);
         assert_eq!(result.is_ok(), values[3] == 1, "{row}");
+    }
+}
+
+#[test]
+fn exact_plan_matches_legacy_preparation_and_rejects_bad_assignments() {
+    let (request, assets) = fixture();
+    let approved = NamePolicy::prepare(&[], &[])
+        .unwrap()
+        .approve(&request.name)
+        .unwrap();
+    let plan = || plan_character(&request, &assets, &approved).unwrap();
+    assert_eq!(plan().possession_count(), 3);
+    let legacy = prepare_character(&request, &assets, &approved, &[200, 201, 202, 203]).unwrap();
+    assert_eq!(
+        plan().assign_possession_ids(&[200, 201, 202]).unwrap(),
+        legacy
+    );
+    assert_eq!(
+        plan().assign_possession_ids(&[200, 201]),
+        Err(FactoryError::InsufficientIds)
+    );
+    assert_eq!(
+        plan().assign_possession_ids(&[200, 201, 202, 203]),
+        Err(FactoryError::Capacity)
+    );
+    for invalid in [0, 200, request.entity] {
+        assert_eq!(
+            plan().assign_possession_ids(&[200, 201, invalid]),
+            Err(FactoryError::DuplicateId)
+        );
     }
 }

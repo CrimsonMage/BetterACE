@@ -12,6 +12,7 @@ use bace_storage_codec::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 mod no_corpse;
+pub(crate) use no_corpse::freeze_native_no_corpse_for_staging;
 pub use no_corpse::{NoCorpseFreezeInput, freeze_native_no_corpse_death};
 
 pub struct DeathPlayer {
@@ -32,10 +33,24 @@ pub struct DeathFreezeInput<'a> {
 pub fn freeze_native_death(
     input: DeathFreezeInput<'_>,
 ) -> Result<PlacementOperation, SaveCodecError> {
+    freeze_native_death_inner(input, false)
+}
+pub(crate) fn freeze_native_death_for_staging(
+    input: DeathFreezeInput<'_>,
+) -> Result<PlacementOperation, SaveCodecError> {
+    freeze_native_death_inner(input, true)
+}
+fn freeze_native_death_inner(
+    input: DeathFreezeInput<'_>,
+    staging: bool,
+) -> Result<PlacementOperation, SaveCodecError> {
     let invalid = || SaveCodecError::Invalid("native death proposal identity/revision");
     let proposal = input.proposal;
     let native = proposal.native.as_ref().ok_or_else(invalid)?;
-    if native.event_id == [0; 16]
+    if proposal.awaiting_loot_stage != staging
+        || staging
+            && (!input.players.is_empty() || !input.leases.is_empty() || proposal.social.is_some())
+        || native.event_id == [0; 16]
         || proposal.no_corpse
         || proposal.position.as_ref() != Some(&input.position)
         || native.key_version == 0
@@ -300,12 +315,14 @@ pub fn freeze_native_death(
             bytes: next.encode()?,
         });
     }
-    if native.rare.as_ref().is_some_and(|r| {
-        !proposal
-            .experience_state
-            .iter()
-            .any(|(id, _)| id.0 == r.character)
-    }) {
+    if !staging
+        && native.rare.as_ref().is_some_and(|r| {
+            !proposal
+                .experience_state
+                .iter()
+                .any(|(id, _)| id.0 == r.character)
+        })
+    {
         return Err(invalid());
     }
     Ok(PlacementOperation {

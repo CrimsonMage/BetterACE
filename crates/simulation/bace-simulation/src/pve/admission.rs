@@ -14,6 +14,7 @@ impl Population {
         epoch: u64,
         revision: u64,
         now: u64,
+        world: &mut World,
     ) -> Result<Vec<PreparedNpcAdmission>, PveError> {
         let mut out = Vec::new();
         for root in roots {
@@ -89,11 +90,14 @@ impl Population {
                 root.location.origin[1],
                 root.location.origin[2],
             );
-            let combatant = Combatant::new(blueprint.combat.clone())
+            let mut combatant = Combatant::new(blueprint.combat.clone())
                 .and_then(|c| {
                     c.with_resources(Some(template.resources[0]), Some(template.resources[1]))
                 })
                 .map_err(|_| PveError::InvalidProfile)?;
+            world
+                .stamp_nonplayer(&mut combatant)
+                .map_err(|_| PveError::Capacity)?;
             let mut event = [0; 16];
             event[..4].copy_from_slice(&root.entity.0.to_le_bytes());
             event[4..12].copy_from_slice(&epoch.to_le_bytes());
@@ -122,6 +126,7 @@ impl Population {
                     leash: MonsterLeash::default(),
                     next_attack: now,
                     target: None,
+                    provoked_until: None,
                     thought_at: u64::MAX,
                 },
                 combatant,

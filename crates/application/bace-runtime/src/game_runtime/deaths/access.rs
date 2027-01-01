@@ -3,10 +3,10 @@
 use super::*;
 use crate::{
     game_runtime::progression::ProgressionIngress,
-    placement_saves::{PendingPlacementSave, PlacementResolution},
+    placement_saves::{PendingPlacementSave, PlacementResolution, WRITER_RETRY_DELAY},
     player_entry::PreparedEntryAppearanceAssets,
     region_unload_saves::RegionItemSource,
-    saves::SaveSubmitError,
+    saves::{SaveFailure, SaveSubmitError},
 };
 use bace_gameplay_api::ActionContext;
 use bace_simulation::{CorpseAccessCommand, CorpseAccessDecision, CorpseAccessOutcome};
@@ -28,7 +28,9 @@ pub(super) struct Pending {
     decision: Option<CorpseAccessDecision>,
     has_loot_permit: bool,
     rejection: Option<bace_simulation::CorpseAccessError>,
+    retry_save_at: Duration,
     phase: Phase,
+    use_action: bool,
     detaching: bool,
     followup: Option<Box<Pending>>,
 }
@@ -95,7 +97,11 @@ impl GameRuntime {
             }
             Err(error) => return Err(format!("corpse Use envelope: {error:?}")),
         };
-        if envelope.action != bace_wire::opcode::GameActionType::Use {
+        use bace_wire::opcode::GameActionType;
+        if !matches!(
+            envelope.action,
+            GameActionType::Use | GameActionType::NoLongerViewingContents
+        ) {
             return Ok(ProgressionIngress::Unsupported);
         }
         let request = InventoryRequest::decode(
@@ -105,10 +111,11 @@ impl GameRuntime {
             0,
         )
         .map_err(|error| format!("corpse Use action: {error:?}"))?;
-        let InventoryAction::Use(raw) = request.action else {
-            return Ok(ProgressionIngress::Unsupported);
+        let (corpse, use_action) = match request.action {
+            InventoryAction::Use(raw) => (EntityId(raw), true),
+            InventoryAction::StopViewing(raw) => (EntityId(raw), false),
+            _ => return Ok(ProgressionIngress::Unsupported),
         };
-        let corpse = EntityId(raw);
         let Some(world) = self.world.as_ref() else {
             return Ok(ProgressionIngress::Blocked);
         };
@@ -121,9 +128,17 @@ impl GameRuntime {
         if binding.account != session.account.id || binding.session.0 != key.generation {
             return Err("corpse Use authenticated owner mismatch".into());
         }
-        let (children, grandchildren) = world.regions.corpse_open_contents(corpse)?;
+        let viewer = self.deaths.viewers.get(&key).copied();
+        if !use_action && viewer != Some((corpse, binding)) {
+            return Ok(ProgressionIngress::Accepted);
+        }
+        let (children, grandchildren) = if use_action {
+            world.regions.corpse_open_contents(corpse)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let appearance_job = self.corpse_appearance_job(&children, &grandchildren);
-        let next = Pending {
+        let mut next = Pending {
             key,
             binding,
             context: ActionContext {
@@ -143,13 +158,16 @@ impl GameRuntime {
             decision: None,
             has_loot_permit: false,
             rejection: None,
+            retry_save_at: Duration::ZERO,
             phase: Phase::Inspect,
+            use_action,
             detaching: false,
             followup: None,
         };
-        if let Some((prior, prior_binding)) = self.deaths.viewers.get(&key).copied()
-            && prior != corpse
-        {
+        if !use_action {
+            self.begin_corpse_close(&mut next)?;
+            self.deaths.access = Some(next);
+        } else if let Some((prior, prior_binding)) = viewer.filter(|(prior, _)| *prior != corpse) {
             let prior_source = self
                 .world
                 .as_ref()
@@ -171,7 +189,9 @@ impl GameRuntime {
                 decision: None,
                 has_loot_permit: false,
                 rejection: None,
+                retry_save_at: Duration::ZERO,
                 phase: Phase::Inspect,
+                use_action: false,
                 detaching: false,
                 followup: Some(Box::new(next)),
             };
@@ -220,6 +240,9 @@ impl GameRuntime {
         let Some((corpse, binding)) = self.deaths.viewers.get(&key).copied() else {
             return Ok(true);
         };
+        if self.world.is_none() && self.world_job.is_some() {
+            return Ok(false);
+        }
         let source = self
             .world
             .as_ref()
@@ -246,7 +269,9 @@ impl GameRuntime {
             decision: None,
             has_loot_permit: false,
             rejection: None,
+            retry_save_at: Duration::ZERO,
             phase: Phase::Inspect,
+            use_action: false,
             detaching: true,
             followup: None,
         };
@@ -326,11 +351,14 @@ impl GameRuntime {
         if !matches!(pending.decision, Some(CorpseAccessDecision::Open { .. })) {
             return Ok(true);
         }
-        let regions = &self
-            .world
-            .as_ref()
-            .ok_or("corpse open region missing")?
-            .regions;
+        let Some(world) = self.world.as_ref() else {
+            return if self.world_job.is_some() {
+                Ok(false)
+            } else {
+                Err("corpse open region owner missing".into())
+            };
+        };
+        let regions = &world.regions;
         let current = regions
             .corpse_source(pending.corpse)
             .ok_or("corpse open source retired before presentation")?;
@@ -520,6 +548,14 @@ impl GameRuntime {
                 after,
                 mut submitted,
             } => {
+                if self.last_elapsed < p.retry_save_at {
+                    p.phase = Phase::Saving {
+                        save,
+                        after,
+                        submitted,
+                    };
+                    return Ok(false);
+                }
                 if !submitted {
                     match save.submit(&self.saves.handle) {
                         Ok(()) => submitted = true,
@@ -544,6 +580,14 @@ impl GameRuntime {
                             version: ack.persisted_version,
                         };
                     }
+                    Some(PlacementResolution::Rejected(SaveFailure::WriterContended)) => {
+                        p.retry_save_at = self.last_elapsed.saturating_add(WRITER_RETRY_DELAY);
+                        p.phase = Phase::Saving {
+                            save,
+                            after,
+                            submitted: false,
+                        };
+                    }
                     Some(PlacementResolution::Rejected(error)) => {
                         p.phase = Phase::Blocked(format!("corpse access save rejected: {error}"));
                         return Err(format!("corpse access save rejected: {error}"));
@@ -566,7 +610,14 @@ impl GameRuntime {
                 }
             }
             Phase::Cache { after, version } => {
-                let world = self.world.as_mut().ok_or("corpse access region missing")?;
+                let Some(world) = self.world.as_mut() else {
+                    p.phase = Phase::Cache { after, version };
+                    return if self.world_job.is_some() {
+                        Ok(false)
+                    } else {
+                        Err("corpse access region owner missing".into())
+                    };
+                };
                 if let Err(error) = world.regions.replace_corpse_source(
                     p.corpse,
                     p.source.item.persisted_version,
@@ -586,12 +637,16 @@ impl GameRuntime {
             }
             Phase::Adopt => {
                 let correlation = self.token()?;
+                let decision = p.decision.ok_or("corpse access decision missing")?;
                 let command = Command::CorpseAccess(CorpseAccessCommand::Adopt {
                     correlation,
                     context: p.context,
                     corpse: p.corpse,
                     has_loot_permit: p.has_loot_permit,
-                    decision: p.decision.ok_or("corpse access decision missing")?,
+                    decision,
+                    checkpoint_revision: decision
+                        .requires_checkpoint()
+                        .then_some(p.source.item.entity.mutation_revision),
                 });
                 match self.simulation.input().try_submit(command) {
                     Ok(()) => p.phase = Phase::Adopting(correlation),
@@ -761,7 +816,9 @@ mod tests {
             decision: Some(decision),
             has_loot_permit: true,
             rejection: None,
+            retry_save_at: Duration::ZERO,
             phase,
+            use_action: true,
             detaching: false,
             followup: None,
         }

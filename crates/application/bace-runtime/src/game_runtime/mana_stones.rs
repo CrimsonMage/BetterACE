@@ -130,14 +130,13 @@ impl GameRuntime {
         else {
             return Ok(I::Unsupported);
         };
-        let context = decoded.context;
         let Some(source) = self
             .online_saves
             .inventory_baseline(binding.actor.0, source_id)
         else {
             return Ok(I::Unsupported);
         };
-        if source.entity.state.weenie_type != 37 {
+        if !matches!(source.entity.state.weenie_type, 35 | 37) {
             return Ok(I::Unsupported);
         }
         if self.mana_stones.has_pending()
@@ -153,6 +152,12 @@ impl GameRuntime {
         if binding.account != session.account.id || binding.session.0 != key.generation {
             return Err("mana-stone authenticated binding mismatch".into());
         }
+        if source.entity.state.weenie_type == 35 {
+            // Magic shares the combat action fence. Use the reliable message
+            // sequence, never the client-supplied GameAction counter.
+            return self.begin_item_spell(key, context, EntityId(source_id), EntityId(target_id));
+        }
+        let context = decoded.context;
         let target = self
             .online_saves
             .inventory_baseline(binding.actor.0, target_id);

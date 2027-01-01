@@ -14,7 +14,7 @@ impl Kernel {
             .into_iter()
             .try_fold(0usize, |n, r| n.checked_add(r.events.len()))
             .ok_or(E::Capacity)?;
-        if count > self.item_experience.capacity - self.item_experience.events.len() {
+        if count > self.item_experience.event_capacity - self.item_experience.events.len() {
             return Err(E::Capacity);
         }
         Ok(())
@@ -34,7 +34,7 @@ impl Kernel {
             }
             prepared.validate(item)?;
             if !self.item_experience.items.contains_key(&prepared.item)
-                && self.item_experience.items.len() >= self.item_experience.capacity
+                && self.item_experience.items.len() >= self.item_experience.row_capacity
             {
                 return Err(E::Capacity);
             }

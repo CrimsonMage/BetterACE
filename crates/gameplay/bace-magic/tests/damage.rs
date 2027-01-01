@@ -41,14 +41,17 @@ fn complete_original_gdle_projectile_damage_and_mitigation_vectors() {
         d.ratings.resistance = 10;
         a.sneak = PhysicalSkill {
             advancement: 3,
+            base: 200,
             current: 200,
         };
         a.deception = PhysicalSkill {
             advancement: 3,
+            base: 300,
             current: 300,
         };
         d.assess_person = PhysicalSkill {
             advancement: 2,
+            base: 150,
             current: 150,
         };
         d.creature_type = 9;
@@ -67,12 +70,14 @@ fn complete_original_gdle_projectile_damage_and_mitigation_vectors() {
                 d.shield = Some((
                     PhysicalSkill {
                         advancement: 3,
+                        base: 300,
                         current: 300,
                     },
                     0.25,
                 ));
                 d.magic_defense = PhysicalSkill {
                     advancement: 3,
+                    base: 600,
                     current: 600,
                 };
                 d.augmentation_family = true;
@@ -82,6 +87,7 @@ fn complete_original_gdle_projectile_damage_and_mitigation_vectors() {
                 d.missile_absorption = true;
                 d.magic_defense = PhysicalSkill {
                     advancement: 2,
+                    base: 400,
                     current: 400,
                 };
                 d.resistances[4].quality.decreasing = 0.6;
@@ -151,4 +157,32 @@ fn complete_original_gdle_projectile_damage_and_mitigation_vectors() {
         let damage = magic_damage_after_mitigation(&input, result, p[9] as f32).unwrap();
         assert_eq!(damage, p[13] as u32, "damage {row}");
     }
+}
+
+// ACE 47edade3 Creature_Rating, including XP ranks and Luminance rating points.
+#[test]
+fn augmentation_ratings_stack_and_reject_unrepresentable_input() {
+    let r = bace_magic::magic_ratings(&[
+        (307, 5),
+        (298, 1),
+        (299, 1),
+        (309, 1),
+        (310, 1),
+        (333, 15),
+        (334, 14),
+        (335, 10),
+        (336, 9),
+    ])
+    .unwrap();
+    assert_eq!(
+        (
+            r.damage,
+            r.resistance,
+            r.critical_damage,
+            r.critical_resistance,
+            r.critical_chance
+        ),
+        (23, 17, 13, 9, 1)
+    );
+    assert!(bace_magic::magic_ratings(&[(299, i32::MAX)]).is_err());
 }

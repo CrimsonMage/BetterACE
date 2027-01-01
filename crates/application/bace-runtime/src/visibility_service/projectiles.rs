@@ -212,6 +212,7 @@ impl VisibilityService {
                 let sent = BTreeMap::from([(
                     id,
                     Sent {
+                        door_order: 0,
                         blueprint: launch.blueprint.clone(),
                         version: 0,
                     },

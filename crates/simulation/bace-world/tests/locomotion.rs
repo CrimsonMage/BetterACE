@@ -75,6 +75,7 @@ fn fixture(airborne: bool) -> (World, Arc<AnimatedLocomotion>) {
         .unwrap()
     };
     let style = Arc::new(AnimatedLocomotion {
+        rest: Default::default(),
         profile: LocomotionProfile {
             style: 0x80000049,
             ready: zero,
@@ -148,6 +149,156 @@ fn fixture(airborne: bool) -> (World, Arc<AnimatedLocomotion>) {
         .unwrap();
     (world, style)
 }
+
+#[test]
+fn same_tick_sweep_sees_the_accepted_position_of_the_actor_ahead() {
+    let (mut world, style) = fixture(false);
+    let leader = EntityId(1);
+    let follower = EntityId(2);
+    let cell = CellId(0x100);
+    let start = Vec3::new(0., -1.04, 0.);
+    let shape = world
+        .body(leader)
+        .unwrap()
+        .collision_shape()
+        .unwrap()
+        .clone();
+    let mut body = Body::spawn_geometry(
+        world.geometry().unwrap(),
+        GeometrySpawn {
+            cell: cell.0,
+            position: start,
+            shape,
+            capabilities: Capabilities {
+                speed: 5.,
+                jump_impulse: 5.,
+            },
+            heading: 0.,
+            maximum_turn_rate: 3.,
+        },
+    )
+    .unwrap();
+    body.submit_animated_locomotion(
+        0,
+        1,
+        style,
+        LocomotionControls {
+            forward: 1.,
+            run: true,
+            ..Default::default()
+        },
+        1.5,
+    )
+    .unwrap();
+    world
+        .insert(Actor {
+            id: follower,
+            cell,
+            body,
+        })
+        .unwrap();
+    world.tick().unwrap();
+    assert!(world.actor_state(leader).unwrap().1.grounded());
+    assert!(world.actor_state(follower).unwrap().1.grounded());
+    world.tick().unwrap();
+    let leader_y = world.actor_state(leader).unwrap().1.position().y;
+    let follower_y = world.actor_state(follower).unwrap().1.position().y;
+    assert!(follower_y - start.y > 0.10);
+    assert!((leader_y - follower_y + start.y).abs() < 0.001);
+}
+
+#[test]
+fn manual_run_keeps_turn_and_strafe_after_ready_releases_control() {
+    let actor = EntityId(1);
+    for retained_ready in [false, true] {
+        let (mut world, style) = fixture(false);
+        if retained_ready {
+            world
+                .body_mut(actor)
+                .unwrap()
+                .adopt_animated_style(style.clone(), true)
+                .unwrap();
+            let state = SourceMotionState {
+                style: style.profile.style,
+                substate: 0x41000003,
+                speed: 1.,
+            };
+            let ready = PreparedMotionChain::prepare(
+                vec![ExecutionClip {
+                    animation: 1,
+                    frame_count: 1,
+                    low: 0,
+                    high: 0,
+                    framerate: 30.,
+                    frames: vec![RootFrame::default()].into(),
+                    hooks: vec![].into(),
+                }],
+                0,
+                0,
+                style.profile.ready,
+                state.substate,
+                1.,
+            )
+            .unwrap()
+            .with_source_transition(SourceMotionTransition {
+                before: state,
+                after: state,
+                continues_cycle: false,
+            })
+            .unwrap()
+            .with_rate_model(MotionRateModel {
+                clears_modifiers: false,
+                clips: vec![MotionClipRate {
+                    base: 30.,
+                    role: MotionRate::Unit,
+                }],
+                cycle_rate: MotionRate::Unit,
+                cycle_physics: style.profile.ready,
+                modifiers: vec![],
+                scale: 1.,
+            })
+            .unwrap();
+            let token = MotionToken {
+                domain: MotionDomain::Casting,
+                owner: 7,
+                sequence: 1,
+            };
+            world.begin_motion(actor, token, Arc::new(ready)).unwrap();
+            world.tick().unwrap();
+            assert_eq!(world.source_motion_token(actor), Some(token));
+        }
+
+        world
+            .body_mut(actor)
+            .unwrap()
+            .submit_animated_axes(
+                0,
+                2,
+                style,
+                LocomotionAxes {
+                    forward: 1.,
+                    sidestep: 1.,
+                    turn: -1.,
+                    forward_run: true,
+                    sidestep_run: true,
+                    turn_run: true,
+                    ..Default::default()
+                },
+                1.25,
+                Some(0.),
+            )
+            .unwrap();
+        let view = world.accepted_object_view(actor).unwrap();
+        let motion = view.motion.unwrap().unwrap();
+        // ACE MovementData(Creature, MoveToState) retains all three axes.
+        assert!(motion.autonomous);
+        assert_eq!(motion.forward_motion, 0x44000007);
+        assert_eq!(motion.forward_rate, 1.25);
+        assert_eq!(motion.sidestep_rate, 1.56);
+        assert_eq!(motion.turn_rate, -1.5);
+    }
+}
+
 #[test]
 fn server_move_keeps_a_projectable_style_after_superseding_manual_locomotion() {
     let (mut world, _) = fixture(false);
@@ -188,12 +339,60 @@ fn server_move_keeps_a_projectable_style_after_superseding_manual_locomotion() {
         .unwrap();
     let view = world.accepted_object_view(actor).unwrap();
     let motion = view.motion.unwrap().unwrap();
+    assert!(!motion.autonomous);
     assert_eq!(motion.style, 0x80000049);
     assert!(matches!(
         motion.goal.unwrap().goal,
         ServerMovementGoal::MoveToPosition { .. }
     ));
+    world.clear_movement_goal(actor, control);
+    world.finish_server_move(actor, control);
+    world.body_mut(actor).unwrap().finish_server_turn(control);
+    let idle = world.source_motion_state(actor).unwrap();
+    assert_eq!(idle.style, 0x80000049);
+    assert_eq!(idle.substate, 0x41000003);
+    assert!(!world.body(actor).unwrap().has_locomotion_intent());
 }
+#[test]
+fn unavailable_neighbor_stops_the_sweep_but_allows_retreat() {
+    let (mut world, _) = fixture(false);
+    let actor = EntityId(1);
+    let control = world.next_server_control(actor).unwrap();
+    world
+        .begin_server_move(
+            actor,
+            0,
+            control,
+            MotionIntent::new(Vec3::new(0., 1., 0.), false).unwrap(),
+        )
+        .unwrap();
+    for _ in 0..150 {
+        world.tick().unwrap();
+        if world.body(actor).unwrap().server_move().is_none() {
+            break;
+        }
+    }
+    let edge = world.body(actor).unwrap().accepted().position();
+    assert!(edge.y > 19. && edge.y <= 20.);
+    assert_eq!(world.actor_state(actor).unwrap().0, CellId(0x100));
+    assert_eq!(
+        world.source_motion_state(actor).unwrap().substate,
+        0x41000003
+    );
+    world.tick().unwrap();
+    let retreat = world.next_server_control(actor).unwrap();
+    world
+        .begin_server_move(
+            actor,
+            0,
+            retreat,
+            MotionIntent::new(Vec3::new(0., -1., 0.), false).unwrap(),
+        )
+        .unwrap();
+    world.tick().unwrap();
+    assert!(world.body(actor).unwrap().accepted().position().y < edge.y);
+}
+
 #[test]
 fn death_stops_previous_run_while_authoritative_gravity_continues() {
     let (mut world, _) = fixture(true);

@@ -5,6 +5,8 @@ mod definition;
 mod fixture;
 #[path = "profile.rs"]
 mod profile;
+#[path = "reservation_tests.rs"]
+mod reservation_tests;
 use crate::{GeneratedNpcTemplate, PreparedNpcLoadout};
 use bace_types::EntityId;
 use std::sync::Arc;
@@ -366,4 +368,42 @@ fn production_birth_pvs_failure_rolls_back_then_exact_retry_retains_evidence() {
         }
     }
     assert_eq!(births, receipt.roots);
+}
+
+#[test]
+fn motion_capacity_and_retirement_are_isolated_even_at_the_last_actor_key() {
+    use bace_gameplay_api::CombatRejection;
+    let (mut kernel, _, _) = setup();
+    let combat = &mut kernel.combat;
+    let last = EntityId(u32::MAX);
+    let neighbor = EntityId(u32::MAX - 1);
+    combat.adopt_physical_admission(vec![
+        (last, profile::profile()),
+        (neighbor, profile::profile()),
+    ]);
+    let motions = profile::motion_assets().0;
+    let (motion, _, chain) = &motions[0];
+    for i in 0..128 {
+        let mut action = (**chain).clone();
+        action.motion += i;
+        combat
+            .register_physical_motion(last, action.motion, 1., Arc::new(action))
+            .unwrap();
+    }
+    assert_eq!(
+        combat.validate_physical_motions(last, &motions),
+        Err(CombatRejection::Capacity)
+    );
+    combat
+        .validate_physical_motions(neighbor, &motions)
+        .unwrap();
+    combat
+        .register_physical_motion(neighbor, *motion, 1., chain.clone())
+        .unwrap();
+    combat.retire_actor(last);
+    combat.validate_physical_motions(last, &motions).unwrap();
+    assert_eq!(
+        combat.validate_physical_motions(neighbor, &motions),
+        Err(CombatRejection::InvalidRequest)
+    );
 }

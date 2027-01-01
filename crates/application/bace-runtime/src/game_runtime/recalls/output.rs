@@ -14,7 +14,13 @@ impl GameRuntime {
                 break;
             };
             if self.recalls.bindings.matches_event(&event) {
-                self.project_binding_event(event)?;
+                if self.recalls.bindings.is_pk_event(&event) {
+                    if !self.project_pk_binding_event(&event)? {
+                        break;
+                    }
+                } else {
+                    self.project_binding_event(event)?;
+                }
                 self.recalls.event = None;
                 continue;
             }
@@ -210,6 +216,7 @@ fn error_code(error: RecallError) -> Option<u32> {
         RecallError::WrongHouseType => 0x481,
         RecallError::MansionClosed => 0x482,
         RecallError::MovedTooFar => 0x498,
+        RecallError::NoLanding => bace_wire::WeenieError::YouFailToTeleport as u32,
         _ => return None,
     })
 }

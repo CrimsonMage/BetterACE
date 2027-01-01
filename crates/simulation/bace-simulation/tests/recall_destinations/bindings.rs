@@ -11,6 +11,7 @@ fn stone(kind: BindingKind, radius: f32) -> PreparedBindingObject {
         entity: EntityId(2),
         kind,
         use_radius: radius,
+        altar: None,
         use_message: Arc::from("You have attuned to the Lifestone."),
     }
 }
@@ -243,8 +244,7 @@ fn live_lifestone_stages_exact_sanctuary_and_stamina_then_adopts_receipt() {
     );
 }
 
-#[test]
-fn allegiance_bindstone_stages_monarch_sanctuary_without_stamina_debit() {
+fn with_monarch() -> Kernel {
     let mut k = prepared();
     let monarch = bace_allegiance::AllegianceNode {
         character: EntityId(1),
@@ -281,6 +281,12 @@ fn allegiance_bindstone_stages_monarch_sanctuary_without_stamina_debit() {
         0.,
     )
     .unwrap();
+    k
+}
+
+#[test]
+fn allegiance_bindstone_stages_monarch_sanctuary_without_stamina_debit() {
+    let mut k = with_monarch();
     k.register_binding_object(stone(BindingKind::Allegiance, 5.0))
         .unwrap();
     let stone_pose = k.world().actor_state(EntityId(2)).unwrap().1.position();
@@ -335,4 +341,79 @@ fn allegiance_bindstone_stages_monarch_sanctuary_without_stamina_debit() {
         k.world().actor_state(EntityId(2)).unwrap().1.position(),
         stone_pose
     );
+    // /ah reuses the position that was actually committed by this bindstone.
+    k.apply_recall_command(RecallCommand::Start {
+        context: context(9),
+        kind: RecallKind::AllegianceHometown,
+        animation_seconds: 0.1,
+    })
+    .unwrap();
+    assert!(matches!(
+        k.take_recall_event(),
+        Some(RecallEvent::Started { .. })
+    ));
+    for _ in 0..6 {
+        step(&mut k);
+    }
+    let ticket = k.take_portal_proposal().expect("hometown recall");
+    let PortalServiceEffect::Teleport(targets) = ticket.effect else {
+        panic!("expected hometown teleport")
+    };
+    assert_eq!(targets[0].position.x, player_pose.x);
+    assert_eq!(targets[0].position.y, player_pose.y);
+}
+
+#[test]
+fn allegiance_recall_only_stages_for_an_open_monarch_villa_or_mansion() {
+    use bace_simulation::{PreparedDwellingRecall, PreparedRecallHouse};
+    for (house_type, open, rejection) in [
+        (1, true, Some(RecallError::WrongHouseType)),
+        (2, false, Some(RecallError::MansionClosed)),
+        (2, true, None),
+        (3, true, None),
+    ] {
+        let mut k = with_monarch();
+        let kind = RecallKind::AllegianceHousing;
+        let chain = super::recall_motion::motion_command(kind.motion(), 3);
+        k.apply_recall_command(RecallCommand::StartPrepared {
+            context: context(1),
+            kind,
+            before_revision: k.character(EntityId(1)).unwrap().revision(),
+            dwelling: Some(PreparedDwellingRecall {
+                anchor: PreparedRecallHouse {
+                    house: EntityId(44),
+                    slumlord: EntityId(45),
+                    destination: position(3.),
+                    house_type,
+                },
+                owner: EntityId(1),
+                owner_account: 1,
+                access_generation: 7,
+                allegiance_monarch: open.then_some(EntityId(1)),
+            }),
+            animation_seconds: chain.nominal_duration_seconds(),
+            motion: chain,
+            style: None,
+        })
+        .unwrap();
+        let event = k.take_recall_event().unwrap();
+        if let Some(expected) = rejection {
+            assert!(matches!(event, RecallEvent::Rejected { error, .. } if error==expected));
+            assert!(k.take_portal_proposal().is_none());
+            continue;
+        }
+        assert!(matches!(event, RecallEvent::Started { .. }));
+        for _ in 0..9 {
+            step(&mut k);
+        }
+        let ticket = k.take_portal_proposal().unwrap();
+        assert_eq!(
+            ticket.origin,
+            PortalServiceOrigin::DwellingRecall {
+                house: EntityId(44),
+                generation: 7,
+                monarch: Some(EntityId(1))
+            }
+        );
+    }
 }

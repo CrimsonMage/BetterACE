@@ -92,3 +92,67 @@ fn unrelated_error_capture_is_returned_without_losing_active_request() {
     ));
     assert!(runtime.has_pending());
 }
+
+#[test]
+fn ammunition_ids_return_only_before_submission_or_on_a_committed_miss() {
+    use bace_motion::{ExecutionClip, MotionPhysics, PreparedMotionChain, RootFrame};
+    let clip = ExecutionClip {
+        animation: 0x03000001,
+        frame_count: 3,
+        low: 0,
+        high: -1,
+        framerate: 30.,
+        frames: vec![RootFrame::default(); 3].into(),
+        hooks: vec![].into(),
+    };
+    let clap = Arc::new(
+        PreparedMotionChain::prepare(
+            vec![clip],
+            0,
+            0,
+            MotionPhysics {
+                velocity: bace_geometry::Vec3::ZERO,
+                omega: bace_geometry::Vec3::ZERO,
+            },
+            0x10000057,
+            1.,
+        )
+        .unwrap(),
+    );
+    let (_, online, work) = crate::crafting_service::tests::fixture::fixture();
+    let mut entity = online
+        .baseline(work.binding.actor.0)
+        .unwrap()
+        .0
+        .player
+        .entity
+        .clone();
+    entity.object_id = 0x8000_00ff;
+    let assets = Arc::new(ColdAssets {
+        ammunition: vec![entity.clone()],
+        appearance: Default::default(),
+        materials: Default::default(),
+        clap,
+    });
+    for (submitted, receipt, generated, reusable) in [
+        (false, None, false, true),
+        (true, None, false, false),
+        (true, Some(false), true, false),
+        (true, Some(true), true, false),
+        (true, Some(true), false, true),
+    ] {
+        let mut r = runtime();
+        let pending = r.pending.as_mut().unwrap();
+        pending.assets = Some(assets.clone());
+        pending.pending_operation = submitted.then_some(1);
+        if let Some(committed) = receipt {
+            let (_, _, mut work) = crate::crafting_service::tests::fixture::fixture();
+            if generated {
+                work.generated.push(entity.clone());
+            }
+            pending.completion = Some(CraftingCompletion { work, committed });
+        }
+        r.finish_pending();
+        assert_eq!(r.unused_ids.contains(&entity.object_id), reusable);
+    }
+}

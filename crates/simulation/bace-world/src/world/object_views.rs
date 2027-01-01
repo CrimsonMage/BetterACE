@@ -100,18 +100,33 @@ impl World {
             .get(&entity)
             .ok_or(ObjectViewRejection::MissingActor)?
             .body;
+        if self.corpses.contains_key(&entity) {
+            // ACE Corpse.SetEphemeralValues and GDLE Monster.CreateCorpse keep
+            // both newly created and restored corpses in the server's Dead pose.
+            return Ok(Some(AcceptedObjectMotion {
+                autonomous: false,
+                style: 0x8000_003d,
+                forward_motion: 0x4000_0011,
+                forward_rate: 1.0,
+                sidestep_rate: 0.0,
+                turn_rate: 0.0,
+                actions: Vec::new(),
+                goal: None,
+            }));
+        }
         let owned = self
             .motions
             .get(&entity)
             .filter(|m| m.epoch == body.accepted().epoch());
-        let source = self.source_motion_state(entity);
+        // source_motion_state also synthesizes a substate from the manual
+        // drive for animation transitions. Only a retained action owns the
+        // authored substate and can suppress the player's movement modifiers.
+        let source = owned
+            .and_then(|m| m.playback.chain().source_transition())
+            .map(|transition| transition.after);
         let drive = body.locomotion_projection();
-        let ending_ready = owned.is_some_and(|m| {
-            (m.ending || m.playback.requested_chain().motion == 0x41000003)
-                && m.playback.cursor().completed
-                && m.playback.chain().cyclic_is_rootless()
-        }) && source.is_some_and(|s| s.substate == 0x41000003);
-        if ending_ready
+        let manual_drive = owned.is_none_or(super::motions::OwnedMotion::releases_locomotion);
+        if manual_drive
             && let (Some(s), Some((style, _))) = (source, drive)
             && s.style != style
         {
@@ -171,7 +186,7 @@ impl World {
             }
         }
         let (style, forward_motion, forward_rate, sidestep_rate, turn_rate) =
-            if let Some((style, drive)) = drive.filter(|_| source.is_none() || ending_ready) {
+            if let Some((style, drive)) = drive.filter(|_| source.is_none() || manual_drive) {
                 (
                     style,
                     drive.forward_motion,
@@ -193,9 +208,7 @@ impl World {
                 return Ok(None);
             };
         Ok(Some(AcceptedObjectMotion {
-            autonomous: goal.is_none()
-                && (source.is_none() || ending_ready)
-                && body.locomotion_autonomous(),
+            autonomous: goal.is_none() && manual_drive && body.locomotion_autonomous(),
             style,
             forward_motion,
             forward_rate,

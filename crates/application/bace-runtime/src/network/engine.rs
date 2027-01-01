@@ -7,8 +7,8 @@ use bace_session::{
 };
 use bace_transport::{EndpointKind, Peer, PeerControl, PeerSeeds, UdpEndpoints};
 use bace_wire::{
-    ConnectRequest, Datagram, LoginRequest, PacketHeader, decode_connect_response,
-    encode_server_packet, flags, hash32,
+    ConnectRequest, Datagram, LoginRequest, NetAuthType, PacketHeader, decode_connect_response,
+    encode_connectless_login_failure, encode_server_packet, flags, hash32,
 };
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
@@ -40,6 +40,15 @@ struct Connection {
     pending_login_rejection: Option<Vec<u8>>,
     login_fingerprint: [u8; 32],
 }
+impl Connection {
+    fn flush_outbound(&mut self, sockets: &UdpEndpoints) -> std::io::Result<()> {
+        while let Some(packet) = self.outbound.front() {
+            sockets.send_to(packet.kind, packet.address, &packet.bytes)?;
+            self.outbound.pop_front();
+        }
+        Ok(())
+    }
+}
 
 pub(super) struct Engine {
     config: NetworkThreadConfig,
@@ -49,9 +58,12 @@ pub(super) struct Engine {
     accounts: AccountSessions,
     rejected_commands: VecDeque<SessionKey>,
     batch_results: VecDeque<NetworkEvent>,
+    application_events: VecDeque<NetworkEvent>,
     connections: BTreeMap<SessionKey, Connection>,
     commands: Receiver<NetworkCommand>,
     events: SyncSender<NetworkEvent>,
+    command_results: SyncSender<NetworkEvent>,
+    activity: Arc<tokio::sync::Notify>,
     stop: Arc<AtomicBool>,
     start: Instant,
     clock: PortalClock,
@@ -65,9 +77,14 @@ impl Engine {
         config: NetworkThreadConfig,
         commands: Receiver<NetworkCommand>,
         events: SyncSender<NetworkEvent>,
+        command_results: SyncSender<NetworkEvent>,
         stop: Arc<AtomicBool>,
+        activity: Arc<tokio::sync::Notify>,
     ) -> Result<Self, NetworkThreadError> {
         let sockets = UdpEndpoints::bind(config.bind_address)?;
+        if let Err(error) = sockets.reserve_receive_burst(config.max_sessions) {
+            eprintln!("UDP receive buffer adjustment unavailable: {error}");
+        }
         let sessions = SessionRegistry::with_auth_timeout(
             config.max_sessions,
             config.network.max_sessions_per_ip,
@@ -94,9 +111,12 @@ impl Engine {
             accounts,
             rejected_commands: VecDeque::new(),
             batch_results: VecDeque::new(),
+            application_events: VecDeque::new(),
             connections: BTreeMap::new(),
             commands,
             events,
+            command_results,
+            activity,
             stop,
             start: Instant::now(),
             clock,
@@ -116,31 +136,8 @@ impl Engine {
         while !self.stop.load(Ordering::Acquire) {
             let now_ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
             self.portal_time = self.clock.at(now_ms).map_err(NetworkThreadError::Clock)?;
-            for _ in 0..self.config.batch_size {
-                let Some(result) = self.batch_results.pop_front() else {
-                    break;
-                };
-                match self.events.try_send(result) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(result)) => {
-                        self.batch_results.push_front(result);
-                        break;
-                    }
-                    Err(TrySendError::Disconnected(_)) => return Err(NetworkThreadError::Closed),
-                }
-            }
-            for _ in 0..self.config.batch_size {
-                let Some(key) = self.rejected_commands.front().copied() else {
-                    break;
-                };
-                match self.events.try_send(NetworkEvent::CommandRejected { key }) {
-                    Ok(()) => {
-                        self.rejected_commands.pop_front();
-                    }
-                    Err(TrySendError::Full(_)) => break,
-                    Err(TrySendError::Disconnected(_)) => return Err(NetworkThreadError::Closed),
-                }
-            }
+            self.flush_application_events()?;
+            self.flush_command_results()?;
             for _ in 0..self.config.batch_size {
                 if self.rejected_commands.len() == self.config.command_capacity
                     || self.batch_results.len() == self.config.command_capacity
@@ -153,8 +150,11 @@ impl Engine {
                     Err(TryRecvError::Disconnected) => return Ok(()),
                 }
             }
-            for kind in [EndpointKind::Client, EndpointKind::Server] {
+            'receive: for kind in [EndpointKind::Client, EndpointKind::Server] {
                 for _ in 0..self.config.batch_size {
+                    if !self.application_events.is_empty() {
+                        break 'receive;
+                    }
                     match self.sockets.receive(kind, &mut self.buffer) {
                         Ok(Some((address, size))) => self.receive(kind, address, size, now_ms),
                         Ok(None) => break,
@@ -228,12 +228,79 @@ impl Engine {
             connection.challenge = None;
         }
     }
-    fn event(&mut self, key: SessionKey, event: NetworkEvent) {
-        match self.events.try_send(event) {
+    fn flush_application_events(&mut self) -> Result<(), NetworkThreadError> {
+        for _ in 0..self.config.batch_size {
+            let Some(event) = self.application_events.pop_front() else {
+                break;
+            };
+            match self.publish_event(event) {
+                Ok(()) => {}
+                Err(TrySendError::Full(event)) => {
+                    self.application_events.push_front(event);
+                    break;
+                }
+                Err(TrySendError::Disconnected(_)) => return Err(NetworkThreadError::Closed),
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_command_results(&mut self) -> Result<(), NetworkThreadError> {
+        // Command outcomes retire output ownership and must still move when
+        // the game adapter is retaining its full allowance of client packets.
+        for _ in 0..self.config.batch_size {
+            let Some(result) = self.batch_results.pop_front() else {
+                break;
+            };
+            match self.command_results.try_send(result) {
+                Ok(()) => {}
+                Err(TrySendError::Full(result)) => {
+                    self.batch_results.push_front(result);
+                    break;
+                }
+                Err(TrySendError::Disconnected(_)) => return Err(NetworkThreadError::Closed),
+            }
+        }
+        for _ in 0..self.config.batch_size {
+            let Some(key) = self.rejected_commands.front().copied() else {
+                break;
+            };
+            match self
+                .command_results
+                .try_send(NetworkEvent::CommandRejected { key })
+            {
+                Ok(()) => {
+                    self.rejected_commands.pop_front();
+                }
+                Err(TrySendError::Full(_)) => break,
+                Err(TrySendError::Disconnected(_)) => return Err(NetworkThreadError::Closed),
+            }
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, event: NetworkEvent) {
+        // Only receive() adds to this queue. Socket reads pause as soon as
+        // one receive defers, so the buffer can hold at most the one receive
+        // batch released by the already bounded transport decoder.
+        if !self.application_events.is_empty() {
+            self.application_events.push_back(event);
+            return;
+        }
+        match self.publish_event(event) {
             Ok(()) => (),
-            Err(TrySendError::Full(_)) => self.terminate(key, NetworkStopReason::Overloaded),
+            Err(TrySendError::Full(event)) => self.application_events.push_back(event),
             Err(TrySendError::Disconnected(_)) => self.stop.store(true, Ordering::Release),
         }
+    }
+    #[expect(
+        clippy::result_large_err,
+        reason = "the bounded network queue returns the exact unsent event without allocation"
+    )]
+    fn publish_event(&self, event: NetworkEvent) -> Result<(), TrySendError<NetworkEvent>> {
+        self.events.try_send(event)?;
+        self.activity.notify_one();
+        Ok(())
     }
     fn receive(&mut self, kind: EndpointKind, address: SocketAddr, size: usize, now_ms: u64) {
         let bytes = &self.buffer[..size];
@@ -273,7 +340,7 @@ impl Engine {
                 if let Some(peer) = self.connections.get_mut(&key).and_then(|c| c.peer.as_mut()) {
                     peer.enable_time_sync();
                 }
-                self.event(key, NetworkEvent::Connected { key });
+                self.event(NetworkEvent::Connected { key });
             }
             return;
         }
@@ -282,6 +349,22 @@ impl Engine {
                 return;
             };
             if self.attempts.admit(address.ip(), now_ms).is_err() {
+                return;
+            }
+            // ThwargLauncher uses GDLE's reserved tracker name with the old
+            // account-only syntax. Its short failure reply is best-effort and
+            // does not acquire a session, account or authentication worker.
+            if request.client_version == "1802"
+                && request.net_auth_type == NetAuthType::Account
+                && request.account_to_login_as.is_empty()
+                && request
+                    .account
+                    .strip_prefix("acservertracker:")
+                    .is_some_and(|suffix| !suffix.is_empty())
+            {
+                if let Ok(reply) = encode_connectless_login_failure(self.config.peer.server_id) {
+                    let _ = self.sockets.send_to(EndpointKind::Client, address, &reply);
+                }
                 return;
             }
             if validate_password_login(&request).is_err() {
@@ -338,7 +421,7 @@ impl Engine {
                     login_fingerprint: fingerprint,
                 },
             );
-            self.event(key, NetworkEvent::Login { key, request });
+            self.event(NetworkEvent::Login { key, request });
             return;
         }
         let Some(key) = self.sessions.route(packet.header.id, address) else {
@@ -375,7 +458,7 @@ impl Engine {
                     return;
                 }
                 for message in input.messages {
-                    self.event(key, NetworkEvent::Message { key, message });
+                    self.event(NetworkEvent::Message { key, message });
                     if self
                         .connections
                         .get(&key)
@@ -521,38 +604,26 @@ impl Engine {
                             SessionState::AuthConnected | SessionState::WorldConnected
                         )
                     });
-                let mut accepted = false;
-                let mut overloaded = false;
-                if eligible
+                let result = if eligible
                     && let Some(peer) = self
                         .connections
                         .get_mut(&key)
                         .filter(|c| c.closing_deadline.is_none())
                         .and_then(|c| c.peer.as_mut())
                 {
-                    match peer.can_enqueue_batch(&messages) {
-                        Ok(true) => {
-                            accepted = true;
-                            for (queue, bytes) in messages {
-                                if peer.enqueue(queue, bytes).is_err() {
-                                    accepted = false;
-                                    overloaded = true;
-                                    break;
-                                }
-                            }
-                        }
-                        Ok(false) => {} // Bounded queue pressure; caller retains exact output.
-                        Err(_) => overloaded = true,
+                    let result = admit_reliable_batch(peer, messages);
+                    if result == ReliableBatchResult::Rejected {
+                        self.terminate(key, NetworkStopReason::Overloaded);
                     }
-                }
-                if overloaded {
-                    self.terminate(key, NetworkStopReason::Overloaded);
-                }
+                    result
+                } else {
+                    ReliableBatchResult::Rejected
+                };
                 self.batch_results
                     .push_back(NetworkEvent::ReliableBatchAdmission {
                         key,
                         correlation,
-                        accepted,
+                        result,
                     });
             }
             NetworkCommand::EnterWorldCommitted { key } => {
@@ -694,7 +765,10 @@ impl Engine {
                     .events
                     .try_send(NetworkEvent::Terminated { key, reason })
                 {
-                    Ok(()) => connection.notified = true,
+                    Ok(()) => {
+                        connection.notified = true;
+                        self.activity.notify_one();
+                    }
                     Err(TrySendError::Full(_)) => (),
                     Err(TrySendError::Disconnected(_)) => self.stop.store(true, Ordering::Release),
                 }
@@ -709,20 +783,11 @@ impl Engine {
             return;
         }
         // Flush retained datagrams before polling the peer for additional work.
-        while let Some(packet) = connection.outbound.front() {
-            match self
-                .sockets
-                .send_to(packet.kind, packet.address, &packet.bytes)
-            {
-                Ok(()) => {
-                    connection.outbound.pop_front();
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
-                Err(_) => {
-                    self.terminate(key, NetworkStopReason::SocketError);
-                    return;
-                }
+        if let Err(error) = connection.flush_outbound(&self.sockets) {
+            if error.kind() != std::io::ErrorKind::WouldBlock {
+                self.terminate(key, NetworkStopReason::SocketError);
             }
+            return;
         }
         if connection.closing_deadline.is_some()
             && connection
@@ -764,8 +829,31 @@ impl Engine {
                         address,
                         bytes,
                     }));
+                if let Err(error) = connection.flush_outbound(&self.sockets)
+                    && error.kind() != std::io::ErrorKind::WouldBlock
+                {
+                    self.terminate(key, NetworkStopReason::SocketError);
+                }
             }
             Err(_) => self.terminate(key, NetworkStopReason::TransportError),
         }
     }
 }
+
+fn admit_reliable_batch(peer: &mut Peer, messages: Vec<(u16, Vec<u8>)>) -> ReliableBatchResult {
+    match peer.can_enqueue_batch(&messages) {
+        Ok(true) => {
+            for (queue, bytes) in messages {
+                if peer.enqueue(queue, bytes).is_err() {
+                    return ReliableBatchResult::Rejected;
+                }
+            }
+            ReliableBatchResult::Accepted
+        }
+        Ok(false) => ReliableBatchResult::Backpressure,
+        Err(_) => ReliableBatchResult::Rejected,
+    }
+}
+
+#[cfg(test)]
+mod reliable_tests;

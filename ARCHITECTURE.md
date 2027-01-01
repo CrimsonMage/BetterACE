@@ -8,7 +8,7 @@ BetterACE uses **AGPL-3.0-only** across the Rust workspace. The full license is 
 
 **BASE-01:** The protocol and gameplay reference MUST be official `https://github.com/ACEmulator/ACE` at `47edade3bd3f6044b676d4eb877c4965c7eda62b`. Local forks are not the baseline. Baseline updates MUST be explicit changes with regenerated fixtures and reviewed behavior differences. Pins are in `docs/baselines.toml`. By explicit project-owner direction (2026-10-07), pinned GDLE is the primary behavioral reference for server-side door and monster authority: state, collision-sensitive transitions, AI/movement ownership and attack eligibility. Official ACE remains the wire-layout baseline and default reference for other gameplay. Player casting movement/release also follows pinned GDLE. By subsequent owner direction, physical and spell combat follow verified retail evidence first, pinned GDLE next, with explicit reviewed ACE gap-fills; defects are documented rather than copied as requirements. Allegiance XP follows pinned GDLE, including discrete online-time accrual and source-defined propagation quirks, by explicit owner direction (2026-10-07). Other allegiance behavior remains pinned ACE. NPC emote behavior remains pinned ACE, including authored timing and source-defined durable stages. Rare structure follows the project owner's supplied Turbine evidence; uncertain probabilities, tier weights and timer policies require an explicit configured profile (docs/rare-evidence.toml). Compare both sources, document disagreements and retain authority hardening; this exception does not silently replace XP, treasure or unrelated formulas. `docs/network-coverage.toml` records source coverage, and `docs/divergences.toml` preserves user-supplied observations from other revisions with their uncertainty.
 
-The initial deployment targets Windows, Linux and macOS with a lightweight host-console supervisor, one game child, and PostgreSQL for community shards. Initial playable acceptance means two stock clients can create fresh characters, enter the world, traverse outdoor and dungeon geometry, cross portals, observe each other, save/reconnect, and observe a newly published weenie without restarting. Existing player migration, complete combat/magic/AI and distributed simulation are later milestones.
+The initial deployment targets Windows, Linux and macOS with a lightweight host-console supervisor, one game child, and SQLite for community shards. Initial playable acceptance means two stock clients can create fresh characters, enter the world, traverse outdoor and dungeon geometry, cross portals, observe each other, save/reconnect, and observe a newly published weenie without restarting. Existing player migration, complete combat/magic/AI and distributed simulation are later milestones.
 
 **BASE-02:** Import the complete Patches world release once. It already includes the base world. The pinned complete release is v0.9.295, with base v0.8.8. Do not import the complete release as an incremental overlay or recursively execute every source SQL file. Upstream compilation has an explicit category order.
 
@@ -62,7 +62,7 @@ Every row names separate packages, not modules of a monolithic server. The compl
 | Gameplay | `bace-activities` | Chess and minigames |
 | Storage | `bace-persistence` | Save coordination, repository ports and durable results |
 | Storage | `bace-storage-codec` | Frozen binary schemas, envelopes and migrations |
-| Storage | `bace-db-postgres` | Production SQL, migrations, pools and transactions |
+| Storage | `bace-db-sqlite` | Production SQL, migrations, pools and transactions |
 | Application | `bace-admin` | Administrative command policy and handling |
 | Application | `bace-tooling` | Maintenance workflow orchestration |
 | Application | `bace-content-studio` | Desktop content authoring, offline candidate packs, DAT and landblock inspection |
@@ -96,7 +96,7 @@ Upstream's packet header is 20 bytes; the fragment header is 16 bytes. The outgo
 
 Tick input is server-ordered typed commands, validated immutable assets/content, explicit time and controlled random state. Tick phases are input validation, legal motion intent, physics, gameplay effects, state commit, replication projections and dirty-save scheduling. Output is typed events/snapshots. No network-originated command has a direct accepted-pose setter.
 
-**SIM-02:** Physics MUST produce accepted pose, velocity, ground contact and collision events for all actors. Client position, contact, jump vectors and epochs are untrusted. Server teleports use explicit privileged commands and invalidate stale movement epochs.
+**SIM-02:** Physics MUST produce accepted position, velocity, ground contact and collision events for all actors. The authenticated client controls manual player facing through validated, ordered yaw input. Server-owned movement and turning retain their own facing. Client origin, contact, jump vectors and epochs are untrusted. Server teleports use explicit privileged commands and invalidate stale movement epochs.
 
 **SIM-03:** Movement MUST sweep through AC terrain, object, BSP/cell and portal geometry. Missing geometry blocks entry. Jump impulses MUST derive from authoritative capabilities, stamina, burden and legal stance. Endpoint-only checks are insufficient.
 
@@ -108,11 +108,11 @@ AC-specific collision/motion is ported with upstream formulas and precision unti
 
 **MATH-01:** SIMD optimization MUST retain a scalar reference and pass differential collision/movement traces before becoming the default. Retail x87 precision and intermediate rounding MUST NOT be assumed equivalent to SIMD `f32` or `f64`. Preserve operation order and explicitly assess rounding, denormals, FMA and boundary decisions. Do not globally enable fast-math or host-specific CPU instructions in distributed builds. Provide a portable baseline and gate optional CPU features correctly.
 
-**COST-01:** Keep the initial deployment to one lightweight host supervisor, one game child and PostgreSQL. Tick work MUST use bounded batches and reusable storage, without per-entity task scheduling or database reads. Add SIMD, threads, dependencies or infrastructure only with a measured bottleneck and a documented improvement in representative end-to-end workloads; include memory and synchronization costs. A microbenchmark alone cannot establish stock-client capacity. Detailed math gates are in `docs/physics-math.md`.
+**COST-01:** Keep the initial deployment to one lightweight host supervisor, one game child and SQLite. Tick work MUST use bounded batches and reusable storage, without per-entity task scheduling or database reads. Add SIMD, threads, dependencies or infrastructure only with a measured bottleneck and a documented improvement in representative end-to-end workloads; include memory and synchronization costs. A microbenchmark alone cannot establish stock-client capacity. Detailed math gates are in `docs/physics-math.md`.
 
 ## Content and storage
 
-Native flow is `TOML -> typed validation -> versioned binary -> PostgreSQL publication journal -> immutable .bace generation`. Legacy SQL and JSON enter only through conversion tools. Native runtime content and saves MUST NOT use JSON/JSONB. Runtime content MUST use checked mapped views and bounded prepared assets; startup MUST NOT decode or retain the whole world. Complete world compilation and bounded mapped-region preparation exist; gameplay adoption and authentic geometry admission remain separate integration gates.
+Native flow is `TOML -> typed validation -> versioned binary -> SQLite publication journal -> immutable .bace generation`. Legacy SQL and JSON enter only through conversion tools. Native runtime content and saves MUST NOT use JSON. Runtime content MUST use checked mapped views and bounded prepared assets; startup MUST NOT decode or retain the whole world. Complete world compilation and bounded mapped-region preparation exist; gameplay adoption and authentic geometry admission remain separate integration gates.
 
 Pinned ACE treasure lookup rows, enum/spell indexes and mutation scripts use
 native TOML owned by `bace-loot` and a frozen DTO owned by `bace-content`.
@@ -123,29 +123,29 @@ game-child restart; native nested loot graphs and rare profiles retain their
 separate namespaces 46–47 and publication path. Retail PCAP comparison limits
 are documented in `docs/retail-loot-gap-analysis.md`.
 
-**PACK-01:** Compiled world/content MUST use one immutable aggregate `.bace` base and at most two active delta packs (one to three active `.bace` files total), never a file per object or landblock. Temporary replacement and retired reader-pinned files may coexist during safe publication/compaction. PostgreSQL owns the accepted manifest pointer. Files and manifest MUST be durable before acceptance; restart opens that exact generation. Old mapped generations remain alive while readers retain them. Never rewrite or truncate a mapped backing file.
+**PACK-01:** Compiled world/content MUST use one immutable aggregate `.bace` base and at most two active delta packs (one to three active `.bace` files total), never a file per object or landblock. Temporary replacement and retired reader-pinned files may coexist during safe publication/compaction. SQLite owns the accepted manifest pointer. Files and manifest MUST be durable before acceptance; restart opens that exact generation. Old mapped generations remain alive while readers retain them. Never rewrite or truncate a mapped backing file.
 
 **PACK-02:** One dedicated blocking pack-I/O OS thread MUST own writes, flushes, compaction and reclamation. Asset reads/preparation MUST have separate bounded capacity; simulation and persistence MUST NOT await pack I/O. Maintenance MUST yield to save pressure. Codec/compiler APIs alone do not establish this runtime composition.
 
 **PACK-03:** Mapping is the sole permitted unsafe boundary, private to the storage codec. All binary parsing MUST use checked offsets and bounded lengths. Platform-specific crash durability and deployment immutability requirements are documented in `docs/pack-format.md`.
 
-**STORE-01:** Use indexed scalar identity/name/type/revision columns plus binary aggregates. Ownership, uniqueness, container relationships and atomic transfers remain relational. No property-row ORM graph traversal. PostgreSQL is the sole production backend initially.
+**STORE-01:** Use indexed scalar identity/name/type/revision columns plus binary aggregates. Ownership, uniqueness, container relationships and atomic transfers remain relational. No property-row ORM graph traversal. SQLite is the production backend. Use a local filesystem with WAL, foreign keys and full synchronous commits. An OS file lock and persisted execution epoch fence the world owner. Existing PostgreSQL deployments supply their own data conversion.
 
 **STORE-02:** Binary payloads MUST use frozen application-versioned DTOs with magic, version, payload length, integrity checksum and bounded decoding. Postcard format stability does not make arbitrary application struct changes compatible. Preserve numeric widths, absent/zero distinctions, unknown property IDs and ordered collections. Schema changes require explicit migrations. Unsupported schema versions fail explicitly.
 
-**STORE-03:** TOML tooling MUST support lossless checked conversion. Unsupported/nonrepresentable legacy data MUST be reported, never discarded. SQL import executes only in an isolated disposable MariaDB environment: the official dump includes database recreation statements. Production PostgreSQL and existing ACE databases MUST NOT receive those statements. Running the game MUST NOT require MariaDB.
+**STORE-03:** TOML tooling MUST support lossless checked conversion. Unsupported/nonrepresentable legacy data MUST be reported, never discarded. SQL import executes only in an isolated disposable MariaDB environment: the official dump includes database recreation statements. Production SQLite and existing ACE databases MUST NOT receive those statements. Running the game MUST NOT require MariaDB.
 
 **HOT-01:** Native SQL inserts and tool publication MUST share immutable candidate revisions and a transactional trigger-generated journal. Persist accepted heads and retain previous revisions; rejection MUST survive restart without destroying last-known-good content.
 
 **HOT-02:** Validation and secondary-index construction occur off the world thread. Accept complete batches, then atomically publish catalog generations at tick boundaries. Live instances retain their template revision; new spawns resolve current accepted content. Template insertion does not itself spawn an instance.
 
-**HOT-03:** Rejected batches MUST be quarantined with diagnostics and MUST NOT block independent future batches. Corrections are new revisions. Journal order MUST be commit-safe; a sequence/bigserial allocation alone is not commit ordering. LISTEN/NOTIFY is a wakeup only; polling, restart and disconnect recovery use durable state.
+**HOT-03:** Rejected batches MUST be quarantined with diagnostics and MUST NOT block independent future batches. Corrections are new revisions. Journal order MUST be commit-safe. SQLite assigns revisions under its write transaction. Polling and restart recovery use the durable journal.
 
 **HOT-04:** Valid committed templates MUST become available for spawning within two seconds under healthy normal load. Observe commit-to-activation latency. Invalid or incomplete batches never become visible.
 
 Operator inbox review belongs to `bace-admin` (authenticated UI and explicit
 confirmation), `bace-runtime` (bounded scan, typed validation, pack publication),
-`bace-content-tools` (native TOML and frozen codecs), and `bace-db-postgres`
+`bace-content-tools` (native TOML and frozen codecs), and `bace-db-sqlite`
 (commit-ordered mixed candidate journal and accepted manifest CAS). Source files
 are never scanned automatically. A preview is fenced to the accepted manifest
 and exact file bytes; additions, replacements and tombstones preserve unrelated
@@ -173,12 +173,12 @@ Networking MUST own a dedicated I/O thread; simulation owns one plain OS thread;
 
 ## Verification and delivery gates
 
-CI MUST enforce root syntax, file lengths/split plans, dependency allowlists, formatting, clippy and tests. Dedicated jobs exercise disposable PostgreSQL, official oracle fixtures and optional user-supplied DAT/client scenarios. Missing external prerequisites MUST be explicit; skipped checks are not passes.
+CI MUST enforce root syntax, file lengths/split plans, dependency allowlists, formatting, clippy and tests. Dedicated jobs exercise disposable SQLite, official oracle fixtures and optional user-supplied DAT/client scenarios. Missing external prerequisites MUST be explicit; skipped checks are not passes.
 
 Milestones:
 
 1. **A: governance/scaffold:** all inventoried crates, ownership inventory, executable checks and compiling workspace.
-2. **B: foundations:** exact wire/transport/session contracts, authentication, validated DAT assets, native binary content, imports, PostgreSQL and live publication.
+2. **B: foundations:** exact wire/transport/session contracts, authentication, validated DAT assets, native binary content, imports, SQLite and live publication.
 3. **C: playable slice:** two stock clients create/select characters, enter outdoor/dungeon areas, move/collide/jump/portal, observe each other, persist and observe live spawned content.
 4. **D: failure/performance:** packet loss/reordering/wrap/flood, forged movement, invalid content/reconnect, stale-save/CAS/uncertain-commit tests and measured budgets.
 
@@ -193,10 +193,42 @@ pinned GDLE formula and imbue caps are exactly 0.33/0.38 while retaining skill
 scaling. `bace-simulation` reserves the authoritative character, inventory and
 registry owners; `bace-runtime` freezes one complete revision and correlates durable
 receipts. Frozen schema3 supplements belong to `bace-storage-codec`; relational
-identity, schema downgrade protection and atomic receipts belong to PostgreSQL.
+identity, schema downgrade protection and atomic receipts belong to SQLite.
 Prepared combat/magic projections consume specialization values without holding
 another mutable character aggregate. No successful valuable-operation packet may
 be projected from a proposed or uncertain result.
+
+`bace-wire` extracts the opaque retail window and panel layout from character
+options. `bace-runtime` gates the upload on the authenticated character's
+initial LoginComplete receipt and saves the accepted bytes with its revision.
+`bace-storage-codec` retains the bytes in the frozen player UI record, and
+`bace-replication` projects that record into the next PlayerDescription.
+
+`bace-types` separates a 64-bit `ObjectGuid` from the 32-bit `EntityId`
+that retail packets carry. SQLite owns the stable translation for durable
+objects, backfills existing snapshots, and registers newly durable objects in
+the creating transaction. Existing frozen payloads and ACE packet fields keep
+their 32-bit aliases. SQLite returns the character and its initial inventory's
+identities in their existing fenced snapshot reads. The simulation retains the canonical
+character identity and echoes it in accepted entry and persistence snapshots.
+The routine save owner retains that identity and the initial inventory's
+identities, and resolves committed acquisitions through bounded reads. SQLite
+validates supplied identities under the same transaction as
+lease and revision checks. Transport sequence order fences queued packets at
+character reselection on the same connection. Durable and legacy dynamic
+aliases remain pinned. SQLite reserves an exclusive set of physical and spell
+projectile aliases. Runtime may renew them after exact world retirement,
+three hours of monotonic quarantine and the end of every exposed session
+and its queued work. Each renewal advances the persisted client instance
+sequence without wrapping. A new exclusive world owner waits three hours
+before reclaiming previous projectile leases.
+
+`bace-world` assigns a transient 64-bit incarnation to each NPC combatant,
+combat pet, and projectile covered by its admission paths. A checked world
+execution epoch and serial keep these identities separate from SQLite keys.
+Simulation checks the captured target incarnation before applying queued
+damage, and replication matches projectile create and retire work to the exact
+incarnation. Packet object IDs remain four bytes for each of these paths.
 
 Generator feature ownership: `bace-spawning` owns source profile selection,
 timers, registries and lifecycle transitions; its typed contracts live in
@@ -206,7 +238,7 @@ immutable content/DAT closures; `bace-simulation` admits them into the existing
 world, inventory, combat and magic owners. No generator owns duplicate physical
 state or performs tick-time I/O. Transient populations rebuild on restart.
 Acquisition and durable retirement use `bace-persistence::WorldPlacementOperation`
-with the world epoch included in PostgreSQL's atomic idempotency fingerprint;
+with the world epoch included in SQLite's atomic idempotency fingerprint;
 only an exact durable receipt releases the simulation reservation.
 
 Character-start content belongs to `bace-content`: a frozen versioned profile

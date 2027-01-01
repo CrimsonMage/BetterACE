@@ -5,12 +5,14 @@ use crate::game_lifecycle::{
     AdmissionRegistry, AdmissionState, GameLoginPhase, binding, expected_loading,
 };
 use bace_auth::AccountRecord;
-use bace_db_postgres::{PgStore, StoreError};
+use bace_db_sqlite::{SqliteStore, StoreError};
 use bace_gameplay_api::CharacterBinding;
-use bace_persistence::{CharacterLease, OwnershipState, PlayerSummary};
+use bace_persistence::{CharacterLease, OnlineLoginReceipt, OwnershipState, PlayerSummary};
 use bace_session::SessionKey;
 use bace_storage_codec::{EntitySaveV1, PlayerSaveV1, SaveCodecError};
+use bace_types::{EntityId, ObjectIdentity};
 use sha2::{Digest, Sha256};
+use std::{future::Future, time::Duration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GameLoginError {
@@ -44,22 +46,76 @@ pub enum GameLoginError {
 /// Retain this exact input until creation succeeds or its uncertain commit resolves.
 pub struct PreparedCharacter<'a> {
     pub player: &'a PlayerSaveV1,
-    pub slot: u16,
+    pub slot: Option<u16>,
     pub items: &'a [(EntitySaveV1, u32)],
 }
+#[derive(Clone, Copy)]
+pub(crate) enum StarterIds {
+    Assigned,
+    Assign,
+}
+
+impl StarterIds {
+    async fn persist(
+        self,
+        store: &SqliteStore,
+        input: &PreparedCharacter<'_>,
+        maximum_slots: u16,
+    ) -> Result<CharacterLease, StoreError> {
+        match self {
+            Self::Assigned => {
+                store
+                    .create_player(input.player, input.slot, maximum_slots, input.items)
+                    .await
+            }
+            Self::Assign => {
+                store
+                    .create_player_with_starters(
+                        input.player,
+                        input.slot,
+                        maximum_slots,
+                        input.items,
+                    )
+                    .await
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct LoadedPlayer {
     pub is_plussed: bool,
     pub key: SessionKey,
     pub binding: CharacterBinding,
+    pub identity: ObjectIdentity,
     pub lease: CharacterLease,
     pub persisted_version: i64,
     pub player: bace_storage_codec::PlayerSaveV6,
     pub cached_experience: u64,
     pub inventory: Vec<LoadedPlayerItem>,
 }
+impl LoadedPlayer {
+    pub(crate) fn matches_binding(&self, key: SessionKey, binding: CharacterBinding) -> bool {
+        self.key == key
+            && binding.session.0 == key.generation
+            && self.binding == binding
+            && self.identity.alias == binding.actor
+            && self.identity.guid.is_durable()
+            && self.lease.character_id == binding.actor.0
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_identity(alias: EntityId) -> ObjectIdentity {
+    ObjectIdentity {
+        alias,
+        guid: bace_types::ObjectGuid((1 << 32) | u64::from(alias.0.rotate_left(7))),
+    }
+}
+
 #[derive(Debug)]
 pub struct LoadedPlayerItem {
+    pub identity: ObjectIdentity,
     pub construction: Option<bace_storage_codec::FrozenCreatureConstructionV1>,
     pub source_destination: Option<u8>,
     pub enchantments: Vec<bace_storage_codec::FrozenEnchantmentV1>,
@@ -80,13 +136,18 @@ pub struct CommittedCharacter {
 /// through bounded I/O work and fences returned keys before world/network use.
 /// Pending markers are installed before awaits and survive cancellation.
 pub struct GameLoginService {
-    store: PgStore,
+    store: SqliteStore,
     sessions: AdmissionRegistry,
     maximum_slots: u16,
 }
+#[derive(Clone, Copy, Debug)]
+pub enum RosterChange {
+    Delete { index: u32 },
+    Restore { character_id: u32 },
+}
 impl GameLoginService {
     pub fn new(
-        store: PgStore,
+        store: SqliteStore,
         capacity: usize,
         maximum_slots: u16,
     ) -> Result<Self, GameLoginError> {
@@ -131,6 +192,73 @@ impl GameLoginService {
         }
         Ok(self.store.players_for_account(session.account.0).await?)
     }
+    pub(crate) fn remember_roster(
+        &mut self,
+        key: SessionKey,
+        entries: &[PlayerSummary],
+    ) -> Result<(), GameLoginError> {
+        *self.sessions.listed_characters(key)? =
+            entries.iter().map(|entry| entry.object_id).collect();
+        Ok(())
+    }
+    pub(crate) fn remember_created_character(
+        &mut self,
+        key: SessionKey,
+        id: u32,
+    ) -> Result<(), GameLoginError> {
+        let roster = self.sessions.listed_characters(key)?;
+        if !roster.contains(&id) {
+            roster.push(id);
+        }
+        Ok(())
+    }
+    pub(crate) async fn change_roster(
+        &self,
+        key: SessionKey,
+        change: RosterChange,
+        now: u64,
+    ) -> Result<(), GameLoginError> {
+        let session = self.sessions.get(key)?;
+        if !matches!(session.state, AdmissionState::Roster) {
+            return Err(GameLoginError::WrongState);
+        }
+        let (id, delete) = match change {
+            RosterChange::Delete { index } => (
+                *session
+                    .listed_characters
+                    .get(index as usize)
+                    .ok_or(GameLoginError::NotOwned)?,
+                true,
+            ),
+            RosterChange::Restore { character_id }
+                if session.listed_characters.contains(&character_id) =>
+            {
+                (character_id, false)
+            }
+            _ => return Err(GameLoginError::NotOwned),
+        };
+        let time = i64::try_from(now).map_err(|_| GameLoginError::InvalidIdentity)?;
+        let expected = self
+            .store
+            .players_for_account_time(session.account.0, Some(time))
+            .await?
+            .into_iter()
+            .find(|row| row.object_id == id)
+            .ok_or(GameLoginError::NotOwned)?;
+        match self
+            .store
+            .change_character_deletion(&expected, now, delete)
+            .await
+        {
+            Err(StoreError::CommitUncertain(_)) => {
+                self.store
+                    .change_character_deletion(&expected, now, delete)
+                    .await?;
+            }
+            result => result?,
+        }
+        Ok(())
+    }
     pub async fn allocate_character_id(&self, key: SessionKey) -> Result<u32, GameLoginError> {
         if self.phase(key)? != GameLoginPhase::Roster {
             return Err(GameLoginError::WrongState);
@@ -142,11 +270,23 @@ impl GameLoginService {
         key: SessionKey,
         input: PreparedCharacter<'_>,
     ) -> Result<CommittedCharacter, GameLoginError> {
+        self.create_prepared_with_ids(key, input, StarterIds::Assigned)
+            .await
+    }
+
+    pub(crate) async fn create_prepared_with_ids(
+        &mut self,
+        key: SessionKey,
+        input: PreparedCharacter<'_>,
+        ids: StarterIds,
+    ) -> Result<CommittedCharacter, GameLoginError> {
         let session = self.sessions.get(key)?;
         if !matches!(session.state, AdmissionState::Roster) {
             return Err(GameLoginError::WrongState);
         }
-        if input.player.account_id != session.account.0 || input.slot >= self.maximum_slots {
+        if input.player.account_id != session.account.0
+            || input.slot.is_some_and(|slot| slot >= self.maximum_slots)
+        {
             return Err(GameLoginError::InvalidPreparation);
         }
         // Validate every frozen object before changing lifecycle state.
@@ -163,7 +303,7 @@ impl GameLoginService {
             item.validate()?;
         }
         let player_fingerprint = Sha256::digest(&encoded).into();
-        let fingerprint = creation_fingerprint(&input, self.maximum_slots)?;
+        let fingerprint = creation_fingerprint(ids, &input, self.maximum_slots)?;
         self.sessions.set(
             key,
             AdmissionState::Creating {
@@ -172,11 +312,7 @@ impl GameLoginService {
                 player_fingerprint,
             },
         )?;
-        match self
-            .store
-            .create_player(input.player, input.slot, self.maximum_slots, input.items)
-            .await
-        {
+        match ids.persist(&self.store, &input, self.maximum_slots).await {
             Ok(lease) => {
                 self.sessions.set(key, AdmissionState::Roster)?;
                 Ok(CommittedCharacter {
@@ -204,6 +340,16 @@ impl GameLoginService {
         key: SessionKey,
         input: PreparedCharacter<'_>,
     ) -> Result<CommittedCharacter, GameLoginError> {
+        self.retry_creation_with_ids(key, input, StarterIds::Assigned)
+            .await
+    }
+
+    pub(crate) async fn retry_creation_with_ids(
+        &mut self,
+        key: SessionKey,
+        input: PreparedCharacter<'_>,
+        ids: StarterIds,
+    ) -> Result<CommittedCharacter, GameLoginError> {
         let AdmissionState::Creating {
             character_id,
             fingerprint,
@@ -213,15 +359,11 @@ impl GameLoginService {
             return Err(GameLoginError::WrongState);
         };
         if character_id != input.player.entity.object_id
-            || creation_fingerprint(&input, self.maximum_slots)? != fingerprint
+            || creation_fingerprint(ids, &input, self.maximum_slots)? != fingerprint
         {
             return Err(GameLoginError::InvalidPreparation);
         }
-        match self
-            .store
-            .create_player(input.player, input.slot, self.maximum_slots, input.items)
-            .await
-        {
+        match ids.persist(&self.store, &input, self.maximum_slots).await {
             Ok(lease) => {
                 self.sessions.set(key, AdmissionState::Roster)?;
                 Ok(CommittedCharacter {
@@ -311,7 +453,7 @@ impl GameLoginService {
         }
         self.sessions
             .set(key, AdmissionState::Loading { previous })?;
-        match self.store.begin_login(previous).await {
+        match retry_login_contention(|| self.store.begin_login(previous)).await {
             Ok(load) => {
                 self.sessions
                     .set(key, AdmissionState::AwaitingWorld { lease: load.lease })?;
@@ -335,13 +477,18 @@ impl GameLoginService {
         if player.player.account_id != session.account.0
             || player.player.entity.object_id != load.lease.character_id
             || load.snapshot.object_id != load.lease.character_id
+            || load.identity.alias != EntityId(load.lease.character_id)
+            || !load.identity.guid.is_durable()
         {
             return Err(GameLoginError::CorruptIdentity);
         }
-        let loaded_inventory = self
-            .store
-            .load_character_inventory(load.lease, bace_persistence::InventoryLoadLimits::default())
-            .await?;
+        let loaded_inventory = retry_login_contention(|| {
+            self.store.load_character_inventory(
+                load.lease,
+                bace_persistence::InventoryLoadLimits::default(),
+            )
+        })
+        .await?;
         let mut inventory = Vec::with_capacity(loaded_inventory.items.len());
         for item in loaded_inventory.items {
             let expected = bace_storage_codec::ItemPlacementV2::Contained {
@@ -357,10 +504,13 @@ impl GameLoginService {
             let entity = saved.previous.previous.previous.entity;
             if saved.previous.previous.previous.placement != expected
                 || entity.object_id != item.aggregate.object_id
+                || item.identity.alias != EntityId(item.aggregate.object_id)
+                || !item.identity.guid.is_durable()
             {
                 return Err(GameLoginError::CorruptIdentity);
             }
             inventory.push(LoadedPlayerItem {
+                identity: item.identity,
                 construction: saved.previous.construction,
                 source_destination: saved.source_destination,
                 entity,
@@ -372,12 +522,13 @@ impl GameLoginService {
             });
         }
         Ok(LoadedPlayer {
-            is_plussed: self
-                .store
-                .player_is_plussed(load.lease, session.account.0)
-                .await?,
+            is_plussed: retry_login_contention(|| {
+                self.store.player_is_plussed(load.lease, session.account.0)
+            })
+            .await?,
             key,
             binding: binding(key, session.account, load.lease.character_id),
+            identity: load.identity,
             lease: load.lease,
             persisted_version: load.snapshot.persisted_version,
             player,
@@ -395,7 +546,7 @@ impl GameLoginService {
         let AdmissionState::Loading { previous } = session.state else {
             return Err(GameLoginError::WrongState);
         };
-        match self.store.begin_login(previous).await {
+        match retry_login_contention(|| self.store.begin_login(previous)).await {
             Ok(load) => {
                 self.sessions
                     .set(key, AdmissionState::AwaitingWorld { lease: load.lease })?;
@@ -423,6 +574,14 @@ impl GameLoginService {
         key: SessionKey,
         receipt: CharacterBinding,
     ) -> Result<CharacterLease, GameLoginError> {
+        Ok(self.world_admitted_receipt(key, receipt).await?.lease)
+    }
+
+    pub(crate) async fn world_admitted_receipt(
+        &mut self,
+        key: SessionKey,
+        receipt: CharacterBinding,
+    ) -> Result<OnlineLoginReceipt, GameLoginError> {
         let session = self.sessions.get(key)?;
         let lease = match session.state {
             AdmissionState::AwaitingWorld { lease } | AdmissionState::Admitting { lease } => lease,
@@ -433,28 +592,44 @@ impl GameLoginService {
         }
         self.sessions
             .set(key, AdmissionState::Admitting { lease })?;
-        match self.store.finish_login(lease).await {
-            Ok(online) => {
-                self.sessions
-                    .set(key, AdmissionState::Online { lease: online })?;
-                Ok(online)
-            }
-            Err(StoreError::OwnershipConflict) => {
+        let online = match self.store.finish_login_receipt(lease).await {
+            Ok(online) => online,
+            Err(error @ (StoreError::OwnershipConflict | StoreError::CommitUncertain(_))) => {
                 let expected = CharacterLease {
                     state: OwnershipState::Online,
                     ..lease
                 };
-                if self.store.character_lease(lease.character_id).await? == Some(expected) {
-                    self.sessions
-                        .set(key, AdmissionState::Online { lease: expected })?;
-                    Ok(expected)
-                } else {
-                    Err(GameLoginError::Unresolved)
+                match self.store.online_login_receipt(expected).await {
+                    Ok(online) => online,
+                    Err(StoreError::OwnershipConflict)
+                        if matches!(error, StoreError::OwnershipConflict) =>
+                    {
+                        return Err(GameLoginError::Unresolved);
+                    }
+                    Err(StoreError::OwnershipConflict) => return Err(error.into()),
+                    Err(resolve) => return Err(resolve.into()),
                 }
             }
-            Err(error) => Err(error.into()),
+            Err(error) => return Err(error.into()),
+        };
+        self.sessions.set(
+            key,
+            AdmissionState::Online {
+                lease: online.lease,
+            },
+        )?;
+        Ok(online)
+    }
+
+    pub(crate) fn loading_lease_for_abort(&self, key: SessionKey) -> Option<CharacterLease> {
+        match self.sessions.get(key).ok()?.state {
+            AdmissionState::AwaitingWorld { lease } | AdmissionState::Aborting { lease } => {
+                Some(lease)
+            }
+            _ => None,
         }
     }
+
     /// Only before world ownership was committed; callers retain returned loaded
     /// data until this abort succeeds. Failed aborts remain fenced for retry.
     pub async fn abort_loading(
@@ -516,7 +691,22 @@ impl GameLoginService {
     }
 }
 
+/// Resume the exact fenced step after SQLite reports known-uncommitted contention.
+/// An uncertain commit still returns to the lifecycle owner for resolution.
+async fn retry_login_contention<T, F: Future<Output = Result<T, StoreError>>>(
+    mut operation: impl FnMut() -> F,
+) -> Result<T, StoreError> {
+    for delay in [Duration::from_millis(40), Duration::from_millis(100)] {
+        match operation().await {
+            Err(error) if error.writer_contended() => tokio::time::sleep(delay).await,
+            result => return result,
+        }
+    }
+    operation().await
+}
+
 fn creation_fingerprint(
+    ids: StarterIds,
     input: &PreparedCharacter<'_>,
     maximum_slots: u16,
 ) -> Result<[u8; 32], GameLoginError> {
@@ -526,9 +716,12 @@ fn creation_fingerprint(
     let player = input.player.encode()?;
     let mut total = player.len();
     let mut digest = Sha256::new();
+    if matches!(ids, StarterIds::Assign) {
+        digest.update(b"starter-ordinals-v1");
+    }
     digest.update((player.len() as u64).to_le_bytes());
     digest.update(&player);
-    digest.update(input.slot.to_le_bytes());
+    digest.update(input.slot.unwrap_or(u16::MAX).to_le_bytes());
     digest.update(maximum_slots.to_le_bytes());
     for (item, slot) in input.items {
         let bytes = item.encode_item()?;

@@ -115,6 +115,7 @@ impl SimulationInput {
             || matches!(&command, Command::Inventory(c) if !c.valid_bounds())
             || matches!(&command, Command::Generator(c) if !c.valid_bounds())
             || matches!(&command, Command::Vendor(c) if !c.valid_bounds())
+            || matches!(&command, Command::Housing(c) if !c.valid_bounds())
             || matches!(&command, Command::CorpseConsent(c) if !c.valid_bounds())
         {
             return Err(mpsc::TrySendError::Full(command));
@@ -199,6 +200,7 @@ pub struct SimulationWorker {
     pet_events: mpsc::Receiver<PetEvent>,
     pet_outcomes: mpsc::Receiver<PetOutcome>,
     vendor_outcomes: mpsc::Receiver<VendorOutcome>,
+    housing_outcomes: mpsc::Receiver<bace_simulation::HousingCommandOutcome>,
     portal_proposals: mpsc::Receiver<PortalServiceTicket>,
     portal_events: mpsc::Receiver<PortalServiceEvent>,
     generator_requests: mpsc::Receiver<GeneratorHostRequest>,
@@ -283,9 +285,11 @@ impl SimulationWorker {
         let (player_death_output, player_deaths) = death_outputs::channels(output_capacity);
         let (interaction_output, interactions) = interaction_outputs::channels(output_capacity);
         let (region_output, regions) = regions::channels(output_capacity);
-        let (player_admission_output, player_admissions) = player_admissions::channels(1);
+        let (player_admission_output, player_admissions) =
+            player_admissions::channels(bace_simulation::PLAYER_ADMISSION_BATCH);
         let (region_admission_output, region_admissions) = region_admissions::channels(1);
-        let (player_snapshot_output, player_snapshots) = player_snapshots::channels(1);
+        let (player_snapshot_output, player_snapshots) =
+            player_snapshots::channels(bace_simulation::PLAYER_SNAPSHOT_BATCH);
         let (item_mana_query_output, item_mana_queries) =
             item_mana_queries::channels(output_capacity);
         let (pve_service_output, pve_services) = pve_service_outputs::channels(output_capacity);
@@ -336,6 +340,7 @@ impl SimulationWorker {
         let (pet_events_output, pet_events) = mpsc::sync_channel(output_capacity);
         let (pet_outcomes_output, pet_outcomes) = mpsc::sync_channel(output_capacity);
         let (vendor_outcomes_output, vendor_outcomes) = mpsc::sync_channel(output_capacity);
+        let (housing_outcomes_output, housing_outcomes) = mpsc::sync_channel(output_capacity);
         let (portal_proposals_output, portal_proposals) = mpsc::sync_channel(output_capacity);
         let (portal_events_output, portal_events) = mpsc::sync_channel(output_capacity);
         let (generator_requests_output, generator_requests) = mpsc::sync_channel(output_capacity);
@@ -410,6 +415,7 @@ impl SimulationWorker {
                         pet_events: pet_events_output,
                         pet_outcomes: pet_outcomes_output,
                         vendor_outcomes: vendor_outcomes_output,
+                        housing_outcomes: housing_outcomes_output,
                         portal_proposals: portal_proposals_output,
                         portal_events: portal_events_output,
                         generator_requests: generator_requests_output,
@@ -484,6 +490,7 @@ impl SimulationWorker {
             pet_events,
             pet_outcomes,
             vendor_outcomes,
+            housing_outcomes,
             portal_proposals,
             portal_events,
             generator_requests,
@@ -556,6 +563,9 @@ impl SimulationWorker {
     }
     pub fn vendor_outcomes(&self) -> &mpsc::Receiver<VendorOutcome> {
         &self.vendor_outcomes
+    }
+    pub fn housing_outcomes(&self) -> &mpsc::Receiver<bace_simulation::HousingCommandOutcome> {
+        &self.housing_outcomes
     }
     pub fn portal_proposals(&self) -> &mpsc::Receiver<PortalServiceTicket> {
         &self.portal_proposals
@@ -757,6 +767,9 @@ impl SimulationWorker {
         let mut delivered: Vec<_> = self.vendor_outcomes.try_iter().collect();
         delivered.append(&mut exit.undelivered_vendor_outcomes);
         exit.undelivered_vendor_outcomes = delivered;
+        let mut delivered: Vec<_> = self.housing_outcomes.try_iter().collect();
+        delivered.append(&mut exit.undelivered_housing_outcomes);
+        exit.undelivered_housing_outcomes = delivered;
         let mut delivered: Vec<_> = self.portal_proposals.try_iter().collect();
         delivered.append(&mut exit.undelivered_portal_proposals);
         exit.undelivered_portal_proposals = delivered;
@@ -858,6 +871,7 @@ fn drive(
     let (pet_events, _pet_events_receiver) = mpsc::sync_channel(MAX_CAPACITY);
     let (pet_outcomes, _pet_outcomes_receiver) = mpsc::sync_channel(MAX_CAPACITY);
     let (vendor_outcomes, _vendor_outcomes_receiver) = mpsc::sync_channel(MAX_CAPACITY);
+    let (housing_outcomes, _housing_outcomes_receiver) = mpsc::sync_channel(MAX_CAPACITY);
     let (portal_proposals, _portal_proposals_receiver) = mpsc::sync_channel(MAX_CAPACITY);
     let (portal_events, _portal_events_receiver) = mpsc::sync_channel(MAX_CAPACITY);
     let (generator_requests, _generator_requests_receiver) = mpsc::sync_channel(MAX_CAPACITY);
@@ -931,6 +945,7 @@ fn drive(
             pet_events,
             pet_outcomes,
             vendor_outcomes,
+            housing_outcomes,
             portal_proposals,
             portal_events,
             generator_requests,

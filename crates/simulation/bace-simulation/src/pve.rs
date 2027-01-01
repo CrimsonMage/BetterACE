@@ -6,10 +6,12 @@ mod appraisal;
 mod appraisal_profile;
 mod corpse_expiry;
 mod death_lifecycle;
+pub(crate) mod monster_emotes;
 mod native;
 mod npc_home;
 mod npc_retirement;
 mod owned_loot;
+mod retaliation;
 mod shared_rewards;
 use crate::characters::Characters;
 use crate::combat::{Combat, CombatEvent};
@@ -32,8 +34,9 @@ use bace_physics::Body;
 use bace_spawning::SpawnSchedule;
 use bace_types::{CellId, EntityId};
 use bace_world::{CorpseState, World};
+use monster_emotes::{MonsterEmoteCue, MonsterEmoteSignals};
 pub use native::{NativeDeathLoot, NativeLootPolicy};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 // Deliberate input hardening: at 30 Hz this permits over four years, while
 // rejecting effectively infinite timers which cannot be repaired after admission.
@@ -97,6 +100,8 @@ pub struct LootDrop {
 /// belong to the persistence coordinator, which acknowledges the same operation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeathProposal {
+    /// Native corpse and loot admission happens before shared rewards reserve players.
+    pub awaiting_loot_stage: bool,
     pub operation: u64,
     pub native: Option<NativeDeathLoot>,
     pub victim: EntityId,
@@ -127,6 +132,13 @@ pub enum PveError {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PveEvent {
+    KillerNotice {
+        killer: EntityId,
+        killer_incarnation: u64,
+        victim: EntityId,
+        victim_name: String,
+        blow: crate::DeathBlow,
+    },
     CorpseCreated {
         operation: u64,
         corpse: EntityId,
@@ -163,11 +175,13 @@ struct Npc {
     leash: MonsterLeash,
     next_attack: u64,
     target: Option<EntityId>,
+    provoked_until: Option<u64>,
     thought_at: u64,
 }
 struct PendingDeath {
     death_motion: Option<(bace_motion::MotionToken, u16)>,
     shared_waiting: bool,
+    luminance: Vec<(EntityId, i64)>,
     origin: Option<GeneratedNpcOrigin>,
     proposal: DeathProposal,
     blueprint: NpcBlueprint,
@@ -181,10 +195,13 @@ pub(crate) struct PreparedPveDeath {
 }
 pub(crate) struct Population {
     generated_deaths: VecDeque<GeneratedNpcDeath>,
+    monster_emotes: MonsterEmoteSignals,
     npcs: BTreeMap<EntityId, Npc>,
     pending: BTreeMap<u64, PendingDeath>,
     proposals: VecDeque<DeathProposal>,
     events: VecDeque<PveEvent>,
+    killer_notices: VecDeque<PveEvent>,
+    announced_deaths: BTreeSet<EntityId>,
     random: VecDeque<f32>,
     ids: VecDeque<EntityId>,
     respawns: SpawnSchedule,
@@ -202,10 +219,13 @@ impl Population {
         let capacity = capacity.min(4096);
         Self {
             generated_deaths: VecDeque::with_capacity(capacity),
+            monster_emotes: MonsterEmoteSignals::new(capacity * 2),
             npcs: BTreeMap::new(),
             pending: BTreeMap::new(),
             proposals: VecDeque::with_capacity(capacity),
             events: VecDeque::with_capacity(capacity),
+            killer_notices: VecDeque::new(),
+            announced_deaths: BTreeSet::new(),
             random: VecDeque::with_capacity(65536),
             ids: VecDeque::with_capacity(capacity),
             respawns: SpawnSchedule::new(capacity).expect("valid kernel capacity"),
@@ -357,6 +377,9 @@ impl Population {
                 .map_err(|_| PveError::InvalidProfile)?;
         }
         world
+            .stamp_nonplayer(&mut combatant)
+            .map_err(|_| PveError::Capacity)?;
+        world
             .insert(Actor {
                 id: actor,
                 cell: blueprint.cell,
@@ -383,6 +406,7 @@ impl Population {
                 leash: MonsterLeash::default(),
                 next_attack: now,
                 target: None,
+                provoked_until: None,
                 thought_at: u64::MAX,
             },
         );
@@ -411,6 +435,7 @@ impl Population {
         self.melee_candidates.clear();
         for (&actor, npc) in &mut self.npcs {
             if !npc.combat_ai
+                || npc.tolerance & retaliation::NO_ATTACK != 0
                 || (!npc.awake && npc.tolerance & (1 | 2 | 8 | 64) != 0)
                 || world.actor_region_dormant(actor)
                 || tick < npc.next_think
@@ -425,11 +450,15 @@ impl Population {
             }
             let mut nearest: Option<(EntityId, f32)> = None;
             let awareness = Awareness {
-                current_target: None,
+                current_target: npc.target.map(|id| id.0),
                 visual_range_squared: npc.blueprint.visual_range * npc.blueprint.visual_range,
-                chase_range_squared: npc.leash.chase_range * npc.leash.chase_range,
-                target_locked: false,
-                monsters_only: false,
+                chase_range_squared: if npc.provoked_until.is_some_and(|until| tick < until) {
+                    npc.leash.chase_range * npc.leash.chase_range
+                } else {
+                    npc.blueprint.visual_range * npc.blueprint.visual_range
+                },
+                target_locked: npc.tolerance & retaliation::LOCK_ATTACKER != 0,
+                monsters_only: npc.tolerance & retaliation::MONSTERS_ONLY != 0,
             };
             let Some((_, cell, accepted)) = world.states().find(|(id, _, _)| *id == actor) else {
                 continue;
@@ -475,6 +504,7 @@ impl Population {
                     }
                 }
                 npc.target = None;
+                npc.provoked_until = None;
                 if let Ok(body) = world.body_mut(actor) {
                     npc.sequence = npc.sequence.wrapping_add(1);
                     drive_npc(body, npc, direction);
@@ -499,7 +529,7 @@ impl Population {
                         distance_squared: distance,
                         attackable: true,
                         has_targeting_tactic: false,
-                        teleporting: false,
+                        teleporting: world.is_in_portal_transit(candidate),
                         same_faction: false,
                         retaliate: false,
                         player_or_combat_pet: true,
@@ -517,8 +547,21 @@ impl Population {
             }
             let mut direction = Vec3::ZERO;
             npc.target = nearest.map(|(target, _)| target);
+            if npc.target != awareness.current_target.map(EntityId) {
+                npc.provoked_until = None;
+                if let Some(target) = npc.target {
+                    let cue = if npc.awake {
+                        MonsterEmoteCue::NewEnemy
+                    } else {
+                        MonsterEmoteCue::Wake
+                    };
+                    self.monster_emotes.record(world, actor, target, cue);
+                }
+            }
             if npc.target.is_some() {
                 npc.awake = true;
+            } else if npc.tolerance & retaliation::LOCK_ATTACKER != 0 {
+                npc.awake = false;
             }
             if let Some((target, _)) = nearest {
                 let range = combat
@@ -559,7 +602,9 @@ impl Population {
         self.proposals.pop_front()
     }
     pub(crate) fn take_event(&mut self) -> Option<PveEvent> {
-        self.events.pop_front()
+        self.killer_notices
+            .pop_front()
+            .or_else(|| self.events.pop_front())
     }
     pub(crate) fn pending(&self) -> usize {
         self.pending.len()
@@ -568,6 +613,7 @@ impl Population {
         !self.npcs.is_empty()
             || !self.pending.is_empty()
             || !self.events.is_empty()
+            || !self.killer_notices.is_empty()
             || !self.generated_deaths.is_empty()
             || self.respawns.pending() != 0
             || self.decays.pending() != 0
@@ -575,10 +621,21 @@ impl Population {
 }
 
 impl Population {
+    pub(crate) fn monster_selected_spell(&mut self, actor: EntityId, world: &mut World) {
+        if let Some(npc) = self.npcs.get_mut(&actor) {
+            npc.next_attack = self.thought_at.saturating_add(1);
+            if let Ok(body) = world.body_mut(actor) {
+                npc.sequence = npc.sequence.wrapping_add(1);
+                drive_npc(body, npc, Vec3::ZERO);
+            }
+        }
+    }
     pub(crate) fn magic_targets(&self) -> impl Iterator<Item = (EntityId, Option<EntityId>)> + '_ {
         self.npcs
             .iter()
-            .filter(|(_, npc)| npc.thought_at == self.thought_at)
+            .filter(|(_, npc)| {
+                npc.thought_at == self.thought_at && self.thought_at >= npc.next_attack
+            })
             .map(|(actor, npc)| (*actor, npc.target))
     }
 }
@@ -593,7 +650,13 @@ impl Population {
         casting: impl Fn(EntityId) -> bool,
     ) {
         for &(actor, target) in &self.melee_candidates {
-            if casting(actor) || combat.active(actor) {
+            if casting(actor)
+                || combat.active(actor)
+                || self
+                    .npcs
+                    .get(&actor)
+                    .is_some_and(|npc| npc.next_attack > tick)
+            {
                 continue;
             }
             let missile = combat.physical_profile(actor).and_then(|p| p.missile);

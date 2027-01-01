@@ -7,7 +7,7 @@ use bace_auth::{
     AccessLevel, AccountAdminChange, AccountAdminOperation, AccountAdminReceipt,
     AccountAdminRepository, AccountName, PasswordWorker, StaffPrincipal,
 };
-use bace_db_postgres::{PgStore, StoreError};
+use bace_db_sqlite::{SqliteStore, StoreError};
 use bace_types::AccountId;
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -50,13 +50,13 @@ pub enum PreparedStaffAccount {
     Write(PendingStaffAccount),
 }
 pub struct StaffAccountService {
-    store: PgStore,
+    store: SqliteStore,
     passwords: crate::authentication::PasswordExecutor,
     capacity: Arc<Semaphore>,
     default_access: AccessLevel,
 }
 pub struct PendingStaffAccount {
-    store: PgStore,
+    store: SqliteStore,
     operation: AccountAdminOperation,
     permit: Option<OwnedSemaphorePermit>,
     committed: Option<AccountAdminReceipt>,
@@ -64,7 +64,7 @@ pub struct PendingStaffAccount {
 }
 impl StaffAccountService {
     pub fn new(
-        store: PgStore,
+        store: SqliteStore,
         passwords: crate::authentication::PasswordExecutor,
         capacity: usize,
         default_access: AccessLevel,

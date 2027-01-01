@@ -341,3 +341,143 @@ fn authoritative_value_order_keeps_post_vitae_bonuses_unscaled() {
         Err(SkillValueError::InvalidModifier)
     );
 }
+
+// ACE 47edade3 AugmentationDevice.AugProps/MaxAugs and AugTypeHelper.GetAttribute.
+// This is the source table in AugmentationType order. No 41 or retired Gearcraft.
+#[test]
+fn all_non_skill_augmentation_devices_use_the_source_stats_and_limits() {
+    let states = [
+        AttributeId::Strength,
+        AttributeId::Endurance,
+        AttributeId::Quickness,
+        AttributeId::Coordination,
+        AttributeId::Focus,
+        AttributeId::SelfAttribute,
+    ]
+    .map(|id| TraitState {
+        progress: TraitProgress {
+            target: ProgressionTarget::Attribute(id),
+            advancement: SkillAdvancement::Inactive,
+            experience_spent: 0,
+        },
+        details: TraitDetails::Attribute {
+            starting_value: if id == AttributeId::Strength { 95 } else { 50 },
+        },
+    });
+    let mut c = CharacterProgression::with_state(&states, tables(), 5_000_000_000, 7)
+        .unwrap()
+        .with_training(
+            Arc::new(
+                SkillTrainingRules::new(&[SkillCosts {
+                    skill: 31,
+                    trained_cost: 4,
+                    specialized_cost: 6,
+                }])
+                .unwrap(),
+            ),
+            20,
+            &[],
+        )
+        .unwrap();
+    let expected = [
+        (1, 218, 10),
+        (2, 219, 10),
+        (3, 220, 10),
+        (4, 221, 10),
+        (5, 222, 10),
+        (6, 223, 10),
+        (12, 229, 1),
+        (13, 230, 5),
+        (14, 231, 3),
+        (15, 232, 1),
+        (16, 233, 1),
+        (17, 234, 1),
+        (18, 235, 4),
+        (19, 236, 1),
+        (20, 237, 2),
+        (21, 238, 5),
+        (22, 240, 2),
+        (23, 241, 2),
+        (24, 242, 2),
+        (25, 243, 2),
+        (26, 244, 2),
+        (27, 245, 2),
+        (28, 246, 2),
+        (29, 294, 1),
+        (30, 295, 1),
+        (31, 296, 1),
+        (32, 297, 1),
+        (33, 298, 1),
+        (34, 299, 1),
+        (35, 300, 1),
+        (36, 301, 1),
+        (37, 302, 1),
+        (38, 309, 1),
+        (39, 310, 1),
+        (40, 326, 1),
+        (42, 328, 1),
+    ];
+    for (kind, stat, limit) in expected {
+        let rule = AugmentationRule::for_kind(kind).unwrap();
+        assert_eq!((rule.stat, rule.limit), (stat, limit));
+        let result = c
+            .propose_augmentation(kind, 4_000_000_000, 210, |id| {
+                if id == stat { limit - 1 } else { 0 }
+            })
+            .unwrap();
+        let DeviceChange::Augmentation(change) = result.change() else {
+            panic!("missing augmentation")
+        };
+        assert_eq!(change.rank, limit);
+        assert_eq!(change.available_experience, 1_000_000_000);
+        assert_eq!(change.capacity, (kind == 13).then_some(63_000));
+        assert_eq!(
+            change.extra,
+            match kind {
+                1..=6 | 12 | 22..=28 => Some(1),
+                _ => None,
+            }
+        );
+        if matches!(kind, 1..=6) {
+            let attribute = change.attribute.unwrap();
+            assert_eq!(
+                attribute.target,
+                ProgressionTarget::Attribute(
+                    AttributeId::try_from([0, 1, 2, 4, 3, 5, 6][kind as usize]).unwrap()
+                )
+            );
+            assert_eq!(
+                attribute.details,
+                Some(TraitDetails::Attribute {
+                    starting_value: if kind == 1 { 100 } else { 55 }
+                })
+            );
+        }
+        assert_eq!(
+            c.propose_augmentation(kind, 1, 210, |id| if id == stat { limit } else { 0 })
+                .unwrap_err(),
+            SkillTransitionError::AlreadyAugmented
+        );
+    }
+    for (kind, shared, limit) in [(4, 217, 10), (22, 239, 2)] {
+        assert_eq!(
+            c.propose_augmentation(kind, 1, 200, |id| if id == shared { limit } else { 0 })
+                .unwrap_err(),
+            SkillTransitionError::FamilyLimit
+        );
+    }
+    for kind in [0, 7, 11, 41, 43, u32::MAX] {
+        assert!(AugmentationRule::for_kind(kind).is_none());
+    }
+    assert_eq!(
+        c.propose_augmentation(17, 5_000_000_001, 200, |_| 0)
+            .unwrap_err(),
+        SkillTransitionError::InsufficientExperience
+    );
+    let proposal = c.propose_augmentation(1, 500_000_000, 95, |_| 0).unwrap();
+    c.adopt_skill_proposal(proposal).unwrap();
+    assert_eq!(
+        c.propose_augmentation(1, 1, 100, |_| 1).unwrap_err(),
+        SkillTransitionError::InnateLimit(AttributeId::Strength)
+    );
+}

@@ -8,6 +8,8 @@ pub struct UiShortcut {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CharacterUi {
+    /// Display choice (Int261). The title book belongs to character services.
+    pub display_title: u32,
     pub options1: u32,
     pub options2: u32,
     pub filters: u32,
@@ -19,6 +21,7 @@ pub struct CharacterUi {
 impl Default for CharacterUi {
     fn default() -> Self {
         Self {
+            display_title: 0,
             options1: 0,
             options2: 0,
             filters: 0x3fff,
@@ -31,6 +34,7 @@ impl Default for CharacterUi {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiRequest {
+    TitleSet(u32),
     Options {
         options1: u32,
         options2: Option<u32>,
@@ -64,6 +68,7 @@ pub enum UiRequest {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiError {
+    TitleUnchanged,
     Invalid,
     Capacity,
     UnknownSpell,

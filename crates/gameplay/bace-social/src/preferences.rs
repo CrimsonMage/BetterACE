@@ -35,6 +35,16 @@ fn remove(mask: u32, value: u32) -> u32 {
     if result == COMBINED { u32::MAX } else { result }
 }
 impl SocialDirectory {
+    /// Pinned ACE PlayerManager.BroadcastToAuditChannel bypasses sender
+    /// subscription and squelch. A stored bit cannot confer staff access.
+    pub fn receives_audit(&self, actor: EntityId) -> bool {
+        self.presence(actor)
+            .is_some_and(|p| p.online && legal_legacy_channel(p.access, 4))
+            && self
+                .preferences(actor)
+                .is_some_and(|p| p.active_channels.is_none_or(|mask| mask & 4 != 0))
+    }
+
     pub fn propose_preferences(
         &self,
         actor: EntityId,
@@ -64,9 +74,15 @@ impl SocialDirectory {
                     return Err(E::Forbidden);
                 }
                 result.channels.insert(*channel);
+                if *channel == 4 {
+                    result.active_channels = Some(result.active_channels.unwrap_or(0) | 4);
+                }
             }
             SocialRequest::RemoveChannel(channel) => {
                 result.channels.remove(channel);
+                if *channel == 4 && legal_legacy_channel(source.access, 4) {
+                    result.active_channels = Some(result.active_channels.unwrap_or(0) & !4);
+                }
             }
             SocialRequest::GlobalSquelch {
                 enabled,

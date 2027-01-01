@@ -4,6 +4,7 @@ use bace_dat::{Animation, AnimationHookPayload, CombatManeuverTable, MotionData,
 use bace_geometry::Vec3;
 use bace_motion::{MotionHook, MotionHookPayload, MotionSegment, PreparedMotion};
 use std::collections::BTreeMap;
+mod rest;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MotionChainRequest<'a> {
@@ -271,11 +272,30 @@ pub fn prepare_animated_locomotion(
     animations: &BTreeMap<u32, Animation>,
     scale: f32,
 ) -> Result<std::sync::Arc<bace_motion::AnimatedLocomotion>, String> {
+    prepare_animated_locomotion_for(table, style, animations, scale, false)
+}
+
+pub(crate) fn prepare_npc_animated_locomotion(
+    table: &MotionTable,
+    style: u32,
+    animations: &BTreeMap<u32, Animation>,
+    scale: f32,
+) -> Result<std::sync::Arc<bace_motion::AnimatedLocomotion>, String> {
+    prepare_animated_locomotion_for(table, style, animations, scale, true)
+}
+
+fn prepare_animated_locomotion_for(
+    table: &MotionTable,
+    style: u32,
+    animations: &BTreeMap<u32, Animation>,
+    scale: f32,
+    allow_missing_sidestep: bool,
+) -> Result<std::sync::Arc<bace_motion::AnimatedLocomotion>, String> {
     use bace_motion::{AnimatedLocomotion, RootCycle, RootFrame, RootSegment};
     if !scale.is_finite() || !(0.001..=100.0).contains(&scale) {
         return Err("invalid locomotion scale".into());
     }
-    let mut profile = prepare_locomotion(table, style)?;
+    let mut profile = prepare_locomotion_profile(table, style, allow_missing_sidestep)?;
     for physics in [
         &mut profile.ready,
         &mut profile.walk,
@@ -340,6 +360,11 @@ pub fn prepare_animated_locomotion(
     };
     Ok(std::sync::Arc::new(AnimatedLocomotion {
         profile,
+        rest: if style == 0x8000_003d && !allow_missing_sidestep {
+            rest::prepare(table, animations, cycle)?
+        } else {
+            Default::default()
+        },
         ready: cycle(0x41000003)?,
         walk: cycle(0x45000005)?,
         run: cycle(0x44000007)?,
@@ -388,6 +413,14 @@ pub fn prepare_locomotion(
     table: &MotionTable,
     style: u32,
 ) -> Result<bace_motion::LocomotionProfile, String> {
+    prepare_locomotion_profile(table, style, false)
+}
+
+fn prepare_locomotion_profile(
+    table: &MotionTable,
+    style: u32,
+    allow_missing_sidestep: bool,
+) -> Result<bace_motion::LocomotionProfile, String> {
     use bace_motion::{LocomotionProfile, MotionPhysics};
     let values = |data: &MotionData| MotionPhysics {
         velocity: data
@@ -415,15 +448,23 @@ pub fn prepare_locomotion(
             .get(&(style.wrapping_shl(16) | (motion & 0xffffff)))
             .or_else(|| table.modifiers.get(&(motion & 0xffffff)))
             .map(values)
-            .ok_or_else(|| format!("missing locomotion modifier {motion:08x}"))
     };
     Ok(LocomotionProfile {
         style,
         ready: cycle(0x41000003)?,
         walk: cycle(0x45000005)?,
         run: cycle(0x44000007)?,
-        sidestep: modifier(0x6500000f)?,
-        turn: modifier(0x6500000d)?,
+        // Pinned ACE and GDLE GetObjectSequence look up modifiers only when
+        // used. A creature with no sidestep record has no lateral movement.
+        sidestep: match modifier(0x6500000f) {
+            Some(physics) => physics,
+            None if allow_missing_sidestep => MotionPhysics {
+                velocity: Vec3::ZERO,
+                omega: Vec3::ZERO,
+            },
+            None => return Err("missing locomotion modifier 6500000f".into()),
+        },
+        turn: modifier(0x6500000d).ok_or("missing locomotion modifier 6500000d")?,
     })
 }
 

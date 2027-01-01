@@ -1,8 +1,10 @@
-//! Synthetic single-owner lifecycle integration; durable receipts are supplied by
-//! the test. Real transaction/payment/retention behavior is covered by PG tests.
+//! The test supplies synthetic receipts. SQLite integration tests cover
+//! transactions, payments and retention.
+use bace_gameplay_api::social::SocialIdentity;
 use bace_gameplay_api::{ActionContext, CharacterBinding, HousingRequest, SessionId};
 use bace_housing::*;
 use bace_simulation::{HousingReceipt, HousingRegistration};
+use bace_social::SocialPresence;
 use bace_types::{AccountId, EntityId};
 use std::sync::Arc;
 fn actor() -> HousingActor {
@@ -52,6 +54,22 @@ fn permissions_and_offline_due_effects_wait_for_exact_committed_receipts() {
             character,
         )
         .unwrap();
+    let player = EntityId(1);
+    kernel
+        .register_social_presence(presence(player.0), Default::default())
+        .unwrap();
+    kernel
+        .register_chat_eligibility(player, Default::default())
+        .unwrap();
+    kernel
+        .register_player_death_state(
+            player,
+            bace_simulation::PlayerDeathState {
+                protection_elapsed: Some(50.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let house = EntityId(100);
     let state = HousingState {
         house,
@@ -97,6 +115,21 @@ fn permissions_and_offline_due_effects_wait_for_exact_committed_receipts() {
     assert!(!kernel.housing_state(house).unwrap().open);
     let ticket = kernel.take_housing_proposal().unwrap();
     assert_eq!(ticket.operation, operation);
+    // A delayed storage write must retain its exact player snapshot revision.
+    // Both age and protection timers are due while the reservation is live.
+    let revision = kernel.character(player).unwrap().revision();
+    for _ in 0..310 {
+        kernel.step().unwrap();
+    }
+    assert_eq!(kernel.character(player).unwrap().revision(), revision);
+    assert_eq!(kernel.social_player_age(player), Some(0));
+    assert_eq!(
+        kernel
+            .player_death_state(player)
+            .unwrap()
+            .protection_elapsed,
+        Some(50.)
+    );
     let mut receipt = HousingReceipt {
         operation,
         house,
@@ -109,6 +142,15 @@ fn permissions_and_offline_due_effects_wait_for_exact_committed_receipts() {
     assert_eq!(kernel.housing_state(house).unwrap(), &state);
     receipt.revision -= 1;
     kernel.confirm_housing_committed(receipt).unwrap();
+    kernel.step().unwrap();
+    assert_eq!(kernel.social_player_age(player), Some(10));
+    assert_eq!(
+        kernel
+            .player_death_state(player)
+            .unwrap()
+            .protection_elapsed,
+        None
+    );
     assert!(kernel.housing_state(house).unwrap().open);
     assert!(
         kernel
@@ -138,4 +180,55 @@ fn permissions_and_offline_due_effects_wait_for_exact_committed_receipts() {
     assert!(kernel.housing_state(house).unwrap().owner.is_none());
     assert!(!kernel.housing_permits(house, actor(), true));
     assert!(kernel.next_housing_rent(100).is_none());
+}
+
+fn presence(id: u32) -> SocialPresence {
+    SocialPresence {
+        identity: SocialIdentity {
+            character: EntityId(id),
+            account: AccountId(id as u64),
+            name: format!("Player{id}"),
+        },
+        access: 0,
+        online: true,
+        appear_offline: false,
+        afk: false,
+        gagged: false,
+        olthoi: false,
+        no_olthoi_talk: false,
+        ignore_fellowship_requests: false,
+        auto_accept_fellowship: false,
+        share_fellowship_loot: false,
+        society: 0,
+        listen_allegiance: true,
+        listen_general: true,
+        listen_trade: true,
+        listen_lfg: true,
+        listen_roleplay: true,
+        listen_society: true,
+    }
+}
+
+#[test]
+fn offline_eviction_requires_a_bounded_generation_and_a_correlated_receipt() {
+    use bace_simulation::{Command, HousingAction, HousingCommand, HousingDecision};
+    let mut kernel = bace_simulation::synthetic_scenario(1, 0).unwrap();
+    let notify = |generation| {
+        Command::Housing(Box::new(HousingCommand {
+            correlation: 91,
+            action: HousingAction::Evict {
+                house: EntityId(0x70000001),
+                generation,
+            },
+        }))
+    };
+    assert!(kernel.try_enqueue(notify(0)).is_err());
+    assert!(kernel.try_enqueue(notify(u64::MAX)).is_err());
+    assert!(kernel.try_enqueue(notify(17)).is_ok());
+    assert!(kernel.pop_housing_outcome().is_none());
+    kernel.step().unwrap();
+    let outcome = kernel.pop_housing_outcome().unwrap();
+    assert_eq!(outcome.correlation, 91);
+    assert!(matches!(outcome.result, Ok(HousingDecision::Finished)));
+    assert!(kernel.pop_housing_outcome().is_none());
 }

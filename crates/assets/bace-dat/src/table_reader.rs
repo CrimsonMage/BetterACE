@@ -47,7 +47,7 @@ pub(crate) fn load_record(
     if record.size as usize > limits.max_record_bytes {
         return Err(DatError::Format("DAT table size limit"));
     }
-    archive.read(id)
+    archive.read_indexed(record)
 }
 
 pub(crate) struct TableReader<'a> {

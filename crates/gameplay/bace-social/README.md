@@ -38,3 +38,10 @@ members; CoVassals delivers a separate Patron-channel message before co-vassal
 messages. An unchanged global squelch produces its source notice without an extra
 database update event. Cold `cache_identity` inputs carry only verified character,
 account and display-name identity and cannot overwrite accepted online presence.
+
+Audit eligibility follows pinned ACE `PlayerManager` and the
+`GameEventChannelBroadcast` channel 4 projection. The current authenticated
+staff level and online status are checked at delivery selection. An absent
+ChannelsActive mask defaults eligible staff into Audit. Explicit removal
+survives save and login without resetting unrelated bits. The policy vectors
+in `tests/chat_policy.rs` include opt-out and privilege downgrade cases.

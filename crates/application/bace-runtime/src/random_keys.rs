@@ -1,5 +1,5 @@
 //! Key material is provisioned/read on an I/O adapter, never inside a tick.
-//! Bind the fingerprint in PostgreSQL before admitting any random gameplay.
+//! Bind the fingerprint in SQLite before admitting any random gameplay.
 use bace_random::RandomRoot;
 #[cfg(unix)]
 use rand_core::{OsRng, RngCore};

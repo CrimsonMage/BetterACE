@@ -123,6 +123,17 @@ impl Kernel {
         let Some((offset, _, _)) = self.inventory_live_geometry(live)? else {
             return Err(E::InvalidState);
         };
+        // ACE Hook.MotionPickup uses the mount type even when the physical
+        // hook position is at a different height in a particular dwelling.
+        if let Some(view) = live.prepared.evidence.house_view
+            && let crate::HouseContainerKind::Hook { hook_type, .. } = view.container.kind
+        {
+            return Ok(match hook_type {
+                2 => 0x40000137,
+                4 | 16 => 0x40000139,
+                _ => 0x40000018,
+            });
+        }
         bace_inventory::inventory_pickup_motion(
             body.accepted().position().z,
             a.nominal_height().unwrap_or(a.height()),

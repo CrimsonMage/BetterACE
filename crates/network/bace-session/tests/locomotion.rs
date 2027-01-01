@@ -11,6 +11,29 @@ fn binding() -> ActionContext {
     }
 }
 #[test]
+fn manual_heading_is_the_signed_yaw_and_ignores_origin() {
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let mut position = bace_wire::WirePosition {
+        cell: 0x1234_0100,
+        origin: [1000., -1000., 50.],
+        rotation: [h, 0., 0., -h],
+    };
+    let heading = |position| {
+        LocomotionObservations::Position {
+            position,
+            contact: true,
+        }
+        .manual_heading()
+    };
+    assert_eq!(heading(position), Some(-std::f32::consts::FRAC_PI_2));
+    position.rotation = [-h, 0., 0., h];
+    assert_eq!(heading(position), Some(-std::f32::consts::FRAC_PI_2));
+    position.rotation = [0.; 4];
+    assert_eq!(heading(position), None);
+    position.rotation[0] = f32::NAN;
+    assert_eq!(heading(position), None);
+}
+#[test]
 fn pinned_gdle_movement_stamps_admit_valid_controls_and_reject_stale_teleports() {
     // Golden decisions from pinned GDLE ClientEvents.cpp MoveToState at
     // 3905-3940, AutonomousPosition at 4125-4167, and MathLib.cpp 365-372.

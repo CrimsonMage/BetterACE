@@ -42,8 +42,11 @@ pub(super) fn build(
     let skill = snapshot
         .skill_values()
         .iter()
-        .find(|s| s.skill == native.source.skill)
-        .ok_or("authoritative tinkering skill projection missing")?;
+        .find(|s| s.skill == native.source.skill);
+    let keyring = native.recipe.keyring.is_some();
+    if !keyring && skill.is_none() {
+        return Err("authoritative crafting skill projection missing".into());
+    }
     let properties =
         crate::crafting_saves::crafting_properties(&saved.player.entity.state.properties);
     let integer = |id| match properties.get(&PropertyKey {
@@ -84,21 +87,33 @@ pub(super) fn build(
         }
         Ok(result)
     };
+    let non_tinker = keyring || !native.recipe.ammunition.is_empty();
     let chance = ChanceInput {
-        skill: skill.current,
-        trained: matches!(
-            skill.advancement,
-            bace_gameplay_api::SkillAdvancement::Trained
-                | bace_gameplay_api::SkillAdvancement::Specialized
-        ),
-        lum_craft: integer(343)?,
-        tool_workmanship: workmanship(&source)?,
-        target_workmanship: workmanship(&target)?,
+        skill: skill.map_or(0, |s| s.current),
+        trained: skill.is_some_and(|skill| {
+            matches!(
+                skill.advancement,
+                bace_gameplay_api::SkillAdvancement::Trained
+                    | bace_gameplay_api::SkillAdvancement::Specialized
+            )
+        }),
+        lum_craft: if keyring { 0 } else { integer(343)? },
+        tool_workmanship: if non_tinker {
+            0.
+        } else {
+            workmanship(&source)?
+        },
+        target_workmanship: if non_tinker {
+            0.
+        } else {
+            workmanship(&target)?
+        },
         material,
         times_tinkered: target.times_tinkered,
         imbue: native.source.salvage_type == 2,
-        imbue_augmentation: integer(236)? > 0,
-        foolproof: bace_crafting::is_foolproof_tinker(source_template(source.id, snapshot)?),
+        imbue_augmentation: !non_tinker && integer(236)? > 0,
+        foolproof: !non_tinker
+            && bace_crafting::is_foolproof_tinker(source_template(source.id, snapshot)?),
     };
     Ok(TinkerCommandInput {
         context: CraftContext {

@@ -11,4 +11,5 @@ description = "Repository ports, dirty saves and durable acknowledgments"
 workspace = true
 
 [dependencies]
+bace-types.workspace = true
 thiserror.workspace = true

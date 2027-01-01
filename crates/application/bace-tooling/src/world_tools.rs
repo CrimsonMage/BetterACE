@@ -1,4 +1,3 @@
-use bace_db_postgres::PgStore;
 use bace_import::{MariaDbBinaries, MariaDbStaging};
 use bace_persistence::MappedGeneration;
 use bace_storage_codec::{MappedPack, PackLimits};
@@ -142,9 +141,7 @@ pub async fn activate(
         return Err("world record count mismatch".into());
     }
     bace_content_tools::validate_world_pack_indexes(&pack)?;
-    let url = std::env::var(database_url_env)
-        .map_err(|_| format!("{database_url_env} must contain the PostgreSQL URL"))?;
-    let store = PgStore::connect(&url, 2).await?;
+    let store = crate::commands::connect(database_url_env).await?;
     let mut parent_hash = None;
     let mut accepted_revision = 0;
     if let Some(active) = store.active_generation().await? {

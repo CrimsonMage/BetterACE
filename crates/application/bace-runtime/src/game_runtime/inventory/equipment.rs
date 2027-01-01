@@ -1,6 +1,7 @@
 //! Equipment cold work is bounded to the one retained inventory request. All
 //! effects and placement are revalidated by simulation before saving.
 use super::*;
+mod preparation;
 use bace_inventory::ItemPlace;
 use bace_simulation::{
     PlayerReadSnapshot, PlayerSnapshotOutcome, PlayerSnapshotRequest, PreparedEquipmentPhysical,
@@ -19,11 +20,25 @@ pub(super) struct EquipmentRuntime {
     physical: Option<Job<Result<PreparedEquipmentPhysical, String>>>,
     ready: Option<PreparedEquipmentPhysical>,
     stale_retries: u8,
-    avatar_key: Option<AvatarKey>,
+    evidence: Option<Arc<preparation::Evidence>>,
+    pub(super) revision_verified: bool,
 }
 impl EquipmentRuntime {
+    pub(super) fn acknowledge_visibility(&mut self, operation: u64) -> Result<(), String> {
+        if self.visibility_accepted
+            || self
+                .visibility
+                .as_ref()
+                .is_none_or(|update| update.operation != operation)
+        {
+            return Err("equipment visibility correlation".into());
+        }
+        self.visibility_accepted = true;
+        Ok(())
+    }
+
     pub(super) fn avatar_key(&self) -> Option<&AvatarKey> {
-        self.avatar_key.as_ref()
+        self.evidence.as_ref().map(|evidence| &evidence.avatar)
     }
     /// The owner rejected cold equipment inputs before reserving an operation.
     /// Re-capture the live player and gear graph rather than weakening the
@@ -42,7 +57,8 @@ impl EquipmentRuntime {
         self.started = false;
         self.physical = None;
         self.ready = None;
-        self.avatar_key = None;
+        self.evidence = None;
+        self.revision_verified = false;
         pending.correlation = correlation;
         pending.request = None;
         pending.prepared = None;
@@ -51,73 +67,109 @@ impl EquipmentRuntime {
         Some(self.stale_retries)
     }
 }
-impl GameRuntime {
-    pub(super) fn begin_inventory_equipment(
-        &mut self,
-        key: SessionKey,
-        binding: CharacterBinding,
-        context: ActionContext,
-        request: InventoryRequest,
-    ) -> Result<(), String> {
-        let correlation = self.token()?;
-        self.inventory.equipment = Some(EquipmentRuntime {
-            visibility: None,
-            visibility_accepted: false,
-            fresh_registered: false,
-            failure: None,
-            context,
-            request,
-            capture: None,
-            snapshot: None,
-            started: false,
-            physical: None,
-            ready: None,
-            stale_retries: 0,
-            avatar_key: None,
-        });
-        self.inventory.pending = Some(Pending {
-            key,
-            item: item_id(request),
-            rejected: false,
-            binding,
-            correlation,
-            request: None,
-            prepared: None,
-            saving: false,
-            sources_registered: false,
-            inspection: None,
-            motions: VecDeque::new(),
-            completion: None,
-        });
-        self.inventory.failures.remove(&key);
-        Ok(())
+pub(super) fn new_lane(intent: EquipmentIntent, correlation: u64) -> InventoryLane {
+    let EquipmentIntent {
+        key,
+        binding,
+        context,
+        request,
+    } = intent;
+    let equipment = EquipmentRuntime {
+        visibility: None,
+        visibility_accepted: false,
+        fresh_registered: false,
+        failure: None,
+        context,
+        request,
+        capture: None,
+        snapshot: None,
+        started: false,
+        physical: None,
+        ready: None,
+        stale_retries: 0,
+        evidence: None,
+        revision_verified: false,
+    };
+    let pending = Pending {
+        key,
+        item: item_id(request),
+        action: request,
+        sequence: context.sequence,
+        rejected: false,
+        binding,
+        correlation,
+        request: None,
+        prepared: None,
+        saving: false,
+        sources_registered: false,
+        inspection: None,
+        motions: VecDeque::new(),
+        completion: None,
+    };
+    InventoryLane {
+        equipment: Some(equipment),
+        pending: Some(pending),
+        ..Default::default()
     }
+}
+
+impl InventoryLane {
+    fn owns_capture(&self, outcome: &PlayerSnapshotOutcome) -> bool {
+        self.service.owns_capture(outcome)
+            || self
+                .equipment
+                .as_ref()
+                .is_some_and(|p| p.capture == Some(outcome.correlation))
+    }
+}
+
+impl GameRuntime {
     pub(in crate::game_runtime) fn inventory_owns_capture(
         &self,
         outcome: &PlayerSnapshotOutcome,
     ) -> bool {
-        self.inventory.service.owns_capture(outcome)
+        self.inventory.carried.owns_capture(outcome)
             || self
                 .inventory
-                .equipment
-                .as_ref()
-                .is_some_and(|p| p.capture == Some(outcome.correlation))
+                .lanes()
+                .any(|(_, lane)| lane.owns_capture(outcome))
     }
     pub(in crate::game_runtime) fn accept_inventory_capture(
         &mut self,
         outcome: PlayerSnapshotOutcome,
         unix: u64,
     ) -> Result<(), PlayerSnapshotOutcome> {
-        if self.inventory.service.owns_capture(&outcome) {
+        if self.inventory.carried.owns_capture(&outcome) {
+            return self.inventory.carried.accept_capture(outcome, unix);
+        }
+        let owner = self
+            .inventory
+            .lanes()
+            .find(|(_, lane)| lane.owns_capture(&outcome))
+            .map(|(owner, _)| owner);
+        let Some(owner) = owner else {
+            return Err(outcome);
+        };
+        self.with_inventory_lane(owner, |runtime, lane| {
+            runtime.accept_inventory_lane_capture(lane, outcome, unix)
+        })
+    }
+    fn accept_inventory_lane_capture(
+        &mut self,
+        lane: &mut InventoryLane,
+        outcome: PlayerSnapshotOutcome,
+        unix: u64,
+    ) -> Result<(), PlayerSnapshotOutcome> {
+        if lane.service.owns_capture(&outcome) {
             let rejection = outcome
                 .result
                 .as_ref()
                 .err()
                 .map(|error| format!("inventory capture rejected: {error:?}"));
-            let accepted = self.inventory.service.accept_capture(outcome, unix);
+            let accepted = lane.service.accept_capture(outcome, unix);
             if accepted.is_ok()
                 && let Some(reason) = rejection
-                && let Some(owner) = self.inventory.pending.as_ref()
+                && let Some(owner) = lane.pending.as_ref()
             {
                 self.inventory.failures.insert(owner.key, reason.clone());
                 self.diagnostic(
@@ -131,8 +183,7 @@ impl GameRuntime {
             }
             return accepted;
         }
-        let Some(p) = self
-            .inventory
+        let Some(p) = lane
             .equipment
             .as_mut()
             .filter(|p| p.capture == Some(outcome.correlation))
@@ -140,11 +191,7 @@ impl GameRuntime {
             return Err(outcome);
         };
         p.capture = None;
-        let owner = self
-            .inventory
-            .pending
-            .as_mut()
-            .expect("equipment request owner");
+        let owner = lane.pending.as_mut().expect("equipment request owner");
         match outcome.result {
             Ok(snapshot)
                 if snapshot.binding() == owner.binding && snapshot.operation().is_none() =>
@@ -160,25 +207,32 @@ impl GameRuntime {
         }
         Ok(())
     }
-    pub(super) fn poll_inventory_equipment(&mut self) -> Result<(), String> {
-        if self.inventory.pending.is_none() {
-            self.inventory.equipment = None;
+    pub(super) fn poll_inventory_equipment(
+        &mut self,
+        lane: &mut InventoryLane,
+    ) -> Result<(), String> {
+        if lane.pending.is_none() {
+            lane.equipment = None;
             return Ok(());
         }
-        let Some(gear) = self.inventory.equipment.as_ref() else {
+        let Some(gear) = lane.equipment.as_ref() else {
             return Ok(());
         };
-        if self.inventory.pending.as_ref().is_some_and(|p| p.rejected) {
+        if lane.pending.as_ref().is_some_and(|p| p.rejected) {
             return Ok(());
         }
-        if !gear.started && gear.capture.is_none() && gear.snapshot.is_none() {
-            let correlation = self.token()?;
-            let binding = self
-                .inventory
+        let awaiting_verification = gear.started
+            && !gear.revision_verified
+            && lane
                 .pending
                 .as_ref()
-                .expect("equipment owner")
-                .binding;
+                .is_some_and(|pending| pending.request.is_some());
+        if (!gear.started || awaiting_verification)
+            && gear.capture.is_none()
+            && gear.snapshot.is_none()
+        {
+            let correlation = self.token()?;
+            let binding = lane.pending.as_ref().expect("equipment owner").binding;
             match self.simulation.input().try_submit(Command::PlayerSnapshot(
                 PlayerSnapshotRequest {
                     correlation,
@@ -187,11 +241,7 @@ impl GameRuntime {
                 },
             )) {
                 Ok(()) => {
-                    self.inventory
-                        .equipment
-                        .as_mut()
-                        .expect("equipment owner")
-                        .capture = Some(correlation)
+                    lane.equipment.as_mut().expect("equipment owner").capture = Some(correlation)
                 }
                 Err(TrySendError::Full(_)) => {}
                 Err(TrySendError::Disconnected(_)) => {
@@ -199,47 +249,41 @@ impl GameRuntime {
                 }
             }
         }
-        if self
-            .inventory
+        self.verify_prepared_equipment_revision(lane)?;
+        if lane
             .equipment
             .as_ref()
             .is_some_and(|p| !p.started && p.snapshot.is_some())
-            && self.inventory.cold.is_none()
+            && lane.cold.is_none()
         {
-            let gear = self.inventory.equipment.as_ref().expect("equipment owner");
+            let gear = lane.equipment.as_ref().expect("equipment owner");
             let (snapshot, unix) = gear.snapshot.as_ref().expect("equipment capture");
-            let baseline = self
-                .online_saves
-                .baseline(snapshot.binding().actor.0)
-                .ok_or("equipment baseline missing")?
-                .0;
-            let player = crate::player_saves::freeze_player_snapshot(baseline, snapshot, *unix)
-                .map_err(|e| e.to_string())?;
-            let sources = self.online_saves.captured_inventory_baselines(snapshot)?;
             let context = gear.context;
             let request = gear.request;
-            let snapshot = snapshot.clone();
+            let revision = snapshot.character().progression().revision();
+            let (player, evidence) =
+                self.equipment_preparation_sources(request, snapshot, *unix)?;
+            let evidence = Arc::new(evidence);
             let manifest = self.bootstrap.assets.clone();
             let rows = self.assets.spell_rows.clone();
             let store = self.bootstrap.store.clone();
             let generation = self.bootstrap.pack.generation.clone();
-            let avatar_key = AvatarKey::from_source(
-                &player.player.entity.state,
-                generation.revision(),
-                &manifest.portal_sha256,
-            )?;
             let cached_dat = self
                 .inventory
                 .avatar_dat
                 .as_ref()
-                .and_then(|(key, dat)| (key == &avatar_key).then(|| dat.clone()));
-            self.inventory
-                .equipment
-                .as_mut()
-                .expect("equipment owner")
-                .avatar_key = Some(avatar_key);
-            self.inventory.cold = Some(Box::pin(async move {
+                .and_then(|(key, dat)| (key == &evidence.avatar).then(|| dat.clone()));
+            let gear = lane.equipment.as_mut().expect("equipment owner");
+            gear.evidence = Some(evidence.clone());
+            gear.snapshot = None;
+            lane.cold = Some(Box::pin(async move {
                 let fresh_id = if matches!(request, InventoryRequest::SplitToWield { .. }) {
+                    let source = evidence
+                        .items
+                        .iter()
+                        .find(|i| i.entity.object_id == item_id(request).0)
+                        .ok_or("split-to-wield source is not owned")?;
+                    cold::check_split_source(request, &source.entity.state, None)?;
                     let ids = store
                         .allocate_dynamic_ids(1)
                         .await
@@ -253,82 +297,84 @@ impl GameRuntime {
                     None
                 };
                 tokio::task::spawn_blocking(move || {
-                    let mut assets = crate::region_activation::VerifiedRegionAssets::open(&manifest)?;
+                    let mut assets =
+                        crate::region_activation::VerifiedRegionAssets::open(&manifest)?;
                     let dat = match cached_dat {
                         Some(dat) => dat,
                         None => Arc::new(assets.prepare_avatar_dat(&player.player.entity.state)?),
                     };
-                    let mut items: Vec<_> = sources.into_iter()
-                        .filter(|i| i.entity.object_id == item_id(request).0
-                            || matches!(i.placement, Some(ItemPlacementV2::Contained { equipped, .. }) if equipped != 0))
-                        .map(|i| Ok(bace_storage_codec::ItemSaveV4 {
-                            previous: bace_storage_codec::ItemSaveV3 {
-                                previous: ItemSaveV2 {
-                                    entity: i.entity,
-                                    placement: i.placement.ok_or("equipment item placement missing")?,
-                                },
-                                enchantments: i.enchantments,
-                            },
-                            construction: i.construction,
-                        }))
-                        .collect::<Result<_, String>>()?;
-                    let before_location = items.iter()
-                        .find(|i| i.entity.object_id == item_id(request).0)
-                        .and_then(|i| match i.placement {
-                            ItemPlacementV2::Contained { equipped, .. } => Some(equipped),
-                            _ => None,
-                        })
-                        .ok_or("equipment source placement missing")?;
-                    let pretransition = snapshot.combat_mode().is_some_and(|mode| mode != 1)
-                        && matches!(request, InventoryRequest::Move { .. })
-                        && matches!(before_location, 0x100000 | 0x200000 | 0x400000 | 0x1000000 | 0x2000000);
-                    let stance = if pretransition {
-                        let current = snapshot.entry_motion().ok_or("equipment accepted motion missing")?;
-                        if current.style == 0x8000_003c { None } else {
-                            let scale = player.player.entity.state.properties.floats.iter()
-                                .find(|p| p.id == 39).map_or(1., |p| p.value) as f32;
-                            Some(crate::world_admission::prepare_motion_chain(
-                                &dat.motions, &dat.animations,
+                    let mut items = std::borrow::Cow::Borrowed(evidence.items.as_slice());
+                    let stance = evidence
+                        .stance
+                        .map(|current| {
+                            crate::world_admission::prepare_motion_chain(
+                                &dat.motions,
+                                &dat.animations,
                                 crate::world_admission::MotionChainRequest {
                                     style: current.style,
                                     current_motion: current.substate,
                                     current_speed: current.speed,
                                     action: 0x8000_003c,
                                     action_speed: 1.,
-                                    scale,
+                                    scale: f32::from_bits(evidence.avatar.scale_bits),
                                     modifiers: &[],
                                 },
-                            )?)
-                        }
-                    } else { None };
+                            )
+                        })
+                        .transpose()?;
                     let mut authority = cold::authority(context.actor);
                     let mut split = None;
                     let mut fresh = None;
                     let target_id = if let Some(id) = fresh_id {
-                        let source = items.iter().find(|i| i.entity.object_id == item_id(request).0)
+                        let source = items
+                            .iter()
+                            .find(|i| i.entity.object_id == item_id(request).0)
                             .ok_or("split-to-wield source is not owned")?;
-                        let bace_storage_codec::PackLookup::Record(record) = generation.lookup(
-                            bace_storage_codec::PackKey { namespace: 1, id: u64::from(source.entity.state.weenie_id) }
-                        ).map_err(|e| e.to_string())? else { return Err("split-to-wield template missing".into()); };
-                        let template = bace_content_tools::decode(record.bytes()).map_err(|e| e.to_string())?;
+                        let bace_storage_codec::PackLookup::Record(record) = generation
+                            .lookup(bace_storage_codec::PackKey {
+                                namespace: 1,
+                                id: u64::from(source.entity.state.weenie_id),
+                            })
+                            .map_err(|e| e.to_string())?
+                        else {
+                            return Err("split-to-wield template missing".into());
+                        };
+                        let template = bace_content_tools::decode(record.bytes())
+                            .map_err(|e| e.to_string())?;
                         authority.new_item = Some(id);
                         let (prepared, stack) = crate::inventory_service::prepare_split_request(
                             crate::inventory_service::SplitPreparationInput {
-                                context, request, authority, template: &template,
-                                template_revision: generation.revision(), fresh_id: id,
-                                source: &source.entity.state, source_vendor: false,
-                                destination_corpse: false, wield_requirements_met: true, drop: None,
-                            }
+                                context,
+                                request,
+                                authority,
+                                template: &template,
+                                template_revision: generation.revision(),
+                                fresh_id: id,
+                                source: &source.entity.state,
+                                source_vendor: false,
+                                destination_corpse: false,
+                                wield_requirements_met: true,
+                                drop: None,
+                            },
                         )?;
                         split = prepared.split;
-                        let bace_inventory::ItemPlace::Contained { container, slot, equipped } = stack.item.place
-                            else { return Err("split-to-wield final placement missing".into()); };
-                        items.push(bace_storage_codec::ItemSaveV4 {
+                        let bace_inventory::ItemPlace::Contained {
+                            container,
+                            slot,
+                            equipped,
+                        } = stack.item.place
+                        else {
+                            return Err("split-to-wield final placement missing".into());
+                        };
+                        items.to_mut().push(bace_storage_codec::ItemSaveV4 {
                             previous: bace_storage_codec::ItemSaveV3 {
                                 previous: ItemSaveV2 {
                                     entity: stack.frozen.entity.clone(),
                                     placement: ItemPlacementV2::Contained {
-                                        container: container.0, slot, pack_slot: false, equipped,
+                                        container: container.0,
+                                        slot,
+                                        pack_slot: false,
+                                        equipped,
                                     },
                                 },
                                 enchantments: vec![],
@@ -337,118 +383,166 @@ impl GameRuntime {
                         });
                         fresh = Some(stack);
                         id
-                    } else { item_id(request) };
-                    let target = items.iter().find(|i| i.entity.object_id == target_id.0)
+                    } else {
+                        item_id(request)
+                    };
+                    let target = items
+                        .iter()
+                        .find(|i| i.entity.object_id == target_id.0)
                         .ok_or("equipment target is not owned")?;
-                    let wield = crate::player_assets::prepare_wield_policy(context.actor, &target.entity.state, 0);
+                    let wield = crate::player_assets::prepare_wield_policy(
+                        context.actor,
+                        &target.entity.state,
+                        0,
+                    );
                     let effects = crate::equipment_effects::prepare_equipment_effect_inputs(
-                        context.actor, snapshot.character().progression().revision(), &items,
-                        snapshot.item_experience(), &dat.spells, &rows,
+                        context.actor,
+                        revision,
+                        &items,
+                        &evidence.experience,
+                        &dat.spells,
+                        &rows,
                     )?;
                     let appearance = assets.prepare_entry_appearance(
                         &std::iter::once(&player.player.entity.state)
-                            .chain(items.iter().map(|i| &i.entity.state)).collect::<Vec<_>>()
+                            .chain(items.iter().map(|i| &i.entity.state))
+                            .collect::<Vec<_>>(),
                     )?;
                     Ok(cold::Prepared {
                         request: Some(InventoryCommandKind::ProposeEquipment(Box::new(
                             bace_simulation::PreparedEquipmentRequest {
                                 request: InventoryPreparedRequest {
-                                    context, request, authority, split, drop: None,
+                                    context,
+                                    request,
+                                    authority,
+                                    split,
+                                    drop: None,
                                 },
-                                wield, effects, stance,
-                                slots: items.iter().map(crate::player_assets::prepare_wield_slot).collect(),
+                                wield,
+                                effects,
+                                stance,
+                                slots: items
+                                    .iter()
+                                    .map(crate::player_assets::prepare_wield_slot)
+                                    .collect(),
                             },
                         ))),
-                        external: vec![], fresh, appearance: Some(appearance), equipment_dat: Some(dat),
+                        external: vec![],
+                        fresh,
+                        appearance: Some(appearance),
+                        equipment_dat: Some(dat),
                     })
-                }).await.map_err(|e| format!("equipment cold preparation: {e}"))?
+                })
+                .await
+                .map_err(|e| format!("equipment cold preparation: {e}"))?
             }));
-            self.inventory
-                .equipment
-                .as_mut()
-                .expect("equipment owner")
-                .started = true;
+            lane.equipment.as_mut().expect("equipment owner").started = true;
         }
-        if let Some(done) = ready(
-            &mut self
-                .inventory
-                .equipment
-                .as_mut()
-                .expect("equipment owner")
-                .physical,
-        ) {
+        if let Some(done) = ready(&mut lane.equipment.as_mut().expect("equipment owner").physical) {
             match done {
                 Ok(prepared) => {
-                    self.inventory
-                        .equipment
-                        .as_mut()
-                        .expect("equipment owner")
-                        .ready = Some(prepared)
+                    lane.equipment.as_mut().expect("equipment owner").ready = Some(prepared)
                 }
                 Err(error) => {
-                    let key = self
-                        .inventory
-                        .pending
-                        .as_ref()
-                        .expect("equipment owner")
-                        .key;
+                    let key = lane.pending.as_ref().expect("equipment owner").key;
                     self.diagnostic(
                         "error",
                         "game.equipment_preparation_failed",
                         &format!("session {} generation {}: {error}", key.id, key.generation),
                     );
                     self.inventory.failures.insert(key, error.clone());
-                    self.inventory
-                        .equipment
-                        .as_mut()
-                        .expect("equipment owner")
-                        .failure = Some(error);
+                    lane.equipment.as_mut().expect("equipment owner").failure = Some(error);
                     return Ok(());
                 }
             }
         }
-        if self
-            .inventory
-            .equipment
-            .as_ref()
-            .is_some_and(|p| p.ready.is_some())
-        {
+        if lane.equipment.as_ref().is_some_and(|p| p.ready.is_some()) {
             let correlation = self.token()?;
-            let prepared = self
-                .inventory
+            let prepared = lane
                 .equipment
                 .as_mut()
                 .expect("equipment owner")
                 .ready
                 .take()
                 .expect("ready equipment");
-            if let Err(prepared) = self
-                .inventory
+            if let Err(prepared) = lane
                 .service
                 .supply_equipment_physical(prepared, correlation)
             {
-                self.inventory
-                    .equipment
-                    .as_mut()
-                    .expect("equipment owner")
-                    .ready = Some(*prepared);
+                lane.equipment.as_mut().expect("equipment owner").ready = Some(*prepared);
             }
         }
-        self.start_captured_equipment_preparation()?;
+        self.start_captured_equipment_preparation(lane)?;
         Ok(())
     }
 }
 impl GameRuntime {
-    fn start_captured_equipment_preparation(&mut self) -> Result<(), String> {
-        let gear = self.inventory.equipment.as_ref().expect("equipment owner");
+    /// Keep slow DAT and item preparation outside the exact actor revision
+    /// window. All mutable dependencies must still match a fresh owner read.
+    fn verify_prepared_equipment_revision(
+        &mut self,
+        lane: &mut InventoryLane,
+    ) -> Result<(), String> {
+        let gear = lane.equipment.as_mut().expect("equipment owner");
+        let pending = lane.pending.as_mut().expect("equipment request owner");
+        if !gear.started || gear.revision_verified || pending.request.is_none() {
+            return Ok(());
+        }
+        let Some((snapshot, unix)) = gear.snapshot.as_ref() else {
+            return Ok(());
+        };
+        let (_, current) = self.equipment_preparation_sources(gear.request, snapshot, *unix)?;
+        let revision = snapshot.character().progression().revision();
+        let InventoryCommandKind::ProposeEquipment(request) = &mut pending
+            .request
+            .as_mut()
+            .expect("equipment request retained")
+            .kind
+        else {
+            return Err("unverified command is not an equipment proposal".into());
+        };
+        let evidence = gear
+            .evidence
+            .as_ref()
+            .ok_or("equipment preparation evidence missing")?;
+        if evidence.restamp(&current, revision, &mut request.effects) {
+            gear.revision_verified = true;
+            gear.snapshot = None;
+        } else {
+            let capture = gear.snapshot.take().expect("verified equipment capture");
+            let correlation = self.token()?;
+            if let Some(attempt) = gear.restart_stale(pending, correlation) {
+                gear.snapshot = Some(capture);
+                self.diagnostic(
+                    "info",
+                    "game.equipment_inputs_changed",
+                    &format!(
+                        "session {} generation {}: rebuilding gear (attempt {attempt}/2)",
+                        pending.key.id, pending.key.generation
+                    ),
+                );
+            } else {
+                pending.rejected = true;
+                self.inventory
+                    .failures
+                    .insert(pending.key, "equipment inputs changed".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn start_captured_equipment_preparation(
+        &mut self,
+        lane: &mut InventoryLane,
+    ) -> Result<(), String> {
+        let gear = lane.equipment.as_ref().expect("equipment owner");
         if gear.physical.is_some() || gear.ready.is_some() || gear.failure.is_some() {
             return Ok(());
         }
-        let Some((work, snapshot, unix)) = self.inventory.service.equipment_capture() else {
+        let Some((work, snapshot, unix)) = lane.service.equipment_capture() else {
             return Ok(());
         };
-        let dat = self
-            .inventory
+        let dat = lane
             .pending
             .as_ref()
             .and_then(|p| p.prepared.as_ref())
@@ -568,11 +662,7 @@ impl GameRuntime {
         let shapes = self.assets.projectile_shapes.clone();
         let manifest = self.bootstrap.assets.clone();
         let generation = self.bootstrap.pack.generation.clone();
-        self.inventory
-            .equipment
-            .as_mut()
-            .expect("equipment owner")
-            .physical = Some(Box::pin(async move {
+        lane.equipment.as_mut().expect("equipment owner").physical = Some(Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let registry = patch
                     .registry(actor)

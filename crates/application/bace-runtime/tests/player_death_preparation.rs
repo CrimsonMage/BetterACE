@@ -269,6 +269,50 @@ fn original_ace_corpse_decay_and_final_metadata_vectors() {
 }
 
 #[test]
+fn pk_level_and_status_use_distinct_source_properties_after_reload() {
+    use bace_runtime::player_death_state::{freeze_player_death_state, restore_player_death_state};
+    use bace_storage_codec::{EntitySaveV1, PlayerSaveV1, PlayerSaveV6};
+    let mut player = PlayerSaveV6::migrate_v1(PlayerSaveV1 {
+        entity: EntitySaveV1 {
+            object_id: 0x50000001,
+            template_revision: 1,
+            mutation_revision: 1,
+            state: source(1, 10),
+        },
+        account_id: 1,
+        name: "Alice".into(),
+        metadata: Default::default(),
+        quests: vec![],
+    })
+    .unwrap();
+    let mut state = restore_player_death_state(&player).unwrap();
+    for (status, level) in [(4, 1), (2, 1), (64, 0), (32, 3), (2, 0)] {
+        state.last_pk_kill = (level == 1).then_some(1700000000.5);
+        state.pk_status = status;
+        state.pk_level = level;
+        freeze_player_death_state(&mut player, &state).unwrap();
+        let int = |id| {
+            player
+                .player
+                .entity
+                .state
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.value)
+        };
+        assert_eq!(int(134), Some(status as i32));
+        assert_eq!(int(99), (level != 0).then_some(i32::from(level)));
+        assert_eq!(restore_player_death_state(&player).unwrap(), state);
+    }
+    state.pk_level = 4;
+    let before = player.clone();
+    assert!(freeze_player_death_state(&mut player, &state).is_err());
+    assert_eq!(player, before);
+}
+
+#[test]
 fn last_outside_death_is_saved_by_its_single_metadata_owner() {
     use bace_storage_codec::{EntitySaveV1, PlayerSaveV1, PlayerSaveV6};
     let mut player = PlayerSaveV6::migrate_v1(PlayerSaveV1 {

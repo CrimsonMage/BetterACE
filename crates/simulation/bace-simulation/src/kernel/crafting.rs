@@ -186,6 +186,17 @@ impl Kernel {
             .inventory
             .free_slots(EntityId(request.actor), false)
             .map_err(|_| CraftError::InvalidState)? as usize;
+        // ACE Player_Crafting.GetSalvageAmount and GameEventSalvageOperationsResult
+        // use the player's current AugmentationBonusSalvage (Int235).
+        request.skills.augmentations = match self
+            .world
+            .properties(EntityId(request.actor))
+            .and_then(|props| props.get(bace_entity::PropertyFamily::Int, 235))
+        {
+            Some(bace_entity::PropertyValue::Int(rank @ 0..=4)) => *rank,
+            None => 0,
+            _ => return Err(CraftError::InvalidState),
+        };
         let decision = bace_crafting::propose_salvage(request)?;
         if decision.consumed.is_empty() {
             if !generated.is_empty() {
@@ -305,6 +316,15 @@ impl Kernel {
             .ok_or(CraftError::InvalidState)?;
         let now = self.tick as f64 / 30.0;
         for change in &ticket.inventory.changes {
+            let id = change.after.id;
+            if change.before.is_none()
+                && (self.population.reserves_identity(id)
+                    || self.generator_reserves_identity(id)
+                    || self.magic.reserves_identity(id)
+                    || self.world.contains_identity(id))
+            {
+                return Err(CraftError::InvalidState);
+            }
             if change.after.place == bace_inventory::ItemPlace::Removed
                 && self.magic.registry(change.after.id).is_some()
             {

@@ -1,6 +1,21 @@
 //! Single-owner kernel housing operations.
 use super::*;
+mod containers;
+mod live;
+pub use containers::{HouseContainer, HouseContainerKind, HouseContainerView};
 impl Kernel {
+    pub(crate) fn evict_house_access(&mut self, house: EntityId, generation: u64) {
+        self.housing.install_barrier(crate::HouseBarrier {
+            house,
+            generation,
+            owner_account: None,
+            open: false,
+            guests: vec![],
+            monarch: None,
+        });
+        self.invalidate_house_containers(house, generation);
+    }
+
     pub fn pending_housing_ticket(&self, operation: u64) -> Option<&crate::HousingTicket> {
         self.housing.pending_ticket(operation)
     }
@@ -36,6 +51,17 @@ impl Kernel {
         payments: &[bace_housing::PaymentItem],
         now: i64,
     ) -> Result<u64, bace_gameplay_api::HousingRejection> {
+        self.propose_housing_inner(context, request, actor, payments, now, true)
+    }
+    pub(super) fn propose_housing_inner(
+        &mut self,
+        context: ActionContext,
+        request: bace_gameplay_api::HousingRequest,
+        actor: bace_housing::HousingActor,
+        payments: &[bace_housing::PaymentItem],
+        now: i64,
+        authorize: bool,
+    ) -> Result<u64, bace_gameplay_api::HousingRejection> {
         use bace_gameplay_api::HousingRejection as E;
         if actor.actor != context.actor || actor.account != context.account.0 {
             return Err(E::NotOwner);
@@ -50,6 +76,9 @@ impl Kernel {
             return Err(E::DurabilityPending);
         }
         let house = self.housing.request_house(&request, actor)?;
+        if self.house_container_busy(house) {
+            return Err(E::DurabilityPending);
+        }
         let mut ids = vec![house, actor.actor];
         ids.extend(self.housing.state(house).and_then(|state| state.owner));
         ids.extend(payments.iter().map(|payment| payment.item));
@@ -60,17 +89,27 @@ impl Kernel {
                 let item = self.inventory.item(payment.item).ok_or(E::Requirements)?;
                 if item.template != payment.template
                     || item.revision != payment.revision
-                    || payment.count > item.stack
+                    || payment.count != item.stack
+                    || payment.currency_value != item.unit_value
+                    || !matches!(
+                        item.place,
+                        bace_inventory::ItemPlace::Contained { equipped: 0, .. }
+                    )
                     || self.inventory.reserved(payment.item)
                     || !self.inventory.owned(actor.actor, payment.item)
                 {
                     return Err(E::Requirements);
                 }
             }
-            self.characters
-                .authorize(context, self.world.body(context.actor).is_ok())
-                .map_err(|_| E::NotOwner)?;
-            self.housing.apply(request, actor, payments, now)
+            if authorize {
+                self.characters
+                    .authorize(context, self.world.body(context.actor).is_ok())
+                    .map_err(|_| E::NotOwner)?;
+            }
+            let monarch = self
+                .allegiance_relation(context.actor)
+                .map(|relation| relation.monarch);
+            self.housing.apply(request, actor, payments, now, monarch)
         })();
         match result {
             Ok(operation) => {
@@ -100,6 +139,9 @@ impl Kernel {
         enabled: bool,
         requirements_met: bool,
     ) -> Result<Option<u64>, bace_gameplay_api::HousingRejection> {
+        if self.house_container_busy(house) {
+            return Err(bace_gameplay_api::HousingRejection::DurabilityPending);
+        }
         let mut ids = vec![house];
         ids.extend(self.housing.state(house).and_then(|state| state.owner));
         let reserved = self.reserve_housing_magic(ids)?;
@@ -162,6 +204,7 @@ impl Kernel {
         }
         self.preflight_housing_magic(ticket)?;
         let ticket = self.housing.confirm(receipt)?;
+        self.invalidate_house_containers(receipt.house, receipt.generation);
         self.release_housing_magic(&ticket);
         Ok(ticket)
     }

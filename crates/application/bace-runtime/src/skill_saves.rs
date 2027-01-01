@@ -11,6 +11,7 @@ use bace_persistence::{
 use bace_simulation::{InventoryReceipt, SkillDeviceTicket, SkillTicket};
 use bace_storage_codec::PlayerSaveV6;
 mod attribute_transfer;
+mod augmentation;
 
 /// Caller allocates this durable identity once, independently of process-local
 /// ticket counters, and retains it across retries and uncertain completions.
@@ -224,7 +225,7 @@ fn snapshot(
     saved: &PlayerSaveV6,
     version: i64,
     lease: CharacterLease,
-    ticket: SkillTicket,
+    ticket: SkillTicket<bace_character::DeviceChange>,
 ) -> Result<SaveSnapshot, SkillSaveError> {
     if ticket.operation == 0
         || ticket.context.actor.0 != saved.player.entity.object_id
@@ -237,11 +238,18 @@ fn snapshot(
     {
         return Err(SkillSaveError::Identity);
     }
-    let next = freeze_skill_change(saved, ticket.change, ticket.expected_revision)
-        .map_err(SkillSaveError::Progression)?;
+    let next = match ticket.change {
+        bace_character::DeviceChange::Skill(c) => {
+            freeze_skill_change(saved, c, ticket.expected_revision)
+                .map_err(SkillSaveError::Progression)?
+        }
+        bace_character::DeviceChange::Augmentation(c) => {
+            augmentation::patch(saved, c, ticket.expected_revision)?
+        }
+    };
     Ok(SaveSnapshot {
         object_id: ticket.context.actor.0,
-        mutation_revision: ticket.change.revision,
+        mutation_revision: next.player.entity.mutation_revision,
         expected_version: version,
         bytes: next.encode()?,
     })
@@ -253,7 +261,7 @@ pub fn freeze_skill_ticket(
     version: i64,
     lease: CharacterLease,
 ) -> Result<PendingSkillSave, SkillSaveError> {
-    let snapshot = snapshot(saved, version, lease, ticket)?;
+    let snapshot = snapshot(saved, version, lease, ticket.into())?;
     Ok(PendingSkillSave {
         operation: PlacementOperation {
             operation_id: id.durable(),

@@ -112,6 +112,60 @@ fn oversized_committed_state_does_not_bypass_reservation_limit() {
 }
 
 #[test]
+fn dispatch_and_byte_counters_follow_sparse_dirty_rows_through_ownership_changes() {
+    let mut saves = DirtySaves::with_byte_limit(2_000, 4_000);
+    for object_id in 1..=1_000 {
+        saves
+            .register_clean(SaveSnapshot {
+                object_id,
+                ..snapshot(1, 1)
+            })
+            .unwrap();
+    }
+    let old = SaveSnapshot {
+        bytes: vec![7; 4],
+        ..snapshot(2, 1)
+    };
+    let recent = SaveSnapshot {
+        object_id: 999,
+        bytes: vec![9; 2],
+        ..snapshot(2, 1)
+    };
+    saves.mark_at(old.clone(), Duration::from_secs(1)).unwrap();
+    saves
+        .mark_at(recent.clone(), Duration::from_secs(4))
+        .unwrap();
+    assert_eq!(saves.retained_bytes(), 1_004);
+    assert_eq!(saves.due(Duration::from_secs(6)), vec![old.clone()]);
+    assert_eq!(saves.in_flight_bytes(), 4);
+    saves.failed(&old).unwrap();
+    saves.reserve(&[7]).unwrap();
+    assert_eq!(saves.due(Duration::from_secs(9)), vec![recent]);
+    assert_eq!(saves.in_flight_bytes(), 2);
+    let acquired = SaveSnapshot {
+        object_id: 1_001,
+        bytes: vec![1; 10],
+        ..snapshot(1, 1)
+    };
+    saves
+        .finish_reserved_hierarchy(&[7], &[], &[acquired], &[7])
+        .unwrap();
+    assert_eq!(saves.retained_bytes(), 1_010);
+    assert!(saves.drain_ready().is_empty());
+    saves
+        .acknowledge(&SaveAck {
+            object_id: 999,
+            mutation_revision: 2,
+            persisted_version: 2,
+        })
+        .unwrap();
+    assert_eq!(saves.in_flight_bytes(), 0);
+    saves.forget_clean_batch(&[999, 1_001]).unwrap();
+    assert_eq!(saves.retained_bytes(), 998);
+    assert!(saves.is_clean());
+}
+
+#[test]
 fn oldest_unsaved_deadline_survives_hot_coalescing_and_failure() {
     let mut saves = DirtySaves::new(16);
     let mut old = snapshot(1, 0);
@@ -242,4 +296,30 @@ fn clean_seed_batch_failure_and_hierarchy_handoff_preserve_dirty_age() {
     assert!(saves.reserve(&[8]).is_err());
     saves.reserve(&[7, 9]).unwrap();
     saves.cancel_reserved(&[7, 9]).unwrap();
+}
+
+#[test]
+fn pending_identities_cannot_fill_dispatch_slots_ahead_of_ready_owners() {
+    for now in [None, Some(Duration::from_secs(6))] {
+        let mut saves = DirtySaves::new(1025);
+        for object_id in 1..=1025 {
+            let age = Duration::from_secs(u64::from(object_id == 1025));
+            saves
+                .mark_at(
+                    SaveSnapshot {
+                        object_id,
+                        ..snapshot(1, 1)
+                    },
+                    age,
+                )
+                .unwrap();
+        }
+        let ready = saves.ready_where(now, |id| id == 1025);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].object_id, 1025);
+        assert_eq!(saves.dirty_since(1), Some(Duration::ZERO));
+        let released = saves.ready_where(now, |_| true);
+        assert_eq!(released.len(), 1024);
+        assert_eq!(released[0].object_id, 1);
+    }
 }

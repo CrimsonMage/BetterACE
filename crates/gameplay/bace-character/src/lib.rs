@@ -3,6 +3,7 @@
 //! See ARCHITECTURE.md for dependency and implementation contracts.
 
 mod creation;
+mod enlightenment;
 mod factory;
 mod factory_types;
 mod progression;
@@ -15,7 +16,12 @@ pub use creation::{
     CreatedSkill, CreationRejection, CreationRules, CreationRulesError, CreationSkillCosts,
     ValidatedAllocation, validate_attributes,
 };
-pub use factory::prepare_character;
+pub use enlightenment::{
+    ENLIGHTENMENT_AURAS, ENLIGHTENMENT_CERTIFICATE, ENLIGHTENMENT_CLEARED_INTS,
+    ENLIGHTENMENT_SOCIETIES, ENLIGHTENMENT_TITLES, EnlightenmentError, EnlightenmentProgression,
+    check_enlightenment,
+};
+pub use factory::{plan_character, prepare_character};
 pub use factory_types::*;
 pub use progression::{CharacterProgression, ProgressionStateError, TraitProgress, TraitState};
 pub use reward::{ExperienceCredit, RewardCreditError};
@@ -42,6 +48,8 @@ pub use skill_values::*;
 mod names;
 pub use names::*;
 
+mod augmentation;
+pub use augmentation::{AugmentationChange, AugmentationRule, DeviceChange};
 mod skill_proposal;
 pub mod ui;
 pub use skill_proposal::{SkillProposal, StaleSkillProposal};
@@ -66,6 +74,8 @@ pub use vitae::{VitaeError, VitaeXpChange, inflict_vitae, vitae_experience, vita
 mod read_snapshot;
 pub use read_snapshot::ProgressionSnapshot;
 
+mod vital_regeneration;
+pub use vital_regeneration::{PlayerRegeneration, stamina_regeneration};
 mod vital_values;
 pub use vital_values::{
     VitalValueInputs, VitalValues, project_attribute_value, project_vital_values,

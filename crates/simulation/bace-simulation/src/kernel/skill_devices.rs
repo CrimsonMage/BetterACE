@@ -1,5 +1,10 @@
 //! Confirmation rechecks and one durable character+device operation.
 use super::*;
+mod augmentation;
+enum DeviceIntent {
+    Skill(crate::SkillIntent),
+    Stat(Box<bace_character::SkillProposal<bace_character::DeviceChange>>),
+}
 use crate::skill_devices::*;
 use bace_character::SkillWieldRequirement;
 use bace_inventory::ItemPlace;
@@ -130,7 +135,7 @@ impl Kernel {
         actor: EntityId,
         item: EntityId,
         revision: u64,
-    ) -> Result<crate::SkillIntent, SkillDeviceError> {
+    ) -> Result<DeviceIntent, SkillDeviceError> {
         let current = self
             .inventory
             .item(item)
@@ -148,7 +153,17 @@ impl Kernel {
         if current.revision != revision || profile.revision != revision {
             return Err(SkillDeviceError::Stale);
         }
-        Ok(match profile.device {
+        Ok(DeviceIntent::Skill(match profile.device {
+            PreparedSkillDevice::Stat {
+                kind,
+                experience_cost,
+            } => {
+                return Ok(DeviceIntent::Stat(Box::new(self.preview_augmentation(
+                    actor,
+                    kind,
+                    experience_cost,
+                )?)));
+            }
             PreparedSkillDevice::Specialize(skill) => crate::SkillIntent::Specialize(skill),
             PreparedSkillDevice::Augment {
                 skill,
@@ -191,7 +206,7 @@ impl Kernel {
                 }
                 crate::SkillIntent::Lower { skill, wielded }
             }
-        })
+        }))
     }
     pub(super) fn check_device_busy(&self, actor: EntityId) -> Result<(), SkillDeviceError> {
         if self.inventory.reserved(actor)
@@ -307,18 +322,20 @@ impl Kernel {
             .characters
             .get(context.actor)
             .ok_or(SkillDeviceError::Ownership)?;
-        match intent {
-            crate::SkillIntent::Specialize(skill) => character.propose_specialize_skill(skill),
-            crate::SkillIntent::Lower { skill, wielded } => {
-                character.propose_lower_skill(skill, &wielded)
+        if let DeviceIntent::Skill(intent) = intent {
+            match intent {
+                crate::SkillIntent::Specialize(skill) => character.propose_specialize_skill(skill),
+                crate::SkillIntent::Lower { skill, wielded } => {
+                    character.propose_lower_skill(skill, &wielded)
+                }
+                crate::SkillIntent::Augment {
+                    skill,
+                    experience_cost,
+                } => character.propose_augment_skill(skill, experience_cost),
+                _ => return Err(SkillDeviceError::Content),
             }
-            crate::SkillIntent::Augment {
-                skill,
-                experience_cost,
-            } => character.propose_augment_skill(skill, experience_cost),
-            _ => return Err(SkillDeviceError::Content),
+            .map_err(SkillDeviceError::Domain)?;
         }
-        .map_err(SkillDeviceError::Domain)?;
         if lifetime == 0 || lifetime > u32::MAX as u64 {
             return Err(SkillDeviceError::Content);
         }
@@ -385,7 +402,7 @@ impl Kernel {
         {
             return Err(SkillDeviceError::Capacity);
         }
-        let intent = self.device_intent(context.actor, quote.public.item, quote.revision)?;
+        self.device_intent(context.actor, quote.public.item, quote.revision)?;
         if self.skill_devices.devices[&quote.public.item].device != quote.public.device {
             return Err(SkillDeviceError::Stale);
         }
@@ -403,13 +420,13 @@ impl Kernel {
             return Err(SkillDeviceError::Busy);
         }
         // A due item heartbeat can advance its inventory revision during reserve.
-        if self
-            .device_intent(context.actor, quote.public.item, quote.revision)
-            .is_err()
-        {
-            self.reserve_device_registries(context.actor, quote.public.item, false)?;
-            return Err(SkillDeviceError::Stale);
-        }
+        let intent = match self.device_intent(context.actor, quote.public.item, quote.revision) {
+            Ok(v) => v,
+            Err(error) => {
+                self.reserve_device_registries(context.actor, quote.public.item, false)?;
+                return Err(error);
+            }
+        };
         let cooldown = match self.preview_skill_device_cooldown(context.actor, quote.public.item) {
             Ok(value) => value,
             Err(error) => {
@@ -418,11 +435,17 @@ impl Kernel {
             }
         };
         // This authorization consumes the confirmation action's sequence once.
-        let skill = match self.characters.propose_skill(
-            context,
-            intent,
-            self.world.body(context.actor).is_ok(),
-        ) {
+        let exists = self.world.body(context.actor).is_ok();
+        let prepared = match intent {
+            DeviceIntent::Skill(intent) => self
+                .characters
+                .propose_skill(context, intent, exists)
+                .map(Into::into),
+            DeviceIntent::Stat(proposal) => self
+                .characters
+                .propose_device(context, exists, |_| Ok(*proposal)),
+        };
+        let skill = match prepared {
             Ok(v) => v,
             Err(error) => {
                 self.reserve_device_registries(context.actor, quote.public.item, false)?;
@@ -603,6 +626,13 @@ impl Kernel {
         } else {
             None
         };
+        let augmentation = match ticket.skill.change {
+            bace_character::DeviceChange::Skill(_) => None,
+            bace_character::DeviceChange::Augmentation(change) => Some((
+                change,
+                self.augmentation_properties(ticket.skill.context.actor, change)?,
+            )),
+        };
         // Both validated under the same single-thread owner; no await or reentry.
         let proposed = self
             .characters
@@ -621,6 +651,9 @@ impl Kernel {
                 .adopt_skill_device_cooldown(ticket.skill.context.actor, proposal);
         }
         let actor = ticket.skill.context.actor;
+        if let Some((change, props)) = augmentation {
+            self.adopt_augmentation(actor, change, props)?;
+        }
         self.refresh_character_skills(actor)
             .map_err(|_| SkillDeviceError::Content)?;
         let item = ticket

@@ -8,6 +8,12 @@ pub struct Encumbrance {
     pub ratio: f32,
     pub modifier: f32,
 }
+impl Encumbrance {
+    /// Pinned GDLE CACQualities::CanJump uses a strict 200% cutoff.
+    pub fn permits_jump(self) -> bool {
+        self.ratio < 2.0
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocomotionError {
     InvalidInput,

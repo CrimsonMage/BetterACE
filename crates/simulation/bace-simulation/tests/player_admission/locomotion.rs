@@ -4,7 +4,15 @@ fn admitted() -> (Kernel, CharacterBinding) {
     admitted_scaled(1.0)
 }
 fn admitted_scaled(scale: f64) -> (Kernel, CharacterBinding) {
-    let (mut kernel, mut input) = fixture();
+    let (kernel, input) = fixture();
+    admit_locomotion(kernel, input, scale)
+}
+
+pub(super) fn admit_locomotion(
+    mut kernel: Kernel,
+    mut input: PreparedPlayerAdmission,
+    scale: f64,
+) -> (Kernel, CharacterBinding) {
     let mut source = (*input.physical_source).clone();
     let mut raw = (*source.weenie).clone();
     raw.properties.floats.push(bace_content::Property {
@@ -51,7 +59,7 @@ fn admitted_scaled(scale: f64) -> (Kernel, CharacterBinding) {
         4,
     )
     .unwrap();
-    let mut profile = (*fixture_locomotion()).clone();
+    let mut profile = (*input.locomotion).clone();
     profile.profile.walk.velocity = Vec3::new(0., 2., 0.);
     profile.profile.run.velocity = Vec3::new(0., 4., 0.);
     profile.profile.sidestep.velocity = Vec3::new(1., 0., 0.);
@@ -77,7 +85,7 @@ fn admitted_scaled(scale: f64) -> (Kernel, CharacterBinding) {
     kernel.character_entered(binding).unwrap();
     (kernel, binding)
 }
-fn command(
+pub(super) fn command(
     binding: CharacterBinding,
     sequence: u32,
     request: LocomotionRequest,
@@ -92,9 +100,10 @@ fn command(
         },
         teleport: 0,
         request,
+        manual_heading: None,
     }
 }
-fn state() -> RawLocomotionState {
+pub(super) fn state() -> RawLocomotionState {
     RawLocomotionState {
         style: 0x8000003d,
         current_hold: 2,
@@ -103,6 +112,270 @@ fn state() -> RawLocomotionState {
         turn: (0, 0, 1.),
     }
 }
+
+fn drop_to_floor(kernel: &mut Kernel, actor: EntityId, height: f32) {
+    let before = kernel.world().combatant(actor).unwrap().health();
+    kernel
+        .enqueue(Command::ServerTeleport {
+            actor,
+            cell: CellId(0x100),
+            position: Vec3::new(0., 0., height),
+        })
+        .unwrap();
+    kernel.step().unwrap();
+    assert_eq!(kernel.world().combatant(actor).unwrap().health(), before);
+    assert!(!kernel.world().body(actor).unwrap().accepted().grounded());
+    for _ in 0..120 {
+        kernel.step().unwrap();
+        if kernel.world().body(actor).unwrap().accepted().grounded() {
+            return;
+        }
+    }
+    panic!("actor did not land on the authored floor");
+}
+
+#[test]
+fn safe_landings_preserve_health_and_a_hard_landing_damages_once() {
+    let (mut kernel, binding) = admitted();
+    let actor = binding.actor;
+    kernel.step().unwrap();
+    let before = kernel.world().combatant(actor).unwrap().health();
+    assert!(
+        kernel
+            .apply_locomotion(command(binding, 1, LocomotionRequest::Jump { extent: 1.0 }))
+            .result
+            .is_ok()
+    );
+    kernel.step().unwrap();
+    assert!(!kernel.world().body(actor).unwrap().accepted().grounded());
+    for _ in 0..60 {
+        kernel.step().unwrap();
+    }
+    assert!(kernel.world().body(actor).unwrap().accepted().grounded());
+    drop_to_floor(&mut kernel, actor, 4.0);
+    assert_eq!(kernel.world().combatant(actor).unwrap().health(), before);
+    assert!(kernel.take_combat_event().is_none());
+
+    drop_to_floor(&mut kernel, actor, 12.0);
+    let after = kernel.world().combatant(actor).unwrap().health();
+    assert!((13..=15).contains(&(before - after)));
+    assert!(matches!(
+        kernel.take_combat_event(),
+        Some(CombatEvent::Damage { target, attacker: None, amount, current, killed: false, .. })
+            if target == actor && amount == before - after && current == after
+    ));
+    for _ in 0..30 {
+        kernel.step().unwrap();
+    }
+    assert_eq!(kernel.world().combatant(actor).unwrap().health(), after);
+    assert!(kernel.take_combat_event().is_none());
+}
+
+#[test]
+fn lethal_landing_stages_one_normal_player_death_without_an_attacker() {
+    let (mut kernel, binding) = admitted();
+    let actor = binding.actor;
+    kernel
+        .configure_player_death_random(
+            Arc::new(bace_random::RandomRoot::new([9; 32], 1).unwrap()),
+            11,
+        )
+        .unwrap();
+    drop_to_floor(&mut kernel, actor, 40.0);
+    assert_eq!(kernel.world().combatant(actor).unwrap().health(), 0);
+    assert!(matches!(
+        kernel.take_combat_event(),
+        Some(CombatEvent::Damage { target, attacker: None, killed: true, .. }) if target == actor
+    ));
+    assert!(matches!(
+        kernel.take_player_death_event(),
+        Some(PlayerDeathEvent::Prepare { actor: victim, killer: None, corpse_killer: None, .. })
+            if victim == actor
+    ));
+    assert!(kernel.player_death_pending(actor));
+    kernel.step().unwrap();
+    assert!(kernel.take_player_death_event().is_none());
+}
+
+fn admitted_with_door_approach(position: Vec3) -> (Kernel, CharacterBinding, EntityId) {
+    use bace_gameplay_api::UseDoor;
+    use bace_geometry::Aabb;
+    use bace_world::DoorCollider;
+
+    let door = EntityId(10);
+    let cell = CellId(0x100);
+    let (kernel, input) = fixture_with_world(|world, geometry| {
+        let shape = CollisionShape::prepare(
+            vec![CollisionSphere {
+                center: Vec3::new(0., 0., 0.5),
+                radius: 0.5,
+            }],
+            0.,
+            0.,
+        )
+        .unwrap();
+        let body = Body::spawn_authored_stationary_geometry(
+            geometry,
+            GeometrySpawn {
+                cell: cell.0,
+                position,
+                shape: Arc::new(shape),
+                capabilities: bace_motion::Capabilities {
+                    speed: 0.,
+                    jump_impulse: 0.,
+                },
+                heading: 0.,
+                maximum_turn_rate: 0.,
+            },
+        )
+        .unwrap();
+        world
+            .insert(Actor {
+                id: door,
+                cell,
+                body,
+            })
+            .unwrap();
+    });
+    let (mut kernel, binding) = admit_locomotion(kernel, input, 1.);
+    let animation = |ethereal| PreparedDoorAnimation {
+        duration_ticks: 2,
+        hooks: vec![PreparedDoorHook {
+            offset_ticks: 1,
+            ethereal,
+        }],
+    };
+    kernel
+        .register_door(
+            door,
+            PreparedDoor {
+                collider: DoorCollider {
+                    cell,
+                    position,
+                    bounds: Aabb::new(
+                        position - Vec3::new(0.5, 0.5, 0.),
+                        position + Vec3::new(0.5, 0.5, 1.),
+                    )
+                    .unwrap(),
+                    solid: true,
+                },
+                style: 0x003d,
+                initially_open: false,
+                initially_locked: false,
+                lock_code: None,
+                reset_interval_ticks: None,
+                use_radius: 1.,
+                open: animation(true),
+                close: animation(false),
+            },
+        )
+        .unwrap();
+    kernel
+        .enqueue(Command::UseDoor {
+            context: ActionContext {
+                actor: binding.actor,
+                account: binding.account,
+                session: binding.session,
+                sequence: 1,
+            },
+            request: UseDoor { door },
+        })
+        .unwrap();
+    kernel.step().unwrap();
+    (kernel, binding, door)
+}
+
+#[test]
+fn manual_movement_reclaims_the_admitted_style_during_a_door_approach() {
+    use bace_gameplay_api::DoorChange;
+    use bace_gameplay_api::visibility::{AcceptedMoveParameters, ServerMovementGoal};
+
+    let (mut kernel, binding, door) = admitted_with_door_approach(Vec3::new(0., 8., 0.));
+    assert!(
+        kernel
+            .world()
+            .body(binding.actor)
+            .unwrap()
+            .server_move()
+            .is_some()
+    );
+    let view = kernel.world().accepted_object_view(binding.actor).unwrap();
+    let goal = view.motion.unwrap().unwrap().goal.unwrap();
+    // Pinned GDLE CUseEventData::MoveToUse takes the default MovementParameters
+    // and replaces min_distance with the authored Use radius.
+    let ServerMovementGoal::MoveToObject {
+        target, parameters, ..
+    } = goal.goal
+    else {
+        panic!("door approach did not publish MoveToObject");
+    };
+    assert_eq!(target, door);
+    assert_eq!(
+        parameters,
+        AcceptedMoveParameters {
+            flags: 0x1f09ee0f,
+            distance_to_object: 0.6,
+            min_distance: 1.0,
+            fail_distance: f32::MAX,
+            speed: 1.0,
+            walk_run_threshold: 15.0,
+            desired_heading: 0.0,
+        }
+    );
+    assert!(
+        kernel
+            .apply_locomotion(command(binding, 2, LocomotionRequest::State(state())))
+            .result
+            .is_ok()
+    );
+    kernel.step().unwrap();
+    assert_eq!(
+        kernel.take_door_outcome().unwrap().result,
+        Ok(DoorChange::Unchanged)
+    );
+}
+
+#[test]
+fn authorized_jump_cancels_door_approach_and_its_turn_once() {
+    use bace_gameplay_api::DoorChange;
+
+    let (mut kernel, binding, _) = admitted_with_door_approach(Vec3::new(8., 0., 0.));
+    let actor = binding.actor;
+    let body = kernel.world().body(actor).unwrap();
+    let heading = body.accepted().heading_radians();
+    assert!(body.server_move().is_some());
+    assert!(body.server_turn().is_some());
+    assert_ne!(heading, 0.0, "door approach must turn before the jump");
+
+    let mut jump = command(binding, 2, LocomotionRequest::Jump { extent: 1.0 });
+    jump.teleport = 1;
+    assert_eq!(
+        kernel.apply_locomotion(jump).result,
+        Err(LocomotionRejection::Stale)
+    );
+    assert!(kernel.world().body(actor).unwrap().server_move().is_some());
+    assert!(kernel.take_door_outcome().is_none());
+
+    jump.teleport = 0;
+    let accepted = kernel.apply_locomotion(jump).result.unwrap();
+    let motion = accepted.view.motion.unwrap().unwrap();
+    assert!(motion.goal.is_none());
+    assert_eq!(motion.forward_motion, 0x41000003);
+    assert_eq!(
+        kernel.apply_locomotion(jump).result,
+        Err(LocomotionRejection::Stale)
+    );
+    kernel.step().unwrap();
+    let body = kernel.world().body(actor).unwrap();
+    assert_eq!(body.accepted().heading_radians(), heading);
+    assert!(!body.accepted().grounded());
+    assert_eq!(
+        kernel.take_door_outcome().unwrap().result,
+        Ok(DoorChange::Unchanged)
+    );
+    assert!(kernel.take_door_outcome().is_none());
+}
+
 #[test]
 fn independent_body_cursor_rejects_replayed_state_and_jump() {
     let (mut kernel, binding) = admitted();
@@ -234,6 +507,78 @@ fn accepted_raw_controls_move_through_collision_and_observations_never_teleport(
             < 20.0
     );
 }
+
+#[test]
+fn client_yaw_anchors_a_continuous_run_and_turn() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let (mut kernel, binding) = admitted();
+    kernel.step().unwrap();
+    let before = kernel.world().body(binding.actor).unwrap().accepted();
+    assert!(before.grounded());
+    let mut raw = state();
+    raw.turn.0 = 0x6500_000d;
+    let mut movement = command(binding, 1, LocomotionRequest::State(raw));
+    movement.manual_heading = Some(-FRAC_PI_2);
+    let reply = kernel.apply_locomotion(movement).result.unwrap();
+    let origin = before.position();
+    assert_eq!(reply.view.position, [origin.x, origin.y, origin.z]);
+    let mut previous = origin;
+    for tick in 0..8 {
+        kernel.step().unwrap();
+        let pos = kernel
+            .world()
+            .body(binding.actor)
+            .unwrap()
+            .accepted()
+            .position();
+        assert!(
+            pos.x > previous.x,
+            "holding turn interrupted forward motion at tick {tick}: {previous:?} to {pos:?}"
+        );
+        previous = pos;
+    }
+    let moved = kernel.world().body(binding.actor).unwrap().accepted();
+    // GDLE applies forward and turn together. With the fixture's 1 rad/s
+    // turn modifier and the run hold (1.5x), eight 30 Hz ticks turn 0.4 rad.
+    assert!((moved.heading_radians() - (3.0 * FRAC_PI_2 + 0.4)).abs() < 1e-5);
+    assert!(moved.position().x > origin.x + 0.5);
+    assert!(moved.position().y > origin.y);
+
+    let mut observation = command(binding, 2, LocomotionRequest::ObservePosition);
+    observation.manual_heading = Some(PI);
+    let reply = kernel.apply_locomotion(observation).result.unwrap();
+    assert_eq!(reply.view.heading_radians, PI);
+    assert_ne!(reply.view.position, [origin.x, origin.y, origin.z]);
+    assert_eq!(
+        kernel.apply_locomotion(movement).result,
+        Err(LocomotionRejection::Stale)
+    );
+    observation.context.sequence += 1;
+    observation.teleport = 1;
+    assert_eq!(
+        kernel.apply_locomotion(observation).result,
+        Err(LocomotionRejection::Stale)
+    );
+    observation.teleport = 0;
+    observation.manual_heading = Some(f32::NAN);
+    assert_eq!(
+        kernel.apply_locomotion(observation).result,
+        Err(LocomotionRejection::Invalid)
+    );
+    let after = kernel.world().body(binding.actor).unwrap().accepted();
+    assert_eq!(after.heading_radians(), PI);
+    assert_eq!(after.position(), moved.position());
+
+    let mut released = command(binding, 4, LocomotionRequest::State(state()));
+    released.manual_heading = Some(PI);
+    kernel.apply_locomotion(released).result.unwrap();
+    for _ in 0..8 {
+        kernel.step().unwrap();
+    }
+    let after_release = kernel.world().body(binding.actor).unwrap().accepted();
+    assert_eq!(after_release.heading_radians(), PI);
+    assert!(after_release.position().y < moved.position().y);
+}
 #[test]
 fn jump_debits_live_stamina_once_and_rejects_airborne_replays_and_epoch_mismatch() {
     let (mut kernel, binding) = admitted();
@@ -291,6 +636,68 @@ fn jump_debits_live_stamina_once_and_rejects_airborne_replays_and_epoch_mismatch
         kernel.apply_locomotion(stale).result,
         Err(LocomotionRejection::Stale)
     );
+}
+
+#[test]
+fn carried_burden_at_the_cutoff_blocks_jump_without_spending_stamina() {
+    use bace_inventory::{InventoryItem, ItemPlace};
+    for (weight, expected) in [
+        (29_999, None),
+        (30_000, Some(LocomotionRejection::TooEncumbered)),
+    ] {
+        let (kernel, mut input) = fixture();
+        let actor = input.binding.actor;
+        input.containers[0].burden_limit = 45_000;
+        let (mut kernel, binding) = admit_locomotion(kernel, input, 1.0);
+        kernel
+            .register_inventory_item(InventoryItem {
+                id: EntityId(0x8000_1234),
+                revision: 1,
+                template: 100,
+                stack_key: 100,
+                place: ItemPlace::Contained {
+                    container: actor,
+                    slot: 0,
+                    equipped: 0,
+                },
+                structure: None,
+                stack: 1,
+                maximum_stack: 1,
+                unit_burden: weight,
+                unit_value: 1,
+                pack_slot: false,
+                is_container: false,
+                attuned: false,
+                trade_reserved: false,
+                active_pet: false,
+                unique: false,
+                quest_allowed: true,
+                valid_wield: 0,
+                incompatible_wield: 0,
+                wield_requirements_met: true,
+            })
+            .unwrap();
+        kernel.step().unwrap();
+        let result = kernel
+            .apply_locomotion(command(binding, 1, LocomotionRequest::Jump { extent: 1.0 }))
+            .result;
+        assert_eq!(result.err(), expected);
+        kernel.step().unwrap();
+        let grounded = kernel.world().body(actor).unwrap().accepted().grounded();
+        let stamina = kernel
+            .world()
+            .vital(actor, EntityVital::Stamina)
+            .unwrap()
+            .current;
+        assert_eq!(
+            (grounded, stamina),
+            if expected.is_some() {
+                (true, 50)
+            } else {
+                (false, 28)
+            }
+        );
+    }
 }
 
 #[test]

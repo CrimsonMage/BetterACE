@@ -23,7 +23,18 @@ impl GameRuntime {
     }
     fn project_magic_observer(&mut self, event: &MagicEvent) -> Result<bool, String> {
         match event {
+            MagicEvent::ProjectileExploded { actor, guid, .. }
+            | MagicEvent::ProjectileRemoved { actor, guid, .. }
+                if self
+                    .magic
+                    .projectiles
+                    .get(actor)
+                    .is_none_or(|p| p.prepared.incarnation != guid.0) =>
+            {
+                Err("stale magic projectile incarnation".into())
+            }
             MagicEvent::ProjectileCreated {
+                guid,
                 actor,
                 template,
                 launch,
@@ -33,6 +44,16 @@ impl GameRuntime {
                 let launch = launch
                     .as_ref()
                     .ok_or("production magic launch has no accepted audience")?;
+                if !guid.is_transient()
+                    || launch.view.entity != *actor
+                    || self
+                        .magic
+                        .projectiles
+                        .get(actor)
+                        .is_some_and(|p| p.prepared.incarnation != guid.0)
+                {
+                    return Err("stale magic projectile creation".into());
+                }
                 if !self.magic.projectiles.contains_key(actor) {
                     if self.magic.projectiles.len() >= 4096 {
                         return Ok(false);
@@ -42,7 +63,12 @@ impl GameRuntime {
                         .projectile_visibility
                         .get(template)
                         .ok_or("spell projectile cold visibility template absent")?;
-                    let prepared = template.instantiate(*actor, launch.tick.max(1), 1)?;
+                    let mut prepared = template.instantiate(*actor, guid.0, 1)?;
+                    let instance = self.visibility.service.begin_projectile(*actor, *guid)?;
+                    Arc::make_mut(&mut prepared.description)
+                        .physics
+                        .sequences
+                        .instance = instance;
                     self.magic.projectiles.insert(
                         *actor,
                         ProjectilePresentation {
@@ -106,14 +132,18 @@ impl GameRuntime {
                     },
                 )
             }
-            MagicEvent::ProjectileRemoved { actor, tick } => {
+            MagicEvent::ProjectileRemoved {
+                actor, tick, guid, ..
+            } => {
                 if self.pending_reward_observers().is_some() || self.observer_output.has_pending() {
                     return Ok(false);
                 }
-                self.visibility
-                    .service
-                    .retire_object(*actor, *tick)
-                    .map_err(|e| format!("spell projectile retirement retained: {e:?}"))?;
+                self.visibility.service.retire_projectile(
+                    *actor,
+                    *guid,
+                    *tick,
+                    self.last_elapsed,
+                )?;
                 self.magic.projectiles.remove(actor);
                 Ok(true)
             }
@@ -211,3 +241,6 @@ impl GameRuntime {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests;

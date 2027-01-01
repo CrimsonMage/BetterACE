@@ -70,11 +70,8 @@ impl Magic {
                             .fork(b"fellow_resist", u64::from(id.0))
                             .map_err(|_| CastRejection::InvalidState)?;
                         let skill = attempt.cast_skill;
-                        let defense = self.casters.get(&id).map_or(0, |c| c.magic_defense);
-                        if bace_magic::resisted(skill, defense, unit(&mut stream)?)
-                            .map_err(|_| CastRejection::InvalidState)?
-                            .0
-                        {
+                        let defense = self.effective_magic_defense(world, id);
+                        if spell_resisted(skill, defense, &mut stream)? {
                             denied.push((id, CastRejection::Resisted));
                             continue;
                         }
@@ -98,6 +95,7 @@ impl Magic {
                     let pool = vital_after_cost(world, id, entity_vital(*vital), actor, cost)?;
                     let change = if self.damage_profiles.contains_key(&actor) {
                         self.native_boost_heal(
+                            world,
                             attempt.origin,
                             id,
                             *vital,
@@ -136,26 +134,23 @@ impl Magic {
                 self.commit_vitals(world, actor, cost, &changes)?;
             }
             SpellEffect::FellowshipEnchantment(spec) => {
+                let entry = self.cast_enchantment(
+                    world,
+                    attempt.origin,
+                    spell,
+                    spec,
+                    attempt.item_cast.is_some(),
+                )?;
                 let mut proposals = Vec::new();
                 for id in accepted {
                     let registry = self
                         .registries
                         .get(&id)
                         .ok_or(CastRejection::MissingAssets)?;
-                    let entry = EnchantmentEntry {
-                        spell: spell.id,
-                        caster: actor.0,
-                        school: spell.school,
-                        spec: spec.clone(),
-                        start_time: 0.0,
-                        is_set_spell: spec.set_id.is_some(),
-                        is_level8_aura: false,
-                        metadata: self.metadata_for(spell.id, spec),
-                    };
                     proposals.push((
                         id,
                         registry
-                            .propose_add(entry, now, false)
+                            .propose_add(entry.clone(), now, false)
                             .map_err(|_| CastRejection::Capacity)?,
                     ));
                 }
@@ -181,6 +176,7 @@ impl Magic {
                 }
             }
             SpellEffect::FellowshipDispel(spec) => {
+                let count = Self::dispel_count(spec, random)?;
                 let mut removals = Vec::new();
                 for id in accepted {
                     let registry = self
@@ -201,7 +197,7 @@ impl Magic {
                             as usize;
                         entries.swap(i, j);
                     }
-                    entries.truncate(spec.count as usize);
+                    entries.truncate(count);
                     if !entries.is_empty() && registry.revision() == u64::MAX {
                         return Err(CastRejection::InvalidState);
                     }

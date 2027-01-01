@@ -41,6 +41,13 @@ fn accepted_contact_waits_for_exact_proc_receipts_and_cloak_heal_precedes_hp_wri
         combat.apply(&mut world, EntityId(1), CombatRequest::CancelAttack, 0.1),
         Err(CombatRejection::Busy)
     );
+    assert_eq!(combat.pending_physical_proc(), Some(request.clone()));
+    assert!(
+        !combat
+            .physical_events
+            .iter()
+            .any(|e| matches!(e, PhysicalCombatEvent::AttackCancelled { .. }))
+    );
     let mut receipt = PhysicalProcReceipt {
         key: request.key(),
         phase: request.phase(),

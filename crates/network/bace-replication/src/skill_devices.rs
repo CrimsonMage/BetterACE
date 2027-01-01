@@ -100,41 +100,34 @@ pub fn project_skill_device(
         steps.push(xp());
     }
     steps.push(InventoryProjection::Skill(change.after));
-    let broadcast = format!(
-        "{} has acquired the {} augmentation!",
-        view.actor_name, view.device_name
-    );
     if view.kind == SkillDeviceKind::Augment {
         steps.extend(consumption);
-        steps.push(InventoryProjection::PrivateProperty {
-            property: augmentation,
-            value: PropertyValue::Int(1),
-        });
-        steps.push(xp());
-        steps.push(InventoryProjection::Group(GroupEvent::ErrorWithString {
-            code,
-            text: view.device_name,
-        }));
-        steps.push(InventoryProjection::Effect(CombatEffect::Script {
-            object_id: binding.actor.0,
-            script_id: 0x9d,
-            speed: 1.,
-        }));
-        steps.push(InventoryProjection::System {
-            text: &broadcast,
-            chat_type: 0,
-        });
-    } else {
-        steps.push(InventoryProjection::PrivateProperty {
-            property: 24,
-            value: PropertyValue::Int(change.available_skill_credits as i32),
-        });
-        steps.push(InventoryProjection::Group(GroupEvent::ErrorWithString {
-            code,
-            text: name,
-        }));
-        steps.extend(consumption);
+        return project_augmentation(
+            events,
+            binding,
+            AugmentationView {
+                stat: augmentation,
+                rank: 1,
+                available_experience: view.available_experience,
+                actor_name: view.actor_name,
+                device_name: view.device_name,
+            },
+            steps,
+            items,
+            actor,
+            objects,
+            limits,
+        );
     }
+    steps.push(InventoryProjection::PrivateProperty {
+        property: 24,
+        value: PropertyValue::Int(change.available_skill_credits as i32),
+    });
+    steps.push(InventoryProjection::Group(GroupEvent::ErrorWithString {
+        code,
+        text: name,
+    }));
+    steps.extend(consumption);
     let owner = events.project_inventory_with_actor(
         binding,
         &steps,
@@ -143,11 +136,88 @@ pub fn project_skill_device(
         objects,
         limits,
     )?;
-    let observers = if view.kind == SkillDeviceKind::Augment {
-        owner.messages[owner.messages.len() - 2..].to_vec()
-    } else {
-        vec![]
+    Ok(SkillDeviceBatch {
+        owner,
+        observers: vec![],
+    })
+}
+
+pub struct AugmentationView<'a> {
+    pub stat: u32,
+    pub rank: i32,
+    pub available_experience: u64,
+    pub actor_name: &'a str,
+    pub device_name: &'a str,
+}
+/// ACE AugTypeHelper.GetEffect and AugmentationDevice.DoAugmentation. The
+/// caller supplies any preceding attribute, capacity or skill update followed
+/// by the accepted removal/stack change. All counters are staged together.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same atomic projection owners as project_skill_device"
+)]
+pub fn project_augmentation(
+    events: &mut EventSequencer,
+    binding: CharacterBinding,
+    view: AugmentationView<'_>,
+    steps: Vec<InventoryProjection<'_>>,
+    items: &mut BTreeMap<EntityId, Sequences>,
+    actor: &mut Sequences,
+    objects: ObjectCodecLimits,
+    limits: BatchLimits,
+) -> Result<SkillDeviceBatch, SessionProjectionError> {
+    let script_id = match view.stat {
+        218..=223 => 0x9c,
+        224..=228 => 0x9d,
+        240..=246 => 0x9e,
+        229..=238 | 294..=302 | 309 | 310 | 326 | 328 => 0x9f,
+        _ => return Err(SessionProjectionError::InvalidProjection),
     };
+    if steps.is_empty()
+        || steps.len() > 17
+        || view.rank <= 0
+        || view.available_experience > i64::MAX as u64
+        || [view.actor_name, view.device_name]
+            .iter()
+            .any(|n| n.is_empty() || n.len() > limits.max_string_bytes)
+    {
+        return Err(SessionProjectionError::InvalidProjection);
+    }
+    let broadcast = format!(
+        "{} has acquired the {} augmentation!",
+        view.actor_name, view.device_name
+    );
+    let mut projected = steps;
+    projected.push(InventoryProjection::PrivateProperty {
+        property: view.stat,
+        value: PropertyValue::Int(view.rank),
+    });
+    projected.push(InventoryProjection::PrivateProperty {
+        property: 2,
+        value: PropertyValue::Int64(view.available_experience as i64),
+    });
+    projected.push(InventoryProjection::Group(GroupEvent::ErrorWithString {
+        code: 0x55b,
+        text: view.device_name,
+    }));
+    projected.push(InventoryProjection::Effect(CombatEffect::Script {
+        object_id: binding.actor.0,
+        script_id,
+        speed: 1.,
+    }));
+    projected.push(InventoryProjection::System {
+        text: &broadcast,
+        chat_type: 0,
+    });
+    let owner = events.project_inventory_with_actor(
+        binding,
+        &projected,
+        items,
+        Some(actor),
+        objects,
+        limits,
+    )?;
+    let observers = owner.messages[owner.messages.len() - 2..].to_vec();
     Ok(SkillDeviceBatch { owner, observers })
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,18 +296,25 @@ pub fn skill_device_prompt(
                 "trained to untrained"
             }
         ),
-        SkillDeviceKind::Augment => {
-            let digits = augmentation_cost.to_string();
-            let mut number = String::with_capacity(digits.len() + 6);
-            for (i, c) in digits.chars().enumerate() {
-                if i > 0 && (digits.len() - i).is_multiple_of(3) {
-                    number.push(',');
-                }
-                number.push(c);
-            }
-            format!(
-                "This action will augment your character with {device_name} and will cost {number} available experience."
-            )
-        }
+        SkillDeviceKind::Augment => return augmentation_prompt(device_name, augmentation_cost),
     })
+}
+pub fn augmentation_prompt(
+    device_name: &str,
+    augmentation_cost: u64,
+) -> Result<String, SessionProjectionError> {
+    if device_name.is_empty() || device_name.len() > 4096 || augmentation_cost > i64::MAX as u64 {
+        return Err(SessionProjectionError::InvalidProjection);
+    }
+    let digits = augmentation_cost.to_string();
+    let mut number = String::with_capacity(digits.len() + 6);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            number.push(',');
+        }
+        number.push(c);
+    }
+    Ok(format!(
+        "This action will augment your character with {device_name} and will cost {number} available experience."
+    ))
 }

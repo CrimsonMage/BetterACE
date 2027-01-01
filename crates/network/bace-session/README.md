@@ -8,12 +8,27 @@ This kernel does not verify passwords, allocate player identities, send characte
 
 `validate_password_login` now applies official client version 1802 and account-length gates, explicitly rejects unsupported authentication types, and returns borrowed redacted credentials. The account-override field grants no impersonation. Actual password/account-disabled validation MUST still occur through `bace-auth` before challenge initiation. Empty/control account names and empty passwords are rejected for native fresh accounts.
 
+Use the ACE launcher mode for BetterACE. The installed retail client was run
+against a private UDP listener with synthetic credentials. It sent
+`AccountPassword` (type 2) for `-a ACCOUNT -v PASSWORD -h HOST:PORT` and for
+`-h HOST -p PORT -a ACCOUNT -v PASSWORD`. The GDLE launcher mode,
+`-h HOST -p PORT -a ACCOUNT:PASSWORD`, sent `Account` (type 1) with the combined
+credential in the account field. Pinned GDLE accepts both forms. Pinned ACE
+requires the type-2 form for direct password logins, as does BetterACE. The
+source pins and retail executable fingerprint are recorded in
+`docs/divergences.toml`.
+
 
 `SessionRegistry` owns bounded endpoint slots and fresh generations. Expiry marks
 work for termination but does not release an active world slot; owner-side drain
 completion is required. Late authentication or drain results cannot change a
 reused slot. `AccountSessions` keeps one account owner and at most one pending
 replacement; old-owner drain is mandatory before promotion.
+
+The network owner skips the slot scan until a cached lower bound on the earliest
+deadline is due. New admissions and verified logins can lower the bound.
+Validated activity only extends a deadline, so it leaves the cached bound valid.
+The due scan uses each session's exact deadline and retains the slot for drain.
 
 `decode_progression` maps the three implemented XP raise actions to typed gameplay
 requests using authenticated identity. Wrong-state, malformed, invalid-target and
@@ -55,8 +70,9 @@ the runtime/simulation owners. Decoder coverage does not establish playable reca
 
 `decode_locomotion` binds MoveToState, Jump and AutonomousPosition to the entered
 session and preserves wire epochs for the canonical replication owner to check.
-Reported position, velocity, contact, object IDs and spell IDs remain diagnostics;
-the typed simulation request contains no accepted physical state. Raw physics
+MoveToState and AutonomousPosition supply manual facing as yaw from the pinned
+ACE WXYZ rotation fields. Client origin, cell, velocity, contact, object IDs and
+spell IDs remain observations. Raw physics
 state defaults follow the pinned ACE physics `RawMotionState.InitDefaults`.
 Action nodes are observation-only on this path; client emote admission is not
 implemented by the locomotion adapter. Nonfinite observations, excessive action

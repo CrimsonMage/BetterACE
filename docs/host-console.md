@@ -81,5 +81,5 @@ does not construct or duplicate the mapped game catalog.
 
 The host also exposes the [reviewed content inbox](content-inbox.md). It maps the
 accepted pack for bounded review and queues the confirmed candidate in
-PostgreSQL. The game child owns pack writes, generation adoption and save-pressure
+SQLite. The game child owns pack writes, generation adoption and save-pressure
 coordination.

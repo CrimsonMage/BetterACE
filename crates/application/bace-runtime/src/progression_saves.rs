@@ -169,10 +169,13 @@ pub fn restore_progression(
     let available = p.int64s.iter().find(|v| v.id == 6).map(|v| v.value);
     let maximum = p.int64s.iter().find(|v| v.id == 7).map(|v| v.value);
     match (available, maximum) {
-        (None, None) => {}
-        (Some(available), Some(maximum)) => {
+        (None | Some(0), None) => {}
+        (available, Some(maximum)) => {
             state = state
-                .with_luminance(LuminanceState { available, maximum })
+                .with_luminance(LuminanceState {
+                    available: available.unwrap_or(0),
+                    maximum,
+                })
                 .map_err(|_| ProgressionSaveError::InvalidProgression)?;
         }
         _ => return Err(ProgressionSaveError::InvalidProperty(6)),
@@ -288,7 +291,11 @@ pub fn freeze_progression(
         }
     }
     if let Some(lum) = state.luminance() {
-        put(&mut p.int64s, 6, lum.available);
+        // A maximum may be unlocked before any grant. Preserve an absent
+        // zero balance so a same-revision capture has identical bytes.
+        if lum.available != 0 || p.int64s.iter().any(|v| v.id == 6) {
+            put(&mut p.int64s, 6, lum.available);
+        }
         put(&mut p.int64s, 7, lum.maximum);
     }
     next.player.entity.mutation_revision = state.revision();

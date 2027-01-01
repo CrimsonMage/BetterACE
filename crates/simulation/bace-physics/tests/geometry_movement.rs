@@ -185,18 +185,118 @@ fn body_ground_jump_fall_and_failed_teleport_are_atomic() {
         )
         .is_err()
     );
-    body.authorize_jump(0.46).unwrap();
+    // This jump's apex exceeds the gameplay fall-damage threshold. Landing at
+    // the original height still reports only the drop below that height.
+    body.authorize_jump(12.0).unwrap();
     body.step_geometry(&r, 1, 7, &[]).unwrap();
     assert!(body.accepted().position().z > 0.0);
     let prior = body.accepted();
     assert!(body.teleport_geometry(&r, 2, Vec3::ZERO, 7, &[]).is_err());
     assert_eq!(body.accepted(), prior);
-    for _ in 0..60 {
-        body.step_geometry(&r, 1, 7, &[]).unwrap();
+    let mut landing = None;
+    for _ in 0..120 {
+        let (_, impact) = body
+            .step_geometry_with_landing(&r, 1, 7, &[], &[], None)
+            .unwrap();
+        if let Some(impact) = impact {
+            assert!(landing.replace(impact).is_none());
+        }
     }
+    assert!(landing.unwrap().drop_meters() < 1.0);
     assert!(body.accepted().grounded());
     assert!(body.accepted().position().z.abs() < 0.001);
 }
+#[test]
+fn walking_off_a_ledge_falls_without_a_jump_despite_repeated_pose_reports() {
+    let mut cell = region(false).cell(1).unwrap().clone();
+    cell.faces.push(face(&[
+        [0., 0., 4.],
+        [3., 0., 4.],
+        [3., 10., 4.],
+        [0., 10., 4.],
+    ]));
+    let geometry = GeometryRegion::prepare(vec![cell]).unwrap();
+    let mut body = Body::spawn_geometry(
+        &geometry,
+        GeometrySpawn {
+            cell: 1,
+            position: Vec3::new(2., 5., 4.),
+            shape: std::sync::Arc::new(shape()),
+            capabilities: bace_motion::Capabilities {
+                speed: 5.,
+                jump_impulse: 3.,
+            },
+            heading: 0.,
+            maximum_turn_rate: 2.,
+        },
+    )
+    .unwrap();
+    body.step_geometry(&geometry, 1, 7, &[]).unwrap();
+    assert!(body.accepted().grounded());
+    let walk = bace_motion::MotionIntent::new(Vec3::new(1., 0., 0.), false).unwrap();
+    body.submit_intent(0, 1, walk).unwrap();
+    let mut falling_ticks = 0;
+    for _ in 0..40 {
+        let state = body.accepted();
+        let mut prediction = state.position();
+        prediction.z = 4.;
+        assert_eq!(body.observe(0, prediction).unwrap(), state);
+        if !state.grounded() {
+            assert!(body.authorize_jump(1.).is_err());
+            falling_ticks += 1;
+        }
+        let (_, landing) = body
+            .step_geometry_with_landing(&geometry, 1, 7, &[], &[], None)
+            .unwrap();
+        let next = body.accepted();
+        if let Some(impact) = landing {
+            assert!(falling_ticks > 10);
+            assert!((impact.drop_meters() - 4.).abs() < 0.25);
+            assert!(next.grounded());
+            assert!(next.position().z.abs() < 0.001);
+            return;
+        }
+        if !state.grounded() {
+            assert!(next.position().z < state.position().z);
+        }
+    }
+    panic!("no landing after leaving the upper floor");
+}
+#[test]
+fn primary_sphere_crosses_a_raised_portal_without_using_the_feet_origin() {
+    let mut left = region(false).cell(1).unwrap().clone();
+    left.boundary[1].distance = 5.;
+    let mut right = left.clone();
+    right.id = 2;
+    right.boundary[0].distance = -5.;
+    right.boundary[1].distance = 10.;
+    left.portals.push(CellPortalGeometry {
+        destination: right.id,
+        polygon: face(&[[5., 0., 0.5], [5., 10., 0.5], [5., 10., 3.], [5., 0., 3.]]).polygon,
+        translation: Vec3::ZERO,
+    });
+    let region = GeometryRegion::prepare(vec![left, right]).unwrap();
+    let movement = |start, y| {
+        region.move_body(GeometryStep {
+            cell: 1,
+            position: Vec3::new(start, y, 0.),
+            velocity: Vec3::new(10., 0., 0.),
+            seconds: 0.1,
+            shape: &shape(),
+            dynamics: &[],
+            ignore: 7,
+            allowed_restrictions: &[],
+            was_grounded: true,
+            player_status: None,
+        })
+    };
+    for start in [4.5, 5.] {
+        let accepted = movement(start, 2.).unwrap();
+        assert_eq!(accepted.cell, 2);
+        assert_eq!(accepted.position, Vec3::new(start + 1., 2., 0.));
+    }
+}
+
 #[test]
 fn portal_neighbor_wall_and_actor_are_swept_before_crossing() {
     let mut left = region(false).cell(1).unwrap().clone();

@@ -7,13 +7,9 @@ bind_address = "127.0.0.1:9000"
 # Name shown to game clients during login (1-128 printable ASCII characters).
 world_name = "BetterACE"
 
-# A nonempty PostgreSQL URL in this environment variable takes precedence.
+# A nonempty SQLite URL in this environment variable takes precedence.
 database_url_env = "BACE_DATABASE_URL"
-
-# On Unix, `cargo run -p bace-cli -- local-database` provisions a private
-# passwordless local database and prints its exact socket URL. Paste that URL
-# below if you prefer a local setting; do not commit a credential-bearing URL.
-# database_url = "postgresql:///betterace?host=<absolute-private-socket-directory>&user=betterace"
+database_url = "sqlite://.local/betterace.sqlite3"
 
 # Conventional local paths. These names alone do not provision DAT assets,
 # an accepted world pack, or the private RNG key required for game readiness.

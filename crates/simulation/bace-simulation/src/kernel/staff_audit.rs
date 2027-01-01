@@ -12,6 +12,19 @@ impl Kernel {
         texts: Vec<String>,
         sudo: bool,
     ) -> Result<(), StaffError> {
+        let events = self.prepare_staff_audit(context, texts)?;
+        self.authorize_staff(context, 2, sudo)?;
+        self.publish_staff_audit(events);
+        Ok(())
+    }
+
+    /// Build without consuming a social sequence. Callers must authorize the
+    /// action and complete its mutation before publishing these events.
+    pub(super) fn prepare_staff_audit(
+        &self,
+        context: ActionContext,
+        texts: Vec<String>,
+    ) -> Result<Vec<SocialEvent>, StaffError> {
         if texts.is_empty()
             || texts.len() > 2
             || texts
@@ -28,7 +41,6 @@ impl Kernel {
             .checked_add(texts.len() as u64)
             .ok_or(StaffError::Overflow)?;
         let unix_seconds = self.social_now().map_err(|_| StaffError::Overflow)?;
-        self.authorize_staff(context, 2, sudo)?;
         let sender_name = self
             .social
             .directory
@@ -42,22 +54,17 @@ impl Kernel {
             .social
             .directory
             .online()
-            .filter(|id| {
-                self.social
-                    .directory
-                    .preferences(*id)
-                    .is_some_and(|preferences| preferences.channels.contains(&4))
-            })
+            .filter(|id| self.social.directory.receives_audit(*id))
             .take(4097)
             .collect();
         if recipients.len() > 4096 {
             return Err(StaffError::Capacity);
         }
+        let mut prepared = Vec::with_capacity(texts.len());
         for text in texts {
-            self.social.sequence += 1;
-            self.social.events.push_back(SocialEvent::Chat {
+            prepared.push(SocialEvent::Chat {
                 accepted: AcceptedChat {
-                    sequence: self.social.sequence,
+                    sequence: self.social.sequence + prepared.len() as u64 + 1,
                     unix_seconds,
                     sender: context.actor,
                     sender_name: sender_name.clone(),
@@ -68,7 +75,12 @@ impl Kernel {
                 recipients: recipients.clone(),
             });
         }
-        Ok(())
+        Ok(prepared)
+    }
+
+    pub(super) fn publish_staff_audit(&mut self, events: Vec<SocialEvent>) {
+        self.social.sequence += events.len() as u64;
+        self.social.events.extend(events);
     }
 }
 

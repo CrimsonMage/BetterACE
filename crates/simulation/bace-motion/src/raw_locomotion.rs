@@ -39,10 +39,24 @@ pub fn interpret_raw_controls(raw: RawLocomotion) -> Result<LocomotionAxes, Moti
             },
         ))
     };
-    let (forward, forward_run) = axis(raw.forward, 0x45000005, 0x45000006, 0x41000003)?;
+    let rest = LocomotionAxes::REST_POSES
+        .contains(&raw.forward.0)
+        .then_some(raw.forward.0);
+    // Retained poses are stationary at the authored rate. Reject conflicting
+    // axes even when their supplied speed would suppress the movement.
+    if rest.is_some() && (raw.forward.2 != 1.0 || raw.sidestep.0 != 0 || raw.turn.0 != 0) {
+        return Err(MotionError::Capabilities);
+    }
+    let (forward, forward_run) = axis(
+        raw.forward,
+        0x45000005,
+        0x45000006,
+        rest.unwrap_or(0x41000003),
+    )?;
     let (sidestep, sidestep_run) = axis(raw.sidestep, 0x6500000f, 0x65000010, 0)?;
     let (turn, turn_run) = axis(raw.turn, 0x6500000d, 0x6500000e, 0)?;
     Ok(LocomotionAxes {
+        rest,
         forward,
         sidestep,
         turn,

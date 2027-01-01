@@ -1,0 +1,332 @@
+use super::*;
+use bace_content::{Emote, EmoteAction};
+use bace_emotes::{NativeLimits, NativeProgram};
+use bace_entity::{Actor, Combatant, CombatantProfile, VitalPool};
+use bace_gameplay_api::{CastOrigin, CastRejection, CastRequest, NpcOperation, NpcTextKind};
+use bace_geometry::{Aabb, Vec3};
+use bace_magic::{MagicSchool, PreparedSpell, SpellEffect, Vital};
+use bace_motion::Capabilities;
+use bace_physics::{Body, SyntheticScene};
+
+const CELL: bace_types::CellId = bace_types::CellId(0x1234_0001);
+const MONSTER: EntityId = EntityId(10);
+const PLAYER: EntityId = EntityId(20);
+
+const STILL: Capabilities = Capabilities {
+    speed: 0.,
+    jump_impulse: 0.,
+};
+
+fn profile(player: bool) -> CombatantProfile {
+    CombatantProfile {
+        maximum_health: 100,
+        melee_damage: 1,
+        melee_range: 1.,
+        attack_duration: 0.2,
+        strike_offsets: vec![0.1],
+        player,
+    }
+}
+
+fn add_player(kernel: &mut Kernel) {
+    add_combatant(kernel, PLAYER, Vec3::new(9., 8., 0.4), true);
+}
+
+fn add_combatant(kernel: &mut Kernel, actor: EntityId, position: Vec3, player: bool) {
+    let body = Body::spawn(kernel.world.scene(CELL).unwrap(), position, 0.4, STILL).unwrap();
+    kernel
+        .world
+        .insert(Actor {
+            id: actor,
+            cell: CELL,
+            body,
+        })
+        .unwrap();
+    let pool = VitalPool {
+        maximum: 100,
+        current: 100,
+    };
+    let mut combatant = Combatant::new(profile(player))
+        .unwrap()
+        .with_resources(Some(pool), Some(pool))
+        .unwrap();
+    if player {
+        combatant.stamp_incarnation(1).unwrap();
+    }
+    kernel.world.register_combatant(actor, combatant).unwrap();
+}
+
+fn emote_kernel() -> Kernel {
+    let mut world = World::default();
+    world
+        .register_scene(
+            CELL,
+            SyntheticScene::new(
+                0.,
+                Aabb::new(Vec3::new(0., 0., -1.), Vec3::new(24., 24., 6.)).unwrap(),
+                vec![],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut kernel = Kernel::with_gameplay_limits(world, 8, 8, 64).unwrap();
+    kernel.bind_transient_epoch(2).unwrap();
+    kernel.seed_npc_ticket_epoch(2).unwrap();
+    kernel
+        .configure_npc_services_without_catalogs(
+            std::sync::Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+            1000,
+        )
+        .unwrap();
+    kernel
+}
+
+fn register_monster_emotes(kernel: &mut Kernel, rows: Vec<Emote>) {
+    let program = NativeProgram::prepare(rows, NativeLimits::default()).unwrap();
+    kernel
+        .register_native_npc(MONSTER, std::sync::Arc::new(program), 0.)
+        .unwrap();
+}
+
+fn encounter(rows: Vec<Emote>) -> Kernel {
+    let mut kernel = emote_kernel();
+    add_player(&mut kernel);
+    kernel
+        .spawn_npc(
+            MONSTER,
+            NpcBlueprint {
+                cell: CELL,
+                position: Vec3::new(5., 8., 0.4),
+                radius: 0.4,
+                capabilities: STILL,
+                combat: profile(false),
+                visual_range: 8.,
+                think_interval: 1,
+                corpse_template: 300,
+                xp_override: None,
+                loot: vec![],
+                death_animation_ticks: 1,
+                respawn_ticks: 1,
+                corpse_decay_ticks: 10,
+            },
+        )
+        .unwrap();
+    register_monster_emotes(&mut kernel, rows);
+    kernel
+}
+
+fn speech(category: i32, probability: f32, text: &str) -> Emote {
+    Emote {
+        category,
+        probability,
+        actions: vec![EmoteAction {
+            r#type: 8,
+            message: Some(text.into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn output(kernel: &mut Kernel) -> Option<String> {
+    kernel.take_npc_notification().map(|notification| {
+        assert_eq!(notification.context.source, MONSTER);
+        assert_eq!(notification.context.target, Some(PLAYER));
+        let NpcOperation::Text {
+            kind: NpcTextKind::Say,
+            text,
+            ..
+        } = notification.operation
+        else {
+            panic!("expected native Say");
+        };
+        text
+    })
+}
+
+#[test]
+fn awareness_uses_authored_chance_and_source_busy_order_once() {
+    for (scream, enemy, expected) in [
+        (0., 0., None),
+        (0., 1., Some("enemy")),
+        (1., 1., Some("wake")),
+    ] {
+        let mut kernel = encounter(vec![speech(18, scream, "wake"), speech(17, enemy, "enemy")]);
+        for _ in 0..3 {
+            assert!(kernel.step().unwrap().is_empty());
+        }
+        assert_eq!(output(&mut kernel).as_deref(), expected);
+        assert!(output(&mut kernel).is_none());
+    }
+}
+
+#[test]
+fn awareness_cue_cannot_follow_a_reused_target_alias() {
+    let mut kernel = encounter(vec![speech(18, 1., "stale")]);
+    kernel
+        .population
+        .think(&mut kernel.world, &mut kernel.combat, 0, |_| false);
+    let original_body = kernel.world.combatant(PLAYER).unwrap().body_guid();
+    kernel.world.remove(PLAYER).unwrap();
+    add_player(&mut kernel);
+    let replacement = kernel.world.combatant(PLAYER).unwrap();
+    assert_eq!(replacement.incarnation(), 1);
+    assert_ne!(replacement.body_guid(), original_body);
+    let mut rejected = Vec::new();
+    kernel.deliver_monster_emotes(&mut rejected);
+    assert!(rejected.is_empty());
+    assert!(kernel.step_native_npcs().is_empty());
+    assert!(output(&mut kernel).is_none());
+}
+
+#[test]
+fn survived_damage_uses_health_bounds_before_critical_fallback() {
+    let mut wounded = speech(15, 1., "wounded");
+    wounded.min_health = Some(0.2);
+    wounded.max_health = Some(0.5);
+    let mut kernel = encounter(vec![wounded, speech(20, 1., "critical")]);
+    for (amount, expected) in [(15, "critical"), (35, "wounded")] {
+        let applied = kernel.world.damage_from(MONSTER, PLAYER, amount).unwrap();
+        let monster = kernel.world.combatant(MONSTER).unwrap();
+        let impact = crate::CombatEvent::Damage {
+            attacker: Some(PLAYER),
+            target: MONSTER,
+            target_incarnation: monster.incarnation(),
+            amount: applied,
+            current: monster.health(),
+            maximum: monster.profile().maximum_health,
+            death_blow: Some(crate::DeathBlow {
+                damage_type: 1,
+                critical: true,
+            }),
+            killed: false,
+            revision: monster.revision(),
+        };
+        assert!(kernel.population.ingest(
+            impact,
+            &kernel.world,
+            &mut kernel.characters,
+            kernel.tick,
+            (false, false),
+            |_| false
+        ));
+        let mut rejected = Vec::new();
+        kernel.deliver_monster_emotes(&mut rejected);
+        assert!(rejected.is_empty());
+        assert!(kernel.step_native_npcs().is_empty());
+        assert_eq!(output(&mut kernel).as_deref(), Some(expected));
+        assert!(output(&mut kernel).is_none());
+    }
+}
+
+#[test]
+fn direct_spell_emote_requires_a_real_resist_and_the_original_caster_body() {
+    // With Life skill 1000, defense 5000 always resists at f32 draw precision.
+    // Combat::spell_permission rejects lifestone protection at admission,
+    // before any resistance roll, spell effect or creature cue.
+    for (defense, protected, replace_caster, resisted, expected) in [
+        (5000, false, false, true, Some("resisted")),
+        (5000, false, true, true, None),
+        (0, true, false, false, None),
+        (0, false, false, false, None),
+    ] {
+        let mut kernel = emote_kernel();
+        add_player(&mut kernel);
+        add_combatant(&mut kernel, MONSTER, Vec3::new(5., 8., 0.4), false);
+        register_monster_emotes(&mut kernel, vec![speech(21, 1., "resisted")]);
+        kernel
+            .configure_magic_random(bace_random::RandomRoot::new([7; 32], 1).unwrap())
+            .unwrap();
+        for (actor, player, magic_defense) in [(PLAYER, true, 0), (MONSTER, false, defense)] {
+            kernel
+                .register_magic_caster(
+                    actor,
+                    crate::MagicCaster {
+                        player,
+                        known_spells: [100].into_iter().collect(),
+                        school_skills: [1000; 5],
+                        magic_defense,
+                        mana_conversion: 0,
+                        components_required: false,
+                        safe_components: false,
+                    },
+                )
+                .unwrap();
+        }
+        kernel
+            .world
+            .combatant_mut(MONSTER)
+            .unwrap()
+            .set_lifestone_protected(protected);
+        kernel
+            .register_magic_spell(crate::PreparedMagicSpell {
+                spell: PreparedSpell {
+                    id: 100,
+                    school: MagicSchool::Life,
+                    power: 1,
+                    base_mana: 0,
+                    range_constant: 30.,
+                    range_per_skill: 0.,
+                    harmful: true,
+                    resistable: true,
+                    effect: SpellEffect::Boost {
+                        vital: Vital::Health,
+                        minimum: -5,
+                        maximum: -5,
+                    },
+                },
+                gestures: vec![],
+                components: vec![],
+                component_modifiers: vec![],
+                component_loss: 0.,
+                fast_resistable_pk_spell: false,
+            })
+            .unwrap();
+        let admission = kernel.magic.apply_origin(
+            CastOrigin::Emote {
+                actor: PLAYER,
+                event: 1,
+                instant: true,
+            },
+            CastRequest::Targeted {
+                target: MONSTER,
+                spell: 100,
+            },
+            &mut kernel.world,
+            0.,
+            &kernel.combat,
+            &kernel.fellowships,
+            None,
+        );
+        if protected {
+            assert!(matches!(admission, Err(CastRejection::InvalidTarget)));
+        } else {
+            admission.unwrap();
+        }
+        assert_eq!(
+            std::iter::from_fn(|| kernel.take_magic_event()).any(|event| matches!(
+                event,
+                crate::MagicEvent::TargetRejected {
+                    actor: PLAYER,
+                    target: MONSTER,
+                    reason: CastRejection::Resisted,
+                    ..
+                }
+            )),
+            resisted,
+        );
+        assert_eq!(
+            kernel.world.combatant(MONSTER).unwrap().health(),
+            if protected || resisted { 100 } else { 95 },
+        );
+        if replace_caster {
+            kernel.world.remove(PLAYER).unwrap();
+            add_player(&mut kernel);
+        }
+        for _ in 0..2 {
+            assert!(kernel.step().unwrap().is_empty());
+        }
+        assert_eq!(output(&mut kernel).as_deref(), expected);
+        assert!(output(&mut kernel).is_none());
+    }
+}

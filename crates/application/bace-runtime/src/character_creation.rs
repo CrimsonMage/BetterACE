@@ -56,7 +56,7 @@ impl FrozenCharacterCreation {
     pub fn login_input(&self, slot: u16) -> crate::game_login::PreparedCharacter<'_> {
         crate::game_login::PreparedCharacter {
             player: &self.player,
-            slot,
+            slot: Some(slot),
             items: &self.items,
         }
     }

@@ -32,7 +32,7 @@ impl Magic {
             .iter()
             .filter(|target| !self.registries.contains_key(target))
             .count();
-        if self.registries.len() + new_count > 4096 {
+        if !self.registry_room(new_count) {
             return Err(CastRejection::Capacity);
         }
         let mut candidates = BTreeMap::new();

@@ -4,10 +4,23 @@
 use super::*;
 use bace_combat::physical::charge_seconds;
 
+#[derive(Clone, Copy)]
+struct AdmittedAttack {
+    request: CombatRequest,
+    target_guid: bace_types::ObjectGuid,
+    continues_melee: bool,
+}
+impl AdmittedAttack {
+    fn matches_melee(self, actor: EntityId, guid: bace_types::ObjectGuid) -> bool {
+        self.target_guid == guid
+            && matches!(self.request, CombatRequest::TargetedMelee {target, ..} if target == actor)
+    }
+}
+
 pub(crate) struct AttackDriver {
-    current: Option<CombatRequest>,
+    current: Option<AdmittedAttack>,
     pub(super) mode_style: Option<u32>,
-    queued: Option<CombatRequest>,
+    queued: Option<AdmittedAttack>,
     due: f64,
     started: Option<f64>,
     operation: u64,
@@ -31,16 +44,43 @@ impl AttackDriver {
         self.needs_reload = false;
     }
     pub(super) fn active(&self) -> bool {
+        self.has_attack() || self.mode_style.is_some() || self.transition.is_some()
+    }
+    pub(super) fn has_attack(&self) -> bool {
         self.current.is_some()
-            || self.mode_style.is_some()
             || self.queued.is_some()
             || self.controller.is_some()
             || self.reload.is_some()
-            || self.transition.is_some()
             || self.needs_reload
     }
 }
 impl Combat {
+    /// ACE Player_Melee and Player_Missile reject jumps. Retail da50a013
+    /// ClientCombatSystem.cpp:1235-1250 requires a Ready missile forward state.
+    /// BetterACE also excludes player translation for melee and sidestepping.
+    /// Authored attack roots and server approach controls remain eligible.
+    pub(super) fn permits_player_attack(world: &World, actor: EntityId) -> bool {
+        world.combatant(actor).is_some_and(|state| {
+            !state.profile().player
+                || world.body(actor).is_ok_and(|body| {
+                    body.accepted().grounded()
+                        && !body.jump_pending()
+                        && !body.has_manual_translation()
+                })
+        })
+    }
+
+    // Fresh player loops always start with the primary hand. Monster
+    // melee alternates across independent requests (ACE Monster_Melee.cs:213).
+    pub(super) fn use_offhand(&self, actor: EntityId, player: bool) -> bool {
+        self.offhand.contains(&actor)
+            && (!player
+                || self
+                    .physical_drivers
+                    .get(&actor)
+                    .and_then(|driver| driver.queued)
+                    .is_some_and(|next| next.continues_melee))
+    }
     pub(crate) fn has_physical_driver(&self, actor: EntityId) -> bool {
         self.physical_drivers.contains_key(&actor)
     }
@@ -232,9 +272,11 @@ impl Combat {
         if world.combatant(actor).is_none_or(|s| s.mode() != mode) {
             return Err(CombatRejection::UnsupportedMode);
         }
-        if world.combatant(target).is_none_or(|s| s.health() == 0) {
-            return Err(CombatRejection::Dead);
-        }
+        let target_guid = world
+            .combatant(target)
+            .filter(|s| s.health() > 0)
+            .ok_or(CombatRejection::Dead)?
+            .body_guid();
         let profile = self
             .physical
             .get(&actor)
@@ -252,16 +294,33 @@ impl Combat {
             .physical_drivers
             .get_mut(&actor)
             .ok_or(CombatRejection::MissingCombatProfile)?;
+        // ACE Player_Melee.cs:92-141 returns before resetting the hand
+        // when updating an active loop. The retail client can also adjust
+        // power after AttackDone, while the next auto-repeat is queued
+        // (da50a013 ClientCombatSystem.cpp:1886-1893).
+        let continues_melee = mode == 2
+            && (d
+                .current
+                .is_some_and(|current| current.matches_melee(target, target_guid))
+                || d.queued.is_some_and(|next| {
+                    next.continues_melee && next.matches_melee(target, target_guid)
+                }));
         // A fresh request may have built while the previous animation ran. Keep
         // that origin through CancelAttack and combat-mode cycles.
-        if d.current.is_none() {
+        // Adjusting an existing auto-repeat cannot skip its admitted
+        // AttackDone refill (ACE Player_Melee.cs:366-384).
+        if d.current.is_none() && !continues_melee {
             d.due = d.started.map_or(now, |start| (start + duration).max(now));
             d.due = d
                 .due
                 .max(self.physical_deadlines.get(&actor).copied().unwrap_or(now));
             d.timeout = now + 15.0;
         }
-        d.queued = Some(request);
+        d.queued = Some(AdmittedAttack {
+            request,
+            target_guid,
+            continues_melee,
+        });
         Ok(CombatChange::AttackStarted { target })
     }
     pub(super) fn step_physical_drivers(
@@ -273,12 +332,23 @@ impl Combat {
         self.physical_approach_scratch.clear();
         self.physical_approach_scratch
             .extend(self.physical_drivers.iter().filter_map(|(&actor, d)| {
-                matches!(d.current, Some(CombatRequest::TargetedMelee { .. })).then_some(actor)
+                d.current
+                    .filter(|a| matches!(a.request, CombatRequest::TargetedMelee { .. }))
+                    .filter(|a| {
+                        self.physical_attacks.get(&actor).is_some_and(|attack| {
+                            world
+                                .combatant(attack.target)
+                                .is_some_and(|state| state.body_guid() == a.target_guid)
+                        })
+                    })
+                    .map(|_| actor)
             }));
         for index in 0..self.physical_approach_scratch.len() {
             let actor = self.physical_approach_scratch[index];
-            let Some(CombatRequest::TargetedMelee { target, .. }) =
-                self.physical_drivers.get(&actor).and_then(|d| d.current)
+            let Some(CombatRequest::TargetedMelee { target, .. }) = self
+                .physical_drivers
+                .get(&actor)
+                .and_then(|d| d.current.map(|a| a.request))
             else {
                 continue;
             };
@@ -354,7 +424,7 @@ impl Combat {
             let Some(current) = d.current else {
                 continue;
             };
-            let done = match current {
+            let done = match current.request {
                 CombatRequest::TargetedMelee { .. } => !self.physical_attacks.contains_key(&actor),
                 CombatRequest::TargetedMissile { .. } => {
                     self.missiles.get(&d.operation).is_none_or(|m| {
@@ -369,7 +439,7 @@ impl Combat {
                 continue;
             }
             d.current = None;
-            let Some((_, _, power, mode)) = request_values(current) else {
+            let Some((_, _, power, mode)) = request_values(current.request) else {
                 continue;
             };
             let alive = valid_next_target(world, &self.physical, actor, current);
@@ -390,7 +460,10 @@ impl Combat {
                 .is_some_and(|(o, _)| o & 2 != 0);
             let manual = d.queued.is_some();
             if !manual && repeat {
-                d.queued = Some(current);
+                d.queued = Some(AdmittedAttack {
+                    continues_melee: mode == 2,
+                    ..current
+                });
             }
             if d.queued
                 .is_some_and(|next| !valid_next_target(world, &self.physical, actor, next))
@@ -412,7 +485,17 @@ impl Combat {
                             actor_incarnation: incarnation(world, actor),
                         });
                 }
-                let next_power = request_values(next).map_or(power, |v| v.2);
+                let next_power = if mode == 4
+                    && world.combatant(actor).is_some_and(|state| {
+                        state.profile().player
+                            && state
+                                .vital(bace_entity::EntityVital::Stamina)
+                                .is_some_and(|stamina| stamina.current == 0)
+                    }) {
+                    0.0
+                } else {
+                    request_values(next.request).map_or(power, |v| v.2)
+                };
                 let dual = mode == 2
                     && self
                         .physical
@@ -529,7 +612,26 @@ impl Combat {
         if self.physical_events.len() == self.capacity.max(2) {
             return;
         }
-        let (target, height, power, mode) = request_values(request).expect("physical request");
+        let (target, height, power, mode) =
+            request_values(request.request).expect("physical request");
+        // Recheck after any wait for approach, recharge or an earlier motion.
+        if !Self::permits_player_attack(world, actor)
+            || world
+                .combatant(target)
+                .is_none_or(|c| c.body_guid() != request.target_guid)
+        {
+            self.stop_physical_approach(world, actor);
+            self.physical_drivers
+                .get_mut(&actor)
+                .expect("selected driver")
+                .cancel();
+            self.physical_events
+                .push_back(PhysicalCombatEvent::AttackDone {
+                    actor,
+                    actor_incarnation: incarnation(world, actor),
+                });
+            return;
+        }
         if let Some(before) = world.source_motion_state(actor)
             && let Some(profile) = self.physical.get(&actor)
             && (before.style != profile.style || before.substate != 0x41000003)
@@ -635,7 +737,7 @@ impl Combat {
             }
         }
     }
-    pub(super) fn stop_physical_approach(&mut self, world: &mut World, actor: EntityId) {
+    pub(crate) fn stop_physical_approach(&mut self, world: &mut World, actor: EntityId) {
         if let Some(control) = self
             .physical_drivers
             .get_mut(&actor)
@@ -780,9 +882,9 @@ fn valid_next_target(
         std::sync::Arc<bace_gameplay_api::weapon_combat::PhysicalCombatProfile>,
     >,
     actor: EntityId,
-    request: CombatRequest,
+    request: AdmittedAttack,
 ) -> bool {
-    let Some((target, _, _, mode)) = request_values(request) else {
+    let Some((target, _, _, mode)) = request_values(request.request) else {
         return false;
     };
     !world.is_in_portal_transit(actor)
@@ -790,7 +892,9 @@ fn valid_next_target(
         && world
             .combatant(actor)
             .is_some_and(|s| s.health() > 0 && s.mode() == mode)
-        && world.combatant(target).is_some_and(|s| s.health() > 0)
+        && world
+            .combatant(target)
+            .is_some_and(|s| s.body_guid() == request.target_guid && s.health() > 0)
         && profiles
             .get(&actor)
             .zip(profiles.get(&target))

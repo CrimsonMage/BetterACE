@@ -1,6 +1,6 @@
 use crate::{PublicationError, PublicationResult, load_catalog, publish_pending_once};
 use bace_config::ServerConfig;
-use bace_db_postgres::{PgStore, StoreError};
+use bace_db_sqlite::{SqliteStore, StoreError};
 use std::{future::Future, time::Duration};
 use tokio::sync::mpsc;
 
@@ -46,7 +46,7 @@ async fn run_until(
     let store = tokio::select! {
         biased;
         signal = &mut shutdown => return signal.map_err(WorkerError::Signal),
-        connected = tokio::time::timeout(operation_timeout, PgStore::connect_bounded(url, connections, operation_timeout)) => {
+        connected = tokio::time::timeout(operation_timeout, SqliteStore::connect_bounded(url, connections, operation_timeout)) => {
             connected.map_err(|_| WorkerError::Deadline("connect"))??
         }
     };
@@ -103,7 +103,7 @@ async fn run_until(
         result
     }
     .await;
-    // Dropped SQL futures can still have backend work in progress; server deadlines bound it too.
+    // A canceled future can leave SQLite work in progress until its connection deadline.
     tokio::time::timeout(shutdown_timeout, store.close())
         .await
         .map_err(|_| WorkerError::Deadline("pool shutdown"))?;

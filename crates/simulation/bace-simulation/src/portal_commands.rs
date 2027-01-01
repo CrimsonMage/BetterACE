@@ -19,11 +19,16 @@ pub enum PortalResolution {
         operation: u64,
         epoch: u16,
     },
+    Use {
+        context: bace_gameplay_api::ActionContext,
+        portal: EntityId,
+    },
 }
 impl PortalResolution {
     pub fn operation(&self) -> u64 {
         match self {
             Self::Commit(r) => r.operation,
+            Self::Use { .. } => 0,
             Self::Reject { operation, .. }
             | Self::DestinationReady { operation, .. }
             | Self::ClientReady { operation, .. } => *operation,
@@ -33,7 +38,7 @@ impl PortalResolution {
         match self {
             Self::Commit(r) => r.actor,
             Self::Reject { actor, .. } | Self::DestinationReady { actor, .. } => *actor,
-            Self::ClientReady { context, .. } => context.actor,
+            Self::ClientReady { context, .. } | Self::Use { context, .. } => context.actor,
         }
     }
 }
@@ -46,10 +51,14 @@ impl PortalResolutionCommand {
     pub fn valid_bounds(&self) -> bool {
         self.correlation != 0
             && (self.resolution.operation() != 0
-                || matches!(self.resolution, PortalResolution::ClientReady { .. }))
+                || matches!(
+                    self.resolution,
+                    PortalResolution::ClientReady { .. } | PortalResolution::Use { .. }
+                ))
             && self.resolution.actor().0 != 0
             && match &self.resolution {
                 PortalResolution::Commit(r) => (1..=9).contains(&r.revisions.len()),
+                PortalResolution::Use { portal, .. } => portal.0 != 0,
                 PortalResolution::Reject { .. }
                 | PortalResolution::DestinationReady { .. }
                 | PortalResolution::ClientReady { .. } => true,
@@ -82,6 +91,7 @@ impl Kernel {
                     operation,
                     epoch,
                 } => self.acknowledge_portal_ready(*context, *operation, *epoch),
+                PortalResolution::Use { context, portal } => self.use_portal(*context, *portal),
                 PortalResolution::Reject { operation, actor } => {
                     if self
                         .pending_portal_proposal(*operation)

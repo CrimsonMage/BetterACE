@@ -58,6 +58,14 @@ impl Kernel {
         {
             return Err(E::DurabilityPending);
         }
+        if let Some((crate::PlayerSnapshotOperation::Housing(id), _)) = operation
+            && self
+                .housing
+                .pending_ticket(id)
+                .is_none_or(|ticket| ticket.actor != binding.actor)
+        {
+            return Err(E::DurabilityPending);
+        }
 
         if let Some((crate::PlayerSnapshotOperation::Pet(id), revision)) = operation
             && (!self.inventory.reserved(binding.actor)
@@ -94,8 +102,11 @@ impl Kernel {
         }
         if let Some((crate::PlayerSnapshotOperation::HealingKit(id), revision)) = operation
             && self.healing_kits.pending.get(&id).is_none_or(|ticket| {
-                ticket.context.actor != binding.actor
-                    || ticket.actor_revision != revision
+                let healer = ticket.context.actor == binding.actor
+                    && ticket.context.account == binding.account
+                    && ticket.context.session == binding.session
+                    && ticket.actor_revision == revision;
+                (!healer && ticket.patient != Some((binding, revision)))
                     || self.inventory.pending_ticket(id).is_none_or(|held| {
                         ticket
                             .inventory
@@ -149,8 +160,7 @@ impl Kernel {
         }
         let ids: Vec<_> = self
             .inventory
-            .items()
-            .filter(|item| self.inventory.owned(binding.actor, item.id))
+            .owned_items(binding.actor)
             .map(|item| item.id)
             .take(1025)
             .collect();
@@ -198,10 +208,11 @@ impl Kernel {
         let item_experience = item_experience.into_iter().cloned().collect();
         // These are accepted-state revision synchronization, not ownership transfer.
         self.sync_social_age().map_err(|_| E::DurabilityPending)?;
-        self.sync_player_world().map_err(|_| E::DurabilityPending)?;
+        self.sync_player_world_actor(binding.actor)
+            .map_err(|_| E::DurabilityPending)?;
         self.sync_recovery_revisions()
             .map_err(|_| E::DurabilityPending)?;
-        self.sync_registry_revisions()
+        self.sync_registry_group(Some((binding.actor, &ids)))
             .map_err(|_| E::DurabilityPending)?;
         let recovery = if self.magic.recovery_revision(binding.actor).is_some() {
             Some(
@@ -225,6 +236,7 @@ impl Kernel {
         };
         Ok(crate::PlayerReadSnapshot {
             gag: self.gag_snapshot(binding.actor),
+            identity: self.characters.identity(binding.actor),
             recall_destinations: self.capture_recall_destinations(binding),
             equipment_mana: self.equipment_mana_snapshot(binding.actor),
             item_experience,

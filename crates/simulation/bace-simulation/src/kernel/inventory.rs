@@ -13,6 +13,7 @@ impl Kernel {
     ) -> Result<(), bace_gameplay_api::InventoryRejection> {
         if (self.population.reserves_identity(item.id) || self.generator_reserves_identity(item.id))
             || self.magic.reserves_identity(item.id)
+            || self.physical_reserves_identity(item.id)
         {
             return Err(bace_gameplay_api::InventoryRejection::InvalidState);
         }
@@ -39,6 +40,38 @@ impl Kernel {
         self.authorize_inventory(context, authority)?;
         self.stage_inventory(context.actor, |inventory| {
             inventory.apply(request, authority)
+        })
+    }
+    pub(super) fn propose_owned_inventory(
+        &mut self,
+        context: ActionContext,
+        request: bace_gameplay_api::InventoryRequest,
+        authority: bace_inventory::InventoryAuthority,
+        split: Option<bace_inventory::StackSplitPreparation>,
+    ) -> Result<u64, bace_gameplay_api::InventoryRejection> {
+        if let Some(prepared) = &split {
+            self.validate_split_identity(prepared.fresh.id)?;
+        }
+        self.authorize_inventory(context, authority)?;
+        self.stage_inventory(context.actor, |inventory| {
+            inventory.apply_owned(request, authority, split)
+        })
+    }
+    pub(super) fn propose_live_inventory_pickup(
+        &mut self,
+        context: ActionContext,
+        request: bace_gameplay_api::InventoryRequest,
+        authority: bace_inventory::InventoryAuthority,
+        split: Option<bace_inventory::StackSplitPreparation>,
+        root: EntityId,
+        inspected: &[bace_inventory::InventoryItem],
+    ) -> Result<u64, bace_gameplay_api::InventoryRejection> {
+        if let Some(prepared) = &split {
+            self.validate_split_identity(prepared.fresh.id)?;
+        }
+        self.authorize_inventory(context, authority)?;
+        self.stage_inventory(context.actor, |inventory| {
+            inventory.apply_live_pickup(request, authority, split, root, inspected)
         })
     }
     /// The adapter prepares the fresh template and completes/revalidates reach
@@ -97,6 +130,7 @@ impl Kernel {
     ) -> Result<u64, bace_gameplay_api::InventoryRejection> {
         if (self.population.reserves_identity(item.id) || self.generator_reserves_identity(item.id))
             || self.magic.reserves_identity(item.id)
+            || self.physical_reserves_identity(item.id)
             || self.world.contains_identity(item.id)
         {
             return Err(bace_gameplay_api::InventoryRejection::InvalidState);
@@ -271,6 +305,13 @@ impl Kernel {
             return Err(bace_gameplay_api::InventoryRejection::DurabilityPending);
         }
         self.inventory.validate_receipt(receipt)?;
+        let debit = self
+            .magic
+            .component_resources(receipt.operation)
+            .and_then(|r| r.item_mana.map(|m| (r.actor, m)));
+        if let Some((actor, change)) = debit {
+            self.validate_item_debit(actor, change)?;
+        }
         self.magic
             .validate_component_resources(receipt.operation, &self.world)
             .map_err(|e| {
@@ -288,6 +329,9 @@ impl Kernel {
             .install_grant_containers(ticket.actor, containers);
         self.finish_inventory_equipment(receipt.operation, true);
         self.finish_inventory_placement(receipt.operation, true);
+        if let Some((actor, change)) = debit {
+            self.adopt_item_debit(actor, change);
+        }
         self.magic
             .adopt_component_resources(receipt.operation, &mut self.world);
         self.retire_inventory_registries(&ticket)?;
@@ -320,5 +364,61 @@ impl Kernel {
         pack: bool,
     ) -> Result<u32, bace_gameplay_api::InventoryRejection> {
         self.inventory.free_slots(actor, pack)
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use bace_gameplay_api::InventoryRejection;
+    use bace_inventory::{InventoryItem, ItemPlace};
+
+    #[test]
+    fn physical_pool_excludes_inventory_grants_splits_and_magic_projectiles() {
+        let mut kernel = crate::kernel::magic_components_fixture::component_kernel(64);
+        let id = EntityId(0x80000020);
+        let free = EntityId(0x80000021);
+        let mut item = InventoryItem {
+            structure: None,
+            id,
+            revision: 1,
+            template: 700,
+            stack_key: 1,
+            place: ItemPlace::World,
+            stack: 1,
+            maximum_stack: 2,
+            unit_burden: 1,
+            unit_value: 1,
+            pack_slot: false,
+            is_container: false,
+            attuned: false,
+            trade_reserved: false,
+            active_pet: false,
+            unique: false,
+            quest_allowed: true,
+            valid_wield: 0,
+            incompatible_wield: 0,
+            wield_requirements_met: true,
+        };
+        kernel.supply_physical_projectile_id(id).unwrap();
+        assert_eq!(
+            kernel.register_inventory_item(item.clone()),
+            Err(InventoryRejection::InvalidState)
+        );
+        assert_eq!(
+            kernel.propose_item_grant(EntityId(1), item.clone()),
+            Err(InventoryRejection::InvalidState)
+        );
+        assert_eq!(
+            kernel.validate_split_identity(id),
+            Err(InventoryRejection::InvalidState)
+        );
+        assert!(kernel.supply_projectile_id(id).is_err());
+        assert!(kernel.inventory_item(id).is_none());
+        assert!(kernel.physical_reserves_identity(id));
+        kernel.validate_split_identity(free).unwrap();
+        item.id = free;
+        kernel.register_inventory_item(item).unwrap();
+        assert!(kernel.supply_physical_projectile_id(free).is_err());
     }
 }

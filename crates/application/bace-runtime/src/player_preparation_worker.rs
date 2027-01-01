@@ -23,6 +23,7 @@ use std::{
 // rebuilding the same closure for every login. Keep only a few distinct source
 // variants: one closure may contain up to 64 MiB of admitted DAT bytes.
 const AVATAR_CACHE_ENTRIES: usize = 4;
+pub(crate) const MAX_PLAYER_PREPARATION_JOBS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct AvatarKey {
@@ -114,6 +115,7 @@ pub struct PlayerPreparationCompletion {
     pub result: Result<PreparedPlayerCold, String>,
 }
 pub struct BindingMotionPreparationRequest {
+    pub kind: bace_interactions::BindingKind,
     pub correlation: u64,
     pub context: ActionContext,
     pub before_revision: u64,
@@ -146,7 +148,7 @@ pub struct PlayerPreparationWorker {
     capacity: usize,
 }
 impl PlayerPreparationWorker {
-    /// At most four requests including executing and completed-but-unclaimed work.
+    /// Capacity includes queued, executing, and completed-but-unclaimed work.
     /// Each existing avatar/appearance decoder enforces its 64 MiB source closure;
     /// immutable shared region/spell inputs are never copied into a second owner.
     pub fn start(manifest: RegionAssetManifest, capacity: usize) -> Result<Self, String> {
@@ -175,7 +177,11 @@ impl PlayerPreparationWorker {
                         .as_mut()
                         .map_err(|e| e.clone())
                         .and_then(|assets| {
-                            assets.prepare_binding_motion(&request.source, request.current)
+                            assets.prepare_binding_action(
+                                &request.source,
+                                request.current,
+                                request.kind,
+                            )
                         })
                         .map(|prepared| PreparedBindingMotionData {
                             style: prepared.style,

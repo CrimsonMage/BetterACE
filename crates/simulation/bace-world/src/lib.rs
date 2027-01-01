@@ -9,5 +9,5 @@ pub use world::{PreparedCellVisibility, VisibilityError, visibility_distance_squ
 pub use world::{WorldNpcAdmissionHold, WorldRetirementHold};
 
 pub use world::WorldMotionEvent;
-pub use world::{OwnedProjectile, WorldTeleport};
+pub use world::{OwnedProjectile, RadialSweep, WorldTeleport};
 pub use world::{VitalReservationDomain, VitalReservationToken};

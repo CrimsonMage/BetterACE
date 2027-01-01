@@ -3,6 +3,7 @@ use super::*;
 use crate::region_unload_saves::{
     PendingRegionUnloadSave, RegionItemSource, RegionUnloadResolution,
 };
+const UNLOAD_CORRELATION_PREFIX: u64 = 0x554c_0000_0000_0000;
 pub(super) struct Unloading {
     ticket: bace_simulation::RegionUnloadTicket,
     sources: Vec<RegionItemSource>,
@@ -11,6 +12,7 @@ pub(super) struct Unloading {
     save: Option<PendingRegionUnloadSave>,
     submitted: bool,
     receipt: Option<bace_simulation::RegionUnloadReceipt>,
+    confirm_correlation: Option<u64>,
     acknowledged: bool,
 }
 impl Unloading {
@@ -19,6 +21,44 @@ impl Unloading {
     }
 }
 impl RegionService {
+    pub(super) fn owns_unload_outcome(
+        &self,
+        outcome: &bace_simulation::GeneratorCommandOutcome,
+    ) -> bool {
+        self.unload
+            .as_ref()
+            .is_some_and(|unload| unload.confirm_correlation == Some(outcome.correlation))
+    }
+    pub(super) fn accept_unload_outcome(
+        &mut self,
+        outcome: bace_simulation::GeneratorCommandOutcome,
+    ) -> Result<(), Box<bace_simulation::GeneratorCommandOutcome>> {
+        let Some(unload) = self
+            .unload
+            .as_mut()
+            .filter(|unload| unload.confirm_correlation == Some(outcome.correlation))
+        else {
+            return Err(Box::new(outcome));
+        };
+        unload.confirm_correlation = None;
+        match outcome.result {
+            Ok(()) => unload.acknowledged = true,
+            Err(error) => {
+                self.blocked.insert(
+                    unload.ticket.landblock,
+                    format!("region unload receipt: {error:?}"),
+                );
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn awaits_unload_receipt(&self, landblock: u16, epoch: u64) -> bool {
+        self.unload.as_ref().is_some_and(|unload| {
+            unload.ticket.landblock == landblock
+                && unload.ticket.epoch == epoch
+                && !unload.acknowledged
+        })
+    }
     pub(super) fn finish_unload(&mut self, landblock: u16, epoch: u64) {
         if self.unload.as_ref().is_some_and(|u| {
             u.ticket.landblock == landblock && u.ticket.epoch == epoch && u.acknowledged
@@ -44,6 +84,7 @@ impl RegionService {
                     save: None,
                     submitted: false,
                     receipt: None,
+                    confirm_correlation: None,
                     acknowledged: false,
                 });
             } else {
@@ -69,18 +110,20 @@ impl RegionService {
         saves: &SaveHandle,
     ) -> Result<(), String> {
         let u = self.unload.as_mut().unwrap();
-        if u.acknowledged {
+        if u.acknowledged || u.confirm_correlation.is_some() {
             return Ok(());
         }
         if let Some(receipt) = &u.receipt {
+            if u.ticket.operation >> 48 != 0 {
+                return Err("region unload correlation capacity".into());
+            }
+            let correlation = UNLOAD_CORRELATION_PREFIX | u.ticket.operation;
             let command = bace_simulation::Command::Generator(bace_simulation::GeneratorCommand {
-                correlation: u.ticket.operation,
+                correlation,
                 action: bace_simulation::GeneratorAction::ConfirmRegionUnload(receipt.clone()),
             });
             if worker.input().try_submit(command).is_ok() {
-                // The owner received its exact durable receipt. It retains the
-                // saved capture through any subsequent physical teardown delay.
-                u.acknowledged = true;
+                u.confirm_correlation = Some(correlation);
             }
             return Ok(());
         }

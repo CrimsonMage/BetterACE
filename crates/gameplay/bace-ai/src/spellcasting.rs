@@ -40,6 +40,11 @@ impl MonsterSpellcasting {
             last_time: 0.0,
         })
     }
+    /// Replace validated source inputs without resetting the combat clock.
+    pub fn refresh(&mut self, profile: Self) {
+        self.entries = profile.entries;
+        self.delay = profile.delay;
+    }
     pub fn entries(&self) -> &[MonsterSpell] {
         &self.entries
     }
@@ -73,5 +78,19 @@ impl MonsterSpellcasting {
         }
         self.last_time = now;
         Ok(selected)
+    }
+}
+
+impl MonsterSpell {
+    /// GDLE PhatSDK/Qualities.cpp unpacks spellbook values by subtracting
+    /// 2.0f. Negative likelihoods can never win an inclusive [0, 1] roll.
+    pub fn from_stored(spell: i32, value: f32) -> Result<Option<Self>, MonsterCastError> {
+        if spell <= 0 || !value.is_finite() {
+            return Err(MonsterCastError::InvalidProfile);
+        }
+        Ok((value >= 2.).then_some(Self {
+            spell: spell as u32,
+            likelihood: (value - 2.).min(1.),
+        }))
     }
 }

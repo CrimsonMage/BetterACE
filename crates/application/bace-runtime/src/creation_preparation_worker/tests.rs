@@ -1,7 +1,7 @@
 use super::*;
 use bace_storage_codec::{PackKey, PackLimits, PackManifest, PackRecord};
 fn request(generation: Arc<PackGeneration>, correlation: u64) -> CreationPreparationRequest {
-    CreationPreparationRequest{correlation,key:SessionKey{id:1,generation:1},account:Arc::new(bace_auth::AccountRecord{id:AccountId(1),name:bace_auth::AccountName::parse("creator").unwrap(),password_hash:bace_auth::PasswordHashRecord::parse("$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),access_level:bace_auth::AccessLevel::Player,disabled:false}),wire:wire(),entity:EntityId(0x50000001),item_ids:vec![0x80000001],slot:0,maximum_slots:11,generation,profile:Arc::new(crate::creation_profile::builtin_creation_profile().unwrap()),now_unix_millis:0}
+    CreationPreparationRequest{correlation,key:SessionKey{id:1,generation:1},account:Arc::new(bace_auth::AccountRecord{id:AccountId(1),name:bace_auth::AccountName::parse("creator").unwrap(),password_hash:bace_auth::PasswordHashRecord::parse("$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),access_level:bace_auth::AccessLevel::Player,disabled:false}),wire:wire(),entity:EntityId(0x50000001),slot:Some(0),maximum_slots:11,generation,profile:Arc::new(crate::creation_profile::builtin_creation_profile().unwrap()),now_unix_millis:0}
 }
 fn wire() -> bace_wire::CharacterCreateRequest {
     bace_wire::CharacterCreateRequest {
@@ -105,7 +105,7 @@ fn running_and_unclaimed_results_retain_capacity_and_exact_retry_inputs() {
         .try_submit(request(generation.clone(), 2))
         .err()
         .unwrap();
-    assert_eq!(refused.item_ids, [0x80000001]);
+    assert_eq!(refused.entity, EntityId(0x50000001));
     assert!(Arc::ptr_eq(&refused.generation, &generation));
     let held = worker.try_shutdown().err().unwrap();
     worker = *held;
@@ -122,7 +122,7 @@ fn running_and_unclaimed_results_retain_capacity_and_exact_retry_inputs() {
     assert!(completion.result.is_err());
     assert_eq!(completion.key.id, 0);
     assert_eq!(completion.request.now_unix_millis, 0);
-    assert_eq!(completion.request.item_ids, [0x80000001]);
+    assert_eq!(completion.request.entity, EntityId(0x50000001));
     assert_eq!(worker.pending(), 0);
     worker.try_shutdown().ok().unwrap().join().unwrap();
 }
@@ -180,7 +180,6 @@ fn real_dat_native_closure_name_geometry_and_freeze() {
     r.wire.appearance.shirt_color = color;
     r.wire.appearance.pants_color = color;
     r.wire.appearance.footwear_color = color;
-    r.item_ids = (0x80000001..0x80000400).collect();
     let prepared = prepare(&mut assets, &r).unwrap();
     assert!(!prepared.frozen.items.is_empty());
     assert_eq!(
@@ -197,5 +196,11 @@ fn real_dat_native_closure_name_geometry_and_freeze() {
             .value,
         "01 January 1970"
     );
-    assert!(prepared.unused_item_ids.len() < r.item_ids.len());
+    assert!(
+        prepared
+            .frozen
+            .items
+            .iter()
+            .all(|(item, slot)| item.object_id == slot + 1)
+    );
 }

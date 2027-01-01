@@ -1,5 +1,5 @@
 use super::*;
-fn launch() -> Arc<AcceptedProjectileLaunch> {
+pub(crate) fn launch() -> Arc<AcceptedProjectileLaunch> {
     Arc::new(AcceptedProjectileLaunch {
         tick: 1,
         view: AcceptedObjectView {
@@ -76,7 +76,7 @@ fn removed_before_cold_reply_projectile_still_creates_from_launch_then_retires()
     );
     service.retire_object(EntityId(3), 2).unwrap();
     let o = service.observers.get_mut(&key(1)).unwrap();
-    let (id, tick) = o.retirements.pop_front().unwrap();
+    let (id, tick, _) = o.retirements.pop_front().unwrap();
     let delta = o.knowledge.stage_retirement(id, tick).unwrap().clone();
     let mut output = Vec::new();
     delivery::append_deletes(&mut output, &o.sent[&id].blueprint);

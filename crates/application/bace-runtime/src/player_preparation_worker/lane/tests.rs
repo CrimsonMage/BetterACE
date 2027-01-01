@@ -65,3 +65,26 @@ fn duplicate_or_zero_correlation_never_consumes_an_input() {
     }
     lane.try_shutdown().ok().unwrap().join().unwrap();
 }
+
+#[test]
+fn hosted_burst_lane_keeps_eight_exact_owners_until_adoption() {
+    let mut lane = Lane::start(8, |job| job).unwrap();
+    for correlation in 1..=8 {
+        lane.try_submit(correlation, correlation).unwrap();
+    }
+    assert_eq!(lane.try_submit(9, 9), Err(9));
+    assert_eq!(lane.pending(), 8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    for expected in 1..=8 {
+        loop {
+            if let Some(value) = lane.try_recv().unwrap() {
+                assert_eq!(value, expected);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+    }
+    assert_eq!(lane.pending(), 0);
+    lane.try_shutdown().ok().unwrap().join().unwrap();
+}

@@ -5,7 +5,7 @@ use crate::{
 };
 use bace_content::{Property, WeenieV1};
 use bace_storage_codec::{EntitySaveV1, ItemPlacementV2, ItemSaveV2, ItemSaveV4};
-fn item(id: u32, container: u32, equipped: u32) -> FrozenInventoryItem {
+pub(super) fn item(id: u32, container: u32, equipped: u32) -> FrozenInventoryItem {
     let mut state = WeenieV1 {
         schema_version: 1,
         weenie_id: 500,
@@ -155,4 +155,52 @@ fn fresh_description_uses_full_committed_qualities_and_canonical_object_counters
     assert_eq!(object.physics.sequences.position, 1);
     assert!(object.physics.options.position.is_none());
     assert!(object.physics.options.parent.is_none());
+}
+
+#[test]
+fn invalid_splits_fail_before_requesting_a_new_identity() {
+    let actor = EntityId(0x50000001);
+    let id = EntityId(0x80000001);
+    let source = item(id.0, actor.0, 0).entity.state;
+    for amount in [i32::MIN, -1, 0, 1, 2, 3, i32::MAX] {
+        for request in [
+            InventoryRequest::SplitToContainer {
+                item: id,
+                container: actor,
+                placement: 0,
+                amount,
+            },
+            InventoryRequest::SplitToWorld { item: id, amount },
+            InventoryRequest::SplitToWield {
+                item: id,
+                location: 0x800000,
+                amount,
+            },
+        ] {
+            assert_eq!(
+                cold::check_split_source(request, &source, None).is_ok(),
+                amount == 1
+            );
+            // An inspection is authoritative even when cold metadata predates it.
+            assert!(cold::check_split_source(request, &source, Some(1)).is_err());
+            assert_eq!(
+                cold::check_split_source(request, &source, Some(3)).is_ok(),
+                (1..3).contains(&amount)
+            );
+        }
+    }
+    let self_split = InventoryRequest::SplitToContainer {
+        item: id,
+        container: id,
+        placement: 0,
+        amount: 1,
+    };
+    assert!(cold::check_split_source(self_split, &source, None).is_err());
+    let negative_slot = InventoryRequest::SplitToContainer {
+        item: id,
+        container: actor,
+        placement: -1,
+        amount: 1,
+    };
+    assert!(cold::check_split_source(negative_slot, &source, None).is_err());
 }

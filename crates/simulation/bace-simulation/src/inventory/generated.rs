@@ -12,9 +12,6 @@ impl Inventory {
         for _ in 0..64 {
             match place {
                 ItemPlace::Contained { container, .. } => {
-                    if !seen.insert(container) {
-                        return Err(Error::InvalidState);
-                    }
                     let parent = proposal
                         .and_then(|p| {
                             p.changes
@@ -24,6 +21,10 @@ impl Inventory {
                         })
                         .or_else(|| self.items.get(&container));
                     if let Some(parent) = parent {
+                        // Direct contents of a root need no cycle-detection allocation.
+                        if !seen.insert(container) {
+                            return Err(Error::InvalidState);
+                        }
                         place = parent.place;
                     } else {
                         return self

@@ -16,7 +16,7 @@ impl Kernel {
                         .acknowledge_physical_proc(&receipt)
                         .map_err(|_| SimulationError::InvalidCommand)?;
                     self.combat
-                        .resume_physical_procs(&mut self.world, &self.inventory);
+                        .resume_physical_procs(&mut self.world, &mut self.inventory);
                 }
                 Ok(None)
                 | Err(

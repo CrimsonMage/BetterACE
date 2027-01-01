@@ -3,6 +3,7 @@
 use bace_interactions::{PortalPosition, RecallError, RecallKind};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RecallDestinationSnapshot {
+    pub monarch: Option<bace_types::EntityId>,
     pub lifestone: Result<PortalPosition, RecallError>,
     pub house: Result<PortalPosition, RecallError>,
     pub marketplace: Result<PortalPosition, RecallError>,

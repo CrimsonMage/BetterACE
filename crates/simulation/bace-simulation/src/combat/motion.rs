@@ -5,6 +5,12 @@ use bace_motion::{
 };
 use std::sync::Arc;
 pub(super) type PhysicalMotionKey = (EntityId, u32, u32, u32, u32, u32);
+// Actor is the leading sort field. Include all bit patterns, even negative
+// source speeds, without computing a successor for the largest entity ID.
+fn actor_keys(actor: EntityId) -> std::ops::RangeInclusive<PhysicalMotionKey> {
+    (actor, 0, 0, 0, 0, 0)..=(actor, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX)
+}
+
 pub(super) fn key(actor: EntityId, chain: &PreparedMotionChain) -> Option<PhysicalMotionKey> {
     let before = chain.source_transition()?.before;
     Some((
@@ -24,6 +30,16 @@ pub(crate) struct PhysicalMotion {
     pub complete: Option<bool>,
 }
 impl Combat {
+    pub(super) fn physical_motion_count(&self, actor: EntityId) -> usize {
+        self.physical_motions.range(actor_keys(actor)).count()
+    }
+
+    pub(super) fn remove_physical_motions(&mut self, actor: EntityId) {
+        self.physical_motions
+            .extract_if(actor_keys(actor), |_, _| true)
+            .for_each(drop);
+    }
+
     pub(crate) fn validate_physical_motions(
         &self,
         actor: EntityId,
@@ -32,10 +48,7 @@ impl Combat {
         if registrations.is_empty()
             || registrations.len() > 128
             || self
-                .physical_motions
-                .keys()
-                .filter(|key| key.0 == actor)
-                .count()
+                .physical_motion_count(actor)
                 .saturating_add(registrations.len())
                 > 128
             || self
@@ -87,12 +100,7 @@ impl Combat {
         let key = key(actor, &chain).ok_or(CombatRejection::InvalidRequest)?;
         if !self.physical_motions.contains_key(&key)
             && (self.physical_motions.len() >= self.capacity.saturating_mul(128)
-                || self
-                    .physical_motions
-                    .keys()
-                    .filter(|key| key.0 == actor)
-                    .count()
-                    >= 128)
+                || self.physical_motion_count(actor) >= 128)
         {
             return Err(CombatRejection::Capacity);
         }
@@ -125,21 +133,22 @@ impl Combat {
             ))
             .cloned()
             .or_else(|| {
-                self.physical_motions.iter().find_map(|(key, chain)| {
-                    (key.0 == actor
-                        && key.1 == motion
-                        && key.3 == before.style
-                        && key.4 == before.substate
-                        && f32::from_bits(key.5).is_sign_negative()
-                            == before.speed.is_sign_negative())
-                    .then(|| {
-                        chain
-                            .retime_current_action(before.speed, speed)
-                            .ok()
-                            .map(Arc::new)
+                self.physical_motions
+                    .range(actor_keys(actor))
+                    .find_map(|(key, chain)| {
+                        (key.1 == motion
+                            && key.3 == before.style
+                            && key.4 == before.substate
+                            && f32::from_bits(key.5).is_sign_negative()
+                                == before.speed.is_sign_negative())
+                        .then(|| {
+                            chain
+                                .retime_current_action(before.speed, speed)
+                                .ok()
+                                .map(Arc::new)
+                        })
+                        .flatten()
                     })
-                    .flatten()
-                })
             })
     }
     pub(crate) fn physical_style_chain(
@@ -203,13 +212,14 @@ impl Combat {
         if !self.physical_motions.contains_key(&cache_key) {
             // One positive-rate family per source state; successive Quickness
             // updates replace derived rates instead of accumulating variants.
-            self.physical_motions.retain(|k, _| {
-                !(k.0 == cache_key.0
-                    && k.1 == cache_key.1
-                    && k.3 == cache_key.3
-                    && k.4 == cache_key.4
-                    && k.5 == cache_key.5)
-            });
+            self.physical_motions
+                .extract_if(actor_keys(actor), |k, _| {
+                    k.1 == cache_key.1
+                        && k.3 == cache_key.3
+                        && k.4 == cache_key.4
+                        && k.5 == cache_key.5
+                })
+                .for_each(drop);
             self.physical_motions.insert(cache_key, chain.clone());
         }
         let epoch = world

@@ -17,17 +17,22 @@ impl Kernel {
         if self.region_residency.is_quiescing() {
             return Err((E::State, Box::new(input)));
         }
+        if !self.world.can_admit_player_body() || input.combatant.body_guid().0 != 0 {
+            return Err((E::Capacity, Box::new(input)));
+        }
         let inventory = match self.validate_player_admission(&input) {
             Ok(v) => v,
             Err(error) => return Err((error, Box::new(input))),
         };
         let PreparedPlayerAdmission {
             binding,
+            identity,
             mut actor,
             locomotion,
             locomotion_styles,
             death_motions,
             mut state,
+            quests,
             properties,
             mut combatant,
             caster,
@@ -80,6 +85,12 @@ impl Kernel {
         self.characters
             .register_complete(binding, state.character)
             .expect("same-owner character admission preflight");
+        if let Some(identity) = identity {
+            self.characters.set_admitted_identity(id, identity);
+        }
+        self.npcs
+            .register_quests(id, quests)
+            .expect("same-owner quest admission preflight");
         let registry = state
             .enchantments
             .take()
@@ -128,7 +139,18 @@ impl Kernel {
             portal_access,
         )
         .expect("portal capacity preflight");
-        self.register_player_death_state(id, state.death.take().expect("death state preflight"))
+        let mut death = state.death.take().expect("death state preflight");
+        // Player_Networking.EnterWorld clears temporary PKLite before SendSelf.
+        if death.pk_status == 64 && !self.death_policy.pkl_server {
+            death.pk_status = 2;
+            self.characters
+                .touch_auxiliary(id)
+                .expect("login revision preflight");
+            self.player_deaths
+                .pk_login_notices
+                .insert(id, self.tick.saturating_add(90));
+        }
+        self.register_player_death_state(id, death)
             .expect("death capacity preflight");
         if let Some(mana) = state.equipment_mana.take() {
             self.register_equipment_mana(binding, mana)
@@ -180,6 +202,9 @@ impl Kernel {
             return Err(E::Combat);
         }
         if input.actor.id != id
+            || input
+                .identity
+                .is_some_and(|identity| identity.alias != id || !identity.guid.is_durable())
             || input.presence.identity.character != id
             || input.presence.identity.account != input.binding.account
             || !input.presence.online
@@ -196,6 +221,9 @@ impl Kernel {
         if self.avatar_locomotion.contains_key(&id) || self.avatar_locomotion.len() >= 4096 {
             return Err(E::Capacity);
         }
+        self.npcs
+            .validate_quest_registration(id)
+            .map_err(|_| E::State)?;
         input
             .locomotion
             .profile
@@ -448,11 +476,12 @@ impl Kernel {
         }
         if self.player_deaths.states.contains_key(&id)
             || self.player_deaths.states.len() >= 4096
-            || input
-                .state
-                .death
-                .as_ref()
-                .is_none_or(|d| d.validate().is_err())
+            || input.state.death.as_ref().is_none_or(|d| {
+                d.validate().is_err()
+                    || (d.pk_status == 64
+                        && !self.death_policy.pkl_server
+                        && input.state.character.progression.revision() == u64::MAX)
+            })
         {
             return Err(E::State);
         }
@@ -506,7 +535,7 @@ impl Kernel {
         let mut xp = BTreeSet::new();
         let mut orders = BTreeSet::new();
         if self.item_experience.items.len() + input.state.item_experience.len()
-            > self.item_experience.capacity
+            > self.item_experience.row_capacity
         {
             return Err(E::Capacity);
         }

@@ -227,6 +227,64 @@ pub fn freeze_magic_inventory(
         operation_id: &id,
         ..input.inventory
     })?;
+    if let Some(debit) = resources.item_mana {
+        let [change] = input.ticket.proposal.changes.as_slice() else {
+            return Err(MagicSaveError::Identity);
+        };
+        let before = change.before.as_ref().ok_or(MagicSaveError::Identity)?;
+        let mut expected = before.clone();
+        expected.revision = expected
+            .revision
+            .checked_add(1)
+            .ok_or(MagicSaveError::Identity)?;
+        let (Some(balance), Some(maximum), Some(after)) = (
+            debit.before.current,
+            debit.before.maximum,
+            debit.after.current,
+        ) else {
+            return Err(MagicSaveError::Identity);
+        };
+        if resources.mana.before != resources.mana.after
+            || debit.item != before.id
+            || expected != change.after
+            || before.stack != 1
+            || !matches!(before.place, bace_inventory::ItemPlace::Contained { .. })
+            || debit.after.maximum != Some(maximum)
+            || !(0..=balance).contains(&after)
+            || balance > maximum
+        {
+            return Err(MagicSaveError::Identity);
+        }
+        let row = operation
+            .snapshots
+            .iter_mut()
+            .find(|s| s.object_id == debit.item.0)
+            .ok_or(MagicSaveError::Identity)?;
+        let mut saved = bace_storage_codec::ItemSaveV5::decode(&row.bytes)?;
+        let state = &mut saved.entity.state;
+        if state.weenie_type != 35
+            || !state
+                .properties
+                .data_ids
+                .iter()
+                .any(|p| p.id == 28 && p.value != 0)
+            || !state
+                .properties
+                .ints
+                .iter()
+                .any(|p| p.id == 108 && p.value == maximum)
+        {
+            return Err(MagicSaveError::Identity);
+        }
+        let current = state
+            .properties
+            .ints
+            .iter_mut()
+            .find(|p| p.id == 107 && p.value == balance)
+            .ok_or(MagicSaveError::Identity)?;
+        current.value = after;
+        row.bytes = saved.encode()?;
+    }
     operation
         .snapshots
         .retain(|s| s.object_id != snapshot.object_id);

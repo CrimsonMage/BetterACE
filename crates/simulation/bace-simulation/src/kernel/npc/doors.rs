@@ -13,7 +13,7 @@ impl Kernel {
             .doors
             .scripted_state(expected.context.source, open, self.tick)
             .map_err(|_| E::Conflict)?;
-        if matches!(result, DoorChange::Busy | DoorChange::Locked) {
+        if matches!(result, DoorChange::Busy | DoorChange::Locked { .. }) {
             return Err(E::Conflict);
         }
         self.npcs

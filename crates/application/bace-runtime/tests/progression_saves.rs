@@ -477,6 +477,10 @@ fn login_preparation_normalizes_recovered_vitae_and_marks_complete_owner_dirty()
             account: AccountId(1),
             actor: EntityId(0x50000001),
         },
+        identity: bace_types::ObjectIdentity {
+            alias: EntityId(0x50000001),
+            guid: bace_types::ObjectGuid(0x1_0000_0001),
+        },
         lease: bace_persistence::CharacterLease {
             character_id: 0x50000001,
             epoch: 1,
@@ -531,6 +535,10 @@ fn loaded_with_set_item(equipped: u32) -> bace_runtime::game_login::LoadedPlayer
             account: bace_types::AccountId(1),
             actor: bace_types::EntityId(actor),
         },
+        identity: bace_types::ObjectIdentity {
+            alias: bace_types::EntityId(actor),
+            guid: bace_types::ObjectGuid(0x1_0000_0001),
+        },
         lease: bace_persistence::CharacterLease {
             character_id: actor,
             epoch: 1,
@@ -540,6 +548,10 @@ fn loaded_with_set_item(equipped: u32) -> bace_runtime::game_login::LoadedPlayer
         player,
         cached_experience: 0,
         inventory: vec![LoadedPlayerItem {
+            identity: bace_types::ObjectIdentity {
+                alias: bace_types::EntityId(42),
+                guid: bace_types::ObjectGuid(0x1_0000_0002),
+            },
             construction: None,
             source_destination: None,
             enchantments: vec![],
@@ -710,4 +722,135 @@ fn full_player_snapshot_rejects_missing_ui_owner_even_at_new_revision() {
     assert_eq!(frozen.player.entity.mutation_revision, 5);
     assert_eq!(frozen.ui, loaded.player.ui);
     assert_eq!(loaded.player.player.entity.mutation_revision, 4);
+}
+
+#[test]
+fn allegiance_freeze_joins_kill_luminance_with_xp_or_capped_level_and_roundtrips() {
+    use bace_runtime::allegiance_players::{AllegiancePlayerInput, freeze_allegiance_players};
+    let (xp, skills, cg) = fixture();
+    let assets = prepare_character_assets(xp, skills, cg).unwrap();
+    let mut save = saved();
+    // The source can set MaximumLuminance before the first grant. Absence
+    // of AvailableLuminance means zero, including same-revision snapshots.
+    save.player
+        .entity
+        .state
+        .properties
+        .int64s
+        .push(Property { id: 7, value: 750 });
+    let actor = bace_types::EntityId(save.player.entity.object_id);
+    let state = restore_progression(&save, &assets).unwrap();
+    assert_eq!(state.luminance().unwrap().available, 0);
+    assert_eq!(
+        freeze_progression(&save, &state)
+            .unwrap()
+            .player
+            .entity
+            .state
+            .properties
+            .int64s,
+        save.player.entity.state.properties.int64s
+    );
+    let input = AllegiancePlayerInput {
+        saved: &save,
+        version: 1,
+        lease: bace_persistence::CharacterLease {
+            character_id: actor.0,
+            epoch: 2,
+            state: bace_persistence::OwnershipState::Online,
+        },
+    };
+    let services = bace_runtime::native_player::restore_services(&save).unwrap();
+    for capped in [false, true] {
+        let table = if capped {
+            bace_character::CharacterLevelTable::prepare(vec![0, 5000], vec![0, 0]).unwrap()
+        } else {
+            bace_character::CharacterLevelTable::prepare(vec![0, 0, 6000], vec![0, 0, 0]).unwrap()
+        };
+        let change = state
+            .propose_earned_experience(&services, &table, 250)
+            .unwrap();
+        let credit = state
+            .propose_luminance(850, false, Default::default())
+            .unwrap();
+        let mut ticket = bace_simulation::AllegianceTicket {
+            actor,
+            operation: 1,
+            patch: bace_allegiance::AllegiancePatch {
+                before_revision: 0,
+                after_revision: 1,
+                nodes: vec![],
+                metadata: vec![],
+            },
+            player_changes: vec![(actor, change)],
+            luminance: BTreeMap::from([(actor, credit)]),
+            credits: vec![],
+            rare: None,
+            npc: None,
+            item_experience: vec![],
+            vitae: vec![],
+            vitals: vec![],
+            quest_messages: vec![],
+        };
+        let frozen = freeze_allegiance_players(&ticket, std::slice::from_ref(&input)).unwrap();
+        let after = PlayerSaveV6::decode(&frozen.snapshots[0].bytes).unwrap();
+        let reloaded = restore_progression(&after, &assets).unwrap();
+        assert_eq!(reloaded.revision(), 5);
+        assert_eq!(
+            reloaded.available_experience(),
+            if capped { 1000 } else { 1250 }
+        );
+        assert_eq!(reloaded.luminance().unwrap().available, 750);
+        ticket.luminance.get_mut(&actor).unwrap().before.available = 1;
+        assert!(freeze_allegiance_players(&ticket, std::slice::from_ref(&input)).is_err());
+    }
+}
+
+#[test]
+fn npc_unlock_then_grant_and_spend_reject_forged_cap_or_amount() {
+    use bace_entity::{PropertyChange, PropertyFamily, PropertyValue};
+    use bace_runtime::npc_persistence::freeze_player_effect;
+    use bace_simulation::{NpcAggregateFence, NpcEffect};
+    let (xp, skills, cg) = fixture();
+    let assets = prepare_character_assets(xp, skills, cg).unwrap();
+    let save = saved();
+    let actor = bace_types::EntityId(save.player.entity.object_id);
+    let unlock = |cap| NpcEffect::Property {
+        actor,
+        aggregate: Some(NpcAggregateFence {
+            before_revision: 4,
+            after_revision: 5,
+        }),
+        change: PropertyChange {
+            family: PropertyFamily::Int64,
+            stat: 7,
+            before: None,
+            after: Some(PropertyValue::Int64(cap)),
+            before_revision: 4,
+            after_revision: 5,
+        },
+    };
+    assert!(freeze_player_effect(&save, &unlock(-1)).is_err());
+    let mut saved = freeze_player_effect(&save, &unlock(300)).unwrap();
+    for (amount, spend, expected) in [(400, false, 300), (80, true, 220)] {
+        let state = restore_progression(&saved, &assets).unwrap();
+        let credit = state
+            .propose_luminance(amount, spend, Default::default())
+            .unwrap();
+        let mut forged = credit;
+        forged.after.available -= 1;
+        assert!(
+            freeze_player_effect(
+                &saved,
+                &NpcEffect::Luminance {
+                    actor,
+                    credit: forged
+                }
+            )
+            .is_err()
+        );
+        saved = freeze_player_effect(&saved, &NpcEffect::Luminance { actor, credit }).unwrap();
+        let restored = restore_progression(&saved, &assets).unwrap();
+        assert_eq!(restored.luminance().unwrap().available, expected);
+    }
 }

@@ -52,6 +52,7 @@ fn fixture() -> (bace_simulation::Kernel, OnlinePlayerSaveService, PortalWork) {
                 vitae: false,
                 account_15_days: true,
                 entitlement: u32::MAX,
+                advocate: false,
                 quest_allowed: true,
                 teleporting: false,
                 recently_teleported: false,

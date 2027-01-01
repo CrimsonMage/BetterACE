@@ -41,27 +41,47 @@ impl Kernel {
         {
             return Err(Box::new(command));
         }
+        if let A::PlayerKiller { mode, .. } = &command.action
+            && !matches!(
+                mode,
+                bace_gameplay_api::staff::StaffPkMode::Inspect
+                    | bace_gameplay_api::staff::StaffPkMode::UpdateTimer
+            )
+            && (self.social.events.len() >= self.social.capacity
+                || self.player_deaths.events.len() >= self.player_deaths.capacity)
+        {
+            return Err(Box::new(command));
+        }
         let actor = match &command.action {
             A::Gag { context, .. } | A::QueryTarget { context, .. } => Some(context.actor),
             A::GagCommitted(p) | A::GagRejected(p) => Some(p.context.actor),
             A::Register(r) | A::Refresh(r) => Some(r.binding.actor),
             A::Remove(b) => Some(b.actor),
             A::SpellCommitted(ticket) | A::SpellRejected(ticket) => Some(ticket.context.actor),
-            A::Spellbook { context, .. } | A::Buff { context, .. } => Some(context.actor),
-            A::Broadcast { context, .. }
+            A::TitlesResolved { ticket, .. } => Some(ticket.context.actor),
+            A::AddTitles { context, .. }
+            | A::Spellbook { context, .. }
+            | A::Buff { context, .. } => Some(context.actor),
+            A::PlayerKiller { context, .. }
+            | A::Broadcast { context, .. }
             | A::Audit { context, .. }
             | A::Regenerate { context, .. }
             | A::GrantExperience { context, .. }
+            | A::GrantLuminance { context, .. }
             | A::MapTeleport { context, .. }
+            | A::PlayerTeleport { context, .. }
             | A::Teleport { context, .. }
             | A::Inspect { context, .. }
             | A::Run { context, .. }
             | A::CastSpell { context, .. }
             | A::Heal { context, .. } => Some(context.actor),
         };
-        let proposal = matches!(
+        let mut proposal = matches!(
             &command.action,
-            A::Spellbook { .. } | A::GrantExperience { .. } | A::Gag { .. }
+            A::Spellbook { .. }
+                | A::GrantExperience { .. }
+                | A::GrantLuminance { .. }
+                | A::Gag { .. }
         );
         let result = if needed > self.staff.capacity() {
             Err(StaffError::Capacity)
@@ -129,6 +149,12 @@ impl Kernel {
                     amount,
                     sudo,
                 } => self.staff_grant_experience(context, target, amount, command.token, sudo),
+                A::GrantLuminance {
+                    context,
+                    target,
+                    amount,
+                    sudo,
+                } => self.staff_grant_luminance(context, target, amount, command.token, sudo),
                 A::Buff {
                     context,
                     target,
@@ -143,11 +169,30 @@ impl Kernel {
                     spell,
                     sudo,
                 } => self.staff_cast_spell(context, target, spell, command.token, sudo),
+                A::PlayerKiller {
+                    context,
+                    mode,
+                    sudo,
+                } => self.staff_pk(context, mode, sudo),
                 A::Run {
                     context,
                     mode,
                     sudo,
                 } => self.staff_run(context, mode, sudo),
+                A::AddTitles {
+                    context,
+                    title,
+                    sudo,
+                } => self
+                    .prepare_staff_titles(context, command.token, title, sudo)
+                    .map(|pending| proposal = pending),
+                A::TitlesResolved { ticket, committed } => {
+                    if ticket.operation != command.token {
+                        Err(StaffError::Invalid)
+                    } else {
+                        self.resolve_staff_titles(&ticket, committed)
+                    }
+                }
                 A::Spellbook {
                     context,
                     spell,
@@ -179,6 +224,13 @@ impl Kernel {
                     request,
                     prepared,
                 } => self.staff_map_teleport(context, request, prepared),
+                A::PlayerTeleport {
+                    context,
+                    other,
+                    expected_epoch,
+                    kind,
+                    sudo,
+                } => self.staff_player_teleport(context, other, expected_epoch, kind, sudo),
                 A::Teleport {
                     context,
                     target,

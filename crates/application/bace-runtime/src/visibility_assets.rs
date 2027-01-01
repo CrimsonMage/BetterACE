@@ -162,3 +162,51 @@ fn state(
         cloak_status: 0,
     })
 }
+
+/// ACE Hook.OnAddItem and WorldObject_Networking.CalculateObjDesc at 47edade3.
+/// The hook keeps its identity, container capabilities and anchored position.
+/// Only the display model, item name, placement and visual tables come from
+/// the committed child. Rebuild from the clean hook on withdrawal.
+pub(crate) fn hook_description(
+    id: EntityId,
+    hook: &WeenieV1,
+    item: Option<&WeenieV1>,
+    assets: &EntryAppearanceAssets<'_>,
+) -> Result<Arc<ObjectDescription>, String> {
+    if hook.weenie_type != 56 {
+        return Err("display target is not a hook".into());
+    }
+    let mut display = prepare_entry_object(
+        id.0,
+        hook,
+        prepare_item_model(hook, assets)?,
+        state(hook, assets, false)?,
+    )?;
+    if let Some(item) = item {
+        let child = prepare_entry_object(
+            id.0,
+            item,
+            prepare_item_model(item, assets)?,
+            state(item, assets, false)?,
+        )?;
+        let placement = item
+            .properties
+            .ints
+            .iter()
+            .find(|p| p.id == 150)
+            .map_or(103, |p| p.value as u32);
+        display.model = child.model;
+        display.game.name = child.game.name;
+        display.game.description_flags &= !0x80;
+        display.physics.state &= !(0x20 | 0x04);
+        let opts = &mut display.physics.options;
+        let visuals = child.physics.options;
+        opts.setup = visuals.setup;
+        opts.motion_table = visuals.motion_table;
+        opts.physics_table = visuals.physics_table;
+        opts.sound_table = visuals.sound_table;
+        opts.scale = visuals.scale;
+        opts.movement = Some(PhysicsMovement::AnimationFrame(placement));
+    }
+    Ok(Arc::new(display))
+}

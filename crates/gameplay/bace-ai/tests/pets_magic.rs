@@ -70,3 +70,20 @@ fn pet_selects_nearest_eligible_monster_and_lifetime_is_explicit() {
     assert!(pet.expired(55.0, true));
     assert!(pet.expired(11.0, false));
 }
+
+#[test]
+fn native_likelihoods_keep_authored_order_and_inclusive_thresholds() {
+    // GDLE Qualities.cpp unpack and MonsterAI.cpp RollDiceCastSpell.
+    assert_eq!(MonsterSpell::from_stored(42, 0.).unwrap(), None);
+    assert!(MonsterSpell::from_stored(-1, 2.4).is_err());
+    assert!(MonsterSpell::from_stored(1, f32::NAN).is_err());
+    let entries = [(42, 2.), (32, 2.25), (12, 3.002)]
+        .into_iter()
+        .map(|(id, raw)| MonsterSpell::from_stored(id, raw).unwrap().unwrap())
+        .collect();
+    let mut ai = MonsterSpellcasting::new(entries, 3.).unwrap();
+    assert_eq!(ai.select(0., &[0., 0., 0.]).unwrap(), Some(42));
+    assert_eq!(ai.select(2.99, &[1., 0.25, 1.]).unwrap(), None);
+    assert_eq!(ai.select(3., &[1., 0.25, 1.]).unwrap(), Some(32));
+    assert_eq!(ai.select(6., &[1., 0.26, 1.]).unwrap(), Some(12));
+}

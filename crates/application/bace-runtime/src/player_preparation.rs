@@ -193,14 +193,34 @@ pub fn prepare_player_admission(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let quest_rows = loaded
+        .player
+        .player
+        .quests
+        .iter()
+        .map(|row| {
+            let key = bace_quests::quest_key(&row.name)
+                .map_err(|error| format!("saved quest name: {error:?}"))?;
+            let progress = bace_quests::QuestProgress {
+                completions: i32::from_ne_bytes(row.completions.to_ne_bytes()),
+                last_completed_seconds: u32::try_from(row.last_completed)
+                    .map_err(|_| "saved quest timestamp outside gameplay range")?,
+            };
+            Ok((key, progress))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let quests = bace_quests::QuestRegistry::restore_snapshot(0, quest_rows)
+        .map_err(|error| format!("saved quest registry: {error:?}"))?;
     Ok(PreparedPlayerAdmission {
         binding: loaded.binding,
+        identity: Some(loaded.identity),
         actor: bace_entity::Actor {
             id: actor,
             cell: bace_types::CellId(p.obj_cell_id),
             body,
         },
         state,
+        quests,
         locomotion: capabilities.locomotion,
         locomotion_styles: capabilities.locomotion_styles,
         death_motions: capabilities.death_motions,

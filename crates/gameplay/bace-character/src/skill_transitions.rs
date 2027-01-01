@@ -22,6 +22,8 @@ pub enum SkillTransitionError {
     CreditOverflow,
     InvalidAugmentation,
     AlreadyAugmented,
+    FamilyLimit,
+    InnateLimit(bace_gameplay_api::AttributeId),
     InsufficientExperience,
     WieldRequirement,
 }

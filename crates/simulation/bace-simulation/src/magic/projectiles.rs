@@ -11,6 +11,41 @@ pub(super) struct ProjectileParameters<'a> {
 }
 
 impl Magic {
+    pub(crate) fn projectile_id_capacity(&self) -> (usize, usize) {
+        (self.ids.len(), self.capacity)
+    }
+    pub(crate) fn preflight_projectile_ids(
+        &self,
+        ids: &[EntityId],
+        world: &World,
+    ) -> Result<(), CastRejection> {
+        if ids.len() > 64 || ids.len() > self.capacity.saturating_sub(self.ids.len()) {
+            return Err(CastRejection::Capacity);
+        }
+        if ids.windows(2).any(|p| p[0] >= p[1])
+            || ids
+                .iter()
+                .any(|id| id.0 == 0 || world.contains_identity(*id) || self.reserves_identity(*id))
+        {
+            return Err(CastRejection::InvalidState);
+        }
+        Ok(())
+    }
+    pub(crate) fn supply_projectile_id(
+        &mut self,
+        id: EntityId,
+        world: &World,
+    ) -> Result<(), CastRejection> {
+        if id.0 == 0 || world.contains_identity(id) || self.reserves_identity(id) {
+            return Err(CastRejection::InvalidState);
+        }
+        if self.ids.len() >= self.capacity {
+            return Err(CastRejection::Capacity);
+        }
+        self.ids.push_back(id);
+        Ok(())
+    }
+
     // Separate owner borrows keep launch audiences exact without a binding cache.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn launch_projectiles(
@@ -24,6 +59,16 @@ impl Magic {
         observers: Option<(&crate::characters::Characters, u64)>,
     ) -> Result<(), CastRejection> {
         let spec = parameters.spec;
+        // ACE Monster_Magic.CastSpell clears AttackTarget on untargeted
+        // spells. Keep the range check against the selected opponent, then
+        // emit radial shots around the caster even for a targeted request.
+        let target = if spec.shape == bace_magic::ProjectileShape::Ring
+            && self.spell_target_masks.get(&spell.spell.id) == Some(&0)
+        {
+            None
+        } else {
+            target
+        };
         if spec.count == 0 || self.flying.len() + usize::from(spec.count) > self.capacity {
             return Err(CastRejection::Capacity);
         }
@@ -39,20 +84,21 @@ impl Magic {
         }
         let lifetime = bace_magic::SpellProjectileLifetime::new(parameters.now)
             .map_err(|_| CastRejection::InvalidState)?;
-        let collision_radius = if let Some(shape) = self.projectile_shapes.get(&spec.template) {
-            if shape.nominal_radius() != Some(spec.radius) {
-                return Err(CastRejection::MissingAssets);
-            }
-            shape.spheres()[0].radius
-        } else {
-            if world
-                .body(actor)
-                .is_ok_and(|body| body.collision_shape().is_some())
-            {
-                return Err(CastRejection::MissingAssets);
-            }
-            spec.radius // explicit synthetic fixture only
-        };
+        let (collision_radius, local_center) =
+            if let Some(shape) = self.projectile_shapes.get(&spec.template) {
+                if shape.nominal_radius() != Some(spec.radius) {
+                    return Err(CastRejection::MissingAssets);
+                }
+                (shape.spheres()[0].radius, shape.spheres()[0].center)
+            } else {
+                if world
+                    .body(actor)
+                    .is_ok_and(|body| body.collision_shape().is_some())
+                {
+                    return Err(CastRejection::MissingAssets);
+                }
+                (spec.radius, Vec3::ZERO) // explicit synthetic fixture only
+            };
         let cast_skill = if let Some(item) = parameters.caster_item.and_then(|item| {
             self.damage_profiles
                 .get(&actor)
@@ -71,6 +117,9 @@ impl Magic {
             }
             let position = launch.position;
             let shot_velocity = launch.velocity;
+            let offset = launch
+                .collision_offset(local_center)
+                .map_err(|_| CastRejection::MissingAssets)?;
             let body = ProjectileBody::new(
                 position,
                 shot_velocity,
@@ -78,6 +127,7 @@ impl Magic {
                 -spec.gravity,
                 30.0,
             )
+            .and_then(|body| body.with_collision_offset(offset))
             .map_err(|_| CastRejection::InvalidState)?;
             let stream = random
                 .fork(b"projectile", index as u64)
@@ -93,16 +143,33 @@ impl Magic {
                 stream,
             ));
         }
+        let ring = if spec.shape == bace_magic::ProjectileShape::Ring
+            && spec.spread_degrees == 360.
+            && spec.count >= 2
+            && spec.dimensions == [spec.count, 1, 1]
+            && spec.gravity == 0.
+            && target.is_none_or(|id| id == actor)
+        {
+            Some(super::projectile_launch::actor_frame(world, actor, cell)?)
+        } else {
+            None
+        };
+        let launch_wand = self
+            .damage_profiles
+            .get(&actor)
+            .filter(|_| world.combatant(actor).is_some_and(|c| c.mode() != 1))
+            .and_then(|p| p.wand.as_ref());
+        let mut group = None;
         let mut inserted = Vec::with_capacity(prepared.len());
         let mut announcements = Vec::with_capacity(prepared.len());
         for (id, projectile, stream) in prepared {
-            if let Err((_error, _projectile)) = world.insert_projectile(id, projectile) {
+            let Ok(guid) = world.insert_projectile(id, projectile) else {
                 for id in inserted {
                     world.remove_projectile(id);
                     self.flying.remove(&id);
                 }
                 return Err(CastRejection::MissingAssets);
-            }
+            };
             inserted.push(id);
             let launch = if let Some((characters, tick)) = observers {
                 match world
@@ -120,15 +187,31 @@ impl Magic {
             } else {
                 None
             };
+            let ring = ring.map(|source| {
+                let index = (inserted.len() - 1) as f32;
+                let heading = source.heading
+                    + std::f32::consts::TAU * (index - (f32::from(spec.count) - 1.) / 2.)
+                        / f32::from(spec.count);
+                rings::RingRay {
+                    group: *group.get_or_insert(guid),
+                    sector: bace_world::RadialSweep {
+                        cell,
+                        center: source.position + Vec3::new(0., 0., source.height * 2. / 3.),
+                        heading,
+                        rays: spec.count,
+                        first: true,
+                        range: parameters.maximum_range,
+                    },
+                }
+            });
             self.flying.insert(
                 id,
                 Flying {
+                    ring,
+                    guid,
                     proc_parent: parameters.proc_parent,
                     pending_damage: None,
-                    launch_wand: self
-                        .damage_profiles
-                        .get(&actor)
-                        .and_then(|p| p.wand.clone()),
+                    launch_wand: launch_wand.cloned(),
                     source: actor,
                     target: if spec.count == 1 { target } else { None },
                     spell: spell.clone(),
@@ -145,6 +228,7 @@ impl Magic {
             );
             let accepted = world.projectile(id).expect("inserted projectile");
             announcements.push(MagicEvent::ProjectileCreated {
+                guid,
                 actor: id,
                 launch,
                 effect_intensity: bace_magic::spell_projectile_intensity(
@@ -159,6 +243,9 @@ impl Magic {
                 position: accepted.body.position(),
                 velocity: accepted.body.velocity(),
             });
+        }
+        if let Some(group) = group {
+            self.rings.insert(group, rings::RingCast::new(spec.count));
         }
         self.events.extend(announcements);
         self.ids.drain(..inserted.len());
@@ -195,6 +282,12 @@ impl Magic {
             let Some(mut flying) = self.flying.remove(&id) else {
                 continue;
             };
+            let guid = flying.guid;
+            let identity = bace_types::ObjectIdentity { alias: id, guid };
+            if world.projectile_identity(id) != Some(identity) {
+                self.flying.insert(id, flying);
+                continue;
+            }
             if flying.pending_damage.is_some() {
                 self.commit_projectile_damage(&mut flying, world, now);
                 self.flying.insert(id, flying);
@@ -210,6 +303,11 @@ impl Magic {
             }
             let step = if let Some(target) = flying.pending_impact.take() {
                 Ok(ProjectileStep::Impact { target })
+            } else if let Some(ray) = &mut flying.ring {
+                self.rings
+                    .get_mut(&ray.group)
+                    .expect("live ring owner")
+                    .step(world, id, ray)
             } else {
                 world.step_projectile_filtered(id, 1.0 / 30.0, |world, candidate| {
                     // ObjCollision still blocks on physical non-combat objects.
@@ -266,6 +364,7 @@ impl Magic {
                         Ok(bace_magic::ProjectileLifeAction::Explode)
                     ) {
                         self.events.push_back(MagicEvent::ProjectileExploded {
+                            guid,
                             tick: self.event_tick,
                             actor: id,
                             spell: flying.spell.spell.id,
@@ -279,19 +378,18 @@ impl Magic {
                         crate::pk_activity::record_pair(world, flying.source, target, now);
                         if flying.spell.spell.resistable {
                             let skill = flying.cast_skill;
-                            let defense = self.casters.get(&target).map_or(0, |c| c.magic_defense);
-                            if unit(&mut flying.random)
-                                .and_then(|draw| {
-                                    bace_magic::resisted(skill, defense, draw)
-                                        .map(|v| v.0)
-                                        .map_err(|_| CastRejection::InvalidState)
-                                })
-                                .unwrap_or(true)
+                            let defense = self.effective_magic_defense(world, target);
+                            if spell_resisted(skill, defense, &mut flying.random).unwrap_or(true)
                                 || world
                                     .combatant(target)
                                     .is_some_and(|c| c.lifestone_protected())
                             {
-                                match self.sigil_procs(flying.source, None, &mut flying.random) {
+                                match self.sigil_procs(
+                                    flying.source,
+                                    None,
+                                    world,
+                                    &mut flying.random,
+                                ) {
                                     Ok(procs) => {
                                         for proc in procs {
                                             self.queue_item_proc(
@@ -367,6 +465,7 @@ impl Magic {
                                 let sigils = self.sigil_procs(
                                     flying.source,
                                     Some(target),
+                                    world,
                                     &mut flying.random,
                                 );
                                 match (cloak, sigils) {
@@ -399,8 +498,10 @@ impl Magic {
                     self.flying.insert(id, flying);
                 }
                 Ok(ProjectileStep::Expired | ProjectileStep::Finished) => {
-                    world.remove_projectile(id);
+                    world.retire_projectile(identity);
+                    self.retire_ring_ray(flying.ring);
                     self.events.push_back(MagicEvent::ProjectileRemoved {
+                        guid,
                         actor: id,
                         tick: self.event_tick,
                     });
@@ -409,8 +510,10 @@ impl Magic {
                     self.flying.insert(id, flying);
                 }
                 Err(_) => {
-                    world.remove_projectile(id);
+                    world.retire_projectile(identity);
+                    self.retire_ring_ray(flying.ring);
                     self.events.push_back(MagicEvent::ProjectileRemoved {
+                        guid,
                         actor: id,
                         tick: self.event_tick,
                     });
@@ -429,6 +532,11 @@ impl Magic {
             if flying.pending_impact.is_some() || flying.pending_damage.is_some() {
                 continue;
             }
+            let guid = flying.guid;
+            let identity = bace_types::ObjectIdentity { alias: id, guid };
+            if world.projectile_identity(id) != Some(identity) {
+                continue;
+            }
             let distance =
                 world.projectile_distance_from(id, flying.initial_cast.0, flying.initial_cast.1);
             let action = flying.lifetime.tick(
@@ -439,15 +547,19 @@ impl Magic {
             );
             match action {
                 Ok(bace_magic::ProjectileLifeAction::Destroy) | Err(_) => {
-                    world.remove_projectile(id);
+                    world.retire_projectile(identity);
+                    let ring = flying.ring;
                     self.flying.remove(&id);
+                    self.retire_ring_ray(ring);
                     self.events.push_back(MagicEvent::ProjectileRemoved {
+                        guid,
                         actor: id,
                         tick: self.event_tick,
                     });
                 }
                 Ok(bace_magic::ProjectileLifeAction::Explode) => {
                     self.events.push_back(MagicEvent::ProjectileExploded {
+                        guid,
                         tick: self.event_tick,
                         actor: id,
                         spell: flying.spell.spell.id,

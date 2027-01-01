@@ -1,6 +1,19 @@
 use super::*;
 use bace_character::{CharacterServiceChange, CharacterServiceState};
 impl Characters {
+    pub(crate) fn adopt_npc_enlightenment(
+        &mut self,
+        actor: EntityId,
+        ceremony: bace_character::EnlightenmentProgression,
+    ) -> Result<(), ()> {
+        let entry = self.entries.get_mut(&actor).ok_or(())?;
+        let services = entry
+            .progression
+            .adopt_enlightenment(ceremony)
+            .map_err(|_| ())?;
+        entry.native_services = Some(services);
+        Ok(())
+    }
     pub(crate) fn adopt_npc_skill_reset(
         &mut self,
         actor: EntityId,

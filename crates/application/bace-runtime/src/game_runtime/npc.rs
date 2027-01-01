@@ -2,12 +2,16 @@
 //! exact save stages, and simulation receipts have separately retained owners.
 mod casting;
 mod effects;
+mod enlightenment;
 mod giving;
 mod handin;
 mod inventory_output;
 mod motions;
+mod notifications;
 mod publications;
 mod regions;
+pub(super) mod reward_output;
+mod rewards;
 mod shutdown;
 mod source_inventory;
 mod stages;
@@ -42,7 +46,7 @@ type SourceHeadPrepared = (
     PreparedNpcRegistration,
     Result<
         (
-            Option<bace_db_postgres::StoredNpcSourceHead>,
+            Option<bace_db_sqlite::StoredNpcSourceHead>,
             Option<bace_persistence::StoredAggregate>,
         ),
         String,
@@ -63,6 +67,7 @@ pub(super) struct NpcRuntime {
     item_unexpected: Option<crate::npc_items::NpcItemCompletion>,
     gift_ids: Option<Job<GiftIdsPrepared>>,
     inventory_output: VecDeque<inventory_output::Delivery>,
+    reward_output: Option<reward_output::Delivery>,
     server_magic: Option<crate::server_magic_assets::ServerMagicWorker>,
     server_magic_unexpected: Option<crate::server_magic_assets::ServerMagicResult>,
     initialized: bool,
@@ -79,6 +84,7 @@ pub(super) struct NpcRuntime {
     proposals: VecDeque<NpcProposal>,
     notifications: VecDeque<NpcNotification>,
     notifications_drained: bool,
+    unsupported_notification: bool,
     retired: VecDeque<EntityId>,
     handins: BTreeMap<EntityId, handin::HandIn>,
     uses: BTreeMap<EntityId, handin::Use>,
@@ -94,6 +100,7 @@ pub(super) struct NpcRuntime {
     unexpected: Option<Arc<bace_simulation::NpcServiceOutcome>>,
     held_event: Option<NpcCoordinatorEvent>,
     failure: Option<String>,
+    reported_failure: Option<String>,
 }
 impl NpcRuntime {
     pub(super) fn appraisal_source(&self, id: EntityId) -> Option<&bace_content::WeenieV1> {
@@ -152,6 +159,7 @@ impl NpcRuntime {
             item_unexpected: None,
             gift_ids: None,
             inventory_output: VecDeque::new(),
+            reward_output: None,
             server_magic: None,
             server_magic_unexpected: None,
             initialized: false,
@@ -168,6 +176,7 @@ impl NpcRuntime {
             proposals: VecDeque::new(),
             notifications: VecDeque::new(),
             notifications_drained: false,
+            unsupported_notification: false,
             retired: VecDeque::new(),
             handins: BTreeMap::new(),
             uses: BTreeMap::new(),
@@ -180,6 +189,7 @@ impl NpcRuntime {
             unexpected: None,
             held_event: None,
             failure: None,
+            reported_failure: None,
         }
     }
     pub(super) fn has_pending(&self) -> bool {
@@ -189,6 +199,7 @@ impl NpcRuntime {
             || self.deletion_job.is_some()
             || self.motion_unexpected.is_some()
             || !self.inventory_output.is_empty()
+            || self.reward_output.is_some()
             || self.item_unexpected.is_some()
             || self.gift_ids.is_some()
             || self.server_magic_unexpected.is_some()
@@ -395,6 +406,16 @@ impl GameRuntime {
             }
         }
         for _ in 0..self.limits.work_per_poll {
+            // Keep the committed reward until the exact recipient can take
+            // the entire batch. Do not advance to the next adoption first.
+            match self.poll_npc_reward() {
+                Ok(true) => (),
+                Ok(false) => break,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    break;
+                }
+            }
             if self.npc.held_event.is_none() {
                 self.npc.held_event = self.npc.coordinator.take_event();
             }
@@ -470,10 +491,12 @@ impl GameRuntime {
             work.set_deletion_sources(result)?;
         }
         for result in [
+            self.poll_npc_notifications(),
             self.poll_npc_item_worker(),
             self.poll_npc_motion_worker(),
             self.poll_npc_cast_worker(),
             self.poll_npc_uses(),
+            self.project_npc_uses(),
             self.poll_npc_handins(),
             self.poll_npc_effects(),
             self.poll_npc_terminals(),
@@ -485,6 +508,12 @@ impl GameRuntime {
         self.npc
             .coordinator
             .pump(&self.simulation.input(), &self.saves.handle);
+        if self.npc.failure != self.npc.reported_failure {
+            if let Some(error) = self.npc.failure.as_deref() {
+                self.diagnostic("warn", "game.npc_held", error);
+            }
+            self.npc.reported_failure.clone_from(&self.npc.failure);
+        }
         failure.map_or(Ok(()), Err)
     }
     fn poll_npc_sources(&mut self) -> Result<(), String> {

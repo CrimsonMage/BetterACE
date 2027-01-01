@@ -205,7 +205,7 @@ impl Kernel {
         };
         self.validate_prepared_skill_refresh(actor, proposed, &current.prepared)
     }
-    fn validate_prepared_skill_refresh(
+    pub(super) fn validate_prepared_skill_refresh(
         &self,
         actor: EntityId,
         character: &CharacterProgression,
@@ -230,7 +230,7 @@ impl Kernel {
         let profile = self.combat.skills.get(&actor)?;
         Some((profile.revision, *profile.values.get(&skill)?))
     }
-    fn install_skill_inputs(
+    pub(super) fn install_skill_inputs(
         &mut self,
         actor: EntityId,
         prepared: PreparedCharacterSkillInputs,
@@ -252,15 +252,17 @@ impl Kernel {
             super::skill_modifiers::attributes(character, &prepared, self.magic.registry(actor))?;
         self.combat
             .refresh_physical_skills(actor, &values, current_attributes, base_attributes)?;
-        let physical_skill = |id: u32, base: bool| {
+        let physical_skill = |id: u32| {
             values.iter().find(|v| v.skill == id).map_or(
                 bace_gameplay_api::weapon_combat::PhysicalSkill {
                     advancement: 0,
+                    base: 0,
                     current: 0,
                 },
                 |v| bace_gameplay_api::weapon_combat::PhysicalSkill {
                     advancement: v.advancement as u32,
-                    current: if base { v.base } else { v.current },
+                    base: v.base,
+                    current: v.current,
                 },
             )
         };
@@ -278,13 +280,7 @@ impl Kernel {
         self.magic
             .refresh_damage_skills(
                 actor,
-                [
-                    physical_skill(15, false),
-                    physical_skill(51, false),
-                    physical_skill(20, false),
-                    physical_skill(19, false),
-                    physical_skill(48, true),
-                ],
+                [15, 51, 20, 19, 48].map(physical_skill),
                 [
                     base_attribute(AttributeId::Strength)?,
                     base_attribute(AttributeId::Endurance)?,
@@ -526,7 +522,7 @@ pub(super) fn project_skills(
         let value = character
             .skill_values(*skill, input)
             .map_err(|_| SkillRefreshError::InvalidInput)?;
-        if value.current > i32::MAX as u32 {
+        if value.base.max(value.current) > i32::MAX as u32 {
             return Err(SkillRefreshError::InvalidInput);
         }
         values.push(value);

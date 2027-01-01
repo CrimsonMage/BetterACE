@@ -143,6 +143,7 @@ pub(super) fn prepare_stats(
             id,
             PhysicalSkill {
                 advancement: value.advancement as u32,
+                base: value.base,
                 current: value.current,
             },
         ));

@@ -2521,8 +2521,8 @@ git_blob = "6a9dcbe84ecbdb396eeb979fa7503d562ec85181"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.EnterPkLite"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/application/bace-runtime/src/game_runtime/recalls/bindings/tests/pk.rs", "crates/simulation/bace-simulation/tests/recall_destinations/pk.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionFellowshipAssignNewLeader.cs"
@@ -3311,8 +3311,8 @@ git_blob = "7d34d7379d2fd2fa814f9cdfc35e9bf41cace2af"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.TitleSet"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/messages.rs", "crates/network/bace-wire/tests/ui_input.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionSoulEmote.cs"
@@ -4421,8 +4421,8 @@ git_blob = "15ce642beade7446704e53b1bc476b02adcca8d2"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/messages.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventUseDone.cs"
@@ -5182,7 +5182,7 @@ owner = "bace-session"
 identifiers = []
 handlers = ["GameMessageOpcode.ForceObjectDescSend, SessionState.WorldConnected"]
 status = "foundation"
-evidence = ["tools/bace-compat/tests/message_player_description.rs"]
+evidence = ["tools/bace-compat/tests/message_player_description.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/tutorial_relogin.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/Handlers/DDDHandler.cs"

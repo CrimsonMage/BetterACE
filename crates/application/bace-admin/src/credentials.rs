@@ -28,7 +28,7 @@ struct OperatorFile {
     password_hash: String,
 }
 
-/// Provision once, independent of game accounts/PostgreSQL. Existing credentials
+/// Provision once, independent of game accounts. Existing credentials
 /// are never replaced implicitly. Passwords MUST come from a hidden prompt/stdin.
 pub fn provision_operator(path: &Path, password: &[u8]) -> Result<(), HostError> {
     let parent = path.parent().ok_or(HostError::Permissions)?;

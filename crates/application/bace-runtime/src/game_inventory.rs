@@ -2,6 +2,7 @@
 //! Physical drop poses are admitted by the world owner, never decoded from client input.
 mod cold;
 mod construction;
+mod structure;
 use bace_content::{Position, Property};
 use bace_inventory::{InventoryProposal, ItemPlace};
 use bace_persistence::{
@@ -11,6 +12,7 @@ use bace_persistence::{
 use bace_storage_codec::{EntitySaveV1, ItemPlacementV2, ItemSaveV2};
 pub use cold::decode_inventory_item;
 use std::collections::{BTreeMap, BTreeSet};
+pub(crate) use structure::{stored_structure, structure};
 #[derive(Clone, Debug)]
 pub struct FrozenInventoryItem {
     pub corpse: Option<Box<bace_storage_codec::CorpseSaveV5>>,
@@ -132,19 +134,14 @@ fn freeze_inventory_inner(
         if transient && source.persisted_version != 0 {
             return Err(InventoryFreezeError::Identity);
         }
-        let stored_structure = source
-            .entity
-            .state
-            .properties
-            .ints
-            .iter()
-            .find(|p| p.id == 92)
-            .map(|p| u32::try_from(p.value).map_err(|_| InventoryFreezeError::Identity))
-            .transpose()?;
+        let stored = structure(&source.entity.state).map_err(|_| InventoryFreezeError::Identity)?;
+        if (stored == Some(u32::MAX)) != (change.after.structure == Some(u32::MAX)) {
+            return Err(InventoryFreezeError::Identity);
+        }
         if change
             .before
             .as_ref()
-            .is_some_and(|before| before.structure != stored_structure)
+            .is_some_and(|before| before.structure != stored)
         {
             return Err(InventoryFreezeError::Identity);
         }
@@ -191,7 +188,7 @@ fn freeze_inventory_inner(
             Some(value) => set(
                 &mut entity.state.properties.ints,
                 92,
-                i32::try_from(value).map_err(|_| InventoryFreezeError::Overflow)?,
+                stored_structure(value).map_err(|_| InventoryFreezeError::Overflow)?,
             ),
             None => entity.state.properties.ints.retain(|p| p.id != 92),
         }

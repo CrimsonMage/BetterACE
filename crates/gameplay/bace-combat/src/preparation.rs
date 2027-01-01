@@ -65,31 +65,65 @@ pub fn refresh_physical_from_source(
             weenie: &e.weenie,
         })
         .collect();
-    let mut profile = prepare_physical(PhysicalPreparation {
-        actor: source.actor,
-        revision: current.revision,
-        content_hash: current.content_hash,
-        player: current.player,
-        weenie: &source.weenie,
-        equipment: &equipment,
-        skills: &current.skills,
-        attributes: [
-            current.strength,
-            0,
-            current.quickness,
-            current.coordination,
-            0,
-            0,
-        ],
-        base_attributes: [current.base_strength, current.base_endurance, 0, 0, 0, 0],
-        qualities,
-        enchantments_complete: true,
-        maneuvers: source.profile.maneuvers.clone(),
-        height: source.profile.height,
-        missile: current.missile,
-        melee_defense_modifier: current.melee_defense_modifier,
-        missile_defense_modifier: current.missile_defense_modifier,
-    })?;
+    // The immutable equipment stamp above binds the spellbooks used during
+    // cold preparation. Registry refreshes never need to read the DAT.
+    let stamped_level = |entity: u32, w: &WeenieV1| {
+        if entity == source.actor {
+            return Ok(source.profile.innate_armor_cleaving);
+        }
+        let p = &source.profile;
+        if let Some(weapon) = [
+            &p.main,
+            &p.offhand,
+            &p.launcher,
+            &p.ammunition,
+            &p.gloves,
+            &p.boots,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|weapon| weapon.entity == entity)
+        {
+            return Ok(weapon.armor_cleaving);
+        }
+        armor_cleaving_level(w, |_| None)
+    };
+    let mut profile = prepare_with_cleaving(
+        PhysicalPreparation {
+            actor: source.actor,
+            revision: current.revision,
+            content_hash: current.content_hash,
+            player: current.player,
+            weenie: &source.weenie,
+            equipment: &equipment,
+            skills: &current.skills,
+            attributes: [
+                current.strength,
+                0,
+                current.quickness,
+                current.coordination,
+                0,
+                0,
+            ],
+            base_attributes: [current.base_strength, current.base_endurance, 0, 0, 0, 0],
+            qualities,
+            enchantments_complete: true,
+            maneuvers: source.profile.maneuvers.clone(),
+            height: source.profile.height,
+            missile: current.missile,
+            melee_defense_modifier: if equipment.is_empty() {
+                current.melee_defense_modifier
+            } else {
+                1.0
+            },
+            missile_defense_modifier: if equipment.is_empty() {
+                current.missile_defense_modifier
+            } else {
+                1.0
+            },
+        },
+        &stamped_level,
+    )?;
     if profile.equipment != current.equipment {
         return Err(PhysicalError::InvalidInput);
     }
@@ -153,6 +187,7 @@ fn quality(raw: f64) -> PhysicalQuality {
 }
 struct View<'a> {
     projections: &'a [PhysicalQualityProjection],
+    cleaving: &'a CleavingResolver<'a>,
 }
 impl View<'_> {
     fn q(
@@ -191,6 +226,56 @@ fn checked_i32(value: f64) -> Result<i32, PhysicalError> {
         Ok(value as i32)
     }
 }
+fn imbue_bits(w: &WeenieV1) -> u32 {
+    [179, 303, 304, 305, 306]
+        .into_iter()
+        .fold(0, |bits, id| bits | int(w, id, 0) as u32)
+}
+
+// GDLE Monster::GetMeleeDefenseModUsingWielded and
+// WeenieObject::GetMeleeDefenseMod. ACE WorldObject_Weapon supplies a
+// neutral multiplier for weapons with no authored attack or defense stat.
+fn melee_defense(
+    input: &PhysicalPreparation<'_>,
+    v: &View<'_>,
+    primary: Option<&PhysicalEquipment<'_>>,
+    offhand: Option<&PhysicalEquipment<'_>>,
+) -> Result<f64, PhysicalError> {
+    use PhysicalQualityFamily::Float;
+    let aura = v.v(input.actor, Float, 169, 0.0);
+    let owner = if input.player && aura != 0.0 {
+        aura
+    } else {
+        v.v(input.actor, Float, 29, float(input.weenie, 29, 0.0))
+    };
+    let defense = |item: &PhysicalEquipment<'_>| {
+        let base = v.v(item.entity, Float, 29, float(item.weenie, 29, 1.0));
+        let value = base
+            + if int(item.weenie, 36, 0) < 9999 {
+                owner
+            } else {
+                0.0
+            };
+        if !value.is_finite() || value < 0.0 {
+            return Err(PhysicalError::InvalidInput);
+        }
+        Ok(value)
+    };
+    let mut result = primary
+        .map(defense)
+        .transpose()?
+        .unwrap_or(input.melee_defense_modifier);
+    if let Some(left) = offhand {
+        result = result.max(defense(left)?);
+    }
+    for item in input.equipment {
+        if imbue_bits(item.weenie) & 0x400 != 0 {
+            result += 0.01;
+        }
+    }
+    Ok(result)
+}
+
 fn weapon(
     e: &PhysicalEquipment<'_>,
     actor: u32,
@@ -221,9 +306,7 @@ fn weapon(
     let damage = own_damage + if inherit { owner_damage } else { 0.0 };
     let speed =
         v.v(e.entity, Int, 49, f64::from(int(w, 49, 0))) + if inherit { owner_speed } else { 0.0 };
-    let imbues = [179, 303, 304, 305, 306]
-        .into_iter()
-        .fold(0, |bits, id| bits | int(w, id, 0) as u32);
+    let imbues = imbue_bits(w);
     Ok(PhysicalWeapon {
         entity: e.entity,
         revision: e.revision,
@@ -231,7 +314,7 @@ fn weapon(
         attack_type: int(w, 47, 0) as u32,
         damage_type: int(w, 45, 0) as u32,
         damage: f64::from(checked_i32(damage)?),
-        variance: float(w, 22, 0.0) as f32,
+        variance: v.v(e.entity, Float, 22, float(w, 22, 0.0)) as f32,
         skill: match int(w, 48, 45) {
             11 => 44,
             4 => 46,
@@ -241,7 +324,7 @@ fn weapon(
         },
         attack_time: checked_i32(speed)?,
         encumbrance: checked_u32(f64::from(int(w, 5, 0)))?,
-        offense: v.v(e.entity, Float, 62, float(w, 62, 0.0))
+        offense: v.v(e.entity, Float, 62, float(w, 62, 1.0))
             + if inherit { owner_offense } else { 0.0 },
         imbues,
         biting: v.v(e.entity, Float, 147, float(w, 147, 0.0)),
@@ -251,7 +334,7 @@ fn weapon(
         cleave_targets: checked_u32(f64::from(int(w, 292, 1)))?.max(1),
         ignore_magic_armor: boolean(w, 66, false) || boolean(owner, 66, false),
         ignore_magic_resistance: boolean(w, 65, false) || boolean(owner, 65, false),
-        armor_cleaving: float(w, 155, 0.0) != 0.0,
+        armor_cleaving: (v.cleaving)(e.entity, w)?,
         resistance_cleaving: w
             .properties
             .ints
@@ -262,11 +345,31 @@ fn weapon(
         proc_chance: float(w, 156, 0.0),
     })
 }
+/// ACE WorldObject.IsShield uses CombatUse, independent of the left-hand mask.
+pub fn is_shield(w: &WeenieV1) -> bool {
+    int(w, 51, 0) == 4
+}
+
+/// GDLE Player::WieldItem and Monster::EquipItem copy ArmorLevel to ShieldValue.
+/// A legacy ShieldValue supplies the base only when ArmorLevel is absent.
+pub fn shield_base(w: &WeenieV1) -> i32 {
+    int(w, 28, int(w, 56, 0))
+}
+
 fn armor_layer(entity: u32, w: &WeenieV1, shield: bool, v: &View<'_>) -> PhysicalArmorLayer {
     use PhysicalQualityFamily::{Float, Int};
-    let armor_id = if shield { 56 } else { 28 };
+    let armor = if shield {
+        let base = f64::from(shield_base(w));
+        // The derived stat owns the enchantments, never a second base value.
+        PhysicalQuality {
+            raw: base,
+            ..v.q(entity, Int, 56, None, base)
+        }
+    } else {
+        v.q(entity, Int, 28, None, f64::from(int(w, 28, 0)))
+    };
     PhysicalArmorLayer {
-        armor: v.q(entity, Int, armor_id, None, f64::from(int(w, armor_id, 0))),
+        armor,
         modifiers: [13, 14, 15, 16, 17, 18, 19, 165]
             .map(|id| v.q(entity, Float, id, None, float(w, id, 1.0))),
         clothing: w.weenie_type == 2,
@@ -276,6 +379,45 @@ fn armor_layer(entity: u32, w: &WeenieV1, shield: bool, v: &View<'_>) -> Physica
 }
 pub fn prepare_physical(
     input: PhysicalPreparation<'_>,
+) -> Result<PhysicalCombatProfile, PhysicalError> {
+    prepare_physical_with_spell_levels(input, |_| None)
+}
+
+/// ACE 47edade3 WorldObject_Magic.GetMaxSpellLevel and SpellLevelCache.
+/// IgnoreArmor is a presence marker. Even an empty spellbook grants 10%.
+pub fn armor_cleaving_level(
+    w: &WeenieV1,
+    level: impl Fn(u32) -> Option<u32>,
+) -> Result<Option<u8>, PhysicalError> {
+    if !w.properties.floats.iter().any(|p| p.id == 155) {
+        return Ok(None);
+    }
+    if w.properties.spell_book.len() > 256 {
+        return Err(PhysicalError::InvalidInput);
+    }
+    let mut highest = 0;
+    for known in &w.properties.spell_book {
+        let id = u32::try_from(known.id).map_err(|_| PhysicalError::InvalidInput)?;
+        let value = level(id)
+            .filter(|v| *v <= 8)
+            .ok_or(PhysicalError::InvalidInput)?;
+        highest = highest.max(value as u8);
+    }
+    Ok(Some(highest))
+}
+
+pub fn prepare_physical_with_spell_levels(
+    input: PhysicalPreparation<'_>,
+    level: impl Fn(u32) -> Option<u32>,
+) -> Result<PhysicalCombatProfile, PhysicalError> {
+    prepare_with_cleaving(input, &|_, w| armor_cleaving_level(w, &level))
+}
+
+type CleavingResolver<'a> = dyn Fn(u32, &WeenieV1) -> Result<Option<u8>, PhysicalError> + 'a;
+
+fn prepare_with_cleaving(
+    input: PhysicalPreparation<'_>,
+    cleaving: &CleavingResolver<'_>,
 ) -> Result<PhysicalCombatProfile, PhysicalError> {
     use PhysicalQualityFamily::{BodyArmor, Float, Int};
     if input.actor == 0
@@ -320,6 +462,7 @@ pub fn prepare_physical(
     }
     let v = View {
         projections: input.qualities,
+        cleaving,
     };
     let w = input.weenie;
     let slot = |mask: u32| -> Result<Option<&PhysicalEquipment<'_>>, PhysicalError> {
@@ -338,9 +481,31 @@ pub fn prepare_physical(
         .map(|e| weapon(e, input.actor, w, input.player, &v))
         .transpose()?;
     let (shield_item, offhand_item) = match left {
-        Some(e) if int(e.weenie, 9, 0) == 0x200000 => (Some(e), None),
+        Some(e) if is_shield(e.weenie) => (Some(e), None),
         e => (None, e),
     };
+    let exclusive = slot(0x1000000)?
+        .or(launcher_item)
+        .or(main_item.filter(|e| e.location & 0x2000000 != 0));
+    let primary = exclusive.or(main_item);
+    // ACE WorldObject_Weapon.GetWeaponMissileDefenseModifier uses the
+    // player's current weapon or wand, without melee defense enchantments.
+    let missile_defense_modifier = if let Some(item) = primary.filter(|_| input.player) {
+        let base = float(item.weenie, 149, 1.0);
+        if base > 0.0 && base < 1.0 && int(item.weenie, 311, 0) & 1 != 0 {
+            base + 1.0
+        } else {
+            base
+        }
+    } else {
+        input.missile_defense_modifier
+    };
+    let melee_defense_modifier = melee_defense(
+        &input,
+        &v,
+        primary,
+        offhand_item.filter(|_| exclusive.is_none()),
+    )?;
     let offhand = offhand_item
         .map(|e| weapon(e, input.actor, w, input.player, &v))
         .transpose()?;
@@ -355,7 +520,8 @@ pub fn prepare_physical(
     {
         // Ammunition is not enchanted: raw damage + enchanted launcher + matching elemental bonus.
         ammo.damage = f64::from(int(raw_ammo.weenie, 44, 0)) + launch.damage;
-        if ammo.damage_type == 0 || ammo.damage_type == launch.damage_type {
+        // PhatSDK/GameEnums.h BASE_DAMAGE_TYPE inherits the launcher element.
+        if matches!(ammo.damage_type, 0 | 0x10000000) || ammo.damage_type == launch.damage_type {
             ammo.damage += v.v(
                 raw_launcher.entity,
                 Int,
@@ -469,18 +635,24 @@ pub fn prepare_physical(
     let rating = |ids: &[u32]| -> Result<i32, PhysicalError> {
         let mut sum = 0i64;
         for id in ids {
+            // ACE Creature_Rating: these ranks grant three rating points each.
+            let scale = if matches!(*id, 299 | 309 | 310) { 3 } else { 1 };
             sum = sum
-                .checked_add(i64::from(checked_i32(v.v(
-                    input.actor,
-                    Int,
-                    *id,
-                    f64::from(int(w, *id, 0)),
-                ))?))
+                .checked_add(
+                    scale
+                        * i64::from(checked_i32(v.v(
+                            input.actor,
+                            Int,
+                            *id,
+                            f64::from(int(w, *id, 0)),
+                        ))?),
+                )
                 .ok_or(PhysicalError::Overflow)?;
         }
         i32::try_from(sum).map_err(|_| PhysicalError::Overflow)
     };
     let ratings = PhysicalRatings {
+        critical_chance: rating(&[313, 372, 298])?,
         damage: rating(&[307, 370, 309, 333])?,
         weakness: rating(&[329])?,
         critical_damage: rating(&[314, 374, 299, 335])?,
@@ -494,6 +666,7 @@ pub fn prepare_physical(
     let shield_skill = input.skills.iter().find(|s| s.0 == 48).map_or(
         PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         },
         |s| s.1,
@@ -511,8 +684,17 @@ pub fn prepare_physical(
     let mut missile = input.missile;
     if let Some(m) = &mut missile {
         m.gravity = true;
+        if let Some(launcher) = launcher_item {
+            m.damage_modifier = v.v(
+                launcher.entity,
+                Float,
+                63,
+                float(launcher.weenie, 63, m.damage_modifier),
+            );
+        }
     }
     let profile = PhysicalCombatProfile {
+        innate_armor_cleaving: cleaving(input.actor, w)?,
         equipment,
         revision: input.revision,
         content_hash: input.content_hash,
@@ -548,8 +730,8 @@ pub fn prepare_physical(
         quickness: input.attributes[2],
         base_strength: input.base_attributes[0],
         base_endurance: input.base_attributes[1],
-        melee_defense_modifier: input.melee_defense_modifier,
-        missile_defense_modifier: input.missile_defense_modifier,
+        melee_defense_modifier,
+        missile_defense_modifier,
         armor,
         resistances,
         shield_encumbrance: shield_item.map_or(0, |e| int(e.weenie, 5, 0).max(0) as u32),

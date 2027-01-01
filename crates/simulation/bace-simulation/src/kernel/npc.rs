@@ -1,14 +1,18 @@
 //! Single-owner kernel npc operations.
 mod admission;
 mod appraisal;
+mod augmentations;
 mod casting;
 mod commands;
 mod death;
 mod deletion;
 mod doors;
+mod enlightenment;
+mod events;
 mod generators;
 mod handin;
 mod inventory;
+mod monster_emotes;
 mod motion;
 mod movement;
 pub(super) mod player_use;
@@ -149,17 +153,22 @@ impl Kernel {
     ) -> Result<(), bace_gameplay_api::NpcFailure> {
         self.npcs.configure(root, epoch, quests, events)
     }
-    /// Production can bind the authoritative NPC random root before optional
-    /// native quest/event catalogs have an importer. Missing definitions stay
-    /// absent, so scripted effects that require them fail closed.
     pub fn configure_npc_services_without_catalogs(
         &mut self,
         root: std::sync::Arc<bace_random::RandomRoot>,
         epoch: u32,
     ) -> Result<(), bace_gameplay_api::NpcFailure> {
+        self.configure_npc_services_with_quests(root, epoch, Vec::new())
+    }
+    pub fn configure_npc_services_with_quests(
+        &mut self,
+        root: std::sync::Arc<bace_random::RandomRoot>,
+        unix_seconds: u32,
+        quests: Vec<(String, bace_quests::QuestDefinition)>,
+    ) -> Result<(), bace_gameplay_api::NpcFailure> {
         let events = bace_world_events::Events::prepare(Vec::new(), false)
             .map_err(|_| bace_gameplay_api::NpcFailure::MissingContent)?;
-        self.configure_npc_services(root, epoch, Vec::new(), events)
+        self.configure_npc_services(root, unix_seconds, quests, events)
     }
     pub fn register_native_npc(
         &mut self,
@@ -261,6 +270,7 @@ impl Kernel {
         } else {
             None
         };
+        let augmentation = self.prepare_npc_augmentation(&receipt.effect)?;
         self.npcs.confirm(
             receipt,
             &mut self.world,
@@ -275,6 +285,10 @@ impl Kernel {
                 housing: &self.housing,
             },
         )?;
+        if let Some((actor, update)) = augmentation {
+            self.apply_augmentation(actor, update)
+                .map_err(|_| bace_gameplay_api::NpcFailure::InvalidInput)?;
+        }
         if let Some(actor) = scalar_actor {
             self.refresh_npc_scalar_source(actor)
                 .map_err(|_| bace_gameplay_api::NpcFailure::InvalidInput)?;

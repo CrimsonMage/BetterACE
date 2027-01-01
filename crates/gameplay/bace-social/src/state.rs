@@ -9,6 +9,9 @@ pub struct SocialPreferences {
     pub global_mask: u32,
     pub afk_message: String,
     pub channels: BTreeSet<u32>,
+    /// PropertyInt.ChannelsActive, preserved independently of SocialSaveV1.
+    /// Absence selects staff defaults. An explicit zero disables Audit.
+    pub active_channels: Option<i32>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SocialPresence {

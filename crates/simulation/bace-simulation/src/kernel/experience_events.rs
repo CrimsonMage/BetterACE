@@ -39,6 +39,14 @@ impl Kernel {
             return;
         };
         for (actor, change) in &ticket.player_changes {
+            if self
+                .social
+                .directory
+                .presence(*actor)
+                .is_some_and(|p| p.olthoi)
+            {
+                continue;
+            }
             let before = ExperienceState {
                 total: change.services.before.total_experience,
                 available: change.experience.before_available,
@@ -57,9 +65,11 @@ impl Kernel {
                     actor: *actor,
                     before,
                     after,
-                    update_properties: true,
+                    update_properties: ticket.luminance.is_empty()
+                        || !self.staff.rewards.contains_key(&ticket.operation),
                     maximum_level: table.maximum_level(),
                     quest_amount: None,
+                    available_luminance: ticket.luminance.get(actor).map(|c| c.after.available),
                     next_credit_level: (after.level > before.level
                         && change.earned_skill_credits == 0
                         && after.level < table.maximum_level())
@@ -102,6 +112,7 @@ impl Kernel {
                     update_properties: false,
                     maximum_level: table.maximum_level(),
                     quest_amount: Some(amount),
+                    available_luminance: None,
                     next_credit_level: None,
                     vitals: Vec::new(),
                 });

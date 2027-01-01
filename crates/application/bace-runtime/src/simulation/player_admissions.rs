@@ -1,6 +1,10 @@
 //! A rejected admission retains its whole prepared owner under output pressure.
 use super::*;
-use bace_simulation::PlayerAdmissionOutcome;
+use bace_simulation::{PLAYER_ADMISSION_BATCH, PlayerAdmissionOutcome};
+
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub struct RecoveredPlayerAdmissions {
     pub outcomes: Vec<PlayerAdmissionOutcome>,
@@ -22,9 +26,10 @@ pub(super) struct PlayerAdmissionSenders {
     entered: mpsc::SyncSender<bace_simulation::PlayerEnteredOutcome>,
     detached: mpsc::SyncSender<bace_simulation::PlayerDetachOutcome>,
 }
-pub(super) fn channels(_capacity: usize) -> (PlayerAdmissionSenders, PlayerAdmissionReceivers) {
-    let (outcomes, receiver) = mpsc::sync_channel(1);
-    let (entered, entered_receiver) = mpsc::sync_channel(1);
+pub(super) fn channels(capacity: usize) -> (PlayerAdmissionSenders, PlayerAdmissionReceivers) {
+    let batch = capacity.clamp(1, PLAYER_ADMISSION_BATCH);
+    let (outcomes, receiver) = mpsc::sync_channel(batch);
+    let (entered, entered_receiver) = mpsc::sync_channel(batch);
     let (detached, detached_receiver) = mpsc::sync_channel(1);
     (
         PlayerAdmissionSenders {
@@ -51,9 +56,13 @@ impl PlayerAdmissionSenders {
                 "single-owner drained detach slot"
             );
         }
-        if let Some(outcome) = kernel.peek_player_entered_outcome()
-            && self.entered.try_send(*outcome).is_ok()
-        {
+        for _ in 0..budget {
+            let Some(outcome) = kernel.peek_player_entered_outcome() else {
+                break;
+            };
+            if self.entered.try_send(*outcome).is_err() {
+                break;
+            }
             kernel.take_player_entered_outcome();
         }
         for _ in 0..budget {
@@ -66,7 +75,7 @@ impl PlayerAdmissionSenders {
             {
                 assert!(
                     kernel.restore_player_admission_outcome(outcome).is_ok(),
-                    "single-owner drained admission slot"
+                    "single owner can restore the head of the bounded admission queue"
                 );
                 break;
             }

@@ -1,4 +1,5 @@
 # Official ACEmulator/ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b; AGPL-3.0-only; ACE contributors
+# Source/ACE.Server/Network/GameAction/Actions/GameActionSetTitle.cs sha256=e4ae376100107a356e406d9df1378e944667d7a272c49d0238d108416c0c0789
 # Source/ACE.Server/Network/GameAction/Actions/GameActionSetCharacterOptions.cs sha256=c88b48d0b91ec2d249e906ce45398f82ac56283c5d43c2816281ccedc948e5d1
 # Source/ACE.Server/Network/GameAction/Actions/GameActionSetSingleCharacterOption.cs sha256=fb7a3a166ca3291630ec32d3024c7b5f3cc9eba296468ae67cd7ffc6bebf422a
 # Source/ACE.Server/Network/GameAction/Actions/GameActionAddShortcut.cs sha256=c0597a88d54dd61e17295a6a665828d5b490399bf2ad0c9ef4b499f40f8babbb
@@ -11,7 +12,10 @@
 # Source/ACE.Server/Network/Structure/LayeredSpell.cs sha256=4ba9edfbc17eb26ebc64e02f9fa99f1c63c4e3a7205f037763bb892dfc463d29
 # Source/ACE.Entity/Enum/CharacterOptionDataFlag.cs sha256=09ede9a0a95d7de1ea4cc792cf05d16ef03f2fac84aa8c07b296f8013a30677a
 # Source/ACE.Server/Network/Enum/GenericQualitiesPackHeader.cs sha256=18391251f58c662f5604ad0cf421e6c4443c47406b00a24abd1cb840af6e5543
+# Source/ACE.Common/Extensions/BinaryReaderExtensions.cs sha256=e20d6b8307ed8ed30586534df9cca2dafa9fd1d4924958f6190844a19f442a8a
 # Original handlers/shortcut decoders; synthetic domain-call recorder. Policy branch enum stubs do not establish option side-effect parity.
+title,44,7e03000098badcfe,4,title=894
+clear_title,44,00000000,4,title=0
 single,5,030000000200000098badcfe,8,option=3:true
 shortcut,412,11000000030210f064000800,12,shortcut=17:4027580931:100:8
 remove_shortcut,413,11000000,4,remove=17
@@ -24,3 +28,4 @@ options_empty,417,00000000ddccbbaa00000000,12,options1=2864434397
 options_five,417,0400000001000000010000007b00000000000000000000000000000000000000,32,options1=1
 options_seven,417,1000000001000000010000007b000000000000000000000000000000000000000000000000000000,40,options1=1
 options_full,417,69060000ddccbbaa0100000011000000030210f064000800020000007b000000c801000001000000e803000001000000e903000001000000ea03000001000000eb03000001000000ec03000001000000ed03000001000000ee0300000200200089130000280000008a130000ffffffff22221111efbeaddedeadbeef00,125,options1=2864434397|options2=3735928559|gameplay=deadbeef00
+options_legacy,417,800300000700000000000000050025483a254d00030000000100100001000000ffffffff0100080002000000010000008100807700,53,options1=7|gameplay=8100807700

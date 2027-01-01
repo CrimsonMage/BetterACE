@@ -1,4 +1,5 @@
 //! Staff handlers execute on the existing world owner after privilege checks.
+mod teleport;
 use super::*;
 use bace_gameplay_api::staff::{
     MapTeleportRequest, PreparedMapTeleport, StaffDestination, StaffError, StaffEvent,
@@ -15,7 +16,22 @@ impl Kernel {
         self.staff.register(registration)
     }
     pub fn refresh_staff(&mut self, registration: StaffRegistration) -> Result<(), StaffError> {
-        self.staff.refresh(registration)
+        let binding = registration.binding;
+        let presence = self.social.directory.presence(binding.actor);
+        if presence.is_some_and(|p| p.identity.account != binding.account) {
+            return Err(StaffError::NotBound);
+        }
+        self.staff.refresh(registration)?;
+        // Audit eligibility follows a live privilege change, even if an old
+        // channel subscription remains in the character save.
+        if let Some(mut updated) = presence.cloned() {
+            updated.access = registration.privileges.account_access;
+            self.social
+                .directory
+                .update_presence(updated)
+                .expect("unchanged social identity");
+        }
+        Ok(())
     }
     pub fn remove_staff(&mut self, binding: CharacterBinding) -> Result<(), StaffError> {
         if self.world.health_observation_pending_for(binding.actor) {
@@ -97,13 +113,48 @@ impl Kernel {
         kind: bace_gameplay_api::staff::StaffTeleportKind,
         sudo: bool,
     ) -> Result<(), StaffError> {
-        let minimum = if matches!(kind, bace_gameplay_api::staff::StaffTeleportKind::Location) {
-            4
-        } else {
-            2
+        // Only the Developer route accepts an explicit destination. Sentinel
+        // commands must resolve a currently bound player on this owner.
+        self.authorize_staff(context, 4, sudo)?;
+        if kind != bace_gameplay_api::staff::StaffTeleportKind::Location || target != context.actor
+        {
+            return Err(StaffError::Invalid);
+        }
+        if self.magic.busy(target)
+            || self.recall_busy(target)
+            || self.world.has_reserved_vitals(target)
+        {
+            return Err(StaffError::Busy);
+        }
+        let position = bace_interactions::PortalPosition {
+            cell: destination.cell,
+            origin: destination.origin,
+            rotation: destination.rotation,
         };
-        self.authorize_staff(context, minimum, sudo)?;
-        self.apply_staff_teleport(context, target, destination, expected_epoch)
+        let movement = self
+            .portal_teleport(target, position)
+            .map_err(|_| StaffError::Invalid)?;
+        if movement.expected_epoch != expected_epoch {
+            return Err(StaffError::Stale);
+        }
+        // ACE AdminCommands.HandleTeleportLOC uses Player.Teleport. Retain the
+        // regular destination checks, durable placement and LoginComplete gate.
+        self.stage_owned_portal_request(
+            target,
+            expected_epoch,
+            0,
+            crate::PortalServiceOrigin::Staff(context),
+            0,
+            crate::PortalServiceEffect::Teleport(vec![movement]),
+            None,
+        )
+        .map_err(|e| match e {
+            bace_interactions::PortalError::MissingAssets => StaffError::MissingGeometry,
+            bace_interactions::PortalError::Capacity
+            | bace_interactions::PortalError::Conflict
+            | bace_interactions::PortalError::Teleporting => StaffError::Busy,
+            _ => StaffError::Invalid,
+        })
     }
     /// Pinned AdminCommands.HandleRegen takes the first health, mana, or
     /// current-appraisal selection in the issuer's landblock, ignores players

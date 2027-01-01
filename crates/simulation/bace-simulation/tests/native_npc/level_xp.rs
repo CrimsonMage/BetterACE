@@ -59,6 +59,18 @@ fn level_awards_follow_compiled_ace_rounding_clamps_and_allegiance_policy() {
                     .total_experience,
                 0
             );
+            // The joined XP receipt must refer to the exact prepared NPC checkpoint.
+            assert!(k.confirm_allegiance_committed(&ticket).is_err());
+            let outcome = k.dispatch_npc_service(bace_simulation::NpcServiceCommand {
+                correlation: 1,
+                action: bace_simulation::NpcServiceAction::PreviewOwnerCompletion {
+                    proposal: ticket.npc.clone().unwrap(),
+                },
+            });
+            assert!(matches!(
+                outcome.result,
+                Ok(bace_simulation::NpcServiceResult::Checkpoint(_))
+            ));
             k.confirm_allegiance_committed(&ticket).unwrap();
             assert_eq!(
                 k.npc_character_services(EntityId(1))

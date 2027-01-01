@@ -85,6 +85,26 @@ fn endpoint_limits_expiration_and_validated_refresh() {
     assert!(sessions.is_empty());
 }
 #[test]
+fn shorter_verified_deadline_replaces_the_cached_authentication_deadline() {
+    let mut sessions = SessionRegistry::with_auth_timeout(4, 4, 15_000).unwrap();
+    let first = sessions
+        .admit("127.0.0.1:19000".parse().unwrap(), 0)
+        .unwrap();
+    let second = sessions
+        .admit("127.0.0.1:19001".parse().unwrap(), 1)
+        .unwrap();
+    assert!(sessions.expired(2).unwrap().is_empty());
+    sessions
+        .verified_login(second, challenge(second), 3, 1_000)
+        .unwrap();
+    assert!(sessions.expired(1_002).unwrap().is_empty());
+    assert_eq!(sessions.expired(1_003).unwrap(), [second]);
+    assert_eq!(sessions.expired(1_004).unwrap(), [second]);
+    sessions.terminate(second).unwrap();
+    assert!(sessions.expired(1_004).unwrap().is_empty());
+    assert_eq!(sessions.expired(15_000).unwrap(), [first]);
+}
+#[test]
 fn clocks_and_failed_challenges_do_not_advance_lifecycle() {
     let mut session = SessionLifecycle::new("127.0.0.1".parse().unwrap(), 5).unwrap();
     assert_eq!(

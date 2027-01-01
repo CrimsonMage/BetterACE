@@ -11,6 +11,7 @@ description = "CLI workflows and maintenance orchestration"
 workspace = true
 
 [dependencies]
+bace-config.workspace = true
 bace-loot.workspace = true
 bace-random.workspace = true
 bace-storage-codec.workspace = true
@@ -23,7 +24,7 @@ bace-content.workspace = true
 bace-content-tools.workspace = true
 bace-import.workspace = true
 bace-persistence.workspace = true
-bace-db-postgres.workspace = true
+bace-db-sqlite.workspace = true
 clap.workspace = true
 tokio.workspace = true
 

@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Debug)]
 pub struct PreparedMagicDefinition {
     pub spell: PreparedMagicSpell,
+    pub mana_modifier: u32,
     pub metadata: Option<EnchantmentMetadata>,
     pub formula_level: u32,
     pub category: u32,
@@ -36,6 +37,9 @@ impl Magic {
                 return Err(CastRejection::InvalidState);
             }
             candidate.spell_categories.insert(id, definition.category);
+            candidate
+                .mana_modifiers
+                .insert(id, definition.mana_modifier);
             candidate.register_damage_spell_flags(id, definition.flags)?;
             candidate.register_spell_target_mask(id, definition.target_mask)?;
             if let Some(metadata) = definition.metadata {
@@ -80,6 +84,7 @@ impl Magic {
             }
         }
         self.spells.append(&mut candidate.spells);
+        self.mana_modifiers.append(&mut candidate.mana_modifiers);
         self.spell_categories
             .append(&mut candidate.spell_categories);
         self.enchantment_metadata

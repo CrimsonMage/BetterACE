@@ -160,10 +160,14 @@ impl VerifiedRegionAssets {
             let mut historical_request = request.clone();
             historical_request.generation = generation.clone();
             historical_request.content_hash = pin.manifest_hash;
+            let templates = merge_loot_templates(
+                historical_request.treasure_assets.as_deref(),
+                &catalog.templates,
+            );
             creature.ace_loot = Some(prepare_ace_loot(
                 &historical_request,
                 &authored,
-                &catalog.templates,
+                &templates,
                 &catalog,
             )?);
             creatures.insert(source.template, Ok(creature));
@@ -186,6 +190,7 @@ impl VerifiedRegionAssets {
                 ..base.fence
             },
             content,
+            door_switches: BTreeMap::new(),
             catalog,
             item_spells,
             geometry: base.geometry.clone(),

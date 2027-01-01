@@ -39,6 +39,12 @@ pub struct InventoryCompletion {
     pub committed: bool,
     pub snapshots: Vec<SaveSnapshot>,
 }
+pub(crate) enum PlacementStage {
+    Baseline,
+    Snapshot,
+    Save,
+    Receipt,
+}
 enum Phase {
     Barrier,
     CaptureReady,
@@ -54,6 +60,7 @@ enum Phase {
     Saving {
         save: Box<PendingPlacementSave>,
         submitted: bool,
+        uncertain: bool,
     },
     Delivering {
         correlation: u64,
@@ -154,10 +161,60 @@ impl InventoryService {
         self.blocked = None;
         Ok(())
     }
+    pub(crate) fn placement_stage(&self) -> PlacementStage {
+        match self.pending.as_ref().map(|pending| &pending.phase) {
+            Some(Phase::Barrier) => PlacementStage::Baseline,
+            Some(
+                Phase::CaptureReady
+                | Phase::Capturing(_)
+                | Phase::Captured(..)
+                | Phase::PreparingEquipment { .. },
+            ) => PlacementStage::Snapshot,
+            Some(Phase::Saving { .. }) => PlacementStage::Save,
+            _ => PlacementStage::Receipt,
+        }
+    }
     pub fn owns_capture(&self, outcome: &PlayerSnapshotOutcome) -> bool {
         self.pending
             .as_ref()
             .is_some_and(|p| matches!(p.phase,Phase::Capturing(c) if c==outcome.correlation))
+    }
+    pub(crate) fn owns_resolution(&self, correlation: u64) -> bool {
+        self.pending.as_ref().is_some_and(|p| {
+            matches!(p.phase, Phase::Delivering {
+                correlation: token, command: None, ..
+            } if token == correlation)
+        })
+    }
+    pub(crate) fn owns_response(&self, correlation: u64) -> bool {
+        self.owns_resolution(correlation)
+            || self.pending.as_ref().is_some_and(|p| {
+                matches!(p.phase, Phase::PreparingEquipment {
+                correlation: token, command: None, ..
+            } if token == correlation)
+            })
+    }
+    pub(crate) fn capture_matches(&self, snapshot: &PlayerReadSnapshot) -> bool {
+        self.pending.as_ref().is_some_and(|p| {
+            snapshot.binding() == p.work.binding
+                && snapshot.operation()
+                    == Some((
+                        PlayerSnapshotOperation::Inventory(p.work.operation.ticket.operation),
+                        p.work.operation.actor_revision,
+                    ))
+        })
+    }
+    pub(crate) fn placement_uncertain(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| {
+            matches!(
+                p.phase,
+                Phase::Saving {
+                    uncertain: true,
+                    submitted: false,
+                    ..
+                }
+            )
+        })
     }
     pub fn accept_capture(
         &mut self,
@@ -290,9 +347,14 @@ impl InventoryService {
                     p.phase = Phase::Saving {
                         save: Box::new(save),
                         submitted: false,
+                        uncertain: false,
                     };
                 }
-                Phase::Saving { save, submitted } => {
+                Phase::Saving {
+                    save,
+                    submitted,
+                    uncertain,
+                } => {
                     if !*submitted {
                         match save.submit(saves) {
                             Ok(()) => *submitted = true,
@@ -310,7 +372,10 @@ impl InventoryService {
                     };
                     *submitted = false;
                     let committed = match result {
-                        PlacementResolution::Uncertain(error) => return Err(error),
+                        PlacementResolution::Uncertain(error) => {
+                            *uncertain = true;
+                            return Err(error);
+                        }
                         PlacementResolution::Rejected(_) => None,
                         PlacementResolution::Committed(_) => {
                             let mut rows = save.operation().snapshots.clone();

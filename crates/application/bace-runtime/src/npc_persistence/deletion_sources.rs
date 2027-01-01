@@ -5,7 +5,7 @@ use bace_inventory::ItemPlace;
 use bace_simulation::GeneratedRetirementTicket;
 use bace_storage_codec::ItemPlacementV2;
 pub async fn prepare_deletion_sources(
-    store: &bace_db_postgres::PgStore,
+    store: &bace_db_sqlite::SqliteStore,
     ticket: &GeneratedRetirementTicket,
     transient: Vec<FrozenInventoryItem>,
 ) -> Result<Vec<FrozenInventoryItem>, String> {
@@ -99,7 +99,8 @@ pub async fn prepare_deletion_sources(
             crate::game_inventory::set(
                 &mut source.entity.state.properties.ints,
                 92,
-                i32::try_from(structure).map_err(|_| "NPC retirement structure bound")?,
+                crate::game_inventory::stored_structure(structure)
+                    .map_err(|_| "NPC retirement structure bound")?,
             );
         } else {
             source.entity.state.properties.ints.retain(|p| p.id != 92);

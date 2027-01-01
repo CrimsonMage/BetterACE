@@ -8,6 +8,7 @@ use bace_wire::{InventoryEvent, ObjectCodecLimits, ObjectControl, ObjectDescript
 use std::collections::{BTreeMap, BTreeSet};
 pub enum InventoryProjection<'a> {
     Skill(bace_gameplay_api::ProgressionProjection),
+    FullAttributeOrVital(bace_gameplay_api::ProgressionProjection),
     PrivateProperty {
         property: u32,
         value: bace_wire::PropertyValue<'a>,
@@ -41,6 +42,7 @@ pub enum InventoryProjection<'a> {
     Crafting(bace_wire::CraftingEvent<'a>),
     /// Private ApproachVendor refresh after a committed commerce operation.
     VendorListing(&'a bace_wire::VendorListing),
+    Housing(bace_wire::HousingEvent<'a>),
     System {
         text: &'a str,
         chat_type: u32,
@@ -156,6 +158,15 @@ impl EventSequencer {
                     }
                     Some((binding.actor, SequenceKind::Skill, skill))
                 }
+                InventoryProjection::FullAttributeOrVital(projection) => {
+                    use bace_gameplay_api::ProgressionTarget;
+                    let (kind, id) = match projection.target {
+                        ProgressionTarget::Attribute(id) => (SequenceKind::Attribute, id as u32),
+                        ProgressionTarget::Vital(id) => (SequenceKind::Vital, id as u32),
+                        _ => return Err(SessionProjectionError::InvalidProjection),
+                    };
+                    Some((binding.actor, kind, id))
+                }
                 InventoryProjection::Appearance { item, .. } => {
                     Some((*item, SequenceKind::ObjectVisualDesc, 0))
                 }
@@ -268,6 +279,44 @@ impl EventSequencer {
                         }
                         .encode()?,
                     )
+                }
+                InventoryProjection::FullAttributeOrVital(projection) => {
+                    use bace_gameplay_api::{ProgressionTarget, TraitDetails};
+                    let properties = owner(items, actor.as_deref(), binding.actor, binding.actor)?;
+                    let bytes = match (projection.target, projection.details) {
+                        (
+                            ProgressionTarget::Attribute(id),
+                            Some(TraitDetails::Attribute { starting_value }),
+                        ) => bace_wire::AttributeUpdate {
+                            sequence: (properties.current(SequenceKind::Attribute, id as u32)
+                                as u8)
+                                .wrapping_add(1),
+                            attribute: id as u32,
+                            ranks: u32::from(projection.ranks),
+                            starting_value,
+                            experience_spent: projection.experience_spent,
+                        }
+                        .encode(),
+                        (
+                            ProgressionTarget::Vital(id),
+                            Some(TraitDetails::Vital {
+                                starting_value,
+                                current,
+                            }),
+                        ) => bace_wire::VitalUpdate {
+                            sequence: (properties.current(SequenceKind::Vital, id as u32) as u8)
+                                .wrapping_add(1),
+                            object_id: None,
+                            vital: id as u32,
+                            ranks: u32::from(projection.ranks),
+                            starting_value,
+                            current,
+                            experience_spent: projection.experience_spent,
+                        }
+                        .encode(),
+                        _ => return Err(SessionProjectionError::InvalidProjection),
+                    };
+                    (9, bytes)
                 }
                 InventoryProjection::Skill(projection) => {
                     let bace_gameplay_api::ProgressionTarget::Skill(skill) = projection.target
@@ -425,6 +474,19 @@ impl EventSequencer {
                 }
                 InventoryProjection::VendorListing(listing) => {
                     let bytes = listing.encode(binding.actor.0, next, 1024, objects)?;
+                    next = next.wrapping_add(1);
+                    (9, bytes)
+                }
+                InventoryProjection::Housing(event) => {
+                    let bytes = event.encode(
+                        binding.actor.0,
+                        next,
+                        bace_wire::HousingLimits {
+                            max_message_bytes: limits.max_message_bytes,
+                            max_string_bytes: limits.max_string_bytes,
+                            max_entries: 4096,
+                        },
+                    )?;
                     next = next.wrapping_add(1);
                     (9, bytes)
                 }

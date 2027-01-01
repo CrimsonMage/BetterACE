@@ -1,6 +1,9 @@
 //! Bounded immutable persistence projection, never a second mutable player owner.
 use bace_gameplay_api::CharacterBinding;
-use bace_types::EntityId;
+use bace_types::{EntityId, ObjectIdentity};
+
+/// Bound the number of full character snapshots retained or produced per step.
+pub const PLAYER_SNAPSHOT_BATCH: usize = 12;
 #[derive(Debug)]
 pub struct PlayerReadSnapshot {
     pub(crate) target_selection: Option<bace_gameplay_api::selection::TargetSelection>,
@@ -17,6 +20,7 @@ pub struct PlayerReadSnapshot {
     pub(crate) physical_recovery: f64,
     pub(crate) operation: Option<(PlayerSnapshotOperation, u64)>,
     pub(crate) binding: CharacterBinding,
+    pub(crate) identity: Option<ObjectIdentity>,
     pub(crate) tick: u64,
     pub(crate) character: crate::CharacterReadSnapshot,
     pub(crate) world: crate::PlayerWorldSnapshot,
@@ -80,6 +84,9 @@ impl PlayerReadSnapshot {
     pub fn binding(&self) -> CharacterBinding {
         self.binding
     }
+    pub fn identity(&self) -> Option<ObjectIdentity> {
+        self.identity
+    }
     pub fn tick(&self) -> u64 {
         self.tick
     }
@@ -128,6 +135,7 @@ pub enum PlayerSnapshotOperation {
     Portal(u64),
     Inventory(u64),
     VendorBuy(u64),
+    Housing(u64),
     Pet(u64),
     PhysicalAmmo(u64),
     Npc { ticket: u64 },
@@ -137,6 +145,7 @@ pub enum PlayerSnapshotOperation {
     PlayerDeath(u64),
     PveDeath(u64),
     StaffSpell(u64),
+    StaffTitles(u64),
     Skill(u64),
     AttributeTransfer(u64),
     HealingKit(u64),

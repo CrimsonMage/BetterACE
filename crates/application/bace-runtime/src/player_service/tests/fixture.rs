@@ -243,6 +243,8 @@ pub(crate) fn fixture(binding: CharacterBinding) -> (Kernel, PreparedPlayerAdmis
     (
         kernel,
         PreparedPlayerAdmission {
+            quests: bace_quests::QuestRegistry::new(16).unwrap(),
+            identity: None,
             chat_eligibility: Default::default(),
             locomotion: fixture_locomotion(),
             locomotion_styles: vec![fixture_locomotion()],
@@ -311,6 +313,7 @@ pub(crate) fn fixture(binding: CharacterBinding) -> (Kernel, PreparedPlayerAdmis
                 vitae: false,
                 account_15_days: true,
                 entitlement: 0,
+                advocate: false,
                 quest_allowed: true,
                 teleporting: false,
                 recently_teleported: false,
@@ -336,6 +339,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         armor: [quality(0.0); 8],
     };
     PhysicalCombatProfile {
+        innate_armor_cleaving: None,
         equipment: vec![],
         revision: 1,
         content_hash: [7; 32],
@@ -376,6 +380,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 6,
                 PhysicalSkill {
                     advancement: 2,
+                    base: 100,
                     current: 100,
                 },
             ),
@@ -383,6 +388,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 44,
                 PhysicalSkill {
                     advancement: 3,
+                    base: 300,
                     current: 300,
                 },
             ),
@@ -406,6 +412,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         shield: None,
         shield_skill: PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         },
         ratings: PhysicalRatings::default(),
@@ -435,6 +442,7 @@ fn fixture_locomotion() -> Arc<bace_motion::AnimatedLocomotion> {
         .unwrap()
     };
     Arc::new(bace_motion::AnimatedLocomotion {
+        rest: Default::default(),
         profile: bace_motion::LocomotionProfile {
             style: 0x8000003d,
             ready: physics,

@@ -86,6 +86,7 @@ fn fixture() -> (Kernel, PreparedResidentRegion) {
         equipped: 0,
     };
     let items = PreparedWorldRegionItems {
+        barriers: vec![],
         containers: vec![InventoryContainer {
             id: item.id,
             revision: 7,
@@ -98,6 +99,7 @@ fn fixture() -> (Kernel, PreparedResidentRegion) {
             generation: epoch,
         }],
         roots: vec![PreparedWorldRegionRoot {
+            dwelling: false,
             entity: item.id,
             location: bace_gameplay_api::GeneratorLocation {
                 cell: 0x12340001,
@@ -144,6 +146,7 @@ fn fixture() -> (Kernel, PreparedResidentRegion) {
             refresh: None,
             bindings: vec![],
             doors: vec![],
+            door_switches: vec![],
             visibility: geometry
                 .cell_ids()
                 .filter(|id| id & 0xffff >= 0x100)
@@ -195,48 +198,18 @@ fn invalid_authored_door_rejects_before_region_root_and_item_adoption() {
     };
     let invalid = EntityId(0);
     input.region.roots.push(crate::PreparedGeneratorRoot {
+        chest: None,
         script: None,
         entity: invalid,
         location,
         shape,
         authored_static: false,
+        authored_ethereal: false,
+        portal: None,
         creature: None,
         loadout: None,
     });
-    input.doors.push((
-        invalid,
-        crate::PreparedDoor {
-            collider: bace_world::DoorCollider {
-                cell: bace_types::CellId(location.cell),
-                position: Vec3::new(17., 17., 0.),
-                bounds: bace_geometry::Aabb::new(
-                    Vec3::new(16.5, 16.5, 0.),
-                    Vec3::new(17.5, 17.5, 2.),
-                )
-                .unwrap(),
-                solid: true,
-            },
-            style: 0x3d,
-            initially_open: false,
-            initially_locked: false,
-            reset_interval_ticks: None,
-            use_radius: 0.,
-            open: crate::PreparedDoorAnimation {
-                duration_ticks: 1,
-                hooks: vec![crate::PreparedDoorHook {
-                    offset_ticks: 1,
-                    ethereal: true,
-                }],
-            },
-            close: crate::PreparedDoorAnimation {
-                duration_ticks: 1,
-                hooks: vec![crate::PreparedDoorHook {
-                    offset_ticks: 1,
-                    ethereal: false,
-                }],
-            },
-        },
-    ));
+    input.doors.push((invalid, linked_door(location.cell)));
     assert!(kernel.admit_resident_region_complete(input).is_err());
     assert!(kernel.world.body(invalid).is_err());
     assert!(kernel.world.door(invalid).is_none());
@@ -245,6 +218,127 @@ fn invalid_authored_door_rejects_before_region_root_and_item_adoption() {
         kernel.region_residency.state(0x1234).unwrap().phase,
         crate::RegionPhase::Preparing
     );
+}
+
+fn linked_door(cell: u32) -> crate::PreparedDoor {
+    crate::PreparedDoor {
+        collider: bace_world::DoorCollider {
+            cell: bace_types::CellId(cell),
+            position: Vec3::new(17., 17., 0.),
+            bounds: bace_geometry::Aabb::new(Vec3::new(16.5, 16.5, 0.), Vec3::new(17.5, 17.5, 2.))
+                .unwrap(),
+            solid: true,
+        },
+        style: 0x3d,
+        initially_open: false,
+        initially_locked: false,
+        lock_code: None,
+        reset_interval_ticks: None,
+        use_radius: 0.,
+        open: crate::PreparedDoorAnimation {
+            duration_ticks: 1,
+            hooks: vec![crate::PreparedDoorHook {
+                offset_ticks: 1,
+                ethereal: true,
+            }],
+        },
+        close: crate::PreparedDoorAnimation {
+            duration_ticks: 1,
+            hooks: vec![crate::PreparedDoorHook {
+                offset_ticks: 1,
+                ethereal: false,
+            }],
+        },
+    }
+}
+
+#[test]
+fn verified_ethereal_switch_is_usable_with_no_dynamic_obstruction() {
+    // GDLE WeeniePhysics::FindObjCollisions and ACE PhysicsObj.FindObjCollisions
+    // skip Ethereal plus IgnoreCollisions. Both kinds still need a usable body.
+    let (mut kernel, mut input) = fixture();
+    let shape = input.items.roots[0].shape.clone();
+    input.items = PreparedWorldRegionItems::default();
+    let cell = bace_types::CellId(0x1234_0001);
+    let lever = EntityId(200);
+    let button = EntityId(201);
+    let door = EntityId(202);
+    for (entity, origin, authored_ethereal) in [
+        (lever, [5., 5., 0.], true),
+        (button, [8., 5., 0.], false),
+        (door, [17., 17., 0.], false),
+    ] {
+        input.region.roots.push(crate::PreparedGeneratorRoot {
+            chest: None,
+            script: None,
+            entity,
+            location: bace_gameplay_api::GeneratorLocation {
+                cell: cell.0,
+                origin,
+                rotation: [0., 0., 0., 1.],
+            },
+            shape: shape.clone(),
+            authored_static: false,
+            authored_ethereal,
+            portal: None,
+            creature: None,
+            loadout: None,
+        });
+    }
+    input.doors.push((door, linked_door(cell.0)));
+    input.door_switches = [lever, button]
+        .into_iter()
+        .map(|entity| crate::PreparedDoorSwitch {
+            entity,
+            target: door,
+            cell,
+            use_radius: 2.5,
+            reset_ticks: 0,
+            animation: None,
+        })
+        .collect();
+    assert!(kernel.admit_resident_region_complete(input).is_ok());
+    assert!(kernel.world.is_anchor(lever));
+    assert!(!kernel.world.is_anchor(button));
+    let occupant = |at| {
+        let body = bace_physics::Body::spawn_geometry(
+            kernel.world.geometry().unwrap(),
+            bace_physics::GeometrySpawn {
+                cell: cell.0,
+                position: kernel.world.body(at).unwrap().accepted().position(),
+                shape: shape.clone(),
+                capabilities: bace_motion::Capabilities {
+                    speed: 1.,
+                    jump_impulse: 0.,
+                },
+                heading: 0.,
+                maximum_turn_rate: 0.,
+            },
+        )
+        .unwrap();
+        bace_entity::Actor {
+            id: EntityId(203),
+            cell,
+            body,
+        }
+    };
+    let player = occupant(lever);
+    assert!(matches!(
+        kernel.world.validate_actor(&occupant(button)),
+        Err(bace_world::WorldError::ActorOverlap(id)) if id == button
+    ));
+    kernel.world.insert(player).unwrap();
+    let context = bace_gameplay_api::ActionContext {
+        session: bace_gameplay_api::SessionId(1),
+        account: bace_types::AccountId(1),
+        actor: EntityId(203),
+        sequence: 1,
+    };
+    assert!(matches!(
+        kernel.doors.begin_use(context, lever, &mut kernel.world, 1),
+        Ok(Some(bace_gameplay_api::DoorChange::Motion { door: target, open: true, .. }))
+            if target == door
+    ));
 }
 #[test]
 fn occupied_region_refresh_adds_and_removes_plain_authored_visibility() {
@@ -256,6 +350,7 @@ fn occupied_region_refresh_adds_and_removes_plain_authored_visibility() {
     addition.source_manifest = [2; 32];
     addition.region.revision = 2;
     addition.region.roots.push(crate::PreparedGeneratorRoot {
+        chest: None,
         script: None,
         entity: EntityId(200),
         location: bace_gameplay_api::GeneratorLocation {
@@ -265,6 +360,8 @@ fn occupied_region_refresh_adds_and_removes_plain_authored_visibility() {
         },
         shape,
         authored_static: false,
+        authored_ethereal: false,
+        portal: None,
         creature: None,
         loadout: None,
     });
@@ -382,4 +479,65 @@ fn mismatched_registry_capacity_and_corpse_contents_cannot_partially_admit() {
     input.items.registries[1].0 = EntityId(100);
     assert!(k.admit_resident_region_complete(input).is_err());
     assert!(!k.inventory.has_state());
+}
+
+#[test]
+fn chest_unlock_pins_admitted_root_until_exact_completion() {
+    let (mut kernel, mut input) = fixture();
+    let chest = EntityId(203);
+    let actor = EntityId(204);
+    let far = EntityId(205);
+    let mut container = input.items.containers[0];
+    container.id = chest;
+    input.region.containers.push(container);
+    for (entity, x) in [(chest, 4.), (actor, 5.5), (far, 17.)] {
+        input.region.roots.push(crate::PreparedGeneratorRoot {
+            entity,
+            script: None,
+            location: bace_gameplay_api::GeneratorLocation {
+                cell: 0x12340001,
+                origin: [x, 4., 0.],
+                rotation: [0., 0., 0., 1.],
+            },
+            shape: input.items.roots[0].shape.clone(),
+            chest: (entity == chest).then(|| crate::PreparedChest {
+                code: Some("pathwardenchestkey".into()),
+                use_radius: 1.,
+                locked: true,
+            }),
+            authored_static: false,
+            authored_ethereal: false,
+            portal: None,
+            creature: None,
+            loadout: None,
+        });
+    }
+    assert!(kernel.admit_resident_region_complete(input).is_ok());
+    assert!(!kernel.region_plain_roots[&0x1234].contains(&chest));
+    assert!(kernel.chests.lock_state(far).is_none());
+    assert!(kernel.chests.in_range(&kernel.world, actor, chest));
+    assert!(!kernel.chests.in_range(&kernel.world, far, chest));
+    assert!(kernel.chests.reserve_unlock(chest, 25));
+    assert!(!kernel.chests.reserve_unlock(chest, 26));
+    kernel.chests.finish_unlock(chest, 26, Some(actor), 21);
+    assert!(kernel.chests.holds_unlock(chest, 25));
+    assert!(kernel.chests.lock_state(chest).unwrap().locked);
+    kernel.chests.finish_unlock(chest, 25, None, 22);
+    assert!(kernel.chests.lock_state(chest).unwrap().locked);
+    assert!(kernel.chests.reserve_unlock(chest, 27));
+    kernel.region_residency.advance(10000).unwrap();
+    kernel.region_residency.advance(10150).unwrap();
+    kernel.step_region_unloads();
+    assert_eq!(
+        kernel.region_unload_blocked(0x1234),
+        Some(crate::ResidencyError::Busy)
+    );
+    assert!(kernel.world.body(chest).is_ok());
+    assert!(!kernel.chests.in_range(&kernel.world, actor, chest));
+    kernel.chests.finish_unlock(chest, 27, Some(actor), 23);
+    let lock = kernel.chests.lock_state(chest).unwrap();
+    assert!(!lock.locked && !lock.open);
+    assert!(kernel.chests.begin_drain(0x1234));
+    kernel.chests.retire_region(0x1234);
+    assert!(kernel.chests.lock_state(chest).is_none());
 }

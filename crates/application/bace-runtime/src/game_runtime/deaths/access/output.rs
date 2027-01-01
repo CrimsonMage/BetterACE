@@ -3,7 +3,7 @@ use super::*;
 use crate::player_entry::{prepare_entry_object, prepare_item_model};
 use bace_replication::{BatchLimits, InventoryProjection as P, Sequences};
 use bace_storage_codec::{ItemSaveV2, ItemSaveV3, ItemSaveV4};
-use bace_wire::{ContainerEntry, InventoryEvent, ObjectCodecLimits};
+use bace_wire::{ContainerEntry, InventoryEvent, ObjectCodecLimits, SimpleGameEvent};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Pinned ACE Container.SendInventory sends CreateObject for every visible
@@ -60,7 +60,10 @@ impl GameRuntime {
                 .events
                 .project_inventory_with_actor(
                     pending.binding,
-                    &[P::Simple(bace_wire::SimpleGameEvent::WeenieError(code))],
+                    &[
+                        P::Simple(SimpleGameEvent::WeenieError(code)),
+                        P::Simple(SimpleGameEvent::UseDone(0)),
+                    ],
                     &mut replica.item_properties,
                     Some(&mut replica.properties),
                     ObjectCodecLimits {
@@ -72,7 +75,7 @@ impl GameRuntime {
                         max_string_bytes: 4096,
                     },
                     BatchLimits {
-                        max_messages: 1,
+                        max_messages: 2,
                         max_bytes: self.limits.message_bytes,
                         max_message_bytes: self.limits.message_bytes,
                         max_string_bytes: 4096,
@@ -276,6 +279,12 @@ impl GameRuntime {
                 }
             }
         }
+        // ACE Player.TryUseItem queues UseDone after the container action.
+        // GDLE UseManager also completes Use, while an independent close
+        // (ACE HandleActionNoLongerViewingContents) is a separate action.
+        if pending.use_action {
+            steps.push(P::Simple(SimpleGameEvent::UseDone(0)));
+        }
         let new_ids = new_sequences.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         for (id, sequences) in new_sequences {
             replica.item_properties.insert(id, sequences);
@@ -295,7 +304,7 @@ impl GameRuntime {
                 max_string_bytes: 4096,
             },
             BatchLimits {
-                max_messages: 2049,
+                max_messages: 2050,
                 max_bytes: 64 * 1024 * 1024,
                 max_message_bytes: max,
                 max_string_bytes: 4096,
@@ -450,19 +459,26 @@ mod tests {
             decision: Some(decision),
             has_loot_permit: false,
             rejection: None,
+            retry_save_at: Duration::ZERO,
             phase: Phase::Present,
+            use_action: true,
             detaching: false,
             followup: None,
         }
     }
 
-    fn one_event(runtime: &mut GameRuntime, expected: u32, corpse: EntityId) {
+    fn assert_access_batch(
+        runtime: &mut GameRuntime,
+        expected: u32,
+        corpse: EntityId,
+        use_done: bool,
+    ) {
         let crate::network::NetworkCommand::SendOrderedBatch { messages, .. } =
             runtime.network_output.pop_front().unwrap()
         else {
             panic!("corpse private owner batch");
         };
-        assert_eq!(messages.len(), 1);
+        assert_eq!(messages.len(), 1 + usize::from(use_done));
         assert_eq!(messages[0].0, 9);
         assert_eq!(
             u32::from_le_bytes(messages[0].1[12..16].try_into().unwrap()),
@@ -472,6 +488,10 @@ mod tests {
             u32::from_le_bytes(messages[0].1[16..20].try_into().unwrap()),
             corpse.0
         );
+        if use_done {
+            assert_eq!(messages[1].0, 9);
+            assert_eq!(&messages[1].1[12..20], &[0xc7, 1, 0, 0, 0, 0, 0, 0]);
+        }
     }
 
     async fn commit_access(
@@ -498,9 +518,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn corpse_open_and_close_output_follow_exact_worker_and_postgres_receipts() {
+    async fn corpse_open_and_close_output_follow_exact_worker_and_sqlite_receipts() {
         // The private event projector is fed after a real save-worker ACK,
-        // exact PgStore load and the runtime's region-cache replacement.
+        // exact SqliteStore load and the runtime's region-cache replacement.
         // Simulation adoption is exercised separately.
         let (_cluster, _directory, mut runtime, key, binding) =
             crate::game_runtime::portals::tests::output_runtime().await;
@@ -613,16 +633,20 @@ mod tests {
                 .permittees
                 .contains(&binding.actor.0)
         );
+        let world = runtime.world.take().unwrap();
+        runtime.world_job = Some(Box::pin(std::future::pending()));
+        let cache = Phase::Cache {
+            after: Box::new(opened),
+            version: row.persisted_version,
+        };
+        assert!(!runtime.advance_corpse_access(&mut open, cache, 0).unwrap());
+        let retained_cache = std::mem::replace(&mut open.phase, Phase::Inspect);
+        assert!(matches!(retained_cache, Phase::Cache { .. }));
+        runtime.world_job = None;
+        runtime.world = Some(world);
         assert!(
             !runtime
-                .advance_corpse_access(
-                    &mut open,
-                    Phase::Cache {
-                        after: Box::new(opened),
-                        version: row.persisted_version,
-                    },
-                    0,
-                )
+                .advance_corpse_access(&mut open, retained_cache, 0)
                 .unwrap()
         );
         assert!(matches!(open.phase, Phase::Adopt));
@@ -643,8 +667,23 @@ mod tests {
             .unwrap()
             .events
             .next_sequence();
-        assert!(runtime.project_corpse_access(&open).unwrap());
-        one_event(&mut runtime, 0x0196, corpse);
+        let world = runtime.world.take().unwrap();
+        runtime.world_job = Some(Box::pin(std::future::pending()));
+        assert!(
+            !runtime
+                .advance_corpse_access(&mut open, Phase::Present, 0)
+                .unwrap()
+        );
+        assert!(matches!(open.phase, Phase::Present));
+        assert!(runtime.network_output.is_empty());
+        runtime.world_job = None;
+        runtime.world = Some(world);
+        assert!(
+            runtime
+                .advance_corpse_access(&mut open, Phase::Present, 0)
+                .unwrap()
+        );
+        assert_access_batch(&mut runtime, 0x0196, corpse, true);
         assert_eq!(runtime.deaths.viewers.get(&key), Some(&(corpse, binding)));
 
         let (close_operation, closed) = crate::game_runtime::deaths::access_saves::freeze(
@@ -707,7 +746,7 @@ mod tests {
         ));
         assert!(close.source.corpse.as_ref().unwrap().access.looted);
         assert!(runtime.project_corpse_access(&close).unwrap());
-        one_event(&mut runtime, 0x0052, corpse);
+        assert_access_batch(&mut runtime, 0x0052, corpse, true);
         assert!(!runtime.deaths.viewers.contains_key(&key));
         assert_eq!(
             runtime
@@ -716,7 +755,7 @@ mod tests {
                 .unwrap()
                 .events
                 .next_sequence(),
-            first_sequence + 2
+            first_sequence + 4
         );
     }
 
@@ -740,7 +779,7 @@ mod tests {
             },
         );
         assert!(runtime.project_corpse_access(&open).unwrap());
-        one_event(&mut runtime, 0x0196, corpse);
+        assert_access_batch(&mut runtime, 0x0196, corpse, true);
         assert_eq!(runtime.deaths.viewers.get(&key), Some(&(corpse, binding)));
 
         let (operation, after) = crate::game_runtime::deaths::access_saves::freeze(
@@ -830,8 +869,9 @@ mod tests {
         );
         runtime.deaths.viewers.insert(key, (corpse, binding));
         close.binding = binding;
+        close.use_action = false;
         assert!(runtime.project_corpse_access(&close).unwrap());
-        one_event(&mut runtime, 0x0052, corpse);
+        assert_access_batch(&mut runtime, 0x0052, corpse, false);
         assert!(!runtime.deaths.viewers.contains_key(&key));
     }
 

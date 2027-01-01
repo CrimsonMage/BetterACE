@@ -64,6 +64,7 @@ impl Kernel {
                 corpse,
                 has_loot_permit,
                 decision,
+                checkpoint_revision,
             } => {
                 let shares_killer_fellowship = self.corpse_fellowship_right(corpse, context.actor);
                 let result = (if matches!(decision, D::Close { .. }) {
@@ -78,6 +79,7 @@ impl Kernel {
                         has_loot_permit,
                         shares_killer_fellowship,
                         decision,
+                        checkpoint_revision,
                     )
                 })
                 .map(|()| decision);
@@ -326,7 +328,11 @@ impl Kernel {
         has_loot_permit: bool,
         shares_killer_fellowship: bool,
         decision: D,
+        checkpoint_revision: Option<u64>,
     ) -> Result<(), E> {
+        if decision.requires_checkpoint() != checkpoint_revision.is_some() {
+            return Err(E::Stale);
+        }
         if self.inspect_corpse_access(corpse, actor, has_loot_permit, shares_killer_fellowship)?
             != decision
         {
@@ -343,12 +349,22 @@ impl Kernel {
             } => Some(state.profile.victim.ok_or(E::Invalid)?),
             _ => None,
         };
+        let open = match decision {
+            D::Open { .. } => true,
+            D::Close { .. } => false,
+            D::Denied(_) => return Err(E::Invalid),
+        };
+        self.inventory
+            .set_world_container_open(corpse, state.viewer.is_some(), open, checkpoint_revision)
+            .map_err(|error| match error {
+                bace_gameplay_api::InventoryRejection::Capacity => E::Capacity,
+                bace_gameplay_api::InventoryRejection::MissingContainer
+                | bace_gameplay_api::InventoryRejection::MissingItem => E::Missing,
+                _ => E::Stale,
+            })?;
         match decision {
             D::Open { consume_permit } => {
                 if consume_permit {
-                    if state.profile.permittees.len() >= 1024 {
-                        return Err(E::Capacity);
-                    }
                     let index = state.profile.permittees.binary_search(&actor).unwrap_err();
                     state.profile.permittees.insert(index, actor);
                 }

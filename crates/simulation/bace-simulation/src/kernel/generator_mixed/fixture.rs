@@ -116,6 +116,7 @@ pub(super) fn physical_fixture() -> (
             .unwrap(),
         ),
         locomotion: Arc::new(bace_motion::AnimatedLocomotion {
+            rest: Default::default(),
             profile: bace_motion::LocomotionProfile {
                 style: 0x8000003d,
                 ready: physics,

@@ -141,11 +141,7 @@ pub fn prepare_wield_policy(actor: EntityId, item: &WeenieV1, heritage: u32) -> 
             .find(|p| p.id == 324)
             .map(|p| p.value),
         valid_locations: integer(item, 9) as u32,
-        criteria: [158, 270, 273, 276].map(|base| WieldCriterion {
-            kind: integer(item, base) as u32,
-            key: integer(item, base + 1),
-            difficulty: integer(item, base + 2),
-        }),
+        criteria: WieldCriterion::from_ints(item.properties.ints.iter().map(|p| (p.id, p.value))),
     }
 }
 

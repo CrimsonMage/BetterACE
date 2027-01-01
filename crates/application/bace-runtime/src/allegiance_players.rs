@@ -52,6 +52,35 @@ pub fn freeze_allegiance_players(
             },
         )?;
         let revision = ticket.player_revision(*actor).ok_or_else(invalid)?;
+        if let Some(credit) = ticket.luminance.get(actor) {
+            if credit.requested < 0
+                || credit.before_revision != change.experience.before_revision
+                || credit.before.maximum != credit.after.maximum
+                || credit.before.available < 0
+                || credit.before.available > credit.before.maximum
+                || credit.after.available
+                    != credit.before.available
+                        + credit
+                            .requested
+                            .min(credit.before.maximum - credit.before.available)
+                || credit.after_revision
+                    != credit
+                        .before_revision
+                        .checked_add(u64::from(credit.after != credit.before))
+                        .ok_or_else(invalid)?
+            {
+                return Err(invalid());
+            }
+            let props = &mut frozen.player.entity.state.properties.int64s;
+            if props.iter().find(|p| p.id == 6).map_or(0, |p| p.value) != credit.before.available
+                || props.iter().find(|p| p.id == 7).map(|p| p.value) != Some(credit.before.maximum)
+            {
+                return Err(invalid());
+            }
+            if credit.before != credit.after {
+                crate::game_inventory::set(props, 6, credit.after.available);
+            }
+        }
         if let Some(rare) = ticket.rare.as_ref().filter(|r| r.character == id) {
             frozen = crate::rare_saves::freeze_rare_decision(&frozen, rare, revision)?;
         }
@@ -111,6 +140,9 @@ pub fn freeze_allegiance_players(
         });
         players.push(frozen);
         leases.push(input.lease);
+    }
+    if ticket.luminance.keys().any(|actor| !ids.contains(&actor.0)) {
+        return Err(invalid());
     }
     Ok(FrozenAllegiancePlayers {
         snapshots,

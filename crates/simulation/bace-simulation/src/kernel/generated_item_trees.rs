@@ -111,20 +111,20 @@ impl Kernel {
             }
         };
         // Validate the complete input before accepting even one physical root.
-        // The world path stages only the bounded incoming forest, not live state.
-        let mut contained = None;
-        if world {
+        let contained = if world {
             self.inventory
                 .prepare_region_admission(items, containers, &ids)
                 .map_err(inventory_error)?;
+            None
         } else {
-            let mut next = self.inventory.clone();
-            next.register_generated(items, containers)
-                .map_err(|error| {
-                    rejected("contained inventory registration", roots[0], Some(error))
-                })?;
-            contained = Some(next);
-        }
+            Some(
+                self.inventory
+                    .prepare_contained_forest(roots, items, containers)
+                    .map_err(|error| {
+                        rejected("contained inventory registration", roots[0], Some(error))
+                    })?,
+            )
+        };
         let mut inserted = Vec::new();
         let mut births = super::generator_births::Births::new();
         let mut failed = BTreeSet::new();
@@ -163,7 +163,7 @@ impl Kernel {
                         .map_err(inventory_error)?,
                 )
             } else {
-                None
+                contained
             };
             let parent = self
                 .generators
@@ -229,9 +229,11 @@ impl Kernel {
                 },
             })?;
             if let Some(forest) = forest {
-                self.inventory.adopt_region_admission(forest);
-            } else if let Some(next) = contained.take() {
-                self.inventory = next;
+                if world {
+                    self.inventory.adopt_region_admission(forest);
+                } else {
+                    self.inventory.adopt_contained_forest(forest, roots);
+                }
             }
             self.adopt_nested_generators(nested);
             self.generators.events.extend(events);

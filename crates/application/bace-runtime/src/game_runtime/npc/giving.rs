@@ -25,6 +25,21 @@ pub(super) enum Gift {
     PreparingInventory(Arc<PreparedNpcGift>),
     Held(String),
 }
+pub(super) fn gift_terms(effect: &NpcEffect) -> Option<(u32, u32, i32, f32)> {
+    match *effect {
+        NpcEffect::Service(NpcOperation::Give {
+            template,
+            count,
+            palette,
+            shade,
+        }) => Some((template, count, palette, shade)),
+        NpcEffect::Service(NpcOperation::Reward {
+            kind: bace_gameplay_api::NpcRewardKind::Enlightenment,
+            ..
+        }) => Some((bace_character::ENLIGHTENMENT_CERTIFICATE, 1, 0, 0.0)),
+        _ => None,
+    }
+}
 pub(super) fn accept(
     npc: &mut NpcRuntime,
     source: EntityId,
@@ -155,15 +170,8 @@ impl GameRuntime {
             .work
             .get_mut(&source)
             .ok_or("NPC Give source work missing")?;
-        let NpcEffect::Service(NpcOperation::Give {
-            template,
-            count,
-            palette,
-            shade,
-        }) = work.proposal.effect
-        else {
-            return Err("NPC Give opcode mismatch".into());
-        };
+        let (template, count, palette, shade) =
+            gift_terms(&work.proposal.effect).ok_or("NPC Give opcode mismatch")?;
         let gift = work.gift.get_or_insert(Gift::Begin);
         if work.phase == Phase::Ready && matches!(gift, Gift::Preview) {
             let (binding, workflow_version) = self
@@ -301,6 +309,45 @@ impl GameRuntime {
                 }));
             }
             Gift::Built(prepared) => {
+                let enlightenment_credits = if matches!(
+                    work.proposal.effect,
+                    NpcEffect::Service(NpcOperation::Reward {
+                        kind: bace_gameplay_api::NpcRewardKind::Enlightenment,
+                        ..
+                    })
+                ) {
+                    let actor = work
+                        .proposal
+                        .context
+                        .target
+                        .ok_or("Enlightenment target missing")?;
+                    let (player, _, _) = self
+                        .online_saves
+                        .baseline(actor.0)
+                        .ok_or("Enlightenment player baseline missing")?;
+                    let heritage = player
+                        .player
+                        .entity
+                        .state
+                        .properties
+                        .ints
+                        .iter()
+                        .find(|property| property.id == 188)
+                        .and_then(|property| u32::try_from(property.value).ok())
+                        .ok_or("Enlightenment player heritage missing")?;
+                    Some(
+                        self.character_assets
+                            .as_ref()
+                            .ok_or("Enlightenment CharGen missing")?
+                            .char_gen()
+                            .heritage_groups
+                            .get(&heritage)
+                            .ok_or("Enlightenment unknown heritage")?
+                            .skill_credits,
+                    )
+                } else {
+                    None
+                };
                 self.npc
                     .coordinator
                     .enqueue(
@@ -309,6 +356,7 @@ impl GameRuntime {
                             proposal: work.proposal.clone(),
                             items: prepared.items.clone(),
                             containers: prepared.containers.clone(),
+                            enlightenment_credits,
                         },
                     )
                     .map_err(|_| "NPC Give inventory queue pressure")?;

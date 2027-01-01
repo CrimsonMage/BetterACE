@@ -28,11 +28,11 @@ pub struct ServerConfig {
     pub world_name: String,
     pub bind_address: String,
     pub database_url_env: String,
-    /// Optional PostgreSQL URL; the named environment variable takes precedence.
+    /// Optional SQLite URL; the named environment variable takes precedence.
     #[serde(default)]
     pub database_url: Option<String>,
     pub dat_directory: Option<PathBuf>,
-    /// Immutable aggregate world packs; PostgreSQL selects the accepted manifest.
+    /// Immutable aggregate world packs; SQLite selects the accepted manifest.
     #[serde(default)]
     pub pack_directory: Option<PathBuf>,
     /// Operator-reviewed native TOML inbox; never scanned or imported on startup.
@@ -76,7 +76,7 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
-    /// Resolve the PostgreSQL connection without requiring credentials in TOML.
+    /// Resolve the SQLite connection from the environment or TOML.
     /// A nonempty environment value overrides the optional configured URL.
     pub fn resolve_database_url(&self) -> Result<String, ConfigError> {
         match std::env::var(&self.database_url_env) {

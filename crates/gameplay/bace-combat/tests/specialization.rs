@@ -146,7 +146,7 @@ fn rejected_nonfinite_values_never_become_damage_modifiers() {
 #[test]
 fn shield_caps_and_dirty_fighting_select_exact_specialized_effects() {
     assert_eq!(shield_armor_cap(skill(2, 101)), 50);
-    assert_eq!(shield_armor_cap(skill(2, 103)), 52);
+    assert_eq!(shield_armor_cap(skill(2, 103)), 51);
     assert_eq!(shield_armor_cap(skill(3, 101)), 101);
     for (class, low, medium, high) in [(2, 5944, 5943, [5942, 5945]), (3, 5940, 5939, [5938, 5941])]
     {

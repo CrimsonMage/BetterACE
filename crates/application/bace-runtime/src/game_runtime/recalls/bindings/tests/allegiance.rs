@@ -1,11 +1,17 @@
 use super::*;
 
-const SOURCE_STONE: EntityId = EntityId(2_136_313_869);
+pub(super) const SOURCE_STONE: EntityId = EntityId(2_136_313_869);
 
 /// Move one accepted authored source row into a private, DAT-validated starter
 /// cell. The source pack is never changed, and the old index loses this exact
 /// GUID in the private generation, so there is still only one stone owner.
 fn relocated_bindstone_records() -> (Vec<bace_storage_codec::PackRecord>, u32, u32) {
+    relocated_switch(None)
+}
+
+pub(super) fn relocated_switch(
+    altar: Option<u32>,
+) -> (Vec<bace_storage_codec::PackRecord>, u32, u32) {
     use bace_content::WorldRecordV1;
     use bace_storage_codec::{PackKey, PackLookup, PackRecord};
 
@@ -45,9 +51,12 @@ fn relocated_bindstone_records() -> (Vec<bace_storage_codec::PackRecord>, u32, u
     };
     let original_block = (stone.obj_cell_id >> 16) as u16;
     assert_eq!(original_block, 0xf559);
+    if let Some(wcid) = altar {
+        stone.weenie_class_id = wcid;
+    }
     let template: bace_content::WeenieV1 =
         bace_content_tools::decode(&lookup(1, stone.weenie_class_id as u64)).unwrap();
-    assert_eq!(template.weenie_type, 65);
+    assert_eq!(template.weenie_type, if altar.is_some() { 27 } else { 65 });
     assert!(template.properties.strings.iter().any(|p| p.id == 18));
     let mut assets = crate::region_activation::VerifiedRegionAssets::open(&manifest).unwrap();
     let (geometry, visibility) = assets.prepare_geometry_with_visibility(block).unwrap();
@@ -432,7 +441,7 @@ async fn seed_durable_monarch(fixture: &mut crate::game_runtime::tests::entered:
 }
 
 #[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn approved_dat_relocated_bindstone_use_commits_copied_allegiance_sanctuary() {
     let (records, area, authored_cell) = relocated_bindstone_records();
     let mut fixture =

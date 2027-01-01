@@ -66,6 +66,7 @@ impl Magic {
         let existing = self.spells.get(&id);
         if let Some(existing) = existing
             && (existing.spell != definition.spell.spell
+                || self.mana_modifiers.get(&id).copied().unwrap_or(0) != definition.mana_modifier
                 || existing.fast_resistable_pk_spell != definition.spell.fast_resistable_pk_spell
                 || self.enchantment_metadata.get(&id).copied() != definition.metadata
                 || self
@@ -109,6 +110,7 @@ impl Magic {
             .expect("validated native definition");
         if existing.is_none() {
             self.spells.insert(id, prepared.clone());
+            self.mana_modifiers.append(&mut candidate.mana_modifiers);
             self.enchantment_metadata
                 .append(&mut candidate.enchantment_metadata);
             self.damage_spell_levels

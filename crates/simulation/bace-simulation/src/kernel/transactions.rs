@@ -35,7 +35,17 @@ impl Kernel {
         if ticket.proposal.currency_change != 0 {
             return Err(HousingPaymentError::CurrencyChangeRequired);
         }
-        if ticket.proposal.payments.is_empty() {
+        self.prepare_housing_checkout(ticket, &[])
+    }
+
+    pub(super) fn prepare_housing_checkout(
+        &mut self,
+        ticket: &crate::HousingTicket,
+        grants: &[bace_inventory::InventoryItem],
+    ) -> Result<HousingPaymentBinding, HousingPaymentError> {
+        if self.housing.pending_ticket(ticket.operation) != Some(ticket)
+            || (ticket.proposal.payments.is_empty() && grants.is_empty())
+        {
             return Err(HousingPaymentError::Conflict);
         }
         if self
@@ -65,9 +75,21 @@ impl Kernel {
             .iter()
             .map(|p| (p.item, p.count))
             .collect();
+        let items = self.inventory.items().cloned().collect::<Vec<_>>();
+        let containers = self.inventory.containers().copied().collect::<Vec<_>>();
+        let proposal = bace_inventory::propose_housing_checkout(
+            ticket.actor,
+            &payments,
+            grants,
+            bace_inventory::InventoryView {
+                items: &items,
+                containers: &containers,
+            },
+        )
+        .map_err(HousingPaymentError::Inventory)?;
         let inventory_operation = self
             .inventory
-            .take_items(ticket.actor, &payments)
+            .reserve(ticket.actor, proposal)
             .map_err(HousingPaymentError::Inventory)?;
         if let Err(error) =
             self.reserve_inventory_registries(inventory_operation, &Self::housing_magic_ids(ticket))

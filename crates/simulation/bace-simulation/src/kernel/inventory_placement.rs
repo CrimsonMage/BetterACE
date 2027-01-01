@@ -91,7 +91,7 @@ impl Kernel {
         authority.drop_validated = true;
         self.authorize_inventory(context, authority)?;
         let operation = self.stage_inventory(context.actor, |inventory| {
-            inventory.split(request, authority, prepared)
+            inventory.apply_owned(request, authority, Some(prepared))
         })?;
         self.inventory_placements.pending.insert(operation, actor);
         Ok(operation)
@@ -106,9 +106,14 @@ impl Kernel {
         self.inventory_placements.events.pop_front()
     }
     pub(super) fn validate_split_identity(&self, id: EntityId) -> Result<(), Error> {
-        if self.population.reserves_identity(id)
+        // Carried and live-pickup views deliberately omit other inventories.
+        // A split may never claim a row outside its scoped proposal.
+        if self.inventory.item(id).is_some()
+            || self.inventory.container(id).is_some()
+            || self.population.reserves_identity(id)
             || self.generator_reserves_identity(id)
             || self.magic.reserves_identity(id)
+            || self.physical_reserves_identity(id)
             || self.world.contains_identity(id)
         {
             return Err(Error::InvalidState);
@@ -191,7 +196,7 @@ impl Kernel {
             .map_err(|_| Error::MissingGeometry)?;
         authority.geometry_ready = true;
         authority.drop_validated = true;
-        let operation = self.propose_inventory(context, request, authority)?;
+        let operation = self.propose_owned_inventory(context, request, authority, None)?;
         self.inventory_placements.pending.insert(operation, actor);
         Ok(operation)
     }

@@ -32,6 +32,13 @@ for(uint32_t sourceStartValue:{0,1,50,100})for(uint32_t destStartValue:{0,90,100
  // TRANSFER
  std::cout<<"transfer,"<<sourceStartValue<<","<<destStartValue<<","<<proportion<<","<<loss<<","<<cap<<","<<drainResistMod<<","<<boostResistMod<<","<<sourceTakeAmount<<","<<destGiveAmount<<"\n";
 }
+// Signed loss rows from ACE-World v0.9.295. Vary defender protection
+// and room independently, including the near-full destination recalculation.
+for(uint32_t sourceStartValue:{50,100})for(uint32_t destStartValue:{0,90,99,100})for(float loss:{-1.f,-.6f,-.33f,-10.f})for(double drainResistMod:{.75,1.}){
+ uint32_t destMaxValue=100;Meta m{.25f,loss,20};Meta*meta=&m;double boostResistMod=1.;
+ // TRANSFER
+ std::cout<<"transfer,"<<sourceStartValue<<","<<destStartValue<<","<<m._proportion<<","<<loss<<","<<m._transferCap<<","<<drainResistMod<<","<<boostResistMod<<","<<sourceTakeAmount<<","<<destGiveAmount<<"\n";
+}
 for(int current:{0,50,99,100})for(double amount:{0.9,1.5,20.9,99.9})for(int rating:{-30,0,20}){
  CWeenieObject actor;actor.health=current;actor.rating=rating;actor.AdjustHealth(amount);
  std::cout<<"heal,"<<current<<","<<amount<<","<<GetRatingMod(rating)<<","<<actor.health<<"\n";

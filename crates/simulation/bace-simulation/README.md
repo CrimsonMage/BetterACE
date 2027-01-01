@@ -14,6 +14,23 @@ Generic activation effects beyond plain requirements remain held.
 
 Status: foundation.
 
+Hosted kernels budget spell-registry residency for their bounded live inventory
+rows plus 4,096 actor and non-inventory rows. The hosted limit allows each
+registered starter item to carry an independent registry. Registry rows and
+empty entry storage are allocated on demand, and caster, per-registry entry,
+command, and outcome bounds still apply. The synthetic hosted capacity fixture
+admits 14,000 items with distinct registries across 1,000 starter trees.
+Item-progression metadata uses the same resident row budget as inventory.
+The inventory fixture registers the corresponding 14,000 metadata rows and
+checks the separate 4,096-event bound for item-progression output.
+
+Fellowship recruitment reads the latest accepted character options in the
+same session. Pinned ACE `Player_Fellowship`, `Fellowship` and
+`CharacterOptions1` define the recruit preference checks. The allegiance
+commit publishes both participants' profiles and oath feedback after the
+durable receipt. Confirmation text supplies the initiating character's name
+to the pinned ACE confirmation types, which the client formats into a prompt.
+
 ManaStone single-target `UseWithTarget` now holds source/target item revisions
 with the current equipment-mana owner. Exact durable inventory receipt adopts
 both; a rejected or forged receipt leaves current mana unchanged. The focused
@@ -28,6 +45,35 @@ Source order follows pinned ACE `Player_Use.HandleActionUseItem` and
 `Player_Move.CreateMoveToChain`; exact retail animation and timing remain
 unverified. The synthetic `native_npc` test exercises separated arrival and
 delayed activation.
+
+Manual `MoveToState` can supersede an active door or NPC approach using the
+body's admitted locomotion style, even after the approach has cleared its
+previous manual drive. Pinned ACE `GameActionMoveToState.Handle` cancels the
+player's active move-to chain on this input. The simulation regression starts
+a door approach and checks that the next manual command resumes movement and
+completes the old Use without activating the door.
+The same test checks the shared world Use approach parameters against pinned
+GDLE `CUseEventData::MoveToUse` and `MovementParameters::MovementParameters`.
+Use presents a forward walking approach to the client, with the authored Use
+radius passed as the minimum distance.
+
+A validated jump also ends a door or NPC Use approach and retains the original
+Use completion. Pinned ACE `GameActionJump.Handle` stops both MoveTo chains.
+Pinned GDLE `ClientEvents.cpp::MOVEMENT_JUMP` runs collision and updates contact
+and velocity from the report. BetterACE computes the jump from the accepted body
+and stamina, then releases the move and turn controllers. The
+`authorized_jump_cancels_door_approach_and_its_turn_once` regression verifies
+that a stale jump preserves the goal and a valid jump restores the admitted Ready
+motion, stops the turn and completes the Use exactly once. Source commits are in
+`docs/baselines.toml`.
+
+Authenticated manual movement applies client yaw before rotating the local
+drive into world space. Between yaw samples it continues the admitted DAT
+turn modifier alongside forward motion, as GDLE's `CMotionInterp::apply_raw_movement`
+and `apply_interpreted_movement` do. A released turn retains the client's yaw.
+Active server-owned approaches use their own turn control. The player-admission
+regression checks continuous motion, turn release, stale sequences, stale
+teleport epochs and nonfinite headings.
 
 Cold region admission retains physical qualities for nonattackable stationary
 Creatures even when they have no attack motion program. Such profiles may enter
@@ -117,6 +163,11 @@ durable expiration/destruction of remaining valuables is not implemented.
 A death proposal reserves online progression/logout and exposes exact expected
 before/after XP/revision values. `confirm_death_committed` only accepts the same
 credit projection after the adapter has durably committed corpse/items/rewards.
+Native shared rewards reserve the player after the trusted simulation admits
+the staged corpse and loot forest. The second proposal keeps the same death
+identity, accepted pose and loot. The canonical killer notice captures the
+accepted damage blow and killer incarnation before any corpse or loot work,
+following pinned ACE `Creature.GetDeathMessage` and GDLE `OnDealtDamage`.
 Errors retain pending state and retry the same proposal. The u64 operation field
 is local correlation: runtime MUST scope it with a durable world generation/lease
 or globally unique operation ID before submission. Full EarnXP/loot-table behavior
@@ -134,6 +185,28 @@ playability or authentic DAT movement. Every currently admitted synthetic Body i
 a collision participant; actual content ethereal/parented flags are not yet an
 admitted authentic-world path.
 
+Authored switches and buttons that lead to an admitted door share the
+`UseDoor` command and its single private completion. The accepted pose must
+reach the initiating switch's use radius. The trusted link then reaches the
+door's existing lock and animation checks. The door's authored animation hook
+still determines collision. GDLE `CWeenieObject::EnsureLink`,
+`CSwitchWeenie::Activate` and `CBaseDoor::Activate` supply the link and
+activation rules. The switch tests cover cooldown, a locked destination,
+collision changes on animation ticks and an invalid link cycle. Pressure plate
+automation and other switch effects require separate integration.
+
+Monster awareness and surviving combat damage publish bounded cues to the
+existing native NPC emote owner. The ACE `Monster_Awareness.WakeUp` order
+gives Scream the first chance and then NewEnemy. A later target change
+can select NewEnemy again. Accepted damage includes the health fraction for
+WoundedTaunt and the accepted critical flag for ReceiveCritical. Pinned ACE
+`EmoteManager.GetEmoteSet` defines the authored chance and range filters.
+`ExecuteEmoteSet` declines an already busy source. The simulation fences both
+participants by physical body identity and never delays the fight for an emote.
+Direct creature spell resistance emits ResistSpell when the accepted defense
+roll succeeds and the mana charge completes. Attack, kill, death and projectile
+resistance emotes require their own verified dispatch paths.
+
 Review regressions in `tests/pve.rs` cover an older valuable corpse followed by a
 later empty corpse, cross-cell home return with identical local coordinates,
 reserved spawn IDs competing with manual NPC/door admissions, and impossible
@@ -150,6 +223,33 @@ Skill transitions now use immutable proposals reserved by the character owner.
 The exact correlated durable receipt adopts the proposal; rollback and uncertain
 commit keep their distinct meanings. Skill devices are registered from trusted
 Int185/186 alteration properties or Int215/Int64#3 augmentation properties.
+The stat-device route handles innate attributes, shared family counts, pack
+and carrying capacity and standalone ranks. It preflights the same live
+sources as NPC grants and adopts them after the exact inventory receipt.
+`tests/skill_devices.rs` checks that rejected purchases retain the gem and XP,
+replayed receipts fail and a second Quick Learner purchase hits its rank cap.
+The player heartbeat uses accepted locomotion, authored Float3–5 rates,
+base Strength and Endurance, and each pool’s active regeneration spells.
+Health and stamina recover at 2× while crouching or kneeling, 2.5× while
+sitting and 3× while lying down. Mana keeps its normal stance rate. While
+sleeping, Faster Regeneration (Int237) further multiplies all three rates
+by 2 or 3 for one or two ranks. The heartbeat stages fractional carry and
+all changes together, defers on reservations or public health backpressure,
+and retries private updates per pool. See ACE 47edade3
+`Creature_Vitals.VitalHeartBeat` and `tests/player_admission/stamina_recovery.rs`.
+BetterACE extends the crouch and sit bonuses to the corresponding stationary
+KneelState and Sit variants. A one-shot emote grants no bonus.
+
+Retail source `da50a01324b658ff3b9bbc0ccc69094671865cff`, indexed world
+physics pack 08, corroborates this distinction. `CMotionInterp::DoMotion`
+(0x00528D20) checks the noncombat style. `RawMotionState::ApplyMotion`
+(0x0051EB60) retains a forward command and `Pack` uses bit 2 for it.
+`CMotionInterp::jump_charge_is_allowed` (0x00527A50) and ACE
+`MotionInterp.motion_allows_jump` forbid jumping from Crouch, Sitting and
+Sleeping. An accepted Ready clears that restriction. The extended kneeling
+and seated variants fall outside that command range. See
+`tests/player_admission/rest.rs` and runtime `game_runtime/tests/entered/rest.rs`.
+
 Confirmation rechecks inventory ownership/revision, costs and all four authored
 wield requirements. Missing or stale wield projections fail closed. Device use
 reserves one combined character/inventory proposal and both enchantment registries;
@@ -183,15 +283,48 @@ the corresponding specialized defense and prepared shield absorption projection.
 No actor task, wall clock, I/O or additional mutable character owner is introduced.
 
 Read-only accepted projection APIs expose Healing's skill/difficulty bonus,
-all three defense ratings and the physical shield cap. Source-prepared self
-HealingKit Use now starts the verified SkillHealSelf motion and spends Structure
-only after its authoritative completion. A cancelled or disrupted motion has no
-charge. The simulation owner reserves the kit, character revision and affected
-vitals, then adopts the finite kit/value and player vital/stamina changes after
-one exact durable receipt. UnlimitedUse holds the kit but commits a player-only
-operation with no manufactured item revision. The current target is the player
-using the kit; healing another player, source proficiency advancement and retail
-motion playback remain unverified/unsupported. The missile-weapon attack pipeline remains
+all three defense ratings and the physical shield cap. Source-prepared
+kit use requires trained or specialized Healing and an injured target pool.
+Pinned ACE 47edade3 `Healer.DoHealing` uses the missing amount measured at
+motion start, the Healing skill and kit bonus, the combat-mode penalty, and
+the critical roll. On a successful check the simulation pays stamina before
+applying the recipient's healing rating. A stamina kit combines debit and
+restoration only when both affect the same character. A failed check spends a finite charge. Interrupted motions spend none.
+One exact durable receipt covers the selected vital, stamina, finite kit
+Structure and Value, and any Healing proficiency progress. UnlimitedUse
+holds the item without a new item revision.
+
+For another player, `Player_Use.HandleActionUseWithTarget` and
+`Player_Move.CreateMoveToChain` supply the approach and use-radius rules.
+The healer may aid an NPK player or one with the same PK status. The
+simulation keeps the captured session binding, checks the accepted cylinder
+distance and takes the missing-vital sample when SkillHealOther starts.
+BetterACE also rechecks proximity and PK compatibility at completion.
+A rejected operation releases both players' reservations and preserves the kit.
+See `kernel/healing_kits/patient/tests.rs`. Retail motion playback remains
+unverified.
+
+Pinned ACE `Scroll.ActOnUse` and `Player_Skills.CanReadScroll` define the
+noncombat Reading motion, additional one-second delay and school check.
+At powers 50 through 299 the reader needs training and current skill at
+least power minus 50. The owner checks live skill and the known book before
+proposing a single-unit decrement. A duplicate, interruption, missing skill
+projection or rejected save leaves learning and consumption unapplied.
+A successful receipt updates both the live caster and character UI. See
+`healing_kits/scroll.rs` and `kernel/healing_kits/scroll.rs` for boundary,
+interruption, receipt and duplicate tests.
+
+ACE `Food.ApplyConsumable` and `BoostVital` use the accepted stack and
+verified Eat or Drink motion. A signed boost selects Health, Stamina or Mana
+from Int89. Pool changes, the source stack and prepared DID28 spell effects
+share the receipt. Negative health changes publish environmental damage.
+A food with no supported effect is rejected before consumption.
+`kernel/healing_kits` tests cover pool caps, costs, failed skills, interruption,
+rejection, unlimited kits, proficiency, spell effects and lethal damage.
+The approved runtime tests use a separate process per UDP entry fixture
+because the treasure table is installed once at startup.
+
+The missile-weapon attack pipeline remains
 unsupported; these projections alone do not report missile damage success.
 Full physical weapon/armor/critical calculations also remain separate from the
 prepared scalar melee path. These boundaries are not a stock-client parity claim.
@@ -343,6 +476,9 @@ one-hour expiry and the 20-person list bound documented in pinned ACE; grants re
 offline display/removal and are discarded on recipient logout. Corpse Inspect
 derives the permit from that owner at an explicit adapter-supplied wall time;
 only a committed Open consumes it and records the durable one-corpse permittee.
+Open and close adopt the authoritative viewer and inventory container view
+together. Inventory takes recheck that viewer. A permit or looted checkpoint
+also adopts the exact durable revision used by later inventory and corpse expiry.
 New Open is rejected once the exact expiry ticket is reserved or Destroying
 begins; an attached viewer may still Close. Close adoption checks the exact
 actor/account/session binding without a new range test, so stale sessions
@@ -427,6 +563,50 @@ oracle. GamePiece actors, Shop creatures and specialized/mixed Contain creature
 forests remain explicitly unsupported; ordinary single Contain construction is
 described below.
 
+An accepted hostile impact wakes an eligible idle or returning monster against
+the exact player attacker. The Academy Golem, Wasp and Thrungus templates use
+Tolerance 0x40, so they wait for a provocation and ignore bystanders. The
+10-second extended pursuit and zero-damage physical evade wake follow pinned
+GDLE `MonsterAI.h`, `MonsterAIManager::HandleAggro`, `UpdateMeleeModeAttack` and
+`CMonsterWeenie::OnEvadeAttack`. The population retains the authoritative chase,
+home and geometry limits. The retaliation regression exercises the accepted
+combat outcome, exact-target counterattack, and stale-incarnation rejection.
+
+Final player detach stops automatically repeating combat through the same
+physical cancellation owner as the authenticated CancelAttack action. Pinned
+GDLE `Player.cpp::BeginLogout` changes to NonCombat and stops movement before
+logout. Pinned ACE `Player.cs::LogOut_Final` presents the logout motion in
+NonCombat, and `Player_Combat.cs::HandleActionChangeCombatMode_Inner` cancels
+attacks on mode changes. BetterACE final detach stops repeats without adding a
+stance animation. The existing PK timer, accepted contact receipts and durable
+launch fences still have to clear before the player leaves. The approved-DAT
+Golem replay detaches the repeating player through a normal disconnect after
+both attack notices.
+
+An accepted stance change cancels the player's active attack through the same
+bounded completion path as CancelAttack. The simulation releases the attack's
+approach and queues one terminal event behind existing attack notifications.
+It keeps the authoritative attack recovery deadline and waits for pending
+physical proc and ammunition receipts. Pinned ACE
+`Player_Combat.HandleActionChangeCombatMode_Inner` calls the cancellation path
+before changing stance, and `Player_Melee.OnAttackDone` supplies the
+`AttackDone(ActionCancelled)` payload. Pinned GDLE
+`CMonsterWeenie::ChangeCombatMode` issues the stance motion with the default
+`cancel_moveto` flag. `CAttackEventData::HandleMoveToDone` and
+`AttackManager::OnAttackCancelled` stop the failed approach and notify the
+active attacker. The simulation regressions cover a moving approach, an
+authored swing interrupted before its hit, and full output capacity. The
+original ACE `GameEventAttackDone` serializer supplies the wire fixture.
+
+Staff text teleports require the current issuer binding, privileges and
+teleport epoch. Explicit coordinates require Developer access. Sentinel
+moves read the online subject or issuer pose or the subject's saved slot 27
+on the world owner. They use ordinary portal landing validation. A bring
+or return reserves both participants and changes the return link only
+after a matching placement receipt. The recipient notice and Audit chat
+also wait for that receipt. See `tests/staff/teleports.rs` and pinned ACE
+`AdminCommands.HandleTeleto`, `HandleTeleToMe` and `HandleTeleReturn`.
+
 Staff startup effects are admitted atomically to a dedicated direct-effect index.
 They retain cold source aura/set classification and do not occupy native player
 casting IDs. The immutable player snapshot now includes the current registered
@@ -470,6 +650,16 @@ release casting recovery and permit another cast. Magic completion remains held
 across registry timer debt; retry cannot repeat a teleport or lose its attempt.
 These are durability regressions around the pinned ACE portal source behavior,
 not client qualification.
+
+Authored portal roots enter and retire with their accepted region. They have
+ethereal anchor bodies and share traversal with summoned gateways. The owner
+tests accepted motion for portal contact, authenticates explicit Use, checks
+current access and waits for verified destination geometry. Accepted traversal
+uses the durable portal service and the authenticated materialization handshake.
+Recallable portals save the original WCID and destination with the player's
+position. Source checks follow pinned ACE `Portal.cs` with GDLE's signed
+authored Use radius. Portal emote choreography and source-specific dungeon
+coordinate adjustments remain unsupported.
 
 Equipment effects are frozen companions to the exact inventory operation: ordered
 set deltas, item mana activation, source spell filtering, item XP membership and
@@ -557,6 +747,15 @@ hashes and operation order and emits 16 source-derived fixed vectors; set
 runtime was executed. This evaluator is not wired to Identify ingress while
 accepted profile inputs and the full output obligations remain incomplete.
 
+Targeted caster use checks the authenticated binding, sequence, combat mode,
+source template and revision, activation requirements, ownership and wield
+state. An item attempt retains the target combatant incarnation and the
+server's Mana Conversion quote. At gesture release the item owner rechecks
+the balance and reserves the exact revision for the magic placement. The
+effect waits for that receipt. See `kernel/item_activation/tests.rs` and
+pinned ACE `Player_Magic.CalculateManaUsage`, `GetCastingPreCheckStatus`
+and `DoCastSpell_Inner`.
+
 Creature-origin mana is charged once before its first motion when AIUsesMana
 permits it; otherwise neither phase charges. The pinned GDLE
 `SpellcastingManager.cpp` `CreatureBeginCast` (2949–2998) and `LaunchSpellEffect`
@@ -583,3 +782,51 @@ actual body removal and after source continuations, journals, held inventory and
 outward NPC evidence drain. Detached DeleteSelf archives remain owned separately.
 New Use/hand-in/signal admissions respect a source inventory hold, so a pending
 unload cannot acquire a new script obligation after freezing its item forest.
+
+### Kill and NPC reward ownership
+
+Pinned ACE `Creature_Death.OnDeath_GrantXP` applies the same damage fraction to
+Int146 XP and Int332 luminance, rounding each separately. The shared reward
+path applies the highest-power TrinketXPRaising modifier and the kill-only
+Int234 bonus before splitting either reward. The rates are the default 1.0.
+Sources are `Player_Xp.GetXPAndLuminanceModifier`,
+`EnchantmentManager.GetXPBonus`, `Player_Luminance` and
+`Fellowship.SplitLuminance/WithinRange` at the revision in
+`docs/baselines.toml`. Luminance divides by the full fellowship count before
+eligibility. With the default radar policy, the server checks accepted cell
+visibility and the source player's 25m indoor or 75m outdoor range. This
+approximates ACE's visible-object list and excludes client camera claims.
+
+XP shares feed the pinned GDLE allegiance ledger. Luminance never passes to
+patrons. A single reserved ticket joins the source, fellows, patrons, loot and
+luminance before adoption. The legacy synthetic path without a social level
+table remains XP-only. The owner tests under `kernel/allegiances/tests/rewards.rs`
+exercise mixed damage, fellowship shares, direct and indirect pass-up, zero-XP
+kills, suppressed rewards and tampered receipts. NPC SetInt64Stat, AwardLuminance,
+SpendLuminance and InqInt64Stat read or mutate the progression balance via
+exact receipts. The source is pinned ACE `EmoteManager.cs`. See
+`tests/native_npc/luminance.rs` for the entitlement and spend sequence.
+
+
+Pinned ACE DeveloperCommands.HandleAddTitle and HandleAddAllTitles target
+the issuing Developer. `kernel/staff_spells/titles.rs` checks reservation
+isolation between title and spell books, duplicate grants, invalid IDs,
+forged receipts, rollback and a single aggregate revision for all titles.
+
+`magic/physical_proc_tests.rs` checks that spell duration uses the caster's
+Int238 for player enchantments and fellowship buffs, excludes equipment,
+weapon procs and projectile DoTs and leaves definitions unchanged. The
+same test module checks Int338 at melee, missile and magic surge thresholds.
+Sources are ACE EnchantmentManager.Add and BuildEntry, and Aetheria.CalcProcRate.
+BetterACE retains its existing GDLE slot probabilities and duplicate handling
+and adds the ACE luminance increment for each equipped sigil.
+
+Pinned ACE `Spell.TryBurnComponents` samples each formula entry with the
+spell's loss, component destruction modifier and capped power-to-skill ratio.
+`Player_Magic.TryBurnComponents` keeps safe burning separate from requiring
+components. Optional casts spend only owned, eligible stacks. Required casts
+reserve all formula entries, including repetitions, even on zero burns.
+`kernel/magic_components_tests.rs` covers failed reservations, protected
+components, partial optional stock and duplicate receipts. Only an actual
+reserved debit enters the runtime save queue. The simulation applies the
+mana and stack changes together on a matching receipt.

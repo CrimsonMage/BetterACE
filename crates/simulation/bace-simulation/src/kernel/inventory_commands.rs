@@ -19,6 +19,16 @@ struct EquipmentStance {
     epoch: u16,
     deadline: u64,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProposalScope<'a> {
+    World,
+    Carried,
+    Pickup {
+        root: EntityId,
+        inspected: &'a [bace_inventory::InventoryItem],
+    },
+    Constructed,
+}
 pub(super) struct InventoryCommands {
     pending: BTreeMap<u64, InventoryOperation>,
     equipment: BTreeMap<u64, std::sync::Arc<crate::PreparedEquipmentPhysical>>,
@@ -142,7 +152,7 @@ impl Kernel {
                 request.authority.drop_validated = false;
                 request.authority.source_view = None;
                 request.authority.destination_view = None;
-                self.prepare_inventory_operation(*request)
+                self.prepare_inventory_operation_kind(*request, ProposalScope::Carried)
                     .map(|p| InventoryDecision::Proposed(Box::new(p)))
             }
             InventoryCommandKind::Propose(request) => self
@@ -247,20 +257,20 @@ impl Kernel {
         &mut self,
         input: InventoryPreparedRequest,
     ) -> Result<InventoryOperation, E> {
-        self.prepare_inventory_operation_kind(input, false)
+        self.prepare_inventory_operation_kind(input, ProposalScope::World)
     }
     fn prepare_constructed_inventory_operation(
         &mut self,
         input: InventoryPreparedRequest,
     ) -> Result<InventoryOperation, E> {
-        self.prepare_inventory_operation_kind(input, true)
+        self.prepare_inventory_operation_kind(input, ProposalScope::Constructed)
     }
     fn prepare_inventory_operation_kind(
         &mut self,
         input: InventoryPreparedRequest,
-        constructed: bool,
+        scope: ProposalScope<'_>,
     ) -> Result<InventoryOperation, E> {
-        if constructed
+        if scope == ProposalScope::Constructed
             && (!matches!(input.request, InventoryRequest::Move { .. })
                 || input.split.is_some()
                 || input.drop.is_some())
@@ -275,25 +285,37 @@ impl Kernel {
             account: input.context.account,
             actor: input.context.actor,
         };
-        let operation = match (input.split, input.drop) {
-            (Some(split), Some(drop)) => self.propose_stack_split_to_world(
+        let operation = match (scope, input.split, input.drop) {
+            (ProposalScope::Pickup { root, inspected }, split, None) => self
+                .propose_live_inventory_pickup(
+                    input.context,
+                    input.request,
+                    input.authority,
+                    split,
+                    root,
+                    inspected,
+                )?,
+            (ProposalScope::Carried, split, None) => {
+                self.propose_owned_inventory(input.context, input.request, input.authority, split)?
+            }
+            (_, Some(split), Some(drop)) => self.propose_stack_split_to_world(
                 input.context,
                 input.request,
                 input.authority,
                 split,
                 *drop,
             )?,
-            (Some(split), None) => {
+            (_, Some(split), None) => {
                 self.propose_stack_split(input.context, input.request, input.authority, split)?
             }
-            (None, Some(drop)) => {
+            (_, None, Some(drop)) => {
                 self.propose_inventory_drop(input.context, input.request, input.authority, *drop)?
             }
-            (None, None) => {
+            (_, None, None) => {
                 if matches!(input.request, InventoryRequest::Drop { .. }) {
                     return Err(E::MissingGeometry);
                 }
-                if constructed {
+                if scope == ProposalScope::Constructed {
                     self.propose_constructed_acquisition(
                         input.context,
                         input.request,
@@ -396,7 +418,24 @@ impl Kernel {
                 },
             );
         }
+        let mut views = ticket
+            .proposal
+            .participants
+            .iter()
+            .filter_map(|(id, _)| self.house_containers.get(id));
+        let storage_fence = if let Some(view) = views.next() {
+            if view.binding != binding
+                || views.next().is_some()
+                || self.housing.reserved(view.container.house)
+            {
+                return Err(E::AccessDenied);
+            }
+            Some(*view)
+        } else {
+            None
+        };
         Ok(InventoryOperation {
+            storage_fence,
             corpse_decay,
             equipment: None,
             equipment_vitals: None,

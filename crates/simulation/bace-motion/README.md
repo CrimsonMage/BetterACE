@@ -28,6 +28,9 @@ oracle covers 1,800 steps, including one-time multi-clip warmup: the harness now
 sets `FirstCyclic = Last`, matching `Sequence.append_animation` (lines203–215),
 rather than incorrectly repeating the whole list. The correction changed expected
 trajectories; cursor checks and the existing numeric tolerance were retained.
+Cold capability preparation uses horizontal displacement over the repeating
+root segment when the run cycle lacks a velocity. Server-owned approach
+controllers consume that scalar and still sweep each displacement.
 
 `PreparedMotionChain` and `MotionPlayback` add bounded GDLE server action/substate
 execution. `resolve_sequence` owns source link fallback, clip ordering and exact
@@ -80,3 +83,23 @@ clip rate roles. Actual DAT tests compare fresh resolution with retiming, execut
 Run/Walk→Magic transitions, and retain or clear side/turn modifiers according to
 the authored cycle flags. Explicit style adoption resets forward to Ready without
 consuming a client sequence; it uses the destination's prepared locomotion Arc.
+
+## Resting
+
+Pinned ACE 47edade3 `MotionCommand.cs`, `Physics/Animation/MotionInterp.cs`
+and `WorldObjects/Creature_Vitals.cs` distinguish retained Crouch, Sitting and
+Sleeping forward commands from actions. BetterACE also recognizes the stationary
+KneelState, SitState, SitCrossleggedState and SitBackState cycles as equivalent
+rest poses. The one-shot Kneel action never authorizes continuous rest.
+
+Only a bound player's grounded NonCombat drive can retain a pose. Cold preparation
+checks the individual stationary DAT cycle and its links to and from Ready.
+Missing cycles, conflicting axes, nonunit forward speed, pending takeoff and
+server-controlled movement cannot grant rest. A new walk, Ready, accepted jump,
+combat transition, server action or loss of ground ends the pose. Direct
+jump charge is refused in Crouch, Sitting and Sleeping per retail
+`CMotionInterp::jump_charge_is_allowed` (0x00527A50) and ACE
+`MotionInterp.motion_allows_jump`. Retained poses use
+stationary root playback immediately. Transitional animation blending and
+stock-client timing remain unqualified. The approved DAT regression uses
+motion table `0x09000001` and checks missing links and moving cycles.

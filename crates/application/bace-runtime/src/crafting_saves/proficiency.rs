@@ -26,50 +26,9 @@ pub fn join_proficiency(
         || crafting_properties(&player.saved.player.entity.state.properties)
             != recipe.actor_before_properties
         || change.additional_change != actor_changed
-        || earned.experience.before_revision != before_revision
-        || earned
-            .experience
-            .before_available
-            .checked_sub(u64::from(change.spent))
-            .and_then(|v| v.checked_add(earned.credited))
-            != Some(earned.experience.after_available)
-        || change.before.target != ProgressionTarget::Skill(change.usage.skill)
-        || change.after.target != change.before.target
-        || change.before.advancement != change.after.advancement
-        || !matches!(
-            change.before.advancement,
-            SkillAdvancement::Trained | SkillAdvancement::Specialized
-        )
-        || change.before.experience_spent.checked_add(change.spent)
-            != Some(change.after.experience_spent)
-        || (!change.grants_experience && (change.spent != 0 || earned.credited != 0))
         || !operation.participants.contains(&actor)
         || patch.vitals.len() > 3
     {
-        return Err(invalid());
-    }
-    let skill = player
-        .saved
-        .player
-        .entity
-        .state
-        .properties
-        .skills
-        .iter()
-        .find(|s| s.id as u32 == change.usage.skill)
-        .ok_or_else(invalid)?;
-    if skill_projection(skill)? != change.before {
-        return Err(invalid());
-    }
-    let Some(TraitDetails::Skill {
-        initial_level,
-        resistance_at_last_check,
-        last_used_time,
-    }) = change.after.details
-    else {
-        return Err(invalid());
-    };
-    if !last_used_time.is_finite() || last_used_time != change.usage.unix_time {
         return Err(invalid());
     }
     // Verify the recipe row before replacing it. This catches conflicting joins
@@ -116,58 +75,13 @@ pub fn join_proficiency(
             return Err(invalid());
         }
     }
-    let mut next = crate::npc_persistence::freeze_player_effect(
-        &player.saved,
-        &bace_simulation::NpcEffect::EarnedExperience {
-            actor: ticket.actor,
-            change: earned.clone(),
-        },
-    )?;
+    let mut next = freeze_skill_use(&player.saved, ticket.actor, patch)?;
     apply_properties(
         &mut next.player.entity.state.properties,
         &recipe.actor_before_properties,
         &recipe.actor_properties,
         None,
     )?;
-    let next_skill = next
-        .player
-        .entity
-        .state
-        .properties
-        .skills
-        .iter_mut()
-        .find(|s| s.id == skill.id)
-        .ok_or_else(invalid)?;
-    next_skill.value = bace_content::Skill {
-        level_from_pp: change.after.ranks,
-        sac: change.after.advancement as u32,
-        pp: change.after.experience_spent,
-        init_level: initial_level,
-        resistance_at_last_check,
-        last_used_time,
-    };
-    if let Some(vitae) = &patch.vitae {
-        if vitae.actor != ticket.actor
-            || crate::player_death_state::restore_player_death_state(&player.saved)? != vitae.before
-            || player.saved.enchantments
-                != vitae
-                    .before_enchantments
-                    .iter()
-                    .map(crate::enchantment_saves::freeze_enchantment)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| invalid())?
-        {
-            return Err(invalid());
-        }
-        crate::player_death_state::freeze_player_death_state(&mut next, &vitae.after)?;
-        next.enchantments = vitae
-            .registry
-            .entries()
-            .iter()
-            .map(crate::enchantment_saves::freeze_enchantment)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| invalid())?;
-    }
     let mut seen = BTreeSet::new();
     for vital in &patch.vitals {
         if vital.actor != ticket.actor || !seen.insert(vital.vital as u8) {
@@ -194,6 +108,108 @@ pub fn join_proficiency(
         operation.snapshots.sort_by_key(|s| s.object_id);
     }
     Ok(operation)
+}
+/// Shared by the crafting and healing receipts. The operation owner merges
+/// its own vital changes once after the common XP, rank and vitae changes.
+pub(crate) fn freeze_skill_use(
+    saved: &PlayerSaveV6,
+    actor: bace_types::EntityId,
+    patch: &bace_simulation::CraftingProficiency,
+) -> Result<PlayerSaveV6, SaveCodecError> {
+    let change = &patch.change;
+    let earned = &change.earned;
+    let before_revision = saved.player.entity.mutation_revision;
+    if saved.player.entity.object_id != actor.0
+        || earned.experience.before_revision != before_revision
+        || earned
+            .experience
+            .before_available
+            .checked_sub(u64::from(change.spent))
+            .and_then(|v| v.checked_add(earned.credited))
+            != Some(earned.experience.after_available)
+        || change.before.target != ProgressionTarget::Skill(change.usage.skill)
+        || change.after.target != change.before.target
+        || change.before.advancement != change.after.advancement
+        || !matches!(
+            change.before.advancement,
+            SkillAdvancement::Trained | SkillAdvancement::Specialized
+        )
+        || change.before.experience_spent.checked_add(change.spent)
+            != Some(change.after.experience_spent)
+        || (!change.grants_experience && (change.spent != 0 || earned.credited != 0))
+    {
+        return Err(invalid());
+    }
+    let skill = saved
+        .player
+        .entity
+        .state
+        .properties
+        .skills
+        .iter()
+        .find(|s| s.id as u32 == change.usage.skill)
+        .ok_or_else(invalid)?;
+    if skill_projection(skill)? != change.before {
+        return Err(invalid());
+    }
+    let Some(TraitDetails::Skill {
+        initial_level,
+        resistance_at_last_check,
+        last_used_time,
+    }) = change.after.details
+    else {
+        return Err(invalid());
+    };
+    if !last_used_time.is_finite() || last_used_time != change.usage.unix_time {
+        return Err(invalid());
+    }
+    let mut next = crate::npc_persistence::freeze_player_effect(
+        saved,
+        &bace_simulation::NpcEffect::EarnedExperience {
+            actor,
+            change: earned.clone(),
+        },
+    )?;
+    let next_skill = next
+        .player
+        .entity
+        .state
+        .properties
+        .skills
+        .iter_mut()
+        .find(|s| s.id == skill.id)
+        .ok_or_else(invalid)?;
+    next_skill.value = bace_content::Skill {
+        level_from_pp: change.after.ranks,
+        sac: change.after.advancement as u32,
+        pp: change.after.experience_spent,
+        init_level: initial_level,
+        resistance_at_last_check,
+        last_used_time,
+    };
+    if let Some(vitae) = &patch.vitae {
+        if vitae.actor != actor
+            || crate::player_death_state::restore_player_death_state(saved)? != vitae.before
+            || saved.enchantments
+                != vitae
+                    .before_enchantments
+                    .iter()
+                    .map(crate::enchantment_saves::freeze_enchantment)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| invalid())?
+        {
+            return Err(invalid());
+        }
+        crate::player_death_state::freeze_player_death_state(&mut next, &vitae.after)?;
+        next.enchantments = vitae
+            .registry
+            .entries()
+            .iter()
+            .map(crate::enchantment_saves::freeze_enchantment)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid())?;
+    }
+    Ok(next)
 }
 fn skill_projection(
     skill: &Property<bace_content::Skill, i32>,

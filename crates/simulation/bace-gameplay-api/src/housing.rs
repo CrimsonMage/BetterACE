@@ -15,6 +15,9 @@ pub enum HousingRequest {
     SetOpen(bool),
     SetStorageOpen(bool),
     SetHooksVisible(bool),
+    /// Only the bound owner's live allegiance can supply the monarch.
+    SetAllegianceGuest(bool),
+    SetAllegianceStorage(bool),
     SetGuest {
         guest: EntityId,
         storage: bool,

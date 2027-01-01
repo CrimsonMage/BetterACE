@@ -20,7 +20,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         cleave_targets: 1,
         ignore_magic_armor: false,
         ignore_magic_resistance: false,
-        armor_cleaving: false,
+        armor_cleaving: None,
         resistance_cleaving: None,
         proc_spell: None,
         proc_chance: 0.0,
@@ -31,6 +31,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         armor: [quality(0.0); 8],
     };
     PhysicalCombatProfile {
+        innate_armor_cleaving: None,
         equipment: vec![PhysicalEquipmentStamp {
             entity: if player { 100 } else { 200 },
             revision: 1,
@@ -75,6 +76,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 6,
                 PhysicalSkill {
                     advancement: 2,
+                    base: 100,
                     current: 100,
                 },
             ),
@@ -82,6 +84,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 44,
                 PhysicalSkill {
                     advancement: 3,
+                    base: 300,
                     current: 300,
                 },
             ),
@@ -105,6 +108,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         shield: None,
         shield_skill: PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         },
         ratings: PhysicalRatings::default(),

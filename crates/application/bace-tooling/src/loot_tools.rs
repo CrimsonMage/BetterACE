@@ -99,7 +99,7 @@ fn read(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
 pub async fn publish(
     tables: &[PathBuf],
     profiles: &[PathBuf],
-    store: &bace_db_postgres::PgStore,
+    store: &bace_db_sqlite::SqliteStore,
 ) -> Result<i64, Box<dyn std::error::Error>> {
     if tables.len() + profiles.len() == 0 || tables.len() + profiles.len() > 4096 {
         return Err("native profile input count".into());

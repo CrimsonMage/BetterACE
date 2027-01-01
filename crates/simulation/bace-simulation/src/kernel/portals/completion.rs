@@ -130,9 +130,11 @@ impl Kernel {
             if self.portals.events.len() >= self.portals.capacity {
                 break;
             }
-            self.world.remove_anchor(entity);
+            if self.world.is_anchor(entity) && self.world.remove_anchor(entity).is_none() {
+                continue;
+            }
             self.portals.spawned.remove(&entity);
-            self.portals.anchors.remove(&entity);
+            self.portals.remove_trigger(entity);
             self.portals
                 .events
                 .push_back(PortalServiceEvent::Removed { entity });
@@ -238,6 +240,24 @@ impl Kernel {
                 self.portals.pending.insert(operation, pending);
                 continue;
             }
+            let notice_result = match (&pending.ticket.origin, &pending.ticket.effect) {
+                (PortalServiceOrigin::Staff(issuer), PortalServiceEffect::Teleport(moves)) => {
+                    moves.first().map(|m| self.staff_travel_notices(*issuer, m))
+                }
+                (
+                    PortalServiceOrigin::StaffMove {
+                        issuer,
+                        target,
+                        saved,
+                    },
+                    _,
+                ) => Some(self.staff_move_notices(*issuer, *target, saved.is_none())),
+                _ => None,
+            };
+            let Ok(notices) = notice_result.transpose() else {
+                self.portals.pending.insert(operation, pending);
+                continue;
+            };
             let mut aborted = false;
             let applied = match &pending.ticket.effect {
                 PortalServiceEffect::Sanctuary {
@@ -292,7 +312,32 @@ impl Kernel {
                         aborted = true;
                         true
                     } else {
-                        self.world.teleport_batch(moves).is_ok()
+                        let actor = pending.ticket.actor;
+                        if matches!(
+                            pending.ticket.origin,
+                            PortalServiceOrigin::Traversal {
+                                clears_recall_restriction: true,
+                                ..
+                            }
+                        ) {
+                            let change = self.world.properties_mut(actor).and_then(|p| {
+                                p.propose(bace_entity::PropertyFamily::Bool, 107, None).ok()
+                            });
+                            if let Some(change) = change
+                                && self.world.teleport_batch(moves).is_ok()
+                            {
+                                self.world
+                                    .properties_mut(actor)
+                                    .expect("preflighted portal properties")
+                                    .adopt(change)
+                                    .expect("preflighted portal property update");
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            self.world.teleport_batch(moves).is_ok()
+                        }
                     }
                 }
                 PortalServiceEffect::Summon {
@@ -309,12 +354,14 @@ impl Kernel {
                                 let mut anchor = self.portals.templates[original_template]
                                     .instantiate(entity.0, *origin)
                                     .expect("preflighted portal definition and placement");
+                                // A summoned gateway does not inherit source emotes.
+                                anchor.clears_recall_restriction = false;
                                 anchor.template = *template;
                                 anchor.original_template = Some(*original_template);
                                 anchor.position = *origin;
                                 anchor.destination = Some(*destination);
                                 anchor.restrictions |= 0x10;
-                                self.portals.anchors.insert(*entity, Arc::new(anchor));
+                                self.portals.adopt_trigger(Arc::new(anchor));
                                 self.portals.spawned.insert(*entity, now + *lifetime);
                                 true
                             }
@@ -338,6 +385,35 @@ impl Kernel {
                 }
                 self.portals.pending.insert(operation, pending);
                 continue;
+            }
+            if !aborted && let Some((audit, notice)) = notices {
+                if let PortalServiceOrigin::StaffMove {
+                    issuer,
+                    target,
+                    saved,
+                } = pending.ticket.origin
+                {
+                    self.portals
+                        .links
+                        .get_mut(&target)
+                        .expect("reserved target links")
+                        .set_staff_return(saved)
+                        .expect("preflighted staff return");
+                    self.social
+                        .events
+                        .push_back(bace_gameplay_api::social::SocialEvent::System {
+                            recipient: issuer.actor,
+                            text: if saved.is_none() {
+                                "Returned player to their previous location."
+                            } else {
+                                "Teleported player to your location."
+                            }
+                            .into(),
+                            chat_type: 0,
+                        });
+                }
+                self.social.events.push_back(notice);
+                self.publish_staff_audit(audit);
             }
             self.finish_applied_portal(pending, aborted, now);
         }
@@ -380,6 +456,16 @@ impl Kernel {
         let success_teleport =
             !aborted && matches!(pending.ticket.effect, PortalServiceEffect::Teleport(_));
         if success_teleport {
+            let from_portal =
+                matches!(pending.ticket.origin, PortalServiceOrigin::Traversal { .. });
+            if let Some((template, position)) = pending.ticket.traversal_last_portal() {
+                self.portals
+                    .links
+                    .get_mut(&pending.ticket.actor)
+                    .expect("preflighted LastPortal owner")
+                    .remember_last_portal(template, position)
+                    .expect("preflighted LastPortal update");
+            }
             if let PortalServiceEffect::Teleport(moves) = &pending.ticket.effect {
                 for movement in moves {
                     self.clear_death_protection_for_teleport(movement.actor);
@@ -389,6 +475,7 @@ impl Kernel {
                             PortalCompletion {
                                 operation,
                                 epoch: state.epoch(),
+                                from_portal,
                                 client_ready: self
                                     .world
                                     .combatant(movement.actor)
@@ -535,10 +622,10 @@ impl Kernel {
             .filter(|(actor, p)| {
                 p.client_ready && p.destination_ready && !self.player_deaths.reserved(**actor)
             })
-            .map(|(&actor, p)| (actor, p.operation, p.epoch))
+            .map(|(&actor, p)| (actor, p.operation, p.epoch, p.from_portal))
             .take(32)
             .collect();
-        for (actor, operation, epoch) in ready {
+        for (actor, operation, epoch, from_portal) in ready {
             if self.portals.events.len() >= self.portals.capacity {
                 break;
             }
@@ -551,6 +638,9 @@ impl Kernel {
             }
             if self.world.finish_portal_transit(actor, operation).is_ok() {
                 self.portals.awaiting.remove(&actor);
+                if from_portal {
+                    self.portals.last_crossing.insert(actor, self.tick);
+                }
                 self.portals
                     .events
                     .push_back(PortalServiceEvent::Materialized {
@@ -575,6 +665,9 @@ impl Kernel {
                 .finish_portal_transit(actor, completion.operation);
         }
         self.portals.access.remove(&actor);
+        self.portals.last_crossing.remove(&actor);
+        self.portals.touches.remove(&actor);
+        self.retire_portal_approach(actor);
         Ok(self.portals.links.remove(&actor))
     }
 }

@@ -102,6 +102,32 @@ fn token(sequence: u64) -> MotionToken {
     }
 }
 #[test]
+fn dormant_physical_action_keeps_its_accepted_hook_before_cancellation() {
+    let actor = EntityId(1);
+    let mut world = world();
+    let attack = MotionToken {
+        domain: MotionDomain::Physical,
+        ..token(1)
+    };
+    world.begin_motion(actor, attack, program(0.1)).unwrap();
+    world.tick().unwrap();
+    world.tick().unwrap();
+    let accepted = world.body(actor).unwrap().accepted();
+    world.set_region_dormant(0, true).unwrap();
+    world.tick().unwrap();
+    assert_eq!(world.body(actor).unwrap().accepted(), accepted);
+    assert!(!world.can_retire_actor_motion(actor));
+
+    let hook = world.take_motion_event_for(MotionDomain::Physical).unwrap();
+    assert_eq!(hook.token, attack);
+    assert!(matches!(hook.event, MotionExecutionEvent::Hook { .. }));
+    let cancellation = world.take_motion_event_for(MotionDomain::Physical).unwrap();
+    assert_eq!(cancellation.token, attack);
+    assert_eq!(cancellation.event, MotionExecutionEvent::Cancelled);
+    assert!(world.take_motion_event().is_none());
+    assert!(world.can_retire_actor_motion(actor));
+}
+#[test]
 fn source_sequence_completion_preserves_authorized_rootless_slide_and_drains_before_retire() {
     let mut world = world();
     world
@@ -156,6 +182,142 @@ fn source_sequence_completion_preserves_authorized_rootless_slide_and_drains_bef
     world.retire_actor_motion(EntityId(1)).unwrap();
     assert!(!world.has_motion_state());
 }
+
+#[test]
+fn inventory_ready_cycle_does_not_leave_visual_hooks_in_the_retirement_queue() {
+    let actor = EntityId(1);
+    let token = MotionToken {
+        domain: MotionDomain::Inventory,
+        ..token(1)
+    };
+    let original = program(0.0);
+    let idle = Arc::new(
+        PreparedMotionChain::prepare(
+            vec![original.clips()[0].clone()],
+            0,
+            0,
+            original.physics,
+            0x41000003,
+            1.0,
+        )
+        .unwrap(),
+    );
+    let mut world = world();
+    world.begin_motion(actor, token, idle).unwrap();
+    world.tick().unwrap();
+    assert_eq!(
+        world
+            .take_motion_event_matching(actor, token)
+            .unwrap()
+            .event,
+        MotionExecutionEvent::Completed
+    );
+    for _ in 0..8 {
+        world.tick().unwrap();
+    }
+    assert!(world.can_retire_actor_motion(actor));
+    assert!(world.take_motion_event().is_none());
+    world.retire_actor_motion(actor).unwrap();
+}
+
+#[test]
+fn combat_stance_preserves_the_pending_inventory_return_completion() {
+    use bace_motion::{SourceMotionState as State, SourceMotionTransition as Transition};
+
+    let actor = EntityId(1);
+    let inventory = MotionToken {
+        domain: MotionDomain::Inventory,
+        ..token(1)
+    };
+    let returning = MotionToken {
+        sequence: 2,
+        ..inventory
+    };
+    let combat = MotionToken {
+        domain: MotionDomain::Physical,
+        ..token(1)
+    };
+    let ready = State {
+        style: 0x8000_003d,
+        substate: 0x4100_0003,
+        speed: 1.0,
+    };
+    let picking_up = State {
+        substate: 0x4000_002f,
+        ..ready
+    };
+    let fighting = State {
+        style: 0x8000_003c,
+        ..ready
+    };
+    let original = program(0.0);
+    let link = |before, after, motion| {
+        PreparedMotionChain::prepare(
+            original.clips().to_vec(),
+            1,
+            1,
+            original.physics,
+            motion,
+            1.0,
+        )
+        .unwrap()
+        .with_source_transition(Transition {
+            before,
+            after,
+            continues_cycle: false,
+        })
+        .unwrap()
+    };
+    let return_link = Arc::new(link(picking_up, ready, ready.substate));
+    let pickup = Arc::new(
+        link(ready, picking_up, original.motion)
+            .with_stop_chain(return_link)
+            .unwrap(),
+    );
+    let mut world = world();
+    world.begin_motion(actor, inventory, pickup).unwrap();
+    for _ in 0..6 {
+        world.tick().unwrap();
+    }
+    assert_eq!(
+        world
+            .take_motion_event_matching(actor, inventory)
+            .unwrap()
+            .event,
+        MotionExecutionEvent::Completed,
+    );
+    world.end_inventory_motion(actor, inventory.owner).unwrap();
+    world
+        .begin_motion(
+            actor,
+            combat,
+            Arc::new(link(ready, fighting, fighting.style)),
+        )
+        .unwrap();
+    assert_eq!(world.source_motion_token(actor), Some(combat));
+    assert!(world.take_motion_event_matching(actor, returning).is_none());
+    assert!(world.has_pending_motion_token(actor, returning));
+
+    for _ in 0..12 {
+        world.tick().unwrap();
+    }
+    assert!(world.has_pending_motion_token(actor, returning));
+    assert_eq!(
+        world
+            .take_motion_event_matching(actor, returning)
+            .unwrap()
+            .event,
+        MotionExecutionEvent::Completed,
+    );
+    assert!(!world.has_pending_motion_token(actor, returning));
+    while world
+        .take_motion_event_for(MotionDomain::Physical)
+        .is_some()
+    {}
+    assert!(world.can_retire_actor_motion(actor));
+    world.retire_actor_motion(actor).unwrap();
+}
+
 #[test]
 fn unsupported_nonzero_root_slide_rejects_before_sequence_or_pose_mutation() {
     let mut world = world();

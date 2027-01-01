@@ -54,6 +54,26 @@ pub fn project_experience(
     let mut push =
         |queue, value| crate::session_output::push(&mut messages, &mut bytes, queue, value, limits);
     let next = |kind, key| (sequences.current(kind, key) as u8).wrapping_add(1);
+    // Player_Luminance.UpdateLuminance is immediate, while the XP level
+    // update is queued. Keep both in one preflighted private batch.
+    if let Some(available) = event.available_luminance {
+        if available < 0
+            || (!event.update_properties && (before != after || event.quest_amount.is_some()))
+        {
+            return Err(E::InvalidProjection);
+        }
+        push(
+            9,
+            PropertyUpdate {
+                sequence: next(SequenceKind::PropertyInt64, 6),
+                object_id: None,
+                property: 6,
+                value: PropertyValue::Int64(available),
+            }
+            .encode()?,
+        )?;
+        keys.push((SequenceKind::PropertyInt64, 6));
+    }
     if event.update_properties && before.level < event.maximum_level {
         for (key, value) in [(1, after.total), (2, after.available)] {
             push(

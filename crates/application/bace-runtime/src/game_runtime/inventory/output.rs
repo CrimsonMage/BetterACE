@@ -10,11 +10,58 @@ use bace_replication::{BatchLimits, Sequences};
 use bace_storage_codec::ItemSaveV4;
 use bace_wire::{ObjectCodecLimits, PhysicsMovement};
 impl GameRuntime {
-    pub(super) fn project_inventory(&mut self) -> Result<(), String> {
+    pub(super) fn project_inventory_rejection(
+        &mut self,
+        key: SessionKey,
+        binding: CharacterBinding,
+        item: EntityId,
+        rejection: &str,
+    ) -> Result<(), String> {
+        self.diagnostic(
+            "warn",
+            "game.inventory_rejected",
+            &format!(
+                "session {} generation {} item {:#010x}: {rejection}",
+                key.id, key.generation, item.0
+            ),
+        );
+        let replica = self
+            .players
+            .replication(binding.actor)
+            .ok_or("inventory rejection replication owner missing")?;
+        if replica.key != key || replica.binding != binding {
+            return Err("inventory rejection session mismatch".into());
+        }
+        let event = bace_wire::InventoryEvent::SaveFailed {
+            item_id: item.0,
+            error: 0,
+        };
+        let batch = replica
+            .events
+            .project_inventory(
+                binding,
+                &[bace_replication::InventoryProjection::Event(event)],
+                &mut replica.item_properties,
+                object_limits(self.limits.message_bytes),
+                batch_limits(self.limits.message_bytes),
+            )
+            .map_err(|e| format!("inventory rejection projection: {e:?}"))?;
+        self.network_output
+            .push_back(NetworkCommand::SendOrderedBatch {
+                key,
+                messages: batch
+                    .messages
+                    .into_iter()
+                    .map(|m| (m.queue, m.bytes))
+                    .collect(),
+            });
+        Ok(())
+    }
+    pub(super) fn project_inventory(&mut self, lane: &mut InventoryLane) -> Result<(), String> {
         if self.network_output.len() >= self.limits.messages {
             return Ok(());
         }
-        if let Some(pending) = self.inventory.pending.as_mut()
+        if let Some(pending) = lane.pending.as_mut()
             && let Some(motion) = pending.motions.front()
         {
             let replica = self
@@ -52,16 +99,15 @@ impl GameRuntime {
             pending.motions.pop_front();
             return Ok(());
         }
-        if self
-            .inventory
+        if lane
             .pending
             .as_ref()
             .and_then(|p| p.completion.as_ref())
             .is_some_and(|c| c.committed && c.work.operation.equipment.is_some())
         {
-            return self.project_inventory_equipment();
+            return self.project_inventory_equipment(lane);
         }
-        let Some(pending) = self.inventory.pending.as_ref() else {
+        let Some(pending) = lane.pending.as_ref() else {
             return Ok(());
         };
         if pending.rejected {
@@ -71,56 +117,21 @@ impl GameRuntime {
                 .get(&pending.key)
                 .map(String::as_str)
                 .unwrap_or("inventory request rejected without a retained cause");
-            self.diagnostic(
-                "warn",
-                "game.inventory_rejected",
-                &format!(
-                    "session {} generation {} item {:#010x}: {rejection}",
-                    pending.key.id, pending.key.generation, pending.item.0
-                ),
-            );
-            let replica = self
-                .players
-                .replication(pending.binding.actor)
-                .ok_or("inventory rejection replication owner missing")?;
-            if replica.key != pending.key || replica.binding != pending.binding {
-                return Err("inventory rejection session mismatch".into());
-            }
-            let event = bace_wire::InventoryEvent::SaveFailed {
-                item_id: pending.item.0,
-                error: 0,
-            };
-            let batch = replica
-                .events
-                .project_inventory(
-                    pending.binding,
-                    &[bace_replication::InventoryProjection::Event(event)],
-                    &mut replica.item_properties,
-                    object_limits(self.limits.message_bytes),
-                    batch_limits(self.limits.message_bytes),
-                )
-                .map_err(|e| format!("inventory rejection projection: {e:?}"))?;
-            self.network_output
-                .push_back(NetworkCommand::SendOrderedBatch {
-                    key: pending.key,
-                    messages: batch
-                        .messages
-                        .into_iter()
-                        .map(|m| (m.queue, m.bytes))
-                        .collect(),
-                });
-            self.inventory.pending = None;
+            let rejection = rejection.to_owned();
+            self.project_inventory_rejection(
+                pending.key,
+                pending.binding,
+                item_id(pending.action),
+                &rejection,
+            )?;
+            lane.pending = None;
             return Ok(());
         }
         let Some(completion) = &pending.completion else {
             return Ok(());
         };
         if !completion.committed {
-            self.inventory
-                .pending
-                .as_mut()
-                .expect("pending completion")
-                .rejected = true;
+            lane.pending.as_mut().expect("pending completion").rejected = true;
             return Ok(());
         }
         let key = pending.key;
@@ -236,7 +247,7 @@ impl GameRuntime {
                     .map(|m| (m.queue, m.bytes))
                     .collect(),
             });
-        self.inventory.pending = None;
+        lane.pending = None;
         Ok(())
     }
 }

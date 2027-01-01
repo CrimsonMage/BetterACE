@@ -117,6 +117,12 @@ pub(crate) fn prepare_vendor_game_data(source: &WeenieV1) -> Result<ObjectGameDa
     game_data(source, false, false, 0)
 }
 
+pub(crate) fn set_pk_flags(flags: &mut u32, status: u32) {
+    for (value, bit) in [(4, 0x20), (32, 0x200000), (64, 0x2000000)] {
+        set(flags, bit, status == value);
+    }
+}
+
 fn game_data(
     source: &WeenieV1,
     player: bool,
@@ -124,8 +130,8 @@ fn game_data(
     cloak: u32,
 ) -> Result<ObjectGameData, String> {
     let p = Properties(source);
-    if matches!(source.weenie_type, 53 | 56) {
-        return Err("house/hook descriptions require their live owner projection".into());
+    if source.weenie_type == 53 {
+        return Err("house descriptions require their live owner projection".into());
     }
     let wield = p.iid("Wielder");
     let workmanship = p
@@ -203,6 +209,12 @@ fn game_data(
         19 => 0x1000,
         23 => 0x20000,
         25 => 0x4000,
+        // ACE PKModifier.SetEphemeralValues.
+        27 => match p.int("PkLevelModifier") {
+            Some(1) => 0x400,
+            Some(-1) => 0x800,
+            _ => 0,
+        },
         28 => 0x10000,
         65 => 0x8000000,
         _ => 0,
@@ -217,7 +229,11 @@ fn game_data(
         set(&mut flags, 8, cloak < 4);
     }
     if matches!(source.weenie_type, 14 | 20 | 21 | 56 | 57) {
-        set(&mut flags, 1, !p.bool("Locked").unwrap_or(false));
+        set(
+            &mut flags,
+            1,
+            matches!(source.weenie_type, 56 | 57) || !p.bool("Locked").unwrap_or(false),
+        );
     }
     for (name, bit, default) in [
         ("Inscribable", 2, false),
@@ -233,9 +249,7 @@ fn game_data(
     ] {
         set(&mut flags, bit, p.bool(name).unwrap_or(default));
     }
-    for (value, bit) in [(4, 0x20), (32, 0x200000), (64, 0x2000000)] {
-        set(&mut flags, bit, p.int("PlayerKillerStatus") == Some(value));
-    }
+    set_pk_flags(&mut flags, p.int("PlayerKillerStatus").unwrap_or(2) as u32);
     Ok(ObjectGameData {
         name: p.string("Name").unwrap_or("").into(),
         class_id: source.weenie_id,

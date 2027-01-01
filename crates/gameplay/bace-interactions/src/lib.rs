@@ -4,6 +4,8 @@
 
 mod door;
 pub use door::{DoorAction, DoorAuthority, DoorError, DoorMotion, DoorPhysics, DoorReset};
+mod switch;
+pub use switch::SwitchAuthority;
 
 mod portals;
 pub mod world_policies;
@@ -36,3 +38,8 @@ pub use death_items::{
 
 mod portal_template;
 pub use portal_template::PortalTemplate;
+
+mod keys;
+pub use keys::{
+    KeyCharge, KeyState, KeyTarget, KeyUnlock, KeyUseError, LockState, plan_key_unlock,
+};

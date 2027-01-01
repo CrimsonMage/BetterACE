@@ -117,7 +117,11 @@ pub(super) fn accept(
 }
 impl GameRuntime {
     pub(in crate::game_runtime) fn npc_session_pending(&self, key: SessionKey) -> bool {
-        self.npc.uses.values().any(|u| u.key == key)
+        self.npc
+            .reward_output
+            .as_ref()
+            .is_some_and(|d| d.binding.session.0 == key.generation)
+            || self.npc.uses.values().any(|u| u.key == key)
             || self.npc.handins.values().any(|h| h.key == key)
             || self
                 .sessions
@@ -172,19 +176,6 @@ impl GameRuntime {
             }
             _ => return Ok(I::Unsupported),
         };
-        if matches!(&decoded.action, InventoryAction::Use(_)) {
-            self.diagnostic(
-                "info",
-                "game.npc_use_request",
-                &format!(
-                    "session {} generation {}: target {:#010x}, admitted={}",
-                    key.id,
-                    key.generation,
-                    source.0,
-                    self.npc.coordinator.binding(source).is_some()
-                ),
-            );
-        }
         if self.npc.coordinator.binding(source).is_none() {
             return Ok(I::Unsupported);
         }
@@ -199,16 +190,29 @@ impl GameRuntime {
             || !self.players.entered(binding.actor)
             || session.disconnected
             || session.terminated
-            || self.npc_session_pending(key)
+        {
+            return Ok(I::Blocked);
+        }
+        if binding.account != session.account.id || binding.session.0 != key.generation {
+            return Err("NPC authenticated session binding".into());
+        }
+        let hand_in = match decoded.action {
+            InventoryAction::Give {
+                item_id, amount, ..
+            } if amount <= 0 => return self.reject_npc_hand_in_amount(key, binding, item_id),
+            InventoryAction::Give {
+                item_id, amount, ..
+            } => Some((EntityId(item_id), amount as u32)),
+            InventoryAction::Use(_) => None,
+            _ => return Ok(I::Unsupported),
+        };
+        if self.npc_session_pending(key)
             || self.npc.coordinator.busy(source)
             || self.npc.uses.contains_key(&source)
             || self.npc.work.contains_key(&source)
             || self.npc.handins.len() == 64
         {
             return Ok(I::Blocked);
-        }
-        if binding.account != session.account.id || binding.session.0 != key.generation {
-            return Err("NPC authenticated session binding".into());
         }
         let context = player_context(binding, message);
         let mut event = [0; 16];
@@ -222,18 +226,12 @@ impl GameRuntime {
         {
             return Ok(I::Blocked);
         }
-        match decoded.action {
-            InventoryAction::Give {
-                item_id, amount, ..
-            } => {
-                let count = u32::try_from(amount)
-                    .ok()
-                    .filter(|n| *n > 0)
-                    .ok_or("invalid NPC hand-in count")?;
+        match hand_in {
+            Some((item, count)) => {
                 let request = NpcHandInRequest {
                     context,
                     source,
-                    item: EntityId(item_id),
+                    item,
                     count,
                     event,
                     operation,
@@ -264,7 +262,7 @@ impl GameRuntime {
                     },
                 );
             }
-            InventoryAction::Use(_) => {
+            None => {
                 self.npc
                     .coordinator
                     .enqueue(
@@ -287,9 +285,72 @@ impl GameRuntime {
                         failure: None,
                     },
                 );
+                self.diagnostic(
+                    "info",
+                    "game.npc_use_request",
+                    &format!(
+                        "session {} generation {}: target {:#010x}",
+                        key.id, key.generation, source.0,
+                    ),
+                );
             }
-            _ => return Ok(I::Unsupported),
         }
+        Ok(I::Accepted)
+    }
+    fn reject_npc_hand_in_amount(
+        &mut self,
+        key: SessionKey,
+        binding: CharacterBinding,
+        item_id: u32,
+    ) -> Result<super::super::inventory::InventoryIngress, String> {
+        use super::super::inventory::InventoryIngress as I;
+        use bace_replication::InventoryProjection as P;
+        if self.network_output.len() >= self.limits.messages {
+            return Ok(I::Blocked);
+        }
+        let replica = self
+            .players
+            .replication(binding.actor)
+            .ok_or("NPC rejection output owner missing")?;
+        if replica.key != key || replica.binding != binding {
+            return Err("NPC rejection output binding mismatch".into());
+        }
+        // Pinned ACE completes the client inventory action after the amount
+        // notice. The source owns no invocation or item reservation yet.
+        let batch = replica
+            .events
+            .project_inventory(
+                binding,
+                &[
+                    P::Social(bace_wire::SocialEvent::Transient("Give amount not valid!")),
+                    P::Event(bace_wire::InventoryEvent::SaveFailed { item_id, error: 0 }),
+                ],
+                &mut replica.item_properties,
+                bace_wire::ObjectCodecLimits {
+                    max_message_bytes: self.limits.message_bytes,
+                    max_model_entries: 255,
+                    max_children: 255,
+                    max_restrictions: 1024,
+                    max_motion_commands: 4096,
+                    max_string_bytes: 4096,
+                },
+                bace_replication::BatchLimits {
+                    max_messages: self.limits.messages,
+                    max_bytes: self.limits.message_bytes,
+                    max_message_bytes: self.limits.message_bytes,
+                    max_string_bytes: 4096,
+                },
+            )
+            .map_err(|e| format!("NPC rejection projection: {e:?}"))?;
+        self.network_output
+            .push_back(NetworkCommand::SendOrderedBatch {
+                key,
+                messages: batch
+                    .messages
+                    .into_iter()
+                    .map(|m| (m.queue, m.bytes))
+                    .collect(),
+            });
         Ok(I::Accepted)
     }
     pub(super) fn poll_npc_uses(&mut self) -> Result<(), String> {
@@ -356,7 +417,7 @@ impl GameRuntime {
                     continue;
                 }
                 let (snapshot, unix) = work.snapshot.as_ref().expect("captured hand-in");
-                let (baseline, version, lease) = self
+                let (baseline, _, lease) = self
                     .online_saves
                     .baseline(actor)
                     .ok_or("NPC hand-in baseline missing")?;
@@ -379,12 +440,7 @@ impl GameRuntime {
                         .iter()
                         .any(|c| c.after.id.0 == s.object_id)
                 });
-                others.push(bace_persistence::SaveSnapshot {
-                    object_id: actor,
-                    mutation_revision: player.player.entity.mutation_revision,
-                    expected_version: version,
-                    bytes: player.encode().map_err(|e| e.to_string())?,
-                });
+                others.extend(self.online_saves.inventory_operation_player_row(&player)?);
                 let items = self.online_saves.operation_inventory_baselines(snapshot)?;
                 let positions = BTreeMap::new();
                 let (binding, _) = self
@@ -431,10 +487,9 @@ impl GameRuntime {
                 work.pending = Some(*pending);
             }
         }
-        self.project_npc_uses()?;
         self.project_npc_handins()
     }
-    fn project_npc_uses(&mut self) -> Result<(), String> {
+    pub(super) fn project_npc_uses(&mut self) -> Result<(), String> {
         let ready: Vec<_> = self
             .npc
             .uses

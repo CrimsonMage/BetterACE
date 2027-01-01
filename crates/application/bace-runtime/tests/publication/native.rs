@@ -1,5 +1,5 @@
 use super::{Cluster, candidate};
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_persistence::{MappedGeneration, NativeContentCandidate};
 use bace_runtime::{
     PublicationResult,
@@ -15,7 +15,7 @@ use std::sync::{
 #[tokio::test]
 async fn native_profiles_journal_validate_compact_and_reopen() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
     store.migrate().await.unwrap();
     let directory = tempfile::tempdir().unwrap();
     let limits = PackLimits::default();
@@ -238,31 +238,36 @@ maximum_stack=1
 }
 
 #[tokio::test]
-async fn direct_sql_profiles_share_journal_and_mixed_batches_cannot_partially_publish() {
+async fn direct_sql_profiles_and_weenies_share_the_journal() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
     store.migrate().await.unwrap();
-    let pool = sqlx::PgPool::connect(&cluster.url()).await.unwrap();
+    let pool = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
-    let first:i64=sqlx::query_scalar("INSERT INTO native_content_candidates(namespace,content_id,schema_version,payload) VALUES(46,1,1,$1) RETURNING revision").bind(b"unvalidated".as_slice()).fetch_one(&mut *tx).await.unwrap();
-    let second:i64=sqlx::query_scalar("INSERT INTO content_candidates(wcid,class_name,weenie_type,payload) VALUES(1,'mixed',1,$1) RETURNING revision").bind(b"unvalidated".as_slice()).fetch_one(&mut *tx).await.unwrap();
-    assert_eq!(first, second);
+    sqlx::query("INSERT INTO native_content_candidates(namespace,content_id,schema_version,payload) VALUES(46,1,1,?1)")
+        .bind(b"unvalidated".as_slice()).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO content_candidates(wcid,class_name,weenie_type,payload) VALUES(1,'mixed',1,?1)")
+        .bind(b"unvalidated".as_slice()).execute(&mut *tx).await.unwrap();
+    assert!(store.pending_native_publication().await.unwrap().is_none());
     tx.commit().await.unwrap();
     let pending = store.pending_native_publication().await.unwrap().unwrap();
-    assert_eq!(pending.revision, first);
+    let first = pending.revision;
     assert_eq!(pending.candidates.len(), 1);
-    assert_eq!(pending.weenie_candidates, 1);
+    assert_eq!(pending.weenie_candidates, 0);
     assert!(store.pending_publications(0, 1).await.is_err());
     assert!(store.accept_validated(first).await.is_err());
+    let following = store.pending_publications(first, 1).await.unwrap();
+    assert_eq!(following[0].revision, first + 1);
+    assert_eq!(following[0].candidates[0].wcid, 1);
     assert!(
-        sqlx::query("UPDATE native_content_candidates SET payload=$1")
+        sqlx::query("UPDATE native_content_candidates SET payload=?1")
             .bind(b"changed".as_slice())
             .execute(&pool)
             .await
             .is_err()
     );
     store
-        .reject(first, "explicit mixed batch rejection")
+        .reject(first, "explicit native rejection")
         .await
         .unwrap();
     assert!(store.active_content().await.unwrap().is_empty());

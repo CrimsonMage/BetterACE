@@ -81,75 +81,97 @@ impl Kernel {
 }
 impl Kernel {
     pub(super) fn sync_registry_revisions(&mut self) -> Result<(), SimulationError> {
-        for (actor, seen) in &mut self.registry_revisions {
-            if self.characters.reserved(*actor)
+        self.sync_registry_group(None)
+    }
+
+    /// A snapshot owns only the character and its ordered inventory closure.
+    /// The regular tick still visits every registry, including unrelated NPCs.
+    pub(super) fn sync_registry_group(
+        &mut self,
+        player: Option<(EntityId, &[EntityId])>,
+    ) -> Result<(), SimulationError> {
+        let mut sync = |actor: &EntityId, seen: &mut u64| -> Result<(), SimulationError> {
+            let Some(registry) = self.magic.registry(*actor) else {
+                return Ok(());
+            };
+            if registry.revision() == *seen
+                || self.characters.reserved(*actor)
                 || self.npcs.reserved(*actor)
                 || self.inventory.reserved(*actor)
                 || self.housing.reserved(*actor)
                 || self.pets.reserved(*actor)
                 || self.portals.reserved(*actor)
             {
-                continue;
+                return Ok(());
             }
-            let Some(registry) = self.magic.registry(*actor) else {
-                continue;
+            if self.npc_combat_assets.contains_key(actor) {
+                *seen = registry.revision();
+                self.physical_refresh_dirty.insert(*actor);
+                return Ok(());
+            }
+            let item_before = self.inventory.item(*actor).map(|item| item.revision);
+            let changed = if self.characters.get(*actor).is_some() {
+                self.characters.touch_auxiliary(*actor)
+            } else if self.housing.state(*actor).is_some() {
+                if self
+                    .housing
+                    .touch_registry(*actor)
+                    .map_err(|_| SimulationError::AuxiliaryRevision)?
+                {
+                    *seen = registry.revision();
+                }
+                return Ok(());
+            } else {
+                self.inventory.touch_registry(*actor)
+            }
+            .map_err(|_| SimulationError::AuxiliaryRevision)?;
+            if !changed {
+                return Ok(());
+            }
+            let owner = if self.characters.get(*actor).is_some() {
+                Some(*actor)
+            } else {
+                self.inventory
+                    .item(*actor)
+                    .and_then(|item| match item.place {
+                        bace_inventory::ItemPlace::Contained {
+                            container,
+                            equipped,
+                            ..
+                        } if equipped != 0 => Some(container),
+                        _ => None,
+                    })
             };
-            if registry.revision() != *seen {
-                if self.npc_combat_assets.contains_key(actor) {
-                    *seen = registry.revision();
-                    self.physical_refresh_dirty.insert(*actor);
-                    continue;
-                }
-                let item_before = self.inventory.item(*actor).map(|item| item.revision);
-                let changed = if self.characters.get(*actor).is_some() {
-                    self.characters.touch_auxiliary(*actor)
-                } else if self.housing.state(*actor).is_some() {
-                    if self
-                        .housing
-                        .touch_registry(*actor)
-                        .map_err(|_| SimulationError::AuxiliaryRevision)?
+            if let Some(owner) = owner {
+                if let Some(before) = item_before
+                    && let Some(after) = self.inventory.item(*actor).map(|item| item.revision)
+                {
+                    match self
+                        .combat
+                        .rebind_physical_registry_revision(*actor, before, after)
                     {
-                        *seen = registry.revision();
+                        Ok(()) | Err(crate::SkillRefreshError::Busy) => {}
+                        Err(_) => return Err(SimulationError::SkillRefresh),
                     }
-                    continue;
-                } else {
-                    self.inventory.touch_registry(*actor)
                 }
-                .map_err(|_| SimulationError::AuxiliaryRevision)?;
-                if changed {
-                    let owner = if self.characters.get(*actor).is_some() {
-                        Some(*actor)
-                    } else {
-                        self.inventory
-                            .item(*actor)
-                            .and_then(|item| match item.place {
-                                bace_inventory::ItemPlace::Contained {
-                                    container,
-                                    equipped,
-                                    ..
-                                } if equipped != 0 => Some(container),
-                                _ => None,
-                            })
-                    };
-                    if let Some(owner) = owner {
-                        if let Some(before) = item_before
-                            && let Some(after) =
-                                self.inventory.item(*actor).map(|item| item.revision)
-                        {
-                            match self
-                                .combat
-                                .rebind_physical_registry_revision(*actor, before, after)
-                            {
-                                Ok(()) | Err(crate::SkillRefreshError::Busy) => {}
-                                Err(_) => return Err(SimulationError::SkillRefresh),
-                            }
-                        }
-                        if self.combat.physical_refresh_source(owner).is_some() {
-                            self.physical_refresh_dirty.insert(owner);
-                        }
-                    }
-                    *seen = registry.revision();
+                if self.combat.physical_refresh_source(owner).is_some() {
+                    self.physical_refresh_dirty.insert(owner);
                 }
+            }
+            *seen = registry.revision();
+            Ok(())
+        };
+        if let Some((actor, items)) = player {
+            // Retain the same order as the world-wide BTreeMap traversal.
+            let (before, after) = items.split_at(items.partition_point(|id| *id < actor));
+            for id in before.iter().chain([&actor]).chain(after) {
+                if let Some(seen) = self.registry_revisions.get_mut(id) {
+                    sync(id, seen)?;
+                }
+            }
+        } else {
+            for (actor, seen) in &mut self.registry_revisions {
+                sync(actor, seen)?;
             }
         }
         Ok(())
@@ -294,7 +316,7 @@ impl Kernel {
             || self
                 .commands
                 .iter()
-                .any(|c| matches!(c, Command::Cast { .. }))
+                .any(|c| matches!(c, Command::Cast { .. } | Command::ActivateItem { .. }))
     }
     pub fn magic_registry(&self, actor: EntityId) -> Option<&bace_magic::EnchantmentRegistry> {
         self.magic.registry(actor)
@@ -441,20 +463,29 @@ impl Kernel {
                 continue;
             };
             if self.combat.active(actor)
+                || self.npcs.admission_pending(actor)
                 || self.npcs.retiring(actor)
+                || self.world.combatant(target).is_none_or(|s| s.health() == 0)
                 || self.world.combatant(actor).is_none_or(|s| s.health() == 0)
             {
                 continue;
             }
-            if let Ok(Some((event, spell))) = self.magic.monster_cast_request(actor, now)
-                && self
+            if let Ok(Some((event, spell))) = self.magic.monster_cast_request(actor, now) {
+                // GDLE DoCastSpell consumes this attack decision, including on
+                // insufficient mana or a skipped self heal.
+                self.population
+                    .monster_selected_spell(actor, &mut self.world);
+                if self
                     .cast_from_server(
                         bace_gameplay_api::CastOrigin::Monster { actor, event },
                         bace_gameplay_api::CastRequest::Targeted { target, spell },
                     )
                     .is_ok()
-            {
-                self.combat.cancel(actor);
+                {
+                    self.combat.cancel(actor);
+                } else {
+                    self.magic.finish_monster_request(actor, event);
+                }
             }
         }
     }

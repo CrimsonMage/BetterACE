@@ -245,7 +245,12 @@ fn authored_ids(region: &PreparedRegionActivation) -> BTreeSet<u32> {
         .content
         .instances
         .iter()
-        .filter(|instance| !instance.source.is_link_child)
+        .filter(|instance| {
+            !instance.source.is_link_child
+                || region
+                    .door_switches
+                    .contains_key(&EntityId(instance.source.guid))
+        })
         .map(|instance| instance.source.guid)
         .collect()
 }
@@ -316,7 +321,11 @@ impl RegionService {
                     return Ok(());
                 }
             }
-            if current.submitted || self.loading.is_some() || self.unload.is_some() {
+            if current.submitted
+                || self.loading.is_some()
+                || self.parked_preload.is_some()
+                || self.unload.is_some()
+            {
                 return Ok(());
             }
             if self.refresh.heads.get(&current.block).is_none_or(|head| {
@@ -356,7 +365,11 @@ impl RegionService {
             }
             return Ok(());
         }
-        if self.refresh.job.is_some() || self.loading.is_some() || self.unload.is_some() {
+        if self.refresh.job.is_some()
+            || self.loading.is_some()
+            || self.parked_preload.is_some()
+            || self.unload.is_some()
+        {
             return Ok(());
         }
         let Some(block) = self.refresh.queued.pop_front() else {
@@ -464,10 +477,40 @@ fn prepare(
     assets: &mut crate::region_activation::VerifiedRegionAssets,
     options: crate::generator_preparation::GeneratorPreparationOptions,
 ) -> Result<Option<Prepared>, String> {
+    use bace_storage_codec::PackKey;
     if unaffected(&old, &request.generation)? {
         return Ok(None);
     }
     let mut region = assets.prepare(&request)?;
+    if old.door_switches != region.door_switches {
+        return Err("live door switch linkage changes require region readmission".into());
+    }
+    let linked_sources: BTreeSet<_> = old
+        .door_switches
+        .iter()
+        .flat_map(|(&source, &target)| [source.0, target.0])
+        .collect();
+    let linked_keys = old
+        .content
+        .instances
+        .iter()
+        .filter(|row| linked_sources.contains(&row.source.guid))
+        .flat_map(|row| {
+            [
+                PackKey {
+                    namespace: 20,
+                    id: u64::from(row.source.guid),
+                },
+                PackKey {
+                    namespace: 1,
+                    id: u64::from(row.template.weenie_id),
+                },
+            ]
+        })
+        .collect();
+    if !same_keys(&old.generation, &request.generation, linked_keys)? {
+        return Err("live door switch source changes require region readmission".into());
+    }
     let next_ids = authored_ids(&region);
     let remove_roots: Vec<_> = head
         .ids
@@ -665,6 +708,7 @@ fn prepare(
         region: batch.admission,
         items: bace_simulation::PreparedWorldRegionItems::default(),
         doors: vec![],
+        door_switches: vec![],
         bindings: vec![],
         dungeon: false,
         keep_alive: u32::try_from(keep_alive).map_err(|_| "region keep-alive count overflow")?,

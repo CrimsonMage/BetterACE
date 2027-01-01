@@ -152,15 +152,26 @@ impl Generators {
     }
 }
 
+/// ACE Chest.SetEphemeralValues, String.LockCode and Float.UseRadius.
+#[derive(Clone)]
+pub struct PreparedChest {
+    pub locked: bool,
+    pub code: Option<Arc<str>>,
+    pub use_radius: f32,
+}
+
 /// Immutable cold-region input. Bodies are created only by the owner against
 /// this exact geometry generation; no supplied pose is accepted beforehand.
 #[derive(Clone)]
 pub struct PreparedGeneratorRoot {
+    pub chest: Option<PreparedChest>,
     pub script: Option<crate::PreparedNpcScriptSource>,
     pub entity: EntityId,
     pub location: GeneratorLocation,
     pub shape: Arc<bace_physics::CollisionShape>,
     pub authored_static: bool,
+    pub authored_ethereal: bool,
+    pub portal: Option<Arc<bace_interactions::PortalAnchor>>,
     pub creature: Option<GeneratedNpcTemplate>,
     pub loadout: Option<PreparedNpcLoadout>,
 }

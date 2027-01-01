@@ -108,7 +108,7 @@ fn stalled_visibility_consumer_retains_exact_correlation_while_physics_ticks() {
         assert_eq!(k.peek_visibility_outcome().unwrap().correlation, 1);
     }
     assert_eq!(k.ticks(), 4);
-    let first = Arc::try_unwrap(k.take_visibility_outcome().unwrap()).unwrap();
+    let first = k.take_visibility_outcome().unwrap();
     assert!(first.result.is_ok());
     k.step().unwrap();
     assert_eq!(k.take_visibility_outcome().unwrap().correlation, 2);

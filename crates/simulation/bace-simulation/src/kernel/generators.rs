@@ -135,7 +135,7 @@ impl Kernel {
             .generators
             .requests
             .keys()
-            .any(|key| key.generator == identity)
+            .any(|key| key.generator.entity == identity.entity)
         {
             return Err(GeneratorServiceError::Busy);
         }
@@ -356,6 +356,19 @@ impl Kernel {
                 let clock = self.generator_clock(machine.definition().event.as_deref())?;
                 let transition =
                     machine.advance(clock, self.generators.root.as_ref().expect("configured"))?;
+                // ACE generation is synchronous. A destructive status change
+                // must not erase a frozen intent while its host is still
+                // preparing an exact-key receipt. Retry the staged change
+                // after delivery, without issuing further births for this owner.
+                if machine.pending() < self.generators.machines[&id].pending()
+                    && self
+                        .generators
+                        .requests
+                        .keys()
+                        .any(|key| key.generator.entity == id)
+                {
+                    continue;
+                }
                 match self.generators.adopt(id, machine, transition) {
                     Ok(()) => {}
                     Err(GeneratorServiceError::Capacity) => continue,

@@ -14,6 +14,7 @@ impl Kernel {
         id: EntityId,
     ) -> Result<(), bace_gameplay_api::CastRejection> {
         if (self.population.reserves_identity(id) || self.generator_reserves_identity(id))
+            || self.physical_reserves_identity(id)
             || self.inventory.item(id).is_some()
             || self.inventory.reserved(id)
         {
@@ -64,6 +65,7 @@ impl Kernel {
     pub fn pending_combat_events(&self) -> usize {
         self.combat.pending_events()
             + self.combat_events.len()
+            + self.pending_fall_damage.len()
             + usize::from(self.combat.has_dirty())
     }
     pub fn supply_loot_random(&mut self, draws: &[f32]) -> Result<(), PveError> {
@@ -213,6 +215,7 @@ impl Kernel {
             || matches!(&command,Command::PortalResolution(c) if !c.valid_bounds())
             || matches!(&command, Command::Generator(c) if !c.valid_bounds())
             || matches!(&command, Command::Vendor(c) if !c.valid_bounds())
+            || matches!(&command, Command::Housing(c) if !c.valid_bounds())
             || matches!(&command,Command::PlayerDeath(c) if !c.valid_bounds())
             || matches!(&command,Command::PlayerDeathService(c) if !c.valid_bounds())
             || matches!(&command,Command::CorpseAccess(c) if !c.valid_bounds())
@@ -240,6 +243,7 @@ impl Kernel {
             || matches!(&command, Command::DetachPlayer(c) if !c.valid_bounds())
             || matches!(&command,Command::Generator(c) if !c.valid_bounds())
             || matches!(&command,Command::Vendor(c) if !c.valid_bounds())
+            || matches!(&command, Command::Housing(c) if !c.valid_bounds())
             || matches!(&command,Command::PlayerDeath(c) if !c.valid_bounds())
             || matches!(&command,Command::PlayerDeathService(c) if !c.valid_bounds())
             || matches!(&command,Command::CorpseAccess(c) if !c.valid_bounds())
@@ -259,6 +263,9 @@ impl Kernel {
         self.commands.push_back(command);
         Ok(())
     }
+    pub fn bind_transient_epoch(&mut self, epoch: u64) -> Result<(), bace_world::WorldError> {
+        self.world.bind_transient_epoch(epoch)
+    }
     pub fn world(&self) -> &World {
         &self.world
     }
@@ -266,6 +273,9 @@ impl Kernel {
         self.tick
     }
     fn ingest_combat_event(&mut self, event: CombatEvent, tick: u64) -> bool {
+        if !self.population.queue_killer_notice(event, &self.world) {
+            return false;
+        }
         if matches!(event, CombatEvent::Damage {target,killed:true,..} if self.combat.physical_proc_pending(target))
         {
             return false;
@@ -347,6 +357,9 @@ impl Kernel {
         self.refresh_changed_physical_qualities()
             .map_err(|_| SimulationError::SkillRefresh)?;
         self.refresh_dirty_locomotion()?;
+        let view_outcome_capacity = self.outcome_capacity.min(VIEW_OUTCOME_BATCH);
+        let player_snapshot_capacity = self.outcome_capacity.min(crate::PLAYER_SNAPSHOT_BATCH);
+        let player_admission_capacity = self.outcome_capacity.min(crate::PLAYER_ADMISSION_BATCH);
         while !self.commands.is_empty() {
             if matches!(self.commands.front(), Some(Command::PlayerDeathService(_)))
                 && !self.player_deaths.outcomes.is_empty()
@@ -379,7 +392,7 @@ impl Kernel {
                 break;
             }
             if matches!(self.commands.front(), Some(Command::PlayerEntered(_)))
-                && !self.player_entered_outcomes.is_empty()
+                && self.player_entered_outcomes.len() >= player_admission_capacity
             {
                 break;
             }
@@ -389,12 +402,12 @@ impl Kernel {
                 break;
             }
             if matches!(self.commands.front(), Some(Command::AdmitPlayer(_)))
-                && !self.player_admission_outcomes.is_empty()
+                && self.player_admission_outcomes.len() >= player_admission_capacity
             {
                 break;
             }
             if matches!(self.commands.front(), Some(Command::PlayerSnapshot(_)))
-                && !self.player_snapshot_outcomes.is_empty()
+                && self.player_snapshot_outcomes.len() >= player_snapshot_capacity
             {
                 break;
             }
@@ -409,17 +422,17 @@ impl Kernel {
                 break;
             }
             if matches!(self.commands.front(), Some(Command::Visibility(_)))
-                && !self.visibility_outcomes.is_empty()
+                && self.visibility_outcomes.len() >= view_outcome_capacity
             {
                 break;
             }
             if matches!(self.commands.front(), Some(Command::ObjectView(_)))
-                && !self.object_view_outcomes.is_empty()
+                && self.object_view_outcomes.len() >= view_outcome_capacity
             {
                 break;
             }
             if matches!(self.commands.front(), Some(Command::Locomotion(_)))
-                && !self.locomotion_outcomes.is_empty()
+                && self.locomotion_outcomes.len() >= view_outcome_capacity
             {
                 break;
             }
@@ -478,6 +491,11 @@ impl Kernel {
             {
                 break;
             }
+            if matches!(self.commands.front(), Some(Command::Housing(_)))
+                && self.housing_outcomes.len() >= self.outcome_capacity
+            {
+                break;
+            }
             if matches!(self.commands.front(), Some(Command::Inventory(_)))
                 && self.inventory_commands_backpressured()
             {
@@ -498,8 +516,9 @@ impl Kernel {
             {
                 break;
             }
-            if matches!(self.commands.front(), Some(Command::HealingKit(_)))
-                && self.healing_kits.outcomes.len() == self.healing_kits.capacity
+            if let Some(Command::HealingKit(command)) = self.commands.front()
+                && (self.healing_kits.outcomes.len() == self.healing_kits.capacity
+                    || self.food_receipt_blocked(command))
             {
                 break;
             }
@@ -529,8 +548,10 @@ impl Kernel {
             {
                 break;
             }
-            if matches!(self.commands.front(), Some(Command::Cast { .. }))
-                && (self.cast_outcomes.len() == self.outcome_capacity || !self.magic.can_accept())
+            if matches!(
+                self.commands.front(),
+                Some(Command::Cast { .. } | Command::ActivateItem { .. })
+            ) && (self.cast_outcomes.len() == self.outcome_capacity || !self.magic.can_accept())
             {
                 break;
             }
@@ -697,6 +718,11 @@ impl Kernel {
                     self.vendor_outcomes.push_back(outcome);
                     Ok(())
                 }
+                Command::Housing(command) => {
+                    let outcome = self.housing_command(*command);
+                    self.housing_outcomes.push_back(outcome);
+                    Ok(())
+                }
                 Command::PortalResolution(command) => {
                     let outcome = self.apply_portal_resolution(command);
                     self.portals.resolutions.push_back(outcome);
@@ -791,6 +817,17 @@ impl Kernel {
                             result: Err(error),
                         }),
                     }
+                    Ok(())
+                }
+                Command::ActivateItem {
+                    context,
+                    request,
+                    activation,
+                    program,
+                } => {
+                    let result = self.activate_item_spell(context, request, activation, *program);
+                    self.cast_outcomes
+                        .push_back(ActionResult { context, result });
                     Ok(())
                 }
                 Command::Cast { context, request } => {
@@ -973,10 +1010,7 @@ impl Kernel {
                     epoch,
                     sequence,
                     intent,
-                } => self.world.body_mut(actor).and_then(|body| {
-                    body.submit_intent(epoch, sequence, intent)
-                        .map_err(WorldError::from)
-                }),
+                } => self.submit_movement(actor, epoch, sequence, intent),
                 Command::ServerTeleport {
                     actor,
                     cell,
@@ -1014,6 +1048,7 @@ impl Kernel {
                     || self.npcs.retiring(actor)
                     || self.npcs.admission_pending(actor)
             });
+        self.deliver_monster_emotes(&mut rejected);
         self.service_monster_magic();
         self.population.start_melee_candidates(
             &mut self.world,
@@ -1026,7 +1061,7 @@ impl Kernel {
                     || self.npcs.admission_pending(actor)
             },
         );
-        self.world.tick()?;
+        self.step_physics_with_fall_damage()?;
         self.step_inventory_live();
         self.step_inventory_equipment_stances();
         self.step_crafting()?;
@@ -1036,7 +1071,7 @@ impl Kernel {
         self.combat.step_with_equipment(
             &mut self.world,
             next_tick as f64 / 30.0,
-            &self.inventory,
+            &mut self.inventory,
             &self.characters,
         );
         self.service_physical_procs()?;
@@ -1077,7 +1112,7 @@ impl Kernel {
         self.sync_recovery_revisions()?;
         self.sync_social_age()
             .map_err(|_| SimulationError::InvalidCommand)?;
-        self.sync_player_world()?;
+        self.sync_player_world_at(next_tick)?;
         self.refresh_dirty_locomotion()?;
         while self.combat_events.len() < self.outcome_capacity {
             let Some(event) = self
@@ -1088,6 +1123,9 @@ impl Kernel {
             else {
                 break;
             };
+            if event.stale_damage(&self.world) {
+                continue;
+            }
             if !self.ingest_combat_event(event, next_tick) {
                 self.pending_magic_damage = Some(event);
                 break;
@@ -1098,6 +1136,10 @@ impl Kernel {
             let Some(event) = self.combat.peek_event() else {
                 break;
             };
+            if event.stale_damage(&self.world) {
+                self.combat.take_event();
+                continue;
+            }
             if !self.ingest_combat_event(event, next_tick) {
                 break;
             }
@@ -1105,6 +1147,7 @@ impl Kernel {
             self.combat_events.push_back(event);
         }
         self.tick = next_tick;
+        self.deliver_monster_emotes(&mut rejected);
         self.drain_health_observations();
         Ok(rejected)
     }

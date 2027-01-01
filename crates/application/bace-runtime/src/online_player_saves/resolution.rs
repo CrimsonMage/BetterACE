@@ -13,7 +13,7 @@ pub struct RoutineResolutionOutcome {
 impl RoutineResolutionRequest {
     /// Execute on a free bounded I/O slot. Cancellation cannot erase the original
     /// uncertain request retained by OnlinePlayerSaveService.
-    pub async fn resolve(self, store: &bace_db_postgres::PgStore) -> RoutineResolutionOutcome {
+    pub async fn resolve(self, store: &bace_db_sqlite::SqliteStore) -> RoutineResolutionOutcome {
         let result = store
             .resolve_owned_batch(&self.batch)
             .await
@@ -50,6 +50,8 @@ impl OnlinePlayerSaveService {
         let expected = &pending.batch;
         let request = &outcome.request.batch;
         if !pending.uncertain
+            || expected.actor_identity != request.actor_identity
+            || expected.item_identities != request.item_identities
             || expected.participants != request.participants
             || expected.leases != request.leases
             || expected.snapshots != request.snapshots

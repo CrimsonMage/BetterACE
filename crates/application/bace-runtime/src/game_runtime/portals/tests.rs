@@ -504,6 +504,7 @@ pub(in crate::game_runtime) async fn output_runtime() -> (
         is_plussed: false,
         key,
         binding,
+        identity: crate::game_login::fixture_identity(actor),
         lease: CharacterLease {
             character_id: actor.0,
             epoch: 1,

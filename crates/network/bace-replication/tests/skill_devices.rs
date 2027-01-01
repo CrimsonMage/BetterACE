@@ -288,3 +288,42 @@ fn source_prompt_uses_enum_sentences_and_grouped_augmentation_cost() {
         "You are not able to purchase this augmentation because you are not trained in Weapon Tinkering!"
     );
 }
+
+// ACE AugmentationDevice.DoAugmentation and AugTypeHelper.GetEffect.
+#[test]
+fn stat_device_consumption_rank_xp_and_script_follow_the_source_order() {
+    for (stat, script) in [(220, 156), (242, 158), (234, 159), (328, 159)] {
+        let mut events = EventSequencer::new(binding(), 7);
+        let mut actor = Sequences::new(32).unwrap();
+        let batch = project_augmentation(
+            &mut events,
+            binding(),
+            AugmentationView {
+                stat,
+                rank: 1,
+                available_experience: 4_000_000_001,
+                actor_name: "Alice",
+                device_name: "Test Gem",
+            },
+            vec![InventoryProjection::Remove(EntityId(20))],
+            &mut BTreeMap::new(),
+            &mut actor,
+            objects(),
+            limits(),
+        )
+        .unwrap();
+        assert_eq!(
+            batch
+                .owner
+                .messages
+                .iter()
+                .map(trace)
+                .collect::<Vec<_>>()
+                .join(";"),
+            format!(
+                "consume;int/{stat}/1;int64/2/4000000001;notice/1371/Test Gem;script/{script};chat/Alice has acquired the Test Gem augmentation!"
+            )
+        );
+        assert_eq!(batch.observers, batch.owner.messages[4..]);
+    }
+}

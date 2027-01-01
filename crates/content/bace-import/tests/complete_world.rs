@@ -91,7 +91,9 @@ fn typed_non_weenie_rows_preserve_original_ids_boolean_null_signed_values_and_te
         &AtomicBool::new(false),
     )
     .unwrap();
-    assert_eq!(pack.records, 8);
+    // One weenie, four rows, one landblock and the three aggregate records
+    // for creature names, template classes and native treasure tables.
+    assert_eq!(pack.records, 9);
     // Unknown populated tables still fail whole-import acceptance.
     let mut sql = std::fs::read_to_string(&path).unwrap();
     sql.push_str("CREATE TABLE not_supported(id int); INSERT INTO not_supported VALUES(1);");
@@ -110,6 +112,27 @@ fn unchanged_pinned_complete_release_extracts_every_table_and_builds_one_pack() 
     assert_eq!(world.weenies.len(), 43913);
     assert_eq!(world.records.len(), 915050);
     assert_eq!(world.manifest.table_row_counts.len(), 54);
+    // Counts from the pinned SQL. All cookbook rows survive conversion,
+    // including pairs whose runtime lookup selects the first mapping.
+    for (table, expected) in [
+        ("cook_book", 44_755),
+        ("recipe", 7_272),
+        ("recipe_mod", 1_479),
+        ("recipe_mods_bool", 13),
+        ("recipe_mods_d_i_d", 993),
+        ("recipe_mods_float", 501),
+        ("recipe_mods_i_i_d", 491),
+        ("recipe_mods_int", 526),
+        ("recipe_mods_string", 874),
+        ("recipe_requirements_bool", 5),
+        ("recipe_requirements_d_i_d", 4),
+        ("recipe_requirements_float", 2),
+        ("recipe_requirements_i_i_d", 2),
+        ("recipe_requirements_int", 856),
+        ("recipe_requirements_string", 7),
+    ] {
+        assert_eq!(world.manifest.table_row_counts[table], expected, "{table}");
+    }
     let references = bace_content::inspect_world_references(&world.weenies, &world.records);
     assert_eq!(references.checked, 1_254_236);
     assert_eq!(references.missing, 171);
@@ -125,7 +148,7 @@ fn unchanged_pinned_complete_release_extracts_every_table_and_builds_one_pack() 
         &AtomicBool::new(false),
     )
     .unwrap();
-    assert_eq!(pack.records, 1011979);
+    assert_eq!(pack.records, 1_011_980);
     let manifest = bace_storage_codec::load_manifest(&pack.manifest, Default::default()).unwrap();
     let mapped =
         bace_storage_codec::MappedPack::open(dir.path(), &manifest.base, Default::default())

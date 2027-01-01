@@ -29,6 +29,7 @@ fn ticket() -> AllegianceTicket {
         },
         credits: vec![],
         player_changes: vec![],
+        luminance: Default::default(),
         rare: None,
         npc: None,
         item_experience: vec![],

@@ -14,7 +14,7 @@ pub(super) fn binding_motion(frames: u32) -> Arc<PreparedMotionChain> {
     motion_command(0x1000_0057, frames)
 }
 
-fn motion_command(command: u32, frames: u32) -> Arc<PreparedMotionChain> {
+pub(super) fn motion_command(command: u32, frames: u32) -> Arc<PreparedMotionChain> {
     let ready = SourceMotionState {
         style: 0x8000003d,
         substate: 0x41000003,
@@ -64,6 +64,7 @@ fn start(
     chain: Arc<PreparedMotionChain>,
 ) {
     k.apply_recall_command(RecallCommand::StartPrepared {
+        dwelling: None,
         context: context(sequence),
         kind,
         before_revision: revision,
@@ -216,6 +217,7 @@ fn combat_recall_admits_style_and_action_atomically_without_delaying_the_timer()
         .unwrap(),
     );
     k.apply_recall_command(RecallCommand::StartPrepared {
+        dwelling: None,
         context: context(1),
         kind: RecallKind::Marketplace,
         before_revision: revision,
@@ -239,4 +241,76 @@ fn combat_recall_admits_style_and_action_atomically_without_delaying_the_timer()
     }
     step(&mut k);
     assert!(k.take_portal_proposal().is_some());
+}
+
+#[test]
+fn account_house_recall_checks_actor_and_passes_generation_to_portal_save() {
+    use bace_simulation::{PortalServiceOrigin, PreparedDwellingRecall, PreparedRecallHouse};
+    let mut k = prepared();
+    let revision = k.character(EntityId(1)).unwrap().revision();
+    let submit = |k: &mut Kernel, sequence, kind, owner_account, destination| {
+        let chain = motion(kind, 3);
+        k.apply_recall_command(RecallCommand::StartPrepared {
+            context: context(sequence),
+            kind,
+            dwelling: Some(PreparedDwellingRecall {
+                anchor: PreparedRecallHouse {
+                    house: EntityId(5),
+                    slumlord: EntityId(6),
+                    house_type: 2,
+                    destination,
+                },
+                owner: EntityId(4),
+                owner_account,
+                access_generation: 11,
+                allegiance_monarch: None,
+            }),
+            before_revision: revision,
+            animation_seconds: chain.nominal_duration_seconds(),
+            style: None,
+            motion: chain,
+        })
+        .unwrap();
+    };
+    submit(&mut k, 1, RecallKind::House, 2, position(3.));
+    assert!(matches!(
+        k.take_recall_event(),
+        Some(RecallEvent::Rejected {
+            error: RecallError::NoHouse,
+            ..
+        })
+    ));
+    submit(&mut k, 2, RecallKind::AllegianceHousing, 1, position(3.));
+    assert!(matches!(
+        k.take_recall_event(),
+        Some(RecallEvent::Rejected {
+            error: RecallError::NoAllegiance,
+            ..
+        })
+    ));
+    submit(&mut k, 3, RecallKind::House, 1, position(10000.));
+    assert!(matches!(
+        k.take_recall_event(),
+        Some(RecallEvent::Rejected {
+            error: RecallError::NoLanding,
+            ..
+        })
+    ));
+    assert!(k.take_portal_proposal().is_none());
+    assert!(!k.recall_busy(EntityId(1)));
+    submit(&mut k, 4, RecallKind::House, 1, position(3.));
+    let Some(RecallEvent::Started { until_tick, .. }) = k.take_recall_event() else {
+        panic!("same-account house recall did not start")
+    };
+    while k.ticks() <= until_tick {
+        step(&mut k);
+    }
+    assert_eq!(
+        k.take_portal_proposal().unwrap().origin,
+        PortalServiceOrigin::DwellingRecall {
+            house: EntityId(5),
+            generation: 11,
+            monarch: None
+        }
+    );
 }

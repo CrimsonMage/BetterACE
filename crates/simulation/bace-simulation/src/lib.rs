@@ -12,11 +12,13 @@ mod kernel;
 mod pve;
 mod scenario;
 
-pub use bace_economy::{VendorBuyLine, VendorBuyQuote, VendorBuyRequest};
+pub use bace_economy::{VendorBuyLine, VendorBuyQuote, VendorBuyRequest, vendor_buy_cost};
 pub use characters::CharacterRegistrationError;
 pub use combat::{CombatEvent, DeathBlow};
 pub use kernel::{Command, Kernel, SimulationError};
-pub use kernel::{ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues};
+pub use kernel::{
+    ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues, WeaponAppraisalModifiers,
+};
 pub use kernel::{VendorBuyError, VendorBuyReceipt, VendorBuyReservation, VendorBuySource};
 pub use player_death::{
     CorpseAccessCommand, CorpseAccessInspection, CorpseAccessOutcome, CorpseConsentCommand,
@@ -30,12 +32,16 @@ pub use pve::{
 };
 pub use scenario::synthetic_scenario;
 
-pub use doors::{DoorEvent, PreparedDoor, PreparedDoorAnimation, PreparedDoorHook};
+pub use doors::{
+    DoorEvent, MAX_DOOR_SWITCH_CHAIN, PreparedDoor, PreparedDoorAnimation, PreparedDoorHook,
+    PreparedDoorSwitch, PreparedSwitchAnimation, SwitchMotion,
+};
 
 mod npc;
 pub use kernel::PreparedVitalInputs;
 pub use magic::{PreparedActorMagicProgram, PreparedMagicAssetBatch, PreparedMagicDefinition};
 pub use npc::NpcDeleteSourceTicket;
+pub use npc::NpcEnlightenmentSnapshot;
 pub use npc::NpcPortalTicket;
 pub use npc::NpcSkillResetTicket;
 pub use npc::NpcTrainingCreditTicket;
@@ -52,7 +58,8 @@ pub use npc_commands::{NpcServiceAction, NpcServiceCommand, NpcServiceOutcome, N
 
 mod magic;
 pub use magic::{
-    MagicCaster, MagicEvent, MagicResourceCommit, PreparedCastGesture, PreparedMagicSpell,
+    ItemActivation, MagicCaster, MagicEvent, MagicResourceCommit, PreparedCastGesture,
+    PreparedMagicSpell,
 };
 mod inventory;
 mod inventory_commands;
@@ -74,7 +81,13 @@ pub use pve::{NativeDeathLoot, NativeLootPolicy};
 pub use characters::OwnedUiState;
 
 mod housing;
-pub use housing::{HousingReceipt, HousingRegistration, HousingTicket};
+pub use housing::{HouseBarrier, HousingReceipt, HousingRegistration, HousingTicket};
+pub use kernel::{HouseContainer, HouseContainerKind, HouseContainerView};
+mod housing_commands;
+pub use housing_commands::{
+    HousingAction, HousingCommand, HousingCommandOutcome, HousingDecision, HousingEntry,
+    HousingInteraction,
+};
 
 pub use characters::AttributeTransferTicket;
 pub use characters::{SkillActionError, SkillIntent, SkillTicket};
@@ -99,7 +112,7 @@ pub use mana_stones::{
 mod skill_devices;
 pub use healing_kits::{
     HealingKitCommand, HealingKitDecision, HealingKitError, HealingKitOutcome, HealingKitTicket,
-    PreparedHealingKit,
+    PreparedConsumable, PreparedHealingKit, PreparedKey, PreparedScroll,
 };
 
 pub use skill_devices::{
@@ -149,8 +162,8 @@ pub use pve::{GeneratedNpcDeath, GeneratedNpcOrigin, PreparedNpcGeometry};
 mod generators;
 pub use generators::{
     GeneratedNpcTemplate, GeneratorControl, GeneratorHostRequest, GeneratorServiceError,
-    GeneratorWorldEvent, PreparedGeneratorRegion, PreparedGeneratorRoot, PreparedNpcLoadout,
-    PreparedNpcMissileTiming,
+    GeneratorWorldEvent, PreparedChest, PreparedGeneratorRegion, PreparedGeneratorRoot,
+    PreparedNpcLoadout, PreparedNpcMissileTiming,
 };
 
 mod generator_commands;
@@ -171,7 +184,8 @@ pub use staff::StaffState;
 
 mod recalls;
 pub use recalls::{
-    PreparedBindingObject, PreparedRecallHouse, PreparedRecallLocations, RecallCommand, RecallEvent,
+    PreparedBindingObject, PreparedDwellingRecall, PreparedRecallHouse, PreparedRecallLocations,
+    RecallCommand, RecallEvent,
 };
 mod allegiances;
 mod fellowships;
@@ -182,10 +196,10 @@ mod player_death;
 pub use player_death::{
     CorpseAccessDecision, CorpseAccessDenial, CorpseAccessError, CorpseAccessProfile,
     DeathCoinSource, DeathDestroyedReceipt, DeathDropOrigin, DeathDropReceipt,
-    DeathInventoryTranscript, NoCorpseDescendant, OlthoiDeathKind, PlayerDeathAnnouncement,
-    PlayerDeathError, PlayerDeathEvent, PlayerDeathReceipt, PlayerDeathState, PlayerDeathTicket,
-    PlayerNoCorpsePlan, PlayerVitaeRecovery, PreparedOlthoiDeath, PreparedPlayerDeath,
-    PreparedPlayerNoCorpse,
+    DeathInventoryTranscript, NoCorpseDescendant, OlthoiDeathKind, PkStatusOrigin,
+    PlayerDeathAnnouncement, PlayerDeathError, PlayerDeathEvent, PlayerDeathReceipt,
+    PlayerDeathState, PlayerDeathTicket, PlayerNoCorpsePlan, PlayerVitaeRecovery,
+    PreparedOlthoiDeath, PreparedPlayerDeath, PreparedPlayerNoCorpse,
 };
 
 pub use kernel::{PreparedStackDrop, StackWorldPlacement};
@@ -207,7 +221,8 @@ pub use pve_commands::{PveServiceAction, PveServiceCommand, PveServiceOutcome};
 mod player_snapshot;
 pub use characters::CharacterReadSnapshot;
 pub use player_snapshot::{
-    PlayerReadSnapshot, PlayerSnapshotOperation, PlayerSnapshotOutcome, PlayerSnapshotRequest,
+    PLAYER_SNAPSHOT_BATCH, PlayerReadSnapshot, PlayerSnapshotOperation, PlayerSnapshotOutcome,
+    PlayerSnapshotRequest,
 };
 
 mod region_unload;
@@ -215,8 +230,8 @@ pub use region_unload::{RegionUnloadItem, RegionUnloadReceipt, RegionUnloadTicke
 
 mod player_admission;
 pub use player_admission::{
-    PlayerAdmissionError, PlayerAdmissionOutcome, PlayerAdmissionRequest, PlayerEnteredOutcome,
-    PlayerEnteredRequest, PreparedPlayerAdmission,
+    PLAYER_ADMISSION_BATCH, PlayerAdmissionError, PlayerAdmissionOutcome, PlayerAdmissionRequest,
+    PlayerEnteredOutcome, PlayerEnteredRequest, PreparedPlayerAdmission,
 };
 
 mod corpse_expiry;
@@ -236,7 +251,8 @@ pub use region_admission::{RegionAdmissionOutcome, RegionAdmissionRequest};
 mod vendor_commands;
 mod vendor_trees;
 pub use vendor_commands::{
-    VendorAction, VendorCommand, VendorCommandError, VendorDecision, VendorOutcome,
+    ResidentVendorOrder, VendorAction, VendorCommand, VendorCommandError, VendorDecision,
+    VendorOutcome, VendorSaleItem,
 };
 pub use vendor_trees::{
     PreparedVendorLazyItem, PreparedVendorLazyStock, PreparedVendorTree, VendorContents,

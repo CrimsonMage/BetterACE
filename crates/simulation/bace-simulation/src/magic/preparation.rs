@@ -112,7 +112,7 @@ impl Magic {
         if shape.nominal_radius().is_none()
             || shape.nominal_height().is_none()
             || shape.spheres().len() != 1
-            || shape.spheres()[0].center != Vec3::ZERO
+            || shape.spheres()[0].center.length_squared() > 400.
             || shape.obstacles().any(|(_, height)| height.is_some())
         {
             return Err(CastRejection::MissingAssets);

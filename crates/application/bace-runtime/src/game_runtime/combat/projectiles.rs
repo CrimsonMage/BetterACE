@@ -3,6 +3,8 @@
 use super::*;
 use crate::visibility_assets::PreparedVisibilityObject;
 use bace_simulation::PhysicalCombatEvent as P;
+#[cfg(test)]
+mod tests;
 pub(super) struct Projectiles {
     pub(super) blueprints: BTreeMap<EntityId, PreparedVisibilityObject>,
     cold: Option<Job<Result<PreparedVisibilityObject, String>>>,
@@ -21,13 +23,30 @@ impl Projectiles {
 impl GameRuntime {
     pub(super) fn project_physical_projectile(&mut self, event: &P) -> Result<bool, String> {
         match event {
+            P::ProjectileDestroy { actor, guid, .. }
+            | P::ProjectileResting { actor, guid, .. }
+            | P::ProjectileRemoved { actor, guid, .. }
+                if self
+                    .combat
+                    .projectiles
+                    .blueprints
+                    .get(actor)
+                    .is_none_or(|p| p.incarnation != guid.0) =>
+            {
+                Err("stale physical projectile incarnation".into())
+            }
             P::ProjectileCreated {
+                guid,
                 proposal,
                 tick,
                 launch,
                 appearance,
             } => {
                 let id = EntityId(proposal.projectile);
+                if launch.view.entity != id {
+                    return Err("physical projectile launch identity mismatch".into());
+                }
+                let instance = self.visibility.service.begin_projectile(id, *guid)?;
                 if !self.combat.projectiles.blueprints.contains_key(&id) {
                     if self.combat.projectiles.blueprints.len() >= 4096 {
                         return Ok(false);
@@ -59,7 +78,30 @@ impl GameRuntime {
                         return Ok(false);
                     }
                 }
-                self.combat.projectiles.blueprints[&id]
+                let source = self
+                    .combat
+                    .projectiles
+                    .blueprints
+                    .get_mut(&id)
+                    .ok_or("physical projectile missing")?;
+                // Ammunition appearance can be prepared before world insertion.
+                // Its staging incarnation is the firing epoch, never a transient GUID.
+                if source.incarnation != guid.0
+                    && source.incarnation
+                        != u64::from_le_bytes(
+                            proposal.event_id[..8].try_into().expect("event epoch"),
+                        )
+                {
+                    return Err("stale physical projectile creation".into());
+                }
+                source.incarnation = guid.0;
+                if source.description.physics.sequences.instance != instance {
+                    Arc::make_mut(&mut source.description)
+                        .physics
+                        .sequences
+                        .instance = instance;
+                }
+                source
                     .register(&mut self.visibility.service, *tick)
                     .map_err(|e| format!("projectile appearance retained: {e:?}"))?;
                 if !self
@@ -87,7 +129,7 @@ impl GameRuntime {
                     speed: 1.,
                 },
             ),
-            P::ProjectileResting { actor, tick } => {
+            P::ProjectileResting { actor, tick, .. } => {
                 let source = self
                     .combat
                     .projectiles
@@ -113,16 +155,20 @@ impl GameRuntime {
                     },
                 )
             }
-            P::ProjectileRemoved { actor, tick } => {
+            P::ProjectileRemoved {
+                actor, tick, guid, ..
+            } => {
                 // Older public effects must enter reliable ownership before
                 // removal can erase this generation's known audience.
                 if self.pending_reward_observers().is_some() || self.observer_output.has_pending() {
                     return Ok(false);
                 }
-                self.visibility
-                    .service
-                    .retire_object(*actor, *tick)
-                    .map_err(|e| format!("projectile removal retained: {e:?}"))?;
+                self.visibility.service.retire_projectile(
+                    *actor,
+                    *guid,
+                    *tick,
+                    self.last_elapsed,
+                )?;
                 self.combat.projectiles.blueprints.remove(actor);
                 Ok(true)
             }

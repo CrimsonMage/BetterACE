@@ -129,6 +129,7 @@ fn frozen() -> FrozenInventoryItem {
 }
 fn resources() -> MagicResourceCommit {
     MagicResourceCommit {
+        item_mana: None,
         operation: 9,
         actor: EntityId(PLAYER),
         cast: 12,
@@ -277,4 +278,81 @@ fn stale_mana_revision_and_cross_operation_resources_cannot_produce_a_write() {
     let mut empty = ticket;
     empty.proposal.changes.clear();
     assert!(freeze(&empty, &resources(), &saved, &items).is_err());
+}
+
+#[test]
+fn targeted_item_debit_has_no_component_or_personal_mana_loss_and_retries_identically() {
+    use bace_inventory::{ManaChange, ManaCharge};
+    let mut source = frozen();
+    source.entity.state.weenie_type = 35;
+    source.entity.state.properties.ints[0].value = 1;
+    source.entity.state.properties.ints.extend([
+        Property { id: 107, value: 17 },
+        Property {
+            id: 108,
+            value: 100,
+        },
+    ]);
+    source.entity.state.properties.data_ids.push(Property {
+        id: 28,
+        value: 2072,
+    });
+    let mut ticket = ticket();
+    ticket.proposal.changes[0].before.as_mut().unwrap().stack = 1;
+    let mut resource = resources();
+    resource.mana.after = resource.mana.before;
+    resource.item_mana = Some(ManaChange {
+        item: EntityId(ITEM),
+        before: ManaCharge {
+            current: Some(17),
+            maximum: Some(100),
+        },
+        after: ManaCharge {
+            current: Some(7),
+            maximum: Some(100),
+        },
+    });
+    let captured = player();
+    let freeze_item = |resources: &MagicResourceCommit| {
+        freeze(&ticket, resources, &captured, std::slice::from_ref(&source))
+    };
+    let frozen = freeze_item(&resource).unwrap();
+    let again = freeze_item(&resource).unwrap();
+    assert_eq!(frozen.operation(), again.operation());
+    let row = |id| {
+        &frozen
+            .operation()
+            .snapshots
+            .iter()
+            .find(|s| s.object_id == id)
+            .unwrap()
+            .bytes
+    };
+    let player = PlayerSaveV6::decode(row(PLAYER)).unwrap();
+    assert_eq!(
+        player.player.entity.state.properties.secondary_attributes[0]
+            .value
+            .current_level,
+        100
+    );
+    let item = ItemSaveV5::decode(row(ITEM)).unwrap();
+    let int = |id| {
+        item.entity
+            .state
+            .properties
+            .ints
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.value)
+    };
+    assert_eq!((int(107), int(108)), (Some(7), Some(100)));
+    assert_eq!(item.entity.mutation_revision, 8);
+    resource.mana.after = 90;
+    assert!(freeze_item(&resource).is_err());
+    resource.mana.after = 100;
+    resource.item_mana.as_mut().unwrap().before.current = Some(16);
+    assert!(freeze_item(&resource).is_err());
+    resource.item_mana.as_mut().unwrap().before.current = Some(17);
+    resource.item_mana.as_mut().unwrap().after.current = Some(-1);
+    assert!(freeze_item(&resource).is_err());
 }

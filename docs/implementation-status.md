@@ -11,6 +11,226 @@ This file records verified capability, not the architecture's intended outcome.
 
 The crate inventory uses `scaffolded`, `foundation`, and `implemented` to distinguish declared ownership, partial working foundations, and a completed stated crate scope. Protocol compatibility is assessed separately; no whole-server parity is claimed.
 
+## Combat modifiers
+
+BetterACE uses ACE Armor Rending and Cleaving percentages inside GDLE's
+armor calculation. See the [armor review](shield-and-armor-review.md)
+for the skill thresholds, item text and proposed Shield changes. The
+[probability curves](combat-probabilities.md) cover diminishing returns
+at 99.5% evasion, spell resistance and component conservation.
+
+## SQLite storage
+
+Fresh BetterACE installations initialize a local SQLite database by default.
+The production adapter uses WAL, full synchronous commits, a reserved save
+writer, and a file lock backed by a durable world-execution epoch. Existing
+PostgreSQL operators supply their own data conversion. The PostgreSQL results
+in earlier implementation checkpoints record validation of that former backend.
+
+Physical and spell projectiles can reuse exclusive 32-bit aliases after a
+three-hour quarantine and exposed-session drain. Each new flight gets a
+fresh transient GUID and persisted client instance sequence. Durable aliases
+remain pinned. The synthetic lifecycle tests cover repeated reuse, stale
+work, pressure and restart. They do not establish unlimited shard lifetime.
+
+## Recipe, combat and player-state checks
+
+The pinned release has 44,755 cookbook records for 44,745 distinct pairs.
+The runtime catalog uses the first mapping by primary key and checks all
+recipe joins. The live adapter handles tinkering, imbues and 315 Fletching
+recipes that produce ammunition. The two oversized barbed bundles use four
+stacks each so that every stack fits the template and can reload. See
+`tests/crafting/ammunition.rs` and runtime `tests/crafting_saves.rs`.
+Other result creation remains unsupported.
+The Prismatic wield checks use the resulting item's own skill requirements.
+Deadly Prismatic arrows, quarrels and atlatl darts require specialized
+Fletching, 375 base Fletching and 300 base Missile Weapons. See the runtime
+catalog test `complete_recipe_tables` and simulation `reservation_tests`.
+
+The runtime `drain_spells` test joins all 149 transfer definitions with the
+approved DAT. The native path uses GDLE `DoTransferSpell` with signed loss,
+player natural resistance and live enchanted qualities. Simulation
+`magic_drains` exercises player and monster casts. Physical combat uses
+the equipped weapon's speed, attack, defense and damage variance. A bounded
+`ItemManaQueryOutcome` supplies the item revision and both item and wielder
+modifiers for owned weapon appraisal. See `bace-combat/tests/physical_refresh.rs`
+and `bace-runtime/src/game_runtime/appraisal/weapon.rs`.
+
+Staff can grant titles to themselves with `@addtitle` and `@addalltitles`.
+Earned titles can be selected or cleared. Forged selections cannot grant a
+title. Kill XP, patron pass-up and eligible luminance share a committed
+reward operation. `ExperienceEvent.available_luminance` can advance even
+when XP is capped. Fellowship luminance range uses accepted cell visibility
+and the earner’s radar distance. Pending entry, dormancy and portal transit
+exclude peers after division by the full fellowship size. See simulation `kernel/allegiances/tests/rewards.rs`,
+`tests/native_npc/luminance.rs` and runtime `game_runtime/progression/tests/titles.rs`.
+
+The staff commands `@grantxp` and `@grantluminance` require a durable receipt
+and use an online target. Neither grant passes up to a patron. Locked and
+full luminance accounts reject a grant. See pinned ACE
+`DeveloperCommands.HandleGrantLuminance` and the simulation staff reward tests.
+
+Developer commands `@pk` and `@pktimer` act on the authenticated character.
+PKLite is temporary. A PK death uses a committed respite before return to PK.
+Pinned ACE `AdminCommands.HandlePk` and `DeveloperCommands.HandlePKTimer`
+supply command behavior. See `staff_game_dispatch.rs` and simulation
+`kernel/player_death/staff_pk/tests.rs`. Player-initiated EnterPKLite and PK
+altars use authoritative motion and committed changes. Pinned ACE
+`GameActionEnterPkLite`, `Player.HandleActionEnterPkLite` and `PKModifier.ActOnUse`
+supply the behavior. BetterACE rejects obstructed altar repositioning.
+See `game_runtime/recalls/bindings/tests/pk.rs` for UDP entry and altar 854.
+
+### Recovery, casting and spawning
+
+ACE `Creature_Vitals.VitalHeartBeat` supplies the recovery rates. Health and
+stamina recover at twice the standing rate while crouching or kneeling, 2.5
+times while sitting and three times while lying down. BetterACE includes
+the sustained KneelState and Sit variants. Only the server's accepted rest
+cycle counts. The one-shot kneel emote gives no bonus. Faster Regeneration
+adds a sleeping multiplier of two or three at ranks one or two, including
+mana. See `bace-character/tests/vital_regeneration.rs`, simulation
+`tests/player_admission/stamina_recovery.rs` and runtime
+`game_runtime/tests/entered/rest.rs`.
+
+The indexed retail `CMotionInterp` and `RawMotionState` in pack 08
+confirm the command and jump restrictions. A direct jump from crouch,
+sit or sleep leaves stamina and pose unchanged. A player in those poses
+has 40%, 30% or 20% of normal physical defense respectively. Peace mode
+disables weapon modifiers and shield absorption. A physical shield covers
+the forward half including both sides. A spell shield checks the incoming
+projectile's bearing in melee mode. See simulation `tests/physical/shield.rs`
+and `src/magic/damage_refresh_tests.rs`.
+
+The client sends a target, attack height and power with a melee request.
+The server owns hand choice. See indexed `ClientCombatSystem.cpp` in
+pack 09 and `CM_Combat.cpp` in pack 07. A targeted item activation uses
+`CM_Inventory::Event_UseWithTargetEvent`, a different action from a spellbook
+cast. ACE `Player_Magic` charges the activating item's mana even when the
+caster has enough personal mana. BetterACE supports targeted caster items
+when both the source and native spell specify a creature target and verified
+motion assets are present. Release requires the exact inventory and mana
+receipt. Incompatible target masks and unpreparable spells fail before
+payment. See simulation `kernel/item_activation/tests.rs` and runtime
+`tests/item_activation.rs` and `tests/magic_saves.rs`. Learned spells,
+item procs and passive equipment mana ticks have separate payment rules.
+
+The accepted release covers 41 XP augmentation device types and 95
+luminance increments across 11 properties. The pack has no purchases for
+Int337, Int341 or Int345. See runtime `game_runtime/skill_devices/tests`
+and simulation `tests/native_npc/luminance.rs`.
+
+The mana-cost fixtures cover 144 compiled ACE cases. Monster selection
+retains authored probabilities, including the chance of an unsupported
+cast. Runtime `tests/monster_magic.rs` prepares 1,139 of the 1,140 eligible
+monster spell IDs. Spells 1836, 3931 and 4096 use the authored projectile
+limit in ACE traversal order. Spell 5370 lacks required enchantment data.
+Component debits use the caster's own available inventory. Optional
+component policy can still burn held stock. See simulation
+`tests/magic_extended.rs` and runtime `game_runtime/magic/resources.rs`
+for the reservation, saved count checks and consumption notice.
+
+Movement corrections use pinned GDLEnhanced distance thresholds while
+server physics validates the path. Jump extent must be finite and in
+[0, 1]. The server computes takeoff speed and tests for contact, even when
+indexed retail `JumpPack` or `AutonomousPositionPack` fields disagree.
+On a grounded server body, a vertical discrepancy exceeding two metres
+plus the horizontal discrepancy also requests a correction. This BetterACE
+rule preserves room for slope prediction and leaves airborne comparisons
+on the ordinary distance thresholds. See runtime `game_runtime/movement/tests.rs`.
+These tolerances only affect delivery of a correction. Each comparison
+starts from the server's accepted pose. Walking off a ledge also starts
+a fall, even with no jump request. The physics regression in
+`tests/geometry_movement.rs` keeps reporting the height of the upper
+platform until the body lands four metres below it.
+The authenticated UDP regression processes 21 successive height reports
+in 10 cm increments. Each carries a different heading that must appear in
+the accepted view. The player stays on the floor throughout.
+
+A local retail client with Decal reached Holtburg through
+`@sudo telepoi Holtburg`. A reported walkable position at Z 98.005
+triggered a correction to the accepted floor at Z 94.005, confirmed by
+client readback. Two timed runs from the same point gave about 12.5 m
+of server travel normally and 12.1 m with a client speed multiplier of
+1.5. The latter client displayed 19.7 m. These are manual observations
+with keyboard and tick timing variation. Horizontal prediction can
+remain visibly ahead inside the correction thresholds.
+
+Casting checks displacement across cell boundaries. Running into a cast
+stops the run. A committed cast blocks new manual movement and jumping.
+Translation cancels a pending attack. Turning alone keeps its target.
+See simulation `tests/player_admission/{flight,attack_locomotion,magic_locomotion}.rs`
+and runtime `game_runtime/tests/entered/flight.rs`. Full horizontal
+rings sweep adjoining sectors from the caster through the advancing front,
+with obstruction checks and one hit per target incarnation per cast.
+See the [casting sources and tests](../crates/gameplay/bace-magic/README.md#casting-across-cells-and-ordered-turns) and
+simulation `tests/magic_motion.rs` and `tests/magic_rings.rs`.
+
+The staff teleport worker resolves named destinations from the accepted
+pack. Pinned ACE `AdminCommands.HandleTeleportPoi` uses the POI template's
+destination. The approved pack maps Holtburg through row 72 to WCID
+42820, cell `0xA9B40019`. The UDP tests in `game_runtime/staff/tests.rs`
+check durable placement, release from portal space and ground contact.
+Successful staff travel adds a private type 0 message and an Audit channel
+4 broadcast after placement. This extends ACE feedback to self travel.
+The simulation tests in `tests/staff/teleports.rs` cover pre-commit silence
+and recipient filtering. See pinned `PlayerManager` and
+`GameEventChannelBroadcast` for Audit routing and wire layout.
+
+Dungeon travel follows `DeveloperCommands.HandleTeleDungeonBlock` and
+`HandleTeleDungeonName`. As the pack has no dungeon-name index, BetterACE
+searches portals in WCID order on a blocking worker with row and byte limits.
+
+In a private retail session both `@sudo teleloc` and `@sudo telepoi Holtburg`
+displayed a green confirmation and a pink Audit broadcast. `@sudo banlist`
+returned the empty-list message. See the [command audit](staff-command-matrix.md)
+for per-command evidence and unavailable routes.
+
+A private retail test used a corpse with ten normal arrows and a split
+of nine into the main bag. With Decal active the server rejected 16
+additional requests as busy and four for invalid counts. After logout
+and a new login the saved stacks still held nine and one. This checks
+one specific sequence on a test fixture with modified loot.
+
+In the same isolated world a second loot fixture supplied a Strength Other I
+scroll. Taking it from the corpse and using it in the main pack opened the
+spellbook with the learned spell. The saved player had spell 1 and the
+scroll had a removed placement. The authenticated scroll tests cover reentry.
+
+### Keys and stored keys
+
+ACE `Key.HandleActionUseOnTarget` and `UnlockerHelper` govern type 22 keys.
+BetterACE extends Bool 62 to locked doors and chests without codes. WCID
+30258 has that flag and one use. WCID 25972 has three uses and requires
+DecrepitTowerKey. The casino keyrings are multi-use type 22 keys. The
+simulation holds the target while the item operation is pending. A failed
+unlock preserves the key. Successful use decrements finite Structure and
+Value or removes the spent item. The public Locked update uses the target's
+property sequence. Lock state is transient and follows region activation.
+
+Three isolated UDP sessions with the approved pack verified a single
+public unlock and removal of the spent key. The Shimmering Skeleton Key
+unlocked an uncoded Academy door with a fixture lock and the authored
+Holtburg Pathwarden chest. The matching Pathwarden Key also unlocked that
+chest. Run the cases in `game_runtime/tests/entered/healing/keys.rs`
+individually because the game installs treasure tables once per process.
+
+Chest support is limited to admitted physical roots. Unlocking leaves the
+chest closed. Opening, looting, linked child chests and spawned child chests
+require further work. See [the data audit](world-object-data-audit.md)
+for the distinction between pack data and admission.
+
+Storage rings are type 44 tools. ACE-World 0.9.295 supplies paired recipes
+for 11 rings. Insertion spends one Structure and one matching key, with a
+limit of 24 stored keys. Extraction uses tool 9295 and decrements NumKeys
+without restoring wear. A ring at zero Structure can still yield its keys.
+See `game_runtime/crafting/catalog/tests.rs` and simulation
+`tests/crafting/keyrings.rs`.
+
+Runtime `region_activation/startup/events.rs` loads 700 events from the
+accepted release for generators and NPC actions. Generator tests cover
+ordinary, real-time, day, night and event schedules, including pending
+spawns when an event ends. Stock-client playback remains unverified.
+
 ## DDD login integration — 2026-10-09
 
 The live authenticated roster path now queues CharacterList and ServerName in
@@ -174,18 +394,18 @@ records; neither checkpoint is a game-client qualification.
 | Area | Implemented evidence | Remaining boundary |
 |---|---|---|
 | Protocol | Pinned official C# golden vectors; full named opcode catalogs, character/property/DDD/movement/object/social codecs, bounded peer driver and paired UDP worker | Complete production lifecycle composition, remaining payload/action families, full replication and stock-client transcript qualification |
-| Accounts | Bounded Argon2id workers; canonical PostgreSQL accounts; race-safe optional auto-creation (default on); durable account-ban verdict/write/expiry and post-cookie ban response; generation-fenced account/session drain | Complete stock-client character flow, issuer-detach Audit recovery and production service composition |
+| Accounts | Bounded Argon2id workers; canonical SQLite accounts; race-safe optional auto-creation (default on); durable account-ban verdict/write/expiry and post-cookie ban response; generation-fenced account/session drain | Complete stock-client character flow, issuer-detach Audit recovery and production service composition |
 | Assets | Bounded archive/outdoor readers plus full XPTable, SkillTable and CharGen readers; real portal tables prepared for 38 skills and 13 heritages | Motion/setup/animation/cell/BSP/environment decoders now have oracle and real-asset evidence; movement response, collision admission and portal traversal remain uncomposed |
 | Physics/world | Single-owner synthetic motion/PvE/door orchestration plus source-backed GDLE BSP placement/contact queries | Authentic AC motion/physics and stock-client reconciliation; no SIMD conversion is qualified yet |
 | Runtime | Dedicated simulation owner; bounded command/result delivery and kernel recovery; tested UDP-to-progression-to-primary-reply path; separate content/save adapters | Composed gameplay lifecycle, accepted/rejected action routing, projections, asset loading and save integration |
 | Content | Typed full weenie property families; native TOML/binary round trips; immutable revisioned catalogs and indexes | Runtime instantiation/spawning and system-specific interpretation |
 | Content Studio | Polished egui weenie editor, Rust EmoteScript, native loot profiles, DAT static model/palette/ClothingBase inspector, authoring helpers, safe TOML saves, legacy conversion and incremental mapped-pack builds | Full EmoteScript/client renderer parity, runtime loot/pack publication and non-Linux SQL staging; Windows/macOS validation outstanding |
 | Imports | Checked ACE Entity/Lifestoned JSON; isolated MariaDB execution of unchanged weenie SQL, all 24 weenie/property tables, count/hash manifest | Complete pinned release now converts without table loss; runtime interpretation/admission of all systems remains unfinished |
-| Storage | Binary aggregate PostgreSQL schema, migrations, revision CAS, atomic/idempotent operations, durable candidate journal and quarantine | Frozen player/item/corpse/housing schemas, identity/ownership constraints and fenced transactions now exist; full gameplay mutation integration remains unfinished |
+| Storage | Binary aggregate SQLite schema, migrations, revision CAS, atomic/idempotent operations, durable candidate journal and quarantine | Frozen player/item/corpse/housing schemas, identity/ownership constraints and fenced transactions now exist; full gameplay mutation integration remains unfinished |
 | Live content | Direct candidate insert and reviewed host inbox share a trigger journal; mixed typed world/weenie/profile/ClothingBase deltas, explicit tombstones, bounded validation, durable accepted heads and atomic mapped generation delivery. Accepted delta keys schedule affected occupied regions; owner-fenced plain static add/remove and visibility retirement preserve old actors and durable trees. Same-profile generators can issue future intents at the new revision. | Complex NPC/generator root migration, structural generator-profile edits, existing-actor replacement and ClothingBase appearance refresh remain held. Approved-DAT occupied-client add/remove replay is not yet qualified; pack acceptance alone is not gameplay. |
 | Save fairness | Dedicated OS thread/current-thread runtime, reserved writer connection, dirty-age preservation, bounded critical bursts and alternating routine/offline queues | Composition with gameplay ownership and logout; production health export/load qualification |
-| Mapped packs | Streaming immutable `.bace` compiler, bounded authenticated indexes, lazy payload integrity checks, base/delta lookup, tombstones, restartable manifests; PostgreSQL accepted-generation transaction | Complete-world aggregate compiler, bounded pack-I/O/region preparation and compaction now exist; world adoption, runtime publication and reader-safe reclamation remain uncomposed |
-| Offline ownership | PostgreSQL epoch fencing, login/logout CAS and idempotent offline cached-XP receipts | Full allegiance calculation, online XP routing, restart lease takeover and owned multi-character transactions |
+| Mapped packs | Streaming immutable `.bace` compiler, bounded authenticated indexes, lazy payload integrity checks, base/delta lookup, tombstones, restartable manifests; SQLite accepted-generation transaction | Complete-world aggregate compiler, bounded pack-I/O/region preparation and compaction now exist; world adoption, runtime publication and reader-safe reclamation remain uncomposed |
+| Offline ownership | SQLite epoch fencing, login/logout CAS and idempotent offline cached-XP receipts | Full allegiance calculation, online XP routing, restart lease takeover and owned multi-character transactions |
 | Host console | Authenticated loopback dashboard, reviewed TOML inbox with exact add/replace/remove preview and confirmation, bounded logs and reusable supervisor/child drain protocol | Gameplay drain composition; Windows private-ACL provisioning and platform qualification |
 | Clothing | Native ClothingBase editor, bounded legacy mod JSON import/export, multi-part/texture/palette merges, supplied-DAT previews and a versioned pack record accepted through reviewed inbox | Runtime equipped-layer composition, game-world override lookup and observer appearance refresh remain unintegrated |
 
@@ -806,7 +1026,15 @@ The fellowship owner now emits the pinned ShareLoot disband Broadcast notice
 for each member after departure, with the whole batch preflighted before
 group removal. A focused source-order owner test passes; other loot permission
 notices and reward origins remain open.
-Shop stock now has a frozen V1 unplaced marker and a relational vendor mapping.
+The current SQLite runtime opens resident Shops from accepted content and
+keeps their default stock in memory. The authenticated Buy and Sell routes
+commit the player's item and balance changes in one world-epoch-fenced
+transaction before publishing the refreshed listing. The adjacent Shop UDP
+replay covers Pyreal and alternate-currency purchases, Pyreal sale payouts,
+and insufficient alternate currency.
+
+The earlier durable vendor backend introduced a frozen V1 unplaced marker
+and a relational vendor mapping.
 Its world-epoch/vendor-version fenced PostgreSQL operation commits the marker
 and item forest together, rejects missing descendants without a journal
 receipt, and replays exact requests. A bounded cold loader checks the complete
@@ -826,8 +1054,7 @@ checkpoint creates its exact V5 world source and stock marker. The same test
 loads the SQL source/head/forest into a fresh pinned region, checks no generic
 Creature or stock duplication, and rejects a forged generated-parent origin.
 Production NPC random composition now binds the authoritative root for this
-checkpoint; native quest/event catalogs remain absent and scripted definitions
-that require them stay fail closed. A distinct vendor listing correlation lane
+checkpoint. Startup loads native quest and event definitions into the NPC service. A distinct vendor listing correlation lane
 (`0x58`) prevents visibility receipt collision, with a concurrent receipt test.
 Buy/Sell and alternate currency remain unsupported. Transient-only vendors are
 held until a durable vendor parent exists.
@@ -948,13 +1175,34 @@ appraised selection. The yaw-only pose and absent client playback still limit
 the compatibility claim.
 The in-world staff ingress now audits the concrete simulation, staff-service
 and shard command routes before reserving a player snapshot. Catalog-only and
-parsed-only commands, including the teleport text family, remain Unsupported
-instead of holding an unhandled pending action; `sudo` unwraps the same owner
-gate. The selected `@targetloc` route remains available while its explicit-GUID
+parsed-only commands such as `@teledist` remain Unsupported. The `sudo`
+wrapper uses the same owner gate. The selected `@targetloc` route remains available while its explicit-GUID
 form stays unsupported. An unavailable staff line now receives a bounded
 private unsupported response and leaves the authenticated session entered;
 it does not fall through to the generic unknown-action disconnect. This is a
 route audit, not a claim that every catalog entry executes.
+
+A Developer or Admin character can enter `@telepoi Holtburg` or
+`@teleloc 0xA9B40019 84 7.1 94.0`. An ordinary character on a Developer or
+Admin account can use `@sudo telepoi Holtburg`. The authenticated account must
+already have the necessary access. Use `@telepoi list` for names. The Developer
+routes also include `@teledungeon` and `@telexyz`. An explicit LOC takes a hex
+cell and optional rotation in w, x, y, z order. XYZ requires a decimal cell
+and all four rotation values in x, y, z, w order. Pinned ACE sources are
+`AdminCommands.HandleTeleportLOC`, `AdminCommands.HandleTeleportPoi` and
+`DeveloperCommands.HandleDebugTeleportXYZ`. Approved-data UDP tests
+`developer_teleloc_uses_*` and `developer_telepoi_uses_*` check movement from
+the Academy to Holtburg through the durable portal and materialization path.
+
+Sentinels can use `@teleto Player Name` to go to an online player,
+`@teletome Player Name` to bring the player, and `@telereturn Player Name`
+to send them back. The target must still have the captured session and
+character when the simulation accepts the command. The return point is saved
+on bring and consumed by a successful return. The simulation and placement
+tests cover this contract. Live two-client testing remains outstanding.
+Mass teleport (`@teleallto`) and arbitrary saved positions (`@teletype`)
+remain unsupported.
+
 The broader catalog still has
 unimplemented compatible families. Pinned `@show-allegiances` is held because
 its console-only full-chain output needs a complete allegiance-registry snapshot and host-console
@@ -1094,15 +1342,43 @@ approved-DAT, PostgreSQL and real-UDP regression now confirms wand equip and
 dequip, the exact client inventory event, and committed placement even when
 both GameActions reuse the payload counter.
 
-The self-target Healing Kit `UseWithTarget` route now requires trained Healing,
+### Overlapping player stack transfers
+
+Pinned ACE `Player_Inventory.HandleActionPutItemInContainer` and
+`DoHandleActionStackableSplitToContainer` distinguish a move from a split.
+A newer packet number alone does not authorize a debit. The simulation
+rechecks the open view, held inventory, source quantity and destination,
+including fresh identities outside the player's inventory. The save adapter
+compares the proposed quantity to the frozen source before any overlay.
+
+Simulation `tests/inventory_commands/stacks.rs` covers both orderings of
+a move and increasing split requests. Runtime
+`game_runtime/tests/entered/inventory/stack_overlap.rs` covers an open
+corpse with ten arrows, rejection of stale, busy or overdrawn requests,
+and the total across a merge, logout and fresh durable load.
+
+### Healing kits and consumables
+
+ACE `WorldObjects/Healer.cs` and `Food.cs` use Int89 to choose the affected
+pool. All 25 native kits select health, stamina or mana through 2, 4 or 6.
+Three Eternal kits keep their unlimited-use flag and signed Structure -1
+when moved and saved. Food includes signed boosts and self enchantments.
+See runtime `tests/game_inventory.rs`, `game_runtime/appraisal/consumables.rs`
+and simulation `kernel/healing_kits`. Items with no boost or spell are unsupported.
+
+The self-target Healing Kit `UseWithTarget` route requires trained Healing,
 waits for approved-DAT heal motion, spends Structure and template-derived Value
-after the motion even on a failed skill roll, and commits the kit and player
-vital atomically before UseDone. A real-UDP/PostgreSQL regression observes
+on finite kits even on a failed skill roll, and commits the kit, player
+vitals and eligible Healing skill advancement atomically before UseDone. A real-UDP/PostgreSQL regression observes
 Structure 3 to 2, Value 90 to 60, correct output order, and graceful logout.
 It also exposed a trailing Ready animation hook that blocked actor retirement;
-the owner now drains all callbacks for its exact return token. Other-player
-healing, ACE's NextUseTime combat-mode delay and proficiency gain remain
-unsupported. A charged mana stone now has a bounded owned-item target route
+the owner now drains all callbacks for its exact return token. The two-player UDP test in
+`game_runtime/tests/entered/healing/other.rs` now verifies healing another
+player, a single patient notice and the deferred switch to melee after UseDone.
+The scroll tests in the same directory cover ACE `Scroll.ActOnUse` and
+`Player_Spells.LearnSpellWithNetworking`. The player and consumed scroll
+share a durable operation. A known spell leaves the item intact.
+A charged mana stone now has a bounded owned-item target route
 with simulation ownership and a two-item durable commit. Equipped-item empty
 extraction and self-target distribution remain unsupported; no retail or
 PostgreSQL end-to-end test has run for this route. The current 2026-10-13

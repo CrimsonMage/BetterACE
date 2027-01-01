@@ -1,0 +1,255 @@
+use super::*;
+use crate::{
+    HousingAction, HousingCommand, HousingCommandOutcome, HousingDecision, HousingEntry,
+    HousingInteraction,
+};
+use bace_gameplay_api::{HousingRejection as E, HousingRequest};
+use bace_housing::HousingActor;
+
+impl Kernel {
+    pub fn pop_housing_outcome(&mut self) -> Option<HousingCommandOutcome> {
+        self.housing_outcomes.pop_front()
+    }
+
+    pub(in crate::kernel) fn housing_command(
+        &mut self,
+        command: HousingCommand,
+    ) -> HousingCommandOutcome {
+        let result = match command.action {
+            HousingAction::Evict { house, generation } => {
+                self.evict_house_access(house, generation);
+                Ok(HousingDecision::Finished)
+            }
+            HousingAction::Enter(entry) => self.enter_housing(*entry),
+            HousingAction::Prepare { operation, grants } => {
+                self.prepare_live_housing(operation, &grants)
+            }
+            HousingAction::Confirm {
+                actor_revision,
+                household,
+                inventory,
+            } => self.finish_live_housing(
+                household.operation,
+                Some((household, actor_revision)),
+                inventory,
+            ),
+            HousingAction::Reject {
+                operation,
+                inventory,
+            } => self.reject_live_housing(operation, inventory),
+        };
+        HousingCommandOutcome {
+            correlation: command.correlation,
+            result,
+        }
+    }
+
+    fn enter_housing(&mut self, entry: HousingEntry) -> Result<HousingDecision, E> {
+        let HousingEntry {
+            context,
+            registration,
+            source_revision,
+            interaction,
+            account_age,
+            previous_purchase,
+            owns_house,
+            now,
+        } = entry;
+        let house = registration.state.house;
+        let slumlord = registration.slumlord;
+        if let HousingInteraction::Container(container, close_only) = &interaction {
+            return self
+                .use_house_container(
+                    context,
+                    &registration,
+                    source_revision,
+                    *container,
+                    *close_only,
+                )
+                .map(HousingDecision::Container);
+        }
+        let uses_slumlord = matches!(
+            interaction,
+            HousingInteraction::Profile
+                | HousingInteraction::Change(
+                    HousingRequest::Buy { .. } | HousingRequest::Rent { .. },
+                    _
+                )
+        );
+        if uses_slumlord {
+            let block = ((slumlord.0 >> 12) & 0xffff) as u16;
+            if self
+                .region_content_heads
+                .get(&block)
+                .is_none_or(|(_, revision, _)| *revision != source_revision)
+            {
+                return Err(E::StaleView);
+            }
+            self.authorize_vendor_use(context, slumlord)
+                .map_err(|_| E::OutOfRange)?;
+        } else if !matches!(interaction, HousingInteraction::Due { .. }) {
+            self.characters
+                .authorize(context, self.world.body(context.actor).is_ok())
+                .map_err(|_| E::NotBound)?;
+        }
+        let owns_this = registration.state.owner == Some(context.actor);
+        let rules = &registration.rules;
+        let level = self
+            .characters
+            .native_services(context.actor)
+            .ok_or(E::NotBound)?
+            .level;
+        let allegiance = self.allegiance_relation(context.actor);
+        let monarch = allegiance.is_some_and(|a| a.monarch == context.actor);
+        let allegiance_rank = allegiance.map_or(0, |a| a.rank);
+        let requirements = level >= rules.minimum_level
+            && (!rules.requires_monarch || monarch)
+            && allegiance_rank >= rules.minimum_rank;
+        let revision = self
+            .characters
+            .get(context.actor)
+            .ok_or(E::NotBound)?
+            .revision();
+        if matches!(interaction, HousingInteraction::Profile) {
+            return Ok(HousingDecision::Read);
+        }
+        if matches!(interaction, HousingInteraction::Query) {
+            return (owns_this || registration.owner_account == Some(context.account.0))
+                .then_some(HousingDecision::Read)
+                .ok_or(E::NotOwner);
+        }
+        if revision == u64::MAX {
+            return Err(E::Overflow);
+        }
+        self.register_housing(registration)?;
+        let admitted = match interaction {
+            HousingInteraction::Change(request, payments) => {
+                let actor = HousingActor {
+                    actor: context.actor,
+                    account: context.account.0,
+                    level,
+                    monarch,
+                    allegiance_rank,
+                    account_age_seconds: account_age,
+                    previous_purchase,
+                    owns_house,
+                    in_range: uses_slumlord,
+                };
+                self.propose_housing_inner(context, request, actor, &payments, now, false)
+                    .map(Some)
+            }
+            HousingInteraction::Due { enabled } if owns_this => {
+                self.propose_due_housing_rent(house, now, enabled, requirements)
+            }
+            _ => Err(E::NotOwner),
+        };
+        match admitted {
+            Ok(Some(operation)) => {
+                let ticket = self
+                    .take_housing_proposal()
+                    .filter(|ticket| ticket.operation == operation)
+                    .expect("scoped live housing owns its proposal");
+                let revision = self
+                    .characters
+                    .get(context.actor)
+                    .expect("accepted housing participant")
+                    .revision();
+                Ok(HousingDecision::Reserved(Box::new(ticket), revision))
+            }
+            other => {
+                self.housing.unregister(house)?;
+                other.map(|_| HousingDecision::Read)
+            }
+        }
+    }
+
+    fn prepare_live_housing(
+        &mut self,
+        operation: u64,
+        grants: &[bace_inventory::InventoryItem],
+    ) -> Result<HousingDecision, E> {
+        let ticket = self
+            .housing
+            .pending_ticket(operation)
+            .ok_or(E::StaleView)?
+            .clone();
+        if !crate::housing_commands::grant_template_valid(&ticket, grants)
+            || grants
+                .iter()
+                .any(|item| !self.available_generator_id(item.id))
+        {
+            return Err(E::InvalidPayment);
+        }
+        let binding = self
+            .prepare_housing_checkout(&ticket, grants)
+            .map_err(|_| E::InvalidPayment)?;
+        let inventory = binding.inventory_operation();
+        if self.inventory.claim(inventory).is_err() {
+            self.reject_housing_payment(&binding)
+                .map_err(|_| E::StaleView)?;
+            self.housing.unregister(ticket.proposal.after.house)?;
+            return Err(E::StaleView);
+        }
+        let inventory = self
+            .inventory
+            .pending_ticket(inventory)
+            .expect("claimed housing inventory");
+        Ok(HousingDecision::Prepared(Box::new((
+            binding,
+            inventory.clone(),
+        ))))
+    }
+
+    fn reject_live_housing(
+        &mut self,
+        operation: u64,
+        inventory: Option<crate::HousingPaymentBinding>,
+    ) -> Result<HousingDecision, E> {
+        let house = self
+            .housing
+            .pending_ticket(operation)
+            .ok_or(E::StaleView)?
+            .proposal
+            .after
+            .house;
+        if let Some(binding) = inventory {
+            self.reject_housing_payment(&binding)
+                .map_err(|_| E::StaleView)?;
+        } else {
+            self.reject_housing(operation)?;
+        }
+        self.housing.unregister(house)?;
+        Ok(HousingDecision::Finished)
+    }
+
+    fn finish_live_housing(
+        &mut self,
+        operation: u64,
+        receipt: Option<(crate::HousingReceipt, u64)>,
+        inventory: Option<(crate::HousingPaymentBinding, crate::InventoryReceipt)>,
+    ) -> Result<HousingDecision, E> {
+        let (household, actor_revision) = receipt.ok_or(E::StaleView)?;
+        let ticket = self.housing.pending_ticket(operation).ok_or(E::StaleView)?;
+        let actor = ticket.actor;
+        if self.characters.reserved(actor)
+            || self
+                .characters
+                .get(actor)
+                .is_none_or(|p| p.revision() != actor_revision)
+        {
+            return Err(E::StaleView);
+        }
+        if let Some((binding, inventory)) = inventory {
+            self.confirm_housing_payment(&binding, household, &inventory)
+                .map_err(|_| E::StaleView)?;
+        } else {
+            self.confirm_housing_committed(household)?;
+        }
+        self.characters
+            .touch_auxiliary(actor)
+            .map_err(|_| E::Overflow)?;
+        self.invalidate_house_containers(household.house, household.generation);
+        self.housing.unregister(household.house)?;
+        Ok(HousingDecision::Finished)
+    }
+}

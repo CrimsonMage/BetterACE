@@ -5,4 +5,6 @@ pub struct PlayerSummary {
     pub account_id: u64,
     pub name: String,
     pub slot: u16,
+    pub delete_at: Option<u64>,
+    pub roster_revision: i64,
 }

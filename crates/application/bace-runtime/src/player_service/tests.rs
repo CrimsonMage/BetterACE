@@ -1,4 +1,4 @@
-//! Real PostgreSQL leases and routine saves with authored geometry/capabilities.
+//! Real SQLite leases and routine saves with authored geometry/capabilities.
 //! Packet assertions exercise server-side entry only; no client qualification.
 use super::*;
 use crate::{
@@ -16,6 +16,7 @@ pub(crate) mod cluster;
 mod detach;
 mod entry;
 pub(crate) mod fixture;
+mod roster;
 mod turbine;
 async fn receive<T>(receiver: &std::sync::mpsc::Receiver<T>) -> T {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -35,7 +36,7 @@ async fn receive<T>(receiver: &std::sync::mpsc::Receiver<T>) -> T {
 #[tokio::test]
 async fn admission_online_entry_and_owned_routine_save_use_one_accepted_owner() {
     let cluster = cluster::Cluster::start();
-    let store = bace_db_postgres::PgStore::connect(&cluster.url(), 4)
+    let store = bace_db_sqlite::SqliteStore::connect(&cluster.url(), 4)
         .await
         .unwrap();
     store.migrate().await.unwrap();
@@ -168,8 +169,17 @@ async fn admission_online_entry_and_owned_routine_save_use_one_accepted_owner() 
         panic!("loaded")
     };
     assert_eq!(loaded.lease.state, OwnershipState::Loading);
+    assert_eq!(loaded.identity.alias, actor);
+    assert!(loaded.identity.guid.is_durable());
+    assert_eq!(
+        store.identity_for_guid(loaded.identity.guid).await.unwrap(),
+        Some(loaded.identity)
+    );
+    service.record_character_selection(key, 12);
+    assert!(!service.precedes_character_selection(key, 13));
     assert!(service.finish_online(key).await.is_err());
-    let (kernel, prepared) = fixture::fixture(binding);
+    let (kernel, mut prepared) = fixture::fixture(binding);
+    prepared.identity = Some(loaded.identity);
     let worker = SimulationWorker::spawn(
         kernel,
         SimulationConfig {
@@ -191,13 +201,14 @@ async fn admission_online_entry_and_owned_routine_save_use_one_accepted_owner() 
         "world acceptance is not Online lease acknowledgment"
     );
     let work = service.begin_io(key, PlayerIoAction::Online).unwrap();
-    let Ok(PlayerIoResult::Online(online)) = service
+    let Ok(PlayerIoResult::Online(receipt)) = service
         .accept_io(work.execute().await)
         .unwrap_or_else(|_| panic!("I/O owner"))
     else {
         panic!("online")
     };
-    let receipt = store.online_login_receipt(online).await.unwrap();
+    let online = receipt.lease;
+    assert_eq!(receipt.total_logins, 1);
     service.install_login_receipt(key, receipt).unwrap();
     assert_eq!(online.state, OwnershipState::Online);
     assert_eq!(service.finish_online(key).await.unwrap(), online);
@@ -291,8 +302,13 @@ async fn admission_online_entry_and_owned_routine_save_use_one_accepted_owner() 
             .unwrap()
     );
     let capture = receive(worker.player_snapshot_outcomes()).await;
-    assert!(capture.result.is_ok());
-    routine.accept_capture(capture, 6_000).unwrap();
+    assert_eq!(
+        capture.result.as_ref().unwrap().identity(),
+        Some(loaded.identity)
+    );
+    routine
+        .accept_capture(capture, Duration::from_secs(6), 6_000)
+        .unwrap();
     let saves = spawn_save_worker(store.clone(), SaveWorkerConfig::default()).unwrap();
     assert_eq!(
         routine
@@ -401,6 +417,10 @@ async fn admission_online_entry_and_owned_routine_save_use_one_accepted_owner() 
     let loaded_again = service.load(key, actor.0).await.unwrap();
     assert_eq!(loaded_again.player.ui.spellbook_filters, 8);
     assert_eq!(loaded_again.lease.epoch, offline.epoch + 1);
+    assert_eq!(loaded_again.identity, loaded.identity);
+    service.record_character_selection(key, 31);
+    assert!(service.precedes_character_selection(key, 13));
+    assert!(!service.precedes_character_selection(key, 32));
     service.abort_loading(key).await.unwrap();
     let exit = worker.shutdown_recover().unwrap();
     assert!(exit.kernel.character(actor).is_none());
@@ -429,27 +449,33 @@ fn entered_requires_exact_binding_and_retains_next_request_under_output_pressure
         kernel.apply_ui(context, bace_gameplay_api::UiRequest::Filters(3)),
         Err(bace_gameplay_api::UiError::BeforeEntry)
     );
-    kernel
-        .try_enqueue(Command::PlayerEntered(
-            bace_simulation::PlayerEnteredRequest {
-                correlation: 8,
-                binding: CharacterBinding {
-                    session: bace_gameplay_api::SessionId(90),
-                    ..binding
+    let first = 8;
+    let next = first + bace_simulation::PLAYER_ADMISSION_BATCH as u64;
+    let stale = CharacterBinding {
+        session: bace_gameplay_api::SessionId(90),
+        ..binding
+    };
+    for correlation in first..next {
+        kernel
+            .try_enqueue(Command::PlayerEntered(
+                bace_simulation::PlayerEnteredRequest {
+                    correlation,
+                    binding: stale,
                 },
-            },
-        ))
-        .unwrap_or_else(|_| panic!("bounded owner command"));
+            ))
+            .unwrap_or_else(|_| panic!("bounded owner command"));
+    }
     kernel
         .try_enqueue(Command::PlayerEntered(
             bace_simulation::PlayerEnteredRequest {
-                correlation: 9,
+                correlation: next,
                 binding,
             },
         ))
         .unwrap_or_else(|_| panic!("bounded owner command"));
     kernel.step().unwrap();
     kernel.step().unwrap();
+    assert_eq!(kernel.queued_commands(), 1);
     assert_eq!(
         kernel.apply_ui(
             bace_gameplay_api::ActionContext {
@@ -460,13 +486,15 @@ fn entered_requires_exact_binding_and_retains_next_request_under_output_pressure
         ),
         Err(bace_gameplay_api::UiError::BeforeEntry)
     );
-    let wrong = kernel.take_player_entered_outcome().unwrap();
-    assert_eq!(wrong.correlation, 8);
-    assert_eq!(wrong.result, Err(bace_gameplay_api::UiError::Ownership));
+    for correlation in first..next {
+        let wrong = kernel.take_player_entered_outcome().unwrap();
+        assert_eq!((wrong.correlation, wrong.binding), (correlation, stale));
+        assert_eq!(wrong.result, Err(bace_gameplay_api::UiError::Ownership));
+    }
     assert!(kernel.peek_player_entered_outcome().is_none());
     kernel.step().unwrap();
     let accepted = kernel.take_player_entered_outcome().unwrap();
-    assert_eq!(accepted.correlation, 9);
+    assert_eq!((accepted.correlation, accepted.binding), (next, binding));
     assert_eq!(accepted.result, Ok(()));
     assert!(
         kernel

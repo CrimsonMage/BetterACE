@@ -310,16 +310,20 @@ impl GameRuntime {
                 )
             }
             Owner::Inventory(ticket) => {
+                let player = if let Some(ceremony) = &ticket.enlightenment {
+                    super::enlightenment::freeze_ceremony(
+                        &player,
+                        ceremony,
+                        ticket.inventory.proposal.actor_burden,
+                    )?
+                } else {
+                    player
+                };
                 let mut items = self.online_saves.operation_inventory_baselines(snapshot)?;
                 if let Some(super::giving::Gift::Built(gift)) = &work.gift {
                     items.extend(gift.frozen.clone());
                 }
-                let others = [bace_persistence::SaveSnapshot {
-                    object_id: actor.0,
-                    mutation_revision: player.player.entity.mutation_revision,
-                    expected_version: version,
-                    bytes: player.encode().map_err(|e| e.to_string())?,
-                }];
+                let other = self.online_saves.inventory_operation_player_row(&player)?;
                 let positions = BTreeMap::new();
                 let pending = freeze_inventory_stage(NpcInventoryStageInput {
                     binding,
@@ -332,7 +336,7 @@ impl GameRuntime {
                         operation_id: "npc-inventory-replaced",
                         proposal: &ticket.inventory.proposal,
                         items: &items,
-                        other_snapshots: &others,
+                        other_snapshots: other.as_slice(),
                         leases: &[lease],
                         storage_views: &[],
                         admitted_positions: &positions,

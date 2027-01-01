@@ -526,6 +526,7 @@ fn reserved_id_door() -> bace_simulation::PreparedDoor {
         },
         initially_open: false,
         initially_locked: false,
+        lock_code: None,
         reset_interval_ticks: None,
         use_radius: 5.0,
         open: bace_simulation::PreparedDoorAnimation {

@@ -2,10 +2,27 @@
 //! from the accepted item; StructureUnitValue comes from the cached template.
 use bace_content::WeenieV1;
 use bace_entity::EntityVital;
-use bace_simulation::PreparedHealingKit;
+use bace_simulation::{PreparedConsumable, PreparedHealingKit};
 
-pub(super) fn profile(item: &WeenieV1, template: &WeenieV1) -> Result<PreparedHealingKit, String> {
-    if item.weenie_type != 28 || template.weenie_type != 28 || item.weenie_id != template.weenie_id
+// PropertyAttribute2nd current vital IDs, as used by retail ItemExamineUI.cpp
+// Appraisal_ShowBoostValues and ACE Food.BoostVital. Existing custom kits can
+// still use the maximum-vital IDs accepted by Creature.GetCreatureVital.
+fn vital(id: i32) -> Result<EntityVital, String> {
+    match id {
+        1 | 2 => Ok(EntityVital::Health),
+        3 | 4 => Ok(EntityVital::Stamina),
+        5 | 6 => Ok(EntityVital::Mana),
+        _ => Err("unsupported BoosterEnum".into()),
+    }
+}
+
+pub(in crate::game_runtime) fn profile(
+    item: &WeenieV1,
+    template: &WeenieV1,
+) -> Result<PreparedHealingKit, String> {
+    if !matches!(item.weenie_type, 18 | 28)
+        || template.weenie_type != item.weenie_type
+        || item.weenie_id != template.weenie_id
     {
         return Err("healing kit source identity".into());
     }
@@ -17,12 +34,50 @@ pub(super) fn profile(item: &WeenieV1, template: &WeenieV1) -> Result<PreparedHe
             .find(|property| property.id == id)
             .map(|property| property.value)
     };
-    let vital = match int(item, 89) {
-        Some(1) => EntityVital::Health,
-        Some(3) => EntityVital::Stamina,
-        Some(5) => EntityVital::Mana,
-        _ => return Err("unsupported healing kit BoosterEnum".into()),
-    };
+    let unlimited_use = item
+        .properties
+        .bools
+        .iter()
+        .any(|property| property.id == 63 && property.value);
+    let activation = Some(crate::player_assets::prepare_item_activation_requirements(
+        item,
+    )?);
+    if item.weenie_type == 18 {
+        let did = |id| {
+            item.properties
+                .data_ids
+                .iter()
+                .find(|p| p.id == id)
+                .map_or(0, |p| p.value)
+        };
+        let sound = match did(23) {
+            0 => 0x40,
+            value => value,
+        };
+        let vital = int(item, 89).filter(|v| *v != 0).map(vital).transpose()?;
+        if vital.is_none() && did(28) == 0 {
+            return Err("no authored consumable effect".into());
+        }
+        let boost_value = match vital {
+            Some(_) => int(item, 90).ok_or("missing consumable BoostValue")?,
+            None => 0,
+        };
+        return Ok(PreparedHealingKit {
+            vital,
+            boost_value,
+            consumable: Some(PreparedConsumable {
+                sound,
+                spell: None,
+                scroll: None,
+            }),
+            healkit_mod: 1.0,
+            unlimited_use,
+            max_structure: None,
+            template_value: None,
+            activation,
+        });
+    }
+    let vital = vital(int(item, 89).ok_or("missing healing BoosterEnum")?)?;
     let healkit_mod = item
         .properties
         .floats
@@ -33,11 +88,6 @@ pub(super) fn profile(item: &WeenieV1, template: &WeenieV1) -> Result<PreparedHe
     if !healkit_mod.is_finite() || !(0.0..=1000.0).contains(&healkit_mod) {
         return Err("healing kit HealkitMod invalid".into());
     }
-    let unlimited_use = item
-        .properties
-        .bools
-        .iter()
-        .any(|property| property.id == 63 && property.value);
     let max_structure = int(template, 91)
         .map(|value| u32::try_from(value).map_err(|_| "negative template MaxStructure"))
         .transpose()?
@@ -49,13 +99,14 @@ pub(super) fn profile(item: &WeenieV1, template: &WeenieV1) -> Result<PreparedHe
         return Err("depleted healing kit Structure".into());
     }
     Ok(PreparedHealingKit {
-        vital,
+        vital: Some(vital),
+        consumable: None,
         boost_value: int(item, 90).unwrap_or(0),
         healkit_mod,
         unlimited_use,
         max_structure,
         template_value,
-        activation: None,
+        activation,
     })
 }
 
@@ -83,7 +134,7 @@ mod tests {
         ]);
         let mut item = template.clone();
         item.properties.ints.extend([
-            Property { id: 89, value: 1 },
+            Property { id: 89, value: 2 },
             Property { id: 90, value: 20 },
             Property { id: 92, value: 1 },
         ]);
@@ -98,11 +149,11 @@ mod tests {
             value: 1.3,
         });
         let p = profile(&item, &template).unwrap();
-        assert_eq!(p.vital, EntityVital::Health);
+        assert_eq!(p.vital, Some(EntityVital::Health));
         assert_eq!(p.boost_value, 20);
         assert_eq!(p.max_structure, Some(3));
         assert_eq!(p.template_value, Some(100));
         assert!(!p.unlimited_use);
-        assert!(p.activation.is_none());
+        assert!(p.activation.is_some());
     }
 }

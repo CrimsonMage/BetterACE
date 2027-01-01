@@ -260,7 +260,8 @@ impl<S: GeneratorRepository> GeneratorService<S> {
                 set(
                     &mut source.entity.state.properties.ints,
                     92,
-                    i32::try_from(structure).map_err(|_| "retirement structure overflow")?,
+                    crate::game_inventory::stored_structure(structure)
+                        .map_err(|_| "retirement structure overflow")?,
                 );
             } else {
                 source.entity.state.properties.ints.retain(|p| p.id != 92);

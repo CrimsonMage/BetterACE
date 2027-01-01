@@ -30,6 +30,12 @@ impl Magic {
         world
             .begin_motion(actor, token, chain.clone())
             .map_err(|_| CastRejection::MissingAssets)?;
+        // Retail ClientMagicSystem.FreeHandsAndCastSpell clears movement
+        // before windup. Style entry precedes the normal gesture/turn stop.
+        world
+            .body_mut(actor)
+            .map_err(|_| CastRejection::MissingActor)?
+            .stop_motion();
         attempt.motion_sequence_offset = 2;
         attempt.style_entry = Some(StyleEntry {
             completion: None,

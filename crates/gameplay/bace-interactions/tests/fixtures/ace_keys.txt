@@ -1,0 +1,23 @@
+# ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b LockHelper.Unlock + UnlockerHelper.ConsumeUnlocker
+# target|lock|open|locked|key|any|unlimited|uses|value|base|max|result|locked|uses|value|consumed
+door|prisonkey|0|1|PrisonKey|0|0|3|100|100|3|UnlockSuccess|False|2|67|False
+door|prisonkey|0|1|prisonkey|0|0|2|15|100|3|UnlockSuccess|False|1|0|False
+door|prisonkey|0|1|prisonkey|0|0|2|55|-90|3|UnlockSuccess|False|1|55|False
+door|prisonkey|0|1|prisonkey|0|0|2|33|5|-|UnlockSuccess|False|1|28|False
+door|prisonkey|0|1|prisonkey|0|0|2|33|-|3|UnlockSuccess|False|1|33|False
+door|prisonkey|0|1|wrong|0|0|3|100|100|3|IncorrectKey|True|3|100|False
+door|prisonkey|1|1|wrong|0|0|3|100|100|3|Open|True|3|100|False
+door|prisonkey|0|0|wrong|0|0|3|100|100|3|IncorrectKey|False|3|100|False
+door|prisonkey|0|0|prisonkey|0|0|3|100|100|3|AlreadyUnlocked|False|3|100|False
+chest|-|1|1|-|1|0|1|0|0|1|IncorrectKey|True|1|0|False
+door|westarmorydoors|0|1|westarmorydoors|0|1|-|100|100|-|UnlockSuccess|False||100|False
+door|westarmorydoors|0|1|westarmorydoors|0|1|1|100|100|1|UnlockSuccess|False|1|100|False
+chest|grandcasinokey|0|1|grandcasinokey|0|0|25|0|0|25|UnlockSuccess|False|24|0|False
+chest|grandcasinokey|0|1|grandcasinokey|0|0|1|0|0|25|UnlockSuccess|False|0|0|True
+chest|exquisitekey|0|1|grandcasinokey|0|0|25|0|0|25|IncorrectKey|True|25|0|False
+chest|exquisitekey|0|1|exquisitekey|0|0|25|0|0|25|UnlockSuccess|False|24|0|False
+chest|exquisitekey|0|1|-|1|0|1|0|0|1|UnlockSuccess|False|0|0|True
+chest|exquisitekey|0|1|_bohemund's_magic_key_|0|0|-|0|0|-|UnlockSuccess|False||0|False
+chest|exquisitekey|0|1|_BOHEMUND'S_MAGIC_KEY_|0|0|-|0|0|-|IncorrectKey|True||0|False
+chest|exquisitekey|0|1|-|0|0|-|0|0|-|IncorrectKey|True||0|False
+chest||0|1|-|1|0|1|1|1|1|UnlockSuccess|False|0|0|True

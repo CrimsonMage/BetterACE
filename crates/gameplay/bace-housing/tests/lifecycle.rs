@@ -145,3 +145,101 @@ fn permission_revocation_fences_open_storage_and_due_failures_keep_deadlines() {
     assert!(queue.acknowledge(ticket));
     assert!(queue.next_due(1000).is_none());
 }
+
+#[test]
+fn guests_and_storage_end_with_ownership_even_when_the_contents_remain() {
+    let owner = actor().actor;
+    let guest = Id(0x50000002);
+    let mut owned = propose_purchase(&state(), actor(), &rules(), &[coins(100)], 100)
+        .unwrap()
+        .after;
+    for change in [
+        PermissionChange::Guest {
+            player: guest,
+            storage: true,
+        },
+        PermissionChange::Open(true),
+        PermissionChange::HooksVisible(false),
+    ] {
+        owned = propose_permission(&owned, owner, change).unwrap().after;
+    }
+    let old_view = owned.open_view(guest, true).unwrap();
+    for vacant in [
+        propose_abandon(&owned, owner).unwrap().after,
+        propose_eviction(&owned).unwrap().after,
+    ] {
+        assert!(!vacant.open && vacant.hooks_visible && vacant.guests.is_empty());
+        assert!(!vacant.permits(guest, false) && !vacant.permits(guest, true));
+        assert!(propose_permission(&vacant, owner, PermissionChange::Open(true)).is_err());
+        let bought = propose_purchase(&vacant, actor(), &rules(), &[coins(100)], 200)
+            .unwrap()
+            .after;
+        assert!(!bought.permits(guest, false) && !bought.permits(guest, true));
+        assert!(bought.validate_view(old_view).is_err());
+    }
+}
+
+#[test]
+fn house_max_guests_limits_additions_without_blocking_revocation() {
+    let mut owned = propose_purchase(&state(), actor(), &rules(), &[coins(100)], 100)
+        .unwrap()
+        .after;
+    let next = |id| PermissionChange::Guest {
+        player: Id(id),
+        storage: false,
+    };
+    for i in 2..130 {
+        owned = propose_permission(&owned, actor().actor, next(0x50000000 + i))
+            .unwrap()
+            .after;
+    }
+    assert!(propose_permission(&owned, actor().actor, next(0x50000100)).is_err());
+    assert!(
+        propose_permission(&owned, actor().actor, PermissionChange::ClearGuests)
+            .unwrap()
+            .after
+            .guests
+            .is_empty()
+    );
+}
+
+#[test]
+fn monarchy_storage_downgrades_to_guest_and_expires_with_the_title() {
+    let owner = actor().actor;
+    let mut state = propose_purchase(&state(), actor(), &rules(), &[coins(100)], 100)
+        .unwrap()
+        .after;
+    for enabled in [true, false] {
+        state = propose_permission(
+            &state,
+            owner,
+            PermissionChange::AllegianceStorage {
+                monarch: owner,
+                enabled,
+            },
+        )
+        .unwrap()
+        .after;
+        assert_eq!(state.allegiance_monarch, Some(owner));
+        assert_eq!(
+            state.guests,
+            vec![HouseGuest {
+                player: owner,
+                storage: enabled
+            }]
+        );
+    }
+    let vacant = propose_eviction(&state).unwrap().after;
+    assert!(vacant.guests.is_empty() && vacant.allegiance_monarch.is_none());
+    let revoked = propose_permission(
+        &state,
+        owner,
+        PermissionChange::AllegianceGuest {
+            monarch: owner,
+            enabled: false,
+        },
+    )
+    .unwrap()
+    .after;
+    assert!(revoked.guests.is_empty() && revoked.allegiance_monarch.is_none());
+}

@@ -2,7 +2,7 @@
 //! `program_hash` is SHA-256 of the exact compiled template record (namespace1,
 //! original WCID) in the accepted manifest. Registration uses the same helper.
 use crate::npc_persistence::{NpcCheckpointBinding, restore_checkpoint};
-use bace_db_postgres::{PgStore, StoredNpcSourceHead};
+use bace_db_sqlite::{SqliteStore, StoredNpcSourceHead};
 use bace_emotes::{NativeLimits, NativeProgram};
 use bace_entity::{EntityProperties, PropertyFamily as F, PropertyValue as V};
 use bace_simulation::NpcSourceCheckpoint;
@@ -75,7 +75,7 @@ pub fn prepare_npc_source(
 /// one bounded page at a time later. Admission must suppress these IDs until
 /// `PreparedNpcRecovery` identifies live versus archived ownership.
 pub async fn pending_source_inventory(
-    store: &PgStore,
+    store: &SqliteStore,
     capacity: usize,
 ) -> Result<BTreeSet<EntityId>, String> {
     source_inventory(store, capacity, 0).await
@@ -83,19 +83,19 @@ pub async fn pending_source_inventory(
 /// Includes completed archived heads: finishing a script never resurrects its
 /// source. Only explicit later canonical live-source authority removes this tombstone.
 pub async fn suppressed_source_inventory(
-    store: &PgStore,
+    store: &SqliteStore,
     capacity: usize,
 ) -> Result<BTreeSet<EntityId>, String> {
     source_inventory(store, capacity, 1).await
 }
 pub async fn archived_source_inventory(
-    store: &PgStore,
+    store: &SqliteStore,
     capacity: usize,
 ) -> Result<BTreeSet<EntityId>, String> {
     source_inventory(store, capacity, 2).await
 }
 async fn source_inventory(
-    store: &PgStore,
+    store: &SqliteStore,
     capacity: usize,
     mode: u8,
 ) -> Result<BTreeSet<EntityId>, String> {
@@ -131,9 +131,9 @@ pub struct NpcRecoveryRequest {
     pub manifest: PackManifest,
     pub manifest_hash: [u8; 32],
 }
-/// SQL ownership stays in PgStore; no database or file work runs in a tick.
+/// SQL ownership stays in SqliteStore; no database or file work runs in a tick.
 pub async fn load_recovery_request(
-    store: &PgStore,
+    store: &SqliteStore,
     source: EntityId,
 ) -> Result<NpcRecoveryRequest, String> {
     let head = store

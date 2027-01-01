@@ -11,5 +11,5 @@ EmoteScript credits remain with its upstream contributors. The Rust implementati
 is part of BetterACE under the workspace AGPL-3.0-only license.
 
 Official ACE layout/enum provenance remains at the commit in `docs/baselines.toml`.
-The local Vitaeum and Weenie-Fab repositories were used as workflow references;
-none of their proprietary code, artwork or client DAT assets are redistributed.
+Weenie-Fab and local asset inspectors served as workflow references.
+BetterACE does not redistribute their proprietary code, artwork or client DAT assets.

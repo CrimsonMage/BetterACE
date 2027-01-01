@@ -40,11 +40,15 @@ pub fn prepare_creature_missile(
     let ammo = if matches!(int(&launcher.source, 46, 0), 0x80 | 0x800) {
         launcher
     } else {
-        &items
+        let Some((_, ammo)) = items
             .iter()
             .find(|(_, item)| item.wielded_location == 0x800000)
-            .ok_or("source missile weapon has no accepted ammunition")?
-            .1
+        else {
+            // An unequipped projectile prevents missile attacks, while the
+            // launcher remains equipped and the creature can enter the region.
+            return Ok(None);
+        };
+        ammo
     };
     let shape = shapes
         .get(&ammo.source.weenie_id)

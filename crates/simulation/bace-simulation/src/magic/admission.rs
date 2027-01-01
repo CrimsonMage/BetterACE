@@ -16,7 +16,7 @@ impl Magic {
         {
             return Err(CastRejection::InvalidState);
         }
-        if self.casters.len() >= 4096 || self.registries.len() + registries.len() > 4096 {
+        if self.casters.len() >= 4096 || !self.registry_room(registries.len()) {
             return Err(CastRejection::Capacity);
         }
         if !now.is_finite() || now < self.current_time || now + 5.0 <= now {
@@ -83,12 +83,12 @@ impl Magic {
             }
         }
         if self.casters.len() + new_casters > 4096
-            || self.registries.len()
-                + registries
+            || !self.registry_room(
+                registries
                     .iter()
                     .filter(|id| !self.registries.contains_key(id))
-                    .count()
-                > 4096
+                    .count(),
+            )
         {
             return Err(CastRejection::Capacity);
         }
@@ -119,6 +119,7 @@ impl Magic {
         } else {
             self.register_damage_profile(actor, input.damage.clone())?;
         }
+        self.adopt_monster_book(actor, input)?;
         self.server_mana.insert(
             actor,
             input

@@ -11,6 +11,15 @@ pub(super) struct NativeReadServices<'a> {
     pub housing: &'a crate::housing::Housing,
 }
 impl crate::npc::NpcServiceView for NativeReadServices<'_> {
+    fn main_pack_space(&self, actor: EntityId) -> Result<u32, NpcFailure> {
+        self.inventory
+            .free_slots(actor, false)
+            .map_err(|_| NpcFailure::MissingContent)
+    }
+    fn has_equipment(&self, actor: EntityId) -> bool {
+        self.inventory.equipped_items(actor).next().is_some()
+    }
+
     fn experience_admission_supported(&self, actor: EntityId) -> Result<(), NpcFailure> {
         if self.inventory.container(actor).is_none() {
             return Err(NpcFailure::MissingContent);
@@ -41,24 +50,7 @@ impl crate::npc::NpcServiceView for NativeReadServices<'_> {
             .magic
             .registry(actor)
             .ok_or(NpcFailure::MissingContent)?;
-        let bonus = registry
-            .entries()
-            .iter()
-            .rev()
-            .filter(|e| e.spec.category == 615)
-            .max_by_key(|e| e.spec.power)
-            .map_or(0.0, |e| {
-                if e.spec.stat_type & 0x4000 != 0 {
-                    e.spec.value - 1.0
-                } else {
-                    e.spec.value
-                }
-            });
-        let value = 1.0 + bonus;
-        if !value.is_finite() || value < 0.0 {
-            return Err(NpcFailure::InvalidInput);
-        }
-        Ok(value)
+        xp_luminance_modifier(registry)
     }
 
     fn query(
@@ -145,4 +137,28 @@ impl Kernel {
             &services,
         )
     }
+}
+
+// EnchantmentManager.GetXPBonus takes only the highest-power TrinketXPRaising spell.
+pub(super) fn xp_luminance_modifier(
+    registry: &bace_magic::EnchantmentRegistry,
+) -> Result<f32, NpcFailure> {
+    let bonus = registry
+        .entries()
+        .iter()
+        .rev()
+        .filter(|e| e.spec.category == 615)
+        .max_by_key(|e| e.spec.power)
+        .map_or(0.0, |e| {
+            if e.spec.stat_type & 0x4000 != 0 {
+                e.spec.value - 1.0
+            } else {
+                e.spec.value
+            }
+        });
+    let value = 1.0 + bonus;
+    if !value.is_finite() || value < 0.0 {
+        return Err(NpcFailure::InvalidInput);
+    }
+    Ok(value)
 }

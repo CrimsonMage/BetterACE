@@ -4,6 +4,7 @@ use crate::{
     game_login::{CommittedCharacter, GameLoginError, GameLoginService},
     network::NetworkCommand,
 };
+use bace_persistence::PlayerSummary;
 use bace_replication::SessionBatch;
 use bace_session::SessionKey;
 use bace_wire::{CharacterList, CharacterListEntry, CharacterReply, WireError};
@@ -19,14 +20,38 @@ pub(crate) async fn roster_command_with_chat(
     key: SessionKey,
     use_turbine_chat: bool,
 ) -> Result<NetworkCommand, GameMessageError> {
-    let characters = service
-        .roster(key)
-        .await?
+    let rows = service.roster(key).await?;
+    encode_roster(service, key, use_turbine_chat, rows)
+}
+
+pub(crate) async fn publish_roster(
+    service: &mut GameLoginService,
+    key: SessionKey,
+    use_turbine_chat: bool,
+) -> Result<NetworkCommand, GameMessageError> {
+    let rows = service.roster(key).await?;
+    service.remember_roster(key, &rows)?;
+    encode_roster(service, key, use_turbine_chat, rows)
+}
+
+fn encode_roster(
+    service: &GameLoginService,
+    key: SessionKey,
+    use_turbine_chat: bool,
+    rows: Vec<PlayerSummary>,
+) -> Result<NetworkCommand, GameMessageError> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| GameLoginError::InvalidIdentity)?
+        .as_secs();
+    let characters = rows
         .into_iter()
         .map(|p| CharacterListEntry {
             object_id: p.object_id,
             name: p.name,
-            seconds_disabled: 0,
+            seconds_disabled: p.delete_at.map_or(0, |deadline| {
+                u32::try_from(deadline.saturating_sub(now).max(1)).unwrap_or(u32::MAX)
+            }),
         })
         .collect();
     let bytes = CharacterList {

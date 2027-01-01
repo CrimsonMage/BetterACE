@@ -40,6 +40,7 @@ fn prepared() -> PreparedResidentRegion {
         refresh: None,
         bindings: vec![],
         doors: vec![],
+        door_switches: vec![],
         visibility: geometry
             .cell_ids()
             .filter(|id| id & 0xffff >= 0x100)

@@ -3,24 +3,28 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 pub enum PlayerIoAction {
     Roster,
+    RosterAfterLogout,
+    ChangeRoster(crate::game_login::RosterChange, u64),
     Allocate,
     Create,
     Load(u32),
     ResolveLoad,
     Online,
-    Abort,
+    Abort(CharacterLease),
     Logout(CharacterLease),
     Retire,
 }
 #[derive(Debug)]
 pub enum PlayerIoResult {
     Roster,
+    RosterAfterLogout(Vec<u8>),
+    RosterChanged,
     Allocated(u32),
     Created(u32),
     /// Definite rollback: exact frozen proposal released, source response code.
     CreationRejected(u32),
     Loaded(Arc<LoadedPlayer>),
-    Online(CharacterLease),
+    Online(bace_persistence::OnlineLoginReceipt),
     Aborted(CharacterLease),
     LoggedOut(CharacterLease),
     Retired,
@@ -32,15 +36,31 @@ pub struct PlayerIoWork {
     login: GameLoginService,
     action: PlayerIoAction,
     binding: Option<CharacterBinding>,
-    creation: Option<(crate::character_creation::FrozenCharacterCreation, u16)>,
+    creation: Option<(
+        crate::character_creation::FrozenCharacterCreation,
+        Option<u16>,
+        StarterIds,
+    )>,
 }
 pub struct PlayerIoCompletion {
     token: u64,
     pub key: SessionKey,
     login: GameLoginService,
-    creation: Option<(crate::character_creation::FrozenCharacterCreation, u16)>,
+    creation: Option<(
+        crate::character_creation::FrozenCharacterCreation,
+        Option<u16>,
+        StarterIds,
+    )>,
     result: Result<PlayerIoResult, String>,
     packet: Option<NetworkCommand>,
+}
+#[cfg(test)]
+impl PlayerIoCompletion {
+    pub(crate) fn with_fixture_decode_failure(mut self) -> Self {
+        assert!(matches!(&self.result, Ok(PlayerIoResult::Loaded(_))));
+        self.result = Err("fixture decode failure after durable claim".into());
+        self
+    }
 }
 impl PlayerIoWork {
     /// Keep this future until completion. It owns the original lease markers and
@@ -48,20 +68,33 @@ impl PlayerIoWork {
     pub async fn execute(mut self) -> PlayerIoCompletion {
         let mut packet = None;
         let result = match self.action {
-            PlayerIoAction::Roster => {
-                match crate::game_messages::roster_command_with_chat(
-                    &self.login,
+            PlayerIoAction::Roster | PlayerIoAction::RosterAfterLogout => {
+                match crate::game_messages::publish_roster(
+                    &mut self.login,
                     self.key,
                     self.turbine_chat,
                 )
                 .await
                 {
+                    Ok(NetworkCommand::Send { bytes, .. })
+                        if matches!(self.action, PlayerIoAction::RosterAfterLogout) =>
+                    {
+                        Ok(PlayerIoResult::RosterAfterLogout(bytes))
+                    }
                     Ok(command) => {
                         packet = Some(command);
                         Ok(PlayerIoResult::Roster)
                     }
                     Err(e) => Err(e.to_string()),
                 }
+            }
+            PlayerIoAction::ChangeRoster(change, now) => {
+                run_roster_change(&mut self.login, self.key, self.turbine_chat, change, now)
+                    .await
+                    .map(|command| {
+                        packet = Some(command);
+                        PlayerIoResult::RosterChanged
+                    })
             }
             PlayerIoAction::Allocate => self
                 .login
@@ -70,7 +103,8 @@ impl PlayerIoWork {
                 .map(PlayerIoResult::Allocated)
                 .map_err(|e| e.to_string()),
             PlayerIoAction::Create => {
-                let (creation, slot) = self.creation.as_ref().expect("admitted exact creation");
+                let (creation, slot, ids) =
+                    self.creation.as_ref().expect("admitted exact creation");
                 let input = crate::game_login::PreparedCharacter {
                     player: &creation.player,
                     items: &creation.items,
@@ -78,17 +112,28 @@ impl PlayerIoWork {
                 };
                 let result = match self.login.phase(self.key) {
                     Ok(crate::game_lifecycle::GameLoginPhase::Roster) => {
-                        self.login.create_prepared(self.key, input).await
+                        self.login
+                            .create_prepared_with_ids(self.key, input, *ids)
+                            .await
                     }
-                    Ok(_) => self.login.retry_creation(self.key, input).await,
+                    Ok(_) => {
+                        self.login
+                            .retry_creation_with_ids(self.key, input, *ids)
+                            .await
+                    }
                     Err(error) => Err(error),
                 };
                 match result {
                     Ok(created) => match crate::game_messages::creation_command(&created) {
                         Ok(command) => {
                             self.creation = None;
-                            packet = Some(command);
-                            Ok(PlayerIoResult::Created(created.object_id))
+                            self.login
+                                .remember_created_character(self.key, created.object_id)
+                                .map(|()| {
+                                    packet = Some(command);
+                                    PlayerIoResult::Created(created.object_id)
+                                })
+                                .map_err(|error| error.to_string())
                         }
                         Err(error) => Err(error.to_string()),
                     },
@@ -99,8 +144,8 @@ impl PlayerIoWork {
                         let code = match &error {
                             crate::game_login::GameLoginError::Store(error) => {
                                 match error.player_creation_conflict() {
-                                    Some(bace_db_postgres::PlayerCreationConflict::Name) => 3,
-                                    Some(bace_db_postgres::PlayerCreationConflict::Slot) => 5,
+                                    Some(bace_db_sqlite::PlayerCreationConflict::Name) => 3,
+                                    Some(bace_db_sqlite::PlayerCreationConflict::Slot) => 5,
                                     None => 6,
                                 }
                             }
@@ -126,11 +171,11 @@ impl PlayerIoWork {
                 .map_err(|e| e.to_string()),
             PlayerIoAction::Online => self
                 .login
-                .world_admitted(self.key, self.binding.expect("validated binding"))
+                .world_admitted_receipt(self.key, self.binding.expect("validated binding"))
                 .await
                 .map(PlayerIoResult::Online)
                 .map_err(|e| e.to_string()),
-            PlayerIoAction::Abort => self
+            PlayerIoAction::Abort(_) => self
                 .login
                 .abort_loading(self.key)
                 .await
@@ -158,6 +203,55 @@ impl PlayerIoWork {
         }
     }
 }
+async fn run_roster_change(
+    login: &mut GameLoginService,
+    key: SessionKey,
+    turbine_chat: bool,
+    change: crate::game_login::RosterChange,
+    now: u64,
+) -> Result<NetworkCommand, String> {
+    use crate::game_login::{GameLoginError as Error, RosterChange};
+    use bace_wire::{CharacterReply, opcode::CharacterError};
+    let mut messages = Vec::with_capacity(2);
+    match login.change_roster(key, change, now).await {
+        Ok(()) => {
+            if matches!(change, RosterChange::Delete { .. }) {
+                messages.push((
+                    9,
+                    CharacterReply::Deleted
+                        .encode()
+                        .map_err(|e| e.to_string())?,
+                ));
+            }
+            let NetworkCommand::Send { queue, bytes, .. } =
+                crate::game_messages::publish_roster(login, key, turbine_chat)
+                    .await
+                    .map_err(|e| e.to_string())?
+            else {
+                return Err("canonical roster output is not a single message".into());
+            };
+            messages.push((queue, bytes));
+        }
+        Err(
+            Error::NotOwned
+            | Error::WrongState
+            | Error::Store(bace_db_sqlite::StoreError::OwnershipConflict),
+        ) => {
+            let error = match change {
+                RosterChange::Delete { .. } => CharacterError::Delete,
+                RosterChange::Restore { .. } => CharacterError::EnterGameCharacterNotOwned,
+            };
+            messages.push((
+                9,
+                CharacterReply::Error(error)
+                    .encode()
+                    .map_err(|e| e.to_string())?,
+            ));
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    Ok(NetworkCommand::SendOrderedBatch { key, messages })
+}
 impl PlayerService {
     pub fn io_busy(&self) -> bool {
         self.io_pending.is_some()
@@ -166,7 +260,21 @@ impl PlayerService {
         self.maximum_slots
     }
     pub fn binding_for(&self, key: SessionKey) -> Option<CharacterBinding> {
-        self.sessions.get(&key)?.loaded.as_ref().map(|p| p.binding)
+        let loaded = self.sessions.get(&key)?.loaded.as_ref()?;
+        loaded
+            .matches_binding(key, loaded.binding)
+            .then_some(loaded.binding)
+    }
+    pub(crate) fn record_character_selection(&mut self, key: SessionKey, sequence: u32) {
+        if let Some(session) = self.sessions.get_mut(&key) {
+            session.selection_sequence = Some(sequence);
+        }
+    }
+    pub(crate) fn precedes_character_selection(&self, key: SessionKey, sequence: u32) -> bool {
+        self.sessions
+            .get(&key)
+            .and_then(|session| session.selection_sequence)
+            .is_some_and(|selected| sequence < selected)
     }
     pub fn begin_io(
         &mut self,
@@ -177,7 +285,10 @@ impl PlayerService {
             return Err("lifecycle I/O pending".into());
         }
         let session = self.sessions.get(&key).ok_or("unknown session")?;
-        let network_slot = matches!(action, PlayerIoAction::Roster | PlayerIoAction::Create);
+        let network_slot = matches!(
+            action,
+            PlayerIoAction::Roster | PlayerIoAction::Create | PlayerIoAction::ChangeRoster(..)
+        );
         if network_slot && self.network.len() >= self.capacity {
             return Err("lifecycle output backpressure".into());
         }
@@ -193,8 +304,8 @@ impl PlayerService {
             PlayerIoAction::Online if !session.accepted || session.online.is_some() => {
                 return Err("world not awaiting Online lease".into());
             }
-            PlayerIoAction::Abort if session.accepted || session.outstanding.is_some() => {
-                return Err("world owner must drain before abort".into());
+            PlayerIoAction::Abort(lease) if self.loading_lease_for_abort(key) != Some(lease) => {
+                return Err("loading lease changed or world owner must drain before abort".into());
             }
             _ => {}
         }
@@ -256,8 +367,8 @@ impl PlayerService {
         }
         match &result {
             Ok(PlayerIoResult::Loaded(player)) => session.loaded = Some(player.clone()),
-            Ok(PlayerIoResult::Online(lease)) => {
-                if let Err(error) = self.adopt_online(key, *lease) {
+            Ok(PlayerIoResult::Online(receipt)) => {
+                if let Err(error) = self.adopt_online(key, receipt.lease) {
                     return Ok(Err(error));
                 }
             }

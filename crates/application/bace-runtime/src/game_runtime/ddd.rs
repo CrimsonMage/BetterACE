@@ -199,6 +199,18 @@ pub(super) enum DddIngress {
 }
 
 impl GameRuntime {
+    pub(super) fn roster_server_name(&self) -> Result<Vec<u8>, String> {
+        ServerName {
+            name: &self.bootstrap.config.world_name,
+            current_connections: i32::try_from(self.sessions.len())
+                .map_err(|_| "server name session count overflow")?,
+            max_connections: i32::try_from(self.limits.sessions)
+                .map_err(|_| "server name capacity overflow")?,
+        }
+        .encode()
+        .map_err(|e| e.to_string())
+    }
+
     pub(super) fn complete_roster_ddd(&mut self, key: SessionKey) -> Result<(), String> {
         let Some(dat) = self.dat.as_ref() else {
             // Synthetic unit fixtures without admitted DATs have no live DDD.
@@ -210,15 +222,7 @@ impl GameRuntime {
         let ddd = DddSession::new(dat.catalog.clone(), dat.limits, dat.enabled, key.generation)
             .map_err(|e| e.to_string())?;
         let interrogation = ddd.interrogation();
-        let name = ServerName {
-            name: &self.bootstrap.config.world_name,
-            current_connections: i32::try_from(self.sessions.len())
-                .map_err(|_| "DDD session count overflow")?,
-            max_connections: i32::try_from(self.limits.sessions)
-                .map_err(|_| "DDD capacity overflow")?,
-        }
-        .encode()
-        .map_err(|e| e.to_string())?;
+        let name = self.roster_server_name()?;
         let correlation = self
             .dat
             .as_mut()

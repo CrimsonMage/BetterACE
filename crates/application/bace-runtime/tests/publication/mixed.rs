@@ -1,7 +1,7 @@
 //! Real journal/pack transactions prove atomic derived indexes and references.
 use super::Cluster;
 use bace_content::{Property, WeenieV1};
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_persistence::{ContentCandidate, MappedGeneration, NativeContentCandidate};
 use bace_runtime::{
     PublicationResult,
@@ -52,32 +52,23 @@ fn names(pack: &PackGeneration) -> Vec<(u32, String)> {
         .collect()
 }
 async fn journal(
-    pool: &sqlx::PgPool,
+    store: &SqliteStore,
     rows: &[ContentCandidate],
     native: Option<&NativeContentCandidate>,
 ) -> i64 {
-    let mut tx = pool.begin().await.unwrap();
-    let mut revision = None;
-    for row in rows {
-        let next: i64 = sqlx::query_scalar("INSERT INTO content_candidates(wcid,class_name,weenie_type,payload) VALUES($1,$2,$3,$4) RETURNING revision")
-            .bind(i64::from(row.wcid)).bind(&row.class_name).bind(row.weenie_type).bind(&row.bytes).fetch_one(&mut *tx).await.unwrap();
-        assert_eq!(*revision.get_or_insert(next), next);
-    }
-    if let Some(row) = native {
-        let next: i64 = sqlx::query_scalar("INSERT INTO native_content_candidates(namespace,content_id,schema_version,payload) VALUES($1,$2,$3,$4) RETURNING revision")
-            .bind(i32::from(row.namespace)).bind(i64::from(row.id)).bind(i32::from(row.schema)).bind(&row.bytes).fetch_one(&mut *tx).await.unwrap();
-        assert_eq!(*revision.get_or_insert(next), next);
-    }
-    tx.commit().await.unwrap();
-    revision.unwrap()
+    let active = store.active_generation().await.unwrap().unwrap();
+    let native = native.map(std::slice::from_ref).unwrap_or_default();
+    store
+        .insert_mapped_batch(rows, native, &[], active.manifest_hash)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
 async fn mixed_publication_preserves_names_and_resolves_new_template_references_atomically() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
     store.migrate().await.unwrap();
-    let pool = sqlx::PgPool::connect(&cluster.url()).await.unwrap();
     let directory = tempfile::tempdir().unwrap();
     let initial = [
         template(1, "one", 10, "Drudge"),
@@ -122,7 +113,7 @@ async fn mixed_publication_preserves_names_and_resolves_new_template_references_
     // Collision with a template in the base pack is rejected even though that
     // template has no SQL delta head. Neither half of the transaction publishes.
     let bad = journal(
-        &pool,
+        &store,
         &[candidate(&template(3, "two", 10, "Tumerok"))],
         Some(&native),
     )
@@ -140,7 +131,7 @@ async fn mixed_publication_preserves_names_and_resolves_new_template_references_
     // One transaction swaps class identities, removes one creature name by
     // changing its type, and adds a new template referenced by the loot graph.
     let accepted = journal(
-        &pool,
+        &store,
         &[
             candidate(&template(1, "two", 1, "Object")),
             candidate(&template(2, "one", 10, "Renamed Drudge")),
@@ -179,7 +170,7 @@ async fn mixed_publication_preserves_names_and_resolves_new_template_references_
     ));
     // A second swap exercises SQL head replacement, not just the base index.
     let swapped = journal(
-        &pool,
+        &store,
         &[candidate(&initial[0]), candidate(&initial[1])],
         None,
     )
@@ -215,6 +206,5 @@ async fn mixed_publication_preserves_names_and_resolves_new_template_references_
         durable.manifest_bytes
     );
     assert!(worker.shutdown().unwrap().is_empty());
-    pool.close().await;
     store.close().await;
 }

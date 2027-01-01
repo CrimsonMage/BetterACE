@@ -1,11 +1,5 @@
 use super::*;
-use bace_auth::{
-    AccountRepository, CharacterPrivileges, CreateAccountOutcome, NewAccount, PasswordService,
-};
-use bace_gameplay_api::CharacterBinding;
-use bace_persistence::{CharacterLease, OwnershipState};
-use bace_storage_codec::{EntitySaveV1, PlayerSaveV1, PlayerSaveV2, PlayerSaveV6};
-
+use bace_auth::CharacterPrivileges;
 #[test]
 fn pinned_access_names_numeric_enum_and_invalid_source_response() {
     assert_eq!(parse_access_filter(None), Ok(None));
@@ -51,105 +45,15 @@ fn long_source_roster_chunks_only_at_line_boundaries_without_loss() {
 async fn entered_developer_lists_only_bound_online_players_in_private_source_packet() {
     let (_cluster, _directory, mut runtime) =
         Box::pin(crate::game_runtime::tests::fixture::fixture()).await;
-    let CreateAccountOutcome::Created(mut account) = runtime
-        .bootstrap
-        .store
-        .create(NewAccount {
-            name: bace_auth::AccountName::parse("listplayers-owner").unwrap(),
-            password_hash: PasswordService::new(1)
-                .unwrap()
-                .hash(b"synthetic-password")
-                .unwrap(),
-        })
-        .await
+    let (key, binding) = super::super::tests::entered_developer(&mut runtime).await;
+    let actor = binding.actor;
+    let account = runtime.sessions[&key].account.clone();
+    let loaded = runtime.sessions[&key]
+        .loading
+        .as_ref()
         .unwrap()
-    else {
-        panic!("new account")
-    };
-    account.access_level = AccessLevel::Developer;
-    let key = SessionKey {
-        id: 1,
-        generation: 7,
-    };
-    runtime.players.authenticated(key, &account).unwrap();
-    let actor = bace_types::EntityId(0x5000_0001);
-    let binding = CharacterBinding {
-        actor,
-        account: account.id,
-        session: bace_gameplay_api::SessionId(key.generation),
-    };
-    let player = PlayerSaveV6::migrate_v2(
-        PlayerSaveV2::migrate_v1(PlayerSaveV1 {
-            entity: EntitySaveV1 {
-                object_id: actor.0,
-                template_revision: 1,
-                mutation_revision: 4,
-                state: bace_content::WeenieV1 {
-                    schema_version: 1,
-                    weenie_id: 1,
-                    class_name: "test_player".into(),
-                    weenie_type: 1,
-                    last_modified: None,
-                    properties: Default::default(),
-                },
-            },
-            account_id: account.id.0,
-            name: "Test Player".into(),
-            metadata: Default::default(),
-            quests: vec![],
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    let loaded = Arc::new(crate::game_login::LoadedPlayer {
-        is_plussed: false,
-        key,
-        binding,
-        lease: CharacterLease {
-            character_id: actor.0,
-            epoch: 1,
-            state: OwnershipState::Online,
-        },
-        persisted_version: 1,
-        player,
-        cached_experience: 0,
-        inventory: vec![],
-    });
-    runtime
-        .players
-        .test_admit_replication(key, loaded.clone())
-        .unwrap();
-    runtime.players.test_mark_entered(key, binding).unwrap();
-    runtime.sessions.insert(
-        key,
-        Session {
-            account: account.clone(),
-            connected: true,
-            closing: false,
-            terminated: false,
-            disconnected: false,
-            loading: Some(lifecycle::Loading {
-                loaded: loaded.clone(),
-                phase: lifecycle::Phase::Entered,
-                account_created: None,
-                friends: vec![],
-                friends_next: 0,
-                cold: None,
-                appearance: None,
-                character_assets: None,
-                enchantments: vec![],
-                spell_table: None,
-                online: None,
-                receipt: None,
-                snapshot: None,
-                cold_token: None,
-                region_requested: false,
-                settle_attempts: 0,
-                first_settle_tick: None,
-            }),
-            failure: None,
-        },
-    );
+        .loaded
+        .clone();
     let stale = SessionKey {
         id: 2,
         generation: 7,

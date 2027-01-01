@@ -8,7 +8,7 @@ impl Kernel {
         self.synchronize_death_projection(actor);
     }
 
-    pub(super) fn synchronize_death_projection(&mut self, actor: EntityId) {
+    pub(in crate::kernel) fn synchronize_death_projection(&mut self, actor: EntityId) {
         if let Some(state) = self.player_deaths.states.get(&actor)
             && let Some(c) = self.world.combatant_mut(actor)
         {
@@ -44,6 +44,30 @@ impl Kernel {
         Ok(())
     }
     pub(super) fn step_player_death_timers(&mut self, now: u64) -> Result<(), SimulationError> {
+        self.player_deaths.pk_login_notices.retain(|actor, due| {
+            if now < *due || self.player_deaths.events.len() >= self.player_deaths.capacity {
+                return true;
+            }
+            let Some(recipient) = self.characters.entered_binding(*actor) else {
+                return true;
+            };
+            if self
+                .player_deaths
+                .states
+                .get(actor)
+                .is_some_and(|state| state.pk_status == 2)
+            {
+                self.player_deaths
+                    .events
+                    .push_back(PlayerDeathEvent::PkStatus {
+                        actor: *actor,
+                        status: 2,
+                        origin: crate::PkStatusOrigin::Login,
+                        recipient: Some(recipient),
+                    });
+            }
+            false
+        });
         self.player_deaths.timer_scratch.clear();
         self.player_deaths.timer_scratch.extend(
             self.player_deaths
@@ -53,7 +77,7 @@ impl Kernel {
         );
         for i in 0..self.player_deaths.timer_scratch.len() {
             let actor = self.player_deaths.timer_scratch[i];
-            if self.characters.reserved(actor) {
+            if self.characters.reserved(actor) || self.housing.reserved(actor) {
                 continue;
             }
             if self.player_deaths.events.len() + 2 > self.player_deaths.capacity {
@@ -65,9 +89,14 @@ impl Kernel {
                 .get(&actor)
                 .ok_or(SimulationError::AuxiliaryRevision)?
                 .clone();
+            // Preserve the original cadence when a durable operation spans a
+            // deadline. Consume every elapsed period on the first free tick.
+            let last = self.player_deaths.timers[&actor];
+            let periods = (now - last) / 150;
+            let seconds = periods as f64 * 5.;
             let before = state.clone();
             if let Some(elapsed) = state.protection_elapsed {
-                state.protection_elapsed = (elapsed + 5. < 60.).then_some(elapsed + 5.);
+                state.protection_elapsed = (elapsed + seconds < 60.).then_some(elapsed + seconds);
             }
             let safe = self.death_policy.safe_training_academy
                 && self.world.properties(actor).is_some_and(|p| {
@@ -79,10 +108,10 @@ impl Kernel {
             if let Some(elapsed) = state.pk_respite_elapsed
                 && !safe
             {
-                let level = self.death_int(actor, 99).unwrap_or(0);
+                let level = state.pk_level;
                 if level == 0 && !self.death_policy.pk_server && !self.death_policy.pkl_server {
                     state.pk_respite_elapsed = None;
-                } else if elapsed + 5. >= f64::from(self.death_policy.pk_respite_seconds) {
+                } else if elapsed + seconds >= f64::from(self.death_policy.pk_respite_seconds) {
                     state.pk_respite_elapsed = None;
                     state.pk_status = if self.death_policy.pk_server
                         || level == 1 && !self.death_policy.pkl_server
@@ -94,10 +123,12 @@ impl Kernel {
                         state.pk_status
                     };
                 } else {
-                    state.pk_respite_elapsed = Some(elapsed + 5.);
+                    state.pk_respite_elapsed = Some(elapsed + seconds);
                 }
             }
-            self.player_deaths.timers.insert(actor, now);
+            self.player_deaths
+                .timers
+                .insert(actor, last + periods * 150);
             if before != state {
                 self.characters
                     .touch_auxiliary(actor)
@@ -116,6 +147,7 @@ impl Kernel {
                         .push_back(PlayerDeathEvent::PkStatus {
                             actor,
                             status: state.pk_status,
+                            origin: crate::PkStatusOrigin::Restored,
                             recipient: self.characters.entered_binding(actor),
                         });
                 }

@@ -13,7 +13,9 @@ impl Kernel {
         if reward.changes.is_empty() {
             return Ok(None);
         }
-        if self.item_experience.events.len() + reward.events.len() > self.item_experience.capacity {
+        if self.item_experience.events.len() + reward.events.len()
+            > self.item_experience.event_capacity
+        {
             return Err(E::Capacity);
         }
         let root = self
@@ -97,7 +99,9 @@ impl Kernel {
         }
         self.inventory.validate_receipt(&receipt(ticket))?;
         self.preflight_inventory_registries(ticket.operation, false)?;
-        if self.item_experience.events.len() + reward.events.len() > self.item_experience.capacity {
+        if self.item_experience.events.len() + reward.events.len()
+            > self.item_experience.event_capacity
+        {
             return Err(E::Capacity);
         }
         self.magic

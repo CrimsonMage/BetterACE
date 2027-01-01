@@ -1,4 +1,4 @@
-//! Source raw-motion defaults; accepted physics never comes from observations.
+//! Source raw-motion defaults and extraction of manual facing.
 use crate::{DispatchError, SessionState};
 use bace_gameplay_api::{
     ActionContext,
@@ -30,6 +30,19 @@ pub enum LocomotionObservations {
         position: WirePosition,
         contact: bool,
     },
+}
+impl LocomotionObservations {
+    pub fn manual_heading(self) -> Option<f32> {
+        let position = match self {
+            Self::State { position, .. } | Self::Position { position, .. } => position,
+            _ => return None,
+        };
+        let [w, x, y, z] = position.rotation.map(f64::from);
+        let sin_yaw = 2.0 * (w * z + x * y);
+        let cos_yaw = w * w + x * x - y * y - z * z;
+        (sin_yaw.is_finite() && cos_yaw.is_finite() && (sin_yaw != 0.0 || cos_yaw != 0.0))
+            .then(|| sin_yaw.atan2(cos_yaw) as f32)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DispatchedLocomotion {

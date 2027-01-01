@@ -20,20 +20,22 @@ use crate::{
     saves::SaveHandle,
     simulation::SimulationWorker,
 };
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_gameplay_api::GeneratorSpawnKey;
 use bace_simulation::{
     Command, GeneratorAction, GeneratorCommand, GeneratorCommandOutcome, GeneratorHostRequest,
     GeneratorServiceError,
 };
 use bace_types::EntityId;
-pub use repository::GeneratorRepository;
+pub use repository::{GeneratorIdAllocationError, GeneratorRepository};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
+    time::{Duration, Instant},
 };
 const PREFIX: u64 = 0x4745_0000_0000_0000;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+const ID_ALLOCATION_BACKOFF: Duration = Duration::from_millis(50);
 pub struct GeneratorServiceConfig {
     pub world_epoch: u64,
     pub capacity: usize,
@@ -67,9 +69,10 @@ struct Work {
     registered: bool,
     delivery: Option<delivery::Delivery>,
     blocked: Option<String>,
+    id_commit_uncertain: bool,
     slot_refreshed: bool,
 }
-pub struct GeneratorService<S: GeneratorRepository = PgStore> {
+pub struct GeneratorService<S: GeneratorRepository = SqliteStore> {
     publications: BTreeMap<EntityId, PreparedGeneratorPublication>,
     publication_bytes: usize,
     publication_count: usize,
@@ -82,7 +85,13 @@ pub struct GeneratorService<S: GeneratorRepository = PgStore> {
     contained_owners: BTreeMap<EntityId, GeneratorSpawnKey>,
     cold_key: Option<GeneratorSpawnKey>,
     spare_ids: VecDeque<EntityId>,
+    // Production routes every seed through a host request. Record it before
+    // submission so request and supply receipts can arrive in either order.
+    // This limits prefetch only. Removing a credit never reissues the ID.
+    pending_seeds: Option<Vec<EntityId>>,
     seed: Option<delivery::Delivery>,
+    seed_commit_uncertain: bool,
+    id_allocation_retry_at: Option<Instant>,
     discard: Option<delivery::Delivery>,
     discarded: bool,
     next: u64,
@@ -95,7 +104,7 @@ pub struct GeneratorService<S: GeneratorRepository = PgStore> {
     unexpected_outcome: Option<GeneratorCommandOutcome>,
     retirement: Option<retirement::Retiring>,
 }
-pub enum GeneratorShutdownError<S: GeneratorRepository = PgStore> {
+pub enum GeneratorShutdownError<S: GeneratorRepository = SqliteStore> {
     Pending(Box<GeneratorService<S>>),
     Worker(String),
 }
@@ -103,6 +112,14 @@ pub struct GeneratorShutdown {
     pub unused_allocated_ids: Vec<EntityId>,
 }
 impl<S: GeneratorRepository> GeneratorService<S> {
+    /// Pair with Kernel::require_prepared_generator_births. Direct simulation
+    /// births bypass the host request lane and must use the normal constructor.
+    pub(crate) fn start_prepared(store: S, config: GeneratorServiceConfig) -> Result<Self, String> {
+        let mut service = Self::start(store, config)?;
+        service.pending_seeds = Some(Vec::with_capacity(service.config.capacity));
+        Ok(service)
+    }
+
     pub fn start(store: S, config: GeneratorServiceConfig) -> Result<Self, String> {
         if config.world_epoch == 0
             || config.world_epoch > i64::MAX as u64
@@ -122,7 +139,10 @@ impl<S: GeneratorRepository> GeneratorService<S> {
             contained_owners: BTreeMap::new(),
             cold_key: None,
             spare_ids: VecDeque::new(),
+            pending_seeds: None,
             seed: None,
+            seed_commit_uncertain: false,
+            id_allocation_retry_at: None,
             discard: None,
             discarded: false,
             next: PREFIX,
@@ -175,6 +195,9 @@ impl<S: GeneratorRepository> GeneratorService<S> {
             .jobs
             .get_mut(&key)
             .ok_or("unknown retained generator request")?;
+        if work.id_commit_uncertain {
+            return Err("generator request ID allocation commit remains unresolved".into());
+        }
         if work.phase == Phase::Ready && work.blocked.is_some() {
             work.phase = Phase::Refresh;
             work.delivery = None;
@@ -183,7 +206,9 @@ impl<S: GeneratorRepository> GeneratorService<S> {
         Ok(())
     }
     pub fn retry_lifecycle(&mut self) {
-        self.fault = None;
+        if !self.seed_commit_uncertain {
+            self.fault = None;
+        }
         if let Some(r) = &mut self.retirement {
             r.retry();
         }
@@ -441,6 +466,11 @@ impl<S: GeneratorRepository> GeneratorService<S> {
                 Phase::Materialize
             };
         } else if self.jobs.len() < self.config.capacity {
+            if let Some(pending) = &mut self.pending_seeds
+                && let Some(index) = pending.iter().position(|id| *id == request.entities[0])
+            {
+                pending.swap_remove(index);
+            }
             self.jobs.insert(
                 key,
                 Work {
@@ -458,6 +488,7 @@ impl<S: GeneratorRepository> GeneratorService<S> {
                     registered: false,
                     delivery: None,
                     blocked: None,
+                    id_commit_uncertain: false,
                     slot_refreshed: false,
                 },
             );
@@ -467,6 +498,29 @@ impl<S: GeneratorRepository> GeneratorService<S> {
         }
         Ok(())
     }
+
+    async fn allocate_ids(
+        &mut self,
+        count: u16,
+    ) -> Result<Option<Vec<u32>>, GeneratorIdAllocationError> {
+        if self
+            .id_allocation_retry_at
+            .is_some_and(|at| Instant::now() < at)
+        {
+            return Ok(None);
+        }
+        self.id_allocation_retry_at = None;
+        match self.store.allocate(count).await {
+            Err(GeneratorIdAllocationError::Contended) => {
+                // Both allocation paths use the same writer. Wait between
+                // attempts without suspending work that already has its IDs.
+                self.id_allocation_retry_at = Some(Instant::now() + ID_ALLOCATION_BACKOFF);
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
+    }
+
     async fn seed_ids(&mut self, worker: &SimulationWorker) -> Result<(), String> {
         if self.quiescing {
             if self.seed.as_ref().is_some_and(|d| !d.submitted) {
@@ -478,8 +532,36 @@ impl<S: GeneratorRepository> GeneratorService<S> {
             return Ok(());
         }
         if self.seed.is_none() {
+            if self
+                .pending_seeds
+                .as_ref()
+                .is_some_and(|ids| ids.len() >= self.config.capacity)
+            {
+                return Ok(());
+            }
             if self.spare_ids.is_empty() {
-                let ids = self.store.allocate(8).await.map_err(|e| e.to_string())?;
+                let count = if self.pending_seeds.is_some() {
+                    self.config.capacity.min(8) as u16
+                } else {
+                    8
+                };
+                let ids = match self.allocate_ids(count).await {
+                    Ok(Some(ids)) => ids,
+                    Ok(None) => return Ok(()),
+                    Err(error) => {
+                        self.seed_commit_uncertain =
+                            matches!(error, GeneratorIdAllocationError::CommitUncertain(_));
+                        return Err(format!("generator seed ID allocation: {error}"));
+                    }
+                };
+                if ids.len() != usize::from(count)
+                    || ids.windows(2).any(|pair| pair[0] >= pair[1])
+                    || ids
+                        .iter()
+                        .any(|id| !(0x8000_0000..=0xffff_fffe).contains(id))
+                {
+                    return Err("invalid generator seed reservation".into());
+                }
                 self.spare_ids.extend(ids.into_iter().map(EntityId));
             }
             let id = *self
@@ -488,6 +570,9 @@ impl<S: GeneratorRepository> GeneratorService<S> {
                 .ok_or("allocator returned no generator identity")?;
             self.seed =
                 Some(self.delivery(GeneratorAction::SupplyId(id), delivery::Purpose::Seed)?);
+            if let Some(pending) = &mut self.pending_seeds {
+                pending.push(id);
+            }
         }
         if let Some(delivery) = &mut self.seed {
             delivery.submit(worker);
@@ -595,11 +680,15 @@ impl<S: GeneratorRepository> GeneratorService<S> {
                     return Err("generator materialization identity count changed".into());
                 }
                 if self.jobs[&key].ids.is_empty() {
-                    let ids = self
-                        .store
-                        .allocate((total - expected) as u16)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    let ids = match self.allocate_ids((total - expected) as u16).await {
+                        Ok(Some(ids)) => ids,
+                        Ok(None) => return Ok(()),
+                        Err(error) => {
+                            self.jobs.get_mut(&key).unwrap().id_commit_uncertain =
+                                matches!(error, GeneratorIdAllocationError::CommitUncertain(_));
+                            return Err(format!("generator request ID allocation: {error}"));
+                        }
+                    };
                     self.jobs.get_mut(&key).unwrap().ids = ids.into_iter().map(EntityId).collect();
                 }
                 let ids = self.jobs[&key].ids.clone();

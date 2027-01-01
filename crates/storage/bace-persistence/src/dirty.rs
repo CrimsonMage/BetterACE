@@ -1,5 +1,8 @@
 use crate::{SaveAck, SaveSnapshot};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 pub const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -23,10 +26,8 @@ struct InFlight {
 struct Entry {
     snapshot: SaveSnapshot,
     in_flight: Option<InFlight>,
-    dirty: bool,
     reserved: bool,
-    dirty_since: Option<Duration>,
-    dirty_order: u64,
+    dirty: Option<(Duration, u64)>,
     after_dispatch: Option<(Duration, u64)>,
 }
 /// A simulation-owned bounded coordinator. Time is supplied by the caller.
@@ -34,8 +35,11 @@ struct Entry {
 #[derive(Debug)]
 pub struct DirtySaves {
     entries: BTreeMap<u32, Entry>,
+    schedule: BTreeSet<(Duration, u64, u32)>,
     capacity: usize,
     byte_limit: usize,
+    retained_bytes: usize,
+    in_flight_bytes: usize,
     last_now: Duration,
     next_order: u64,
 }
@@ -47,8 +51,11 @@ impl DirtySaves {
     pub fn with_byte_limit(capacity: usize, byte_limit: usize) -> Self {
         Self {
             entries: BTreeMap::new(),
+            schedule: BTreeSet::new(),
             capacity,
             byte_limit,
+            retained_bytes: 0,
+            in_flight_bytes: 0,
             last_now: Duration::ZERO,
             next_order: 0,
         }
@@ -61,8 +68,9 @@ impl DirtySaves {
         let id = snapshot.object_id;
         self.mark_at(snapshot, self.last_now)?;
         let entry = self.entries.get_mut(&id).ok_or(DirtyError::Unknown)?;
-        entry.dirty = false;
-        entry.dirty_since = None;
+        if let Some((since, order)) = entry.dirty.take() {
+            self.schedule.remove(&(since, order, id));
+        }
         Ok(())
     }
     /// Coalesce a newer immutable state. Caller maintains monotonic mutation revisions.
@@ -88,7 +96,8 @@ impl DirtySaves {
         if projected > self.byte_limit {
             return Err(DirtyError::Capacity);
         }
-        if let Some(entry) = self.entries.get_mut(&snapshot.object_id) {
+        let id = snapshot.object_id;
+        if let Some(entry) = self.entries.get_mut(&id) {
             if entry.reserved {
                 return Err(DirtyError::Busy);
             }
@@ -99,32 +108,31 @@ impl DirtySaves {
             if snapshot.expected_version != entry.snapshot.expected_version {
                 return Err(DirtyError::Stale);
             }
-            if !entry.dirty {
-                entry.dirty_since = Some(now);
-                entry.dirty_order = order;
+            if entry.dirty.is_none() {
+                entry.dirty = Some((now, order));
+                self.schedule.insert((now, order, id));
             }
             if entry.in_flight.is_some() && entry.after_dispatch.is_none() {
                 entry.after_dispatch = Some((now, order));
             }
             entry.snapshot = snapshot;
-            entry.dirty = true;
         } else {
             if self.entries.len() >= self.capacity {
                 return Err(DirtyError::Capacity);
             }
             self.entries.insert(
-                snapshot.object_id,
+                id,
                 Entry {
                     snapshot,
                     in_flight: None,
-                    dirty: true,
                     reserved: false,
-                    dirty_since: Some(now),
-                    dirty_order: order,
+                    dirty: Some((now, order)),
                     after_dispatch: None,
                 },
             );
+            self.schedule.insert((now, order, id));
         }
+        self.retained_bytes = projected;
         Ok(())
     }
     /// Admit one immutable capture atomically, retaining first-dirty ordering.
@@ -185,42 +193,55 @@ impl DirtySaves {
         Ok(())
     }
     pub fn due(&mut self, now: Duration) -> Vec<SaveSnapshot> {
-        self.last_now = self.last_now.max(now);
-        self.select_ready(Some(now))
+        self.ready_where(Some(now), |_| true)
     }
     /// Oldest-deadline first, with admission-order ties. Shutdown ignores deadlines.
     pub fn drain_ready(&mut self) -> Vec<SaveSnapshot> {
-        self.select_ready(None)
+        self.ready_where(None, |_| true)
     }
-    fn select_ready(&mut self, now: Option<Duration>) -> Vec<SaveSnapshot> {
-        let mut ready: Vec<_> = self
-            .entries
-            .iter()
-            .filter_map(|(&id, entry)| {
-                let since = entry.dirty_since?;
-                if !entry.dirty
-                    || entry.in_flight.is_some()
-                    || entry.reserved
-                    || now.is_some_and(|now| now < since.saturating_add(SAVE_INTERVAL))
-                {
-                    return None;
-                }
-                Some((since, entry.dirty_order, id))
-            })
-            .collect();
-        ready.sort_unstable();
-        let mut bytes = self.in_flight_bytes();
+    /// Apply ownership prerequisites before consuming count or byte capacity.
+    /// Excluded rows keep their original age and remain eligible for a later pass.
+    /// None drains without the five-second delay. The predicate must not do I/O.
+    pub fn ready_where(
+        &mut self,
+        now: Option<Duration>,
+        eligible: impl Fn(u32) -> bool,
+    ) -> Vec<SaveSnapshot> {
+        self.ready_by_age(now, |id, _| eligible(id))
+    }
+
+    /// Visit dirty rows in deadline order, allowing a bounded owner to
+    /// select groups before cloning payloads. With no cutoff the caller can
+    /// expedite a detached owner while still enforcing other rows' deadlines.
+    pub fn ready_by_age(
+        &mut self,
+        now: Option<Duration>,
+        mut eligible: impl FnMut(u32, Duration) -> bool,
+    ) -> Vec<SaveSnapshot> {
+        if let Some(now) = now {
+            self.last_now = self.last_now.max(now);
+        }
         let mut batch = Vec::new();
-        for (_, _, id) in ready {
-            let entry = self.entries.get_mut(&id).expect("selected existing entry");
-            // Do not backfill with small/new requests while the oldest waits for byte capacity.
+        for &(since, _, id) in &self.schedule {
             if batch.len() == 1024
-                || bytes.saturating_add(entry.snapshot.bytes.len()) > self.byte_limit
+                || now.is_some_and(|now| now < since.saturating_add(SAVE_INTERVAL))
+            {
+                break;
+            }
+            let entry = self.entries.get_mut(&id).expect("selected existing entry");
+            if entry.in_flight.is_some() || entry.reserved || !eligible(id, since) {
+                continue;
+            }
+            // Do not backfill with small/new requests while the oldest waits for byte capacity.
+            if self
+                .in_flight_bytes
+                .saturating_add(entry.snapshot.bytes.len())
+                > self.byte_limit
             {
                 break;
             }
             let snapshot = entry.snapshot.clone();
-            bytes += snapshot.bytes.len();
+            self.in_flight_bytes += snapshot.bytes.len();
             entry.in_flight = Some(InFlight {
                 mutation_revision: snapshot.mutation_revision,
                 expected_version: snapshot.expected_version,
@@ -232,7 +253,7 @@ impl DirtySaves {
         batch
     }
     pub fn dirty_since(&self, object_id: u32) -> Option<Duration> {
-        self.entries.get(&object_id).and_then(|e| e.dirty_since)
+        self.entries.get(&object_id)?.dirty.map(|(since, _)| since)
     }
     pub fn acknowledge(&mut self, ack: &SaveAck) -> Result<(), DirtyError> {
         let entry = self
@@ -245,16 +266,20 @@ impl DirtySaves {
         {
             return Err(DirtyError::Stale);
         }
-        entry.snapshot.expected_version = ack.persisted_version;
-        entry.dirty = entry.snapshot.mutation_revision != ack.mutation_revision;
-        if entry.dirty {
-            let (since, order) = entry.after_dispatch.take().ok_or(DirtyError::Stale)?;
-            entry.dirty_since = Some(since);
-            entry.dirty_order = order;
+        let (since, order) = entry.dirty.ok_or(DirtyError::Stale)?;
+        let next = if entry.snapshot.mutation_revision != ack.mutation_revision {
+            Some(entry.after_dispatch.ok_or(DirtyError::Stale)?)
         } else {
-            entry.dirty_since = None;
-            entry.after_dispatch = None;
+            None
+        };
+        self.schedule.remove(&(since, order, ack.object_id));
+        if let Some((since, order)) = next {
+            self.schedule.insert((since, order, ack.object_id));
         }
+        entry.snapshot.expected_version = ack.persisted_version;
+        entry.dirty = next;
+        entry.after_dispatch = None;
+        self.in_flight_bytes -= sent.bytes;
         entry.in_flight = None;
         Ok(())
     }
@@ -264,12 +289,15 @@ impl DirtySaves {
             .entries
             .get_mut(&request.object_id)
             .ok_or(DirtyError::Unknown)?;
-        if entry.in_flight.as_ref().is_none_or(|sent| {
-            sent.mutation_revision != request.mutation_revision
-                || sent.expected_version != request.expected_version
-        }) {
-            return Err(DirtyError::Stale);
-        }
+        let sent = entry
+            .in_flight
+            .as_ref()
+            .filter(|sent| {
+                sent.mutation_revision == request.mutation_revision
+                    && sent.expected_version == request.expected_version
+            })
+            .ok_or(DirtyError::Stale)?;
+        self.in_flight_bytes -= sent.bytes;
         entry.in_flight = None;
         Ok(())
     }
@@ -329,11 +357,13 @@ impl DirtySaves {
                 .get_mut(&snapshot.object_id)
                 .ok_or(DirtyError::Unknown)?;
             entry.snapshot = snapshot.clone();
-            entry.dirty = false;
-            entry.dirty_since = None;
+            if let Some((since, order)) = entry.dirty.take() {
+                self.schedule.remove(&(since, order, snapshot.object_id));
+            }
             entry.after_dispatch = None;
             entry.reserved = false;
         }
+        self.retained_bytes = projected;
         Ok(())
     }
     /// Confirm a hierarchy transaction, including newly acquired aggregates and
@@ -418,12 +448,16 @@ impl DirtySaves {
                 .get_mut(&s.object_id)
                 .expect("validated changed row");
             e.snapshot = s.clone();
-            e.dirty = false;
-            e.dirty_since = None;
+            if let Some((since, order)) = e.dirty.take() {
+                self.schedule.remove(&(since, order, s.object_id));
+            }
             e.after_dispatch = None;
         }
         for id in retired {
-            self.entries.remove(id);
+            let e = self.entries.remove(id).expect("validated retired row");
+            if let Some((since, order)) = e.dirty {
+                self.schedule.remove(&(since, order, *id));
+            }
         }
         for s in acquired {
             self.entries.insert(
@@ -431,14 +465,13 @@ impl DirtySaves {
                 Entry {
                     snapshot: s.clone(),
                     in_flight: None,
-                    dirty: false,
                     reserved: false,
-                    dirty_since: None,
-                    dirty_order: 0,
+                    dirty: None,
                     after_dispatch: None,
                 },
             );
         }
+        self.retained_bytes = bytes;
         Ok(())
     }
     /// Confirm rollback before cancellation; uncertain commits must be resolved first.
@@ -457,24 +490,23 @@ impl DirtySaves {
         Ok(())
     }
     pub fn retained_bytes(&self) -> usize {
-        self.entries.values().map(|e| e.snapshot.bytes.len()).sum()
+        self.retained_bytes
     }
     pub fn in_flight_bytes(&self) -> usize {
-        self.entries
-            .values()
-            .filter_map(|e| e.in_flight.as_ref())
-            .map(|s| s.bytes)
-            .sum()
+        self.in_flight_bytes
     }
     pub fn is_clean(&self) -> bool {
-        self.entries
-            .values()
-            .all(|e| !e.dirty && e.in_flight.is_none() && !e.reserved)
+        self.schedule.is_empty() && self.entries.values().all(|e| !e.reserved)
     }
     pub fn is_object_clean(&self, object_id: u32) -> bool {
         self.entries
             .get(&object_id)
-            .is_some_and(|e| !e.dirty && e.in_flight.is_none() && !e.reserved)
+            .is_some_and(|e| e.dirty.is_none() && e.in_flight.is_none() && !e.reserved)
+    }
+    /// Latest retained dirty state, including an in-flight revision.
+    pub fn pending_snapshot(&self, object_id: u32) -> Option<&SaveSnapshot> {
+        let entry = self.entries.get(&object_id)?;
+        entry.dirty.map(|_| &entry.snapshot)
     }
     pub fn forget_clean_batch(&mut self, ids: &[u32]) -> Result<(), DirtyError> {
         let unique: std::collections::BTreeSet<_> = ids.iter().copied().collect();
@@ -483,20 +515,22 @@ impl DirtySaves {
         }
         for id in ids {
             let e = self.entries.get(id).ok_or(DirtyError::Unknown)?;
-            if e.dirty || e.in_flight.is_some() || e.reserved {
+            if e.dirty.is_some() || e.in_flight.is_some() || e.reserved {
                 return Err(DirtyError::Busy);
             }
         }
         for id in ids {
-            self.entries.remove(id);
+            let e = self.entries.remove(id).expect("validated clean row");
+            self.retained_bytes -= e.snapshot.bytes.len();
         }
         Ok(())
     }
     pub fn forget_clean(&mut self, object_id: u32) -> Result<(), DirtyError> {
         let entry = self.entries.get(&object_id).ok_or(DirtyError::Unknown)?;
-        if entry.dirty || entry.in_flight.is_some() || entry.reserved {
+        if entry.dirty.is_some() || entry.in_flight.is_some() || entry.reserved {
             return Err(DirtyError::Busy);
         }
+        self.retained_bytes -= entry.snapshot.bytes.len();
         self.entries.remove(&object_id);
         Ok(())
     }

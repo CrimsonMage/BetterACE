@@ -10,6 +10,33 @@ use bace_gameplay_api::{
 };
 use bace_types::EntityId;
 impl Kernel {
+    pub(super) fn sync_fellowship_options(&mut self, actor: EntityId, options: u32) {
+        let Some(presence) = self.social.directory.presence(actor) else {
+            return;
+        };
+        // Pinned ACE CharacterOptions1 bits consumed by FellowshipRecruit and
+        // Fellowship.AddFellowshipMember. The same accepted UI owns the save.
+        let ignore_requests = options & 0x8 != 0;
+        let auto_accept = options & 0x2000_0000 != 0;
+        let share_loot = options & 0x10_0000 != 0;
+        if (
+            presence.ignore_fellowship_requests,
+            presence.auto_accept_fellowship,
+            presence.share_fellowship_loot,
+        ) == (ignore_requests, auto_accept, share_loot)
+        {
+            return;
+        }
+        let mut presence = presence.clone();
+        presence.ignore_fellowship_requests = ignore_requests;
+        presence.auto_accept_fellowship = auto_accept;
+        presence.share_fellowship_loot = share_loot;
+        self.social
+            .directory
+            .update_presence(presence)
+            .expect("same-owner fellowship settings preserve directory identity");
+    }
+
     pub fn configure_social_random(
         &mut self,
         root: std::sync::Arc<bace_random::RandomRoot>,
@@ -99,16 +126,14 @@ impl Kernel {
                     self.fellowships.replace(&before, after)?;
                     self.emit_fellowship(actor)
                 } else {
-                    let text = format!(
-                        "{} invites you to join fellowship {}.",
-                        self.social
-                            .directory
-                            .presence(actor)
-                            .ok_or(E::Missing)?
-                            .identity
-                            .name,
-                        before.name()
-                    );
+                    let text = self
+                        .social
+                        .directory
+                        .presence(actor)
+                        .ok_or(E::Missing)?
+                        .identity
+                        .name
+                        .clone();
                     self.queue_social_confirmation(
                         target,
                         crate::social::SocialConfirmation::Fellowship {
@@ -117,7 +142,6 @@ impl Kernel {
                             fellowship: before.id,
                             revision: before.revision(),
                         },
-                        3,
                         text,
                     )?;
                     Ok(())
@@ -271,7 +295,6 @@ impl Kernel {
         &mut self,
         recipient: EntityId,
         confirmation: crate::social::SocialConfirmation,
-        kind: u32,
         text: String,
     ) -> Result<u32, E> {
         if self.social.confirmations.contains_key(&recipient) {
@@ -286,6 +309,11 @@ impl Kernel {
             .checked_add(1)
             .ok_or(E::Overflow)?;
         let expires_tick = self.tick.checked_add(30 * 60).ok_or(E::Overflow)?;
+        // Pinned ACE ConfirmationType.cs defines the client dialog and response type.
+        let kind = match &confirmation {
+            crate::social::SocialConfirmation::Allegiance { .. } => 1,
+            crate::social::SocialConfirmation::Fellowship { .. } => 4,
+        };
         self.social.confirmations.insert(
             recipient,
             crate::social::PendingSocialConfirmation {

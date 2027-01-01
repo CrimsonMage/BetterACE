@@ -138,16 +138,34 @@ impl World {
         if source.0 == 0 {
             return Err(WorldError::InvalidVital);
         }
+        self.apply_damage(target, Some(source), amount)
+    }
+    pub fn damage_unattributed(
+        &mut self,
+        target: EntityId,
+        amount: u32,
+    ) -> Result<u32, WorldError> {
+        self.apply_damage(target, None, amount)
+    }
+    fn apply_damage(
+        &mut self,
+        target: EntityId,
+        source: Option<EntityId>,
+        amount: u32,
+    ) -> Result<u32, WorldError> {
         self.validate_health_observations([target])?;
         if self.vital_reserved(target, bace_entity::EntityVital::Health) {
             return Err(WorldError::VitalReserved);
         }
-        let applied = self
+        let combatant = self
             .combatants
             .get_mut(&target)
-            .ok_or(WorldError::MissingActor)?
-            .damage_from(source, amount)
-            .map_err(|_| WorldError::InvalidVital)?;
+            .ok_or(WorldError::MissingActor)?;
+        let applied = match source {
+            Some(source) => combatant.damage_from(source, amount),
+            None => combatant.damage(amount),
+        }
+        .map_err(|_| WorldError::InvalidVital)?;
         if applied != 0 {
             self.publish_health_observation(target);
         }

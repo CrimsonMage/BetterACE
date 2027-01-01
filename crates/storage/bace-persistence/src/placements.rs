@@ -19,7 +19,16 @@ pub struct PlacementChange {
     pub destination: DurableItemPlace,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageViewPurpose {
+    Storage,
+    HouseRecall,
+    AllegianceRecall { monarch: u32 },
+}
+/// A permission generation is valid for exactly its authorized use. Neither
+/// recall purpose permits moving an item into or out of house storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StorageViewFence {
+    pub purpose: StorageViewPurpose,
     pub actor: u32,
     pub house: u32,
     pub generation: u64,

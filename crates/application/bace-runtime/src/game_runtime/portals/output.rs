@@ -52,6 +52,18 @@ impl GameRuntime {
                 .front()
                 .expect("retained portal delivery");
             match &delivery.work {
+                PortalDeliveryWork::Event(PortalServiceEvent::TraversalDenied {
+                    binding,
+                    error,
+                    explicit_use,
+                }) => {
+                    let sequence = delivery.sequence;
+                    if !self.project_traversal_result(*binding, Err(*error), *explicit_use)? {
+                        break;
+                    }
+                    self.portals.acknowledge(sequence)?;
+                    continue;
+                }
                 PortalDeliveryWork::Event(PortalServiceEvent::Linked { operation, actor }) => {
                     let (sequence, operation, actor) = (delivery.sequence, *operation, *actor);
                     self.project_portal_link(operation, actor)?;
@@ -71,6 +83,7 @@ impl GameRuntime {
                         break;
                     }
                     self.visibility.retirements.insert(entity, tick);
+                    self.portals.summoned_anchors.remove(&entity);
                     self.portals.acknowledge(sequence)?;
                     continue;
                 }
@@ -131,6 +144,38 @@ impl GameRuntime {
                         )
                     {
                         return Err("recall portal failed completion has no source-qualified failure output; retained".into());
+                    }
+                    if (!committed || aborted)
+                        && matches!(
+                            completion.work.ticket.origin,
+                            bace_simulation::PortalServiceOrigin::DwellingRecall { .. }
+                        )
+                    {
+                        let [binding] = completion.work.bindings.as_slice() else {
+                            return Err("dwelling recall completion binding count".into());
+                        };
+                        // A failed commit may be stale access or another
+                        // conflict. The receipt carries no specific cause.
+                        let error = bace_wire::WeenieError::YouFailToTeleport;
+                        if !self.project_travel_result(*binding, Some(error), false)? {
+                            break;
+                        }
+                    } else if let bace_simulation::PortalServiceOrigin::Traversal {
+                        explicit_use,
+                        ..
+                    } = completion.work.ticket.origin
+                    {
+                        let [binding] = completion.work.bindings.as_slice() else {
+                            return Err("traversal completion binding count".into());
+                        };
+                        let result = if committed && !aborted {
+                            Ok(())
+                        } else {
+                            Err(bace_interactions::PortalError::Invalid)
+                        };
+                        if !self.project_traversal_result(*binding, result, explicit_use)? {
+                            break;
+                        }
                     }
                     if !committed || aborted {
                         self.record_binding_portal_completion(operation, false)?;

@@ -12,6 +12,9 @@ impl Kernel {
         let mut ids = std::collections::BTreeSet::new();
         for object in objects {
             if object.entity.0 == 0
+                || object.kind == BindingKind::PkLite
+                || (object.kind == BindingKind::PkAltar) != object.altar.is_some()
+                || object.altar.as_deref().is_some_and(|altar| !altar.valid())
                 || !object.use_radius.is_finite()
                 || !(0.0..=100.).contains(&object.use_radius)
                 || object.use_message.len() > 4096
@@ -88,7 +91,7 @@ impl Kernel {
         }
         Ok(())
     }
-    fn binding_in_range(
+    pub(super) fn binding_in_range(
         &self,
         actor: EntityId,
         object: &PreparedBindingObject,
@@ -110,8 +113,16 @@ impl Kernel {
         object: EntityId,
         animation_seconds: f64,
         style: Option<Arc<bace_motion::PreparedMotionChain>>,
-        motion: Arc<bace_motion::PreparedMotionChain>,
+        motion: Option<Arc<bace_motion::PreparedMotionChain>>,
     ) -> Result<(), RecallError> {
+        let lite = object == context.actor && motion.is_some();
+        if lite {
+            let access = self.pk_access(context.actor, None)?;
+            if let Err(reason) = access.enter_lite() {
+                self.pk_finished(context, reason, None);
+                return Ok(());
+            }
+        }
         if self
             .world
             .combatant(context.actor)
@@ -125,49 +136,60 @@ impl Kernel {
         {
             return Err(RecallError::Busy);
         }
-        let object = self
-            .recalls
-            .bindings
-            .get(&object)
-            .ok_or(RecallError::MissingAssets)?
-            .clone();
-        let relation = self.allegiance_relation(context.actor);
-        bace_interactions::check_binding(
-            &self.recall_policy,
-            object.kind,
-            relation.is_some(),
-            relation.map_or(0, |r| r.officer_level),
-        )?;
-        if !self.binding_in_range(context.actor, &object)? {
-            if self.recalls.binding_approaches.len() >= self.recalls.capacity {
-                return Err(RecallError::Capacity);
+        if !lite {
+            let object = self
+                .recalls
+                .bindings
+                .get(&object)
+                .ok_or(RecallError::MissingAssets)?
+                .clone();
+            if (object.kind == BindingKind::PkAltar) != motion.is_none() {
+                return Err(RecallError::Invalid);
             }
-            let mut movement = super::super::world_use::WorldApproach::new(self.tick);
-            if movement
-                .advance(
-                    &mut self.world,
+            if object.kind != BindingKind::PkAltar {
+                let relation = self.allegiance_relation(context.actor);
+                bace_interactions::check_binding(
+                    &self.recall_policy,
+                    object.kind,
+                    relation.is_some(),
+                    relation.map_or(0, |r| r.officer_level),
+                )?;
+            }
+            if !self.binding_in_range(context.actor, &object)? {
+                if self.recalls.binding_approaches.len() >= self.recalls.capacity {
+                    return Err(RecallError::Capacity);
+                }
+                let mut movement = super::super::world_use::WorldApproach::new(self.tick);
+                if movement
+                    .advance(
+                        &mut self.world,
+                        context.actor,
+                        object.entity,
+                        object.use_radius,
+                    )
+                    .is_err()
+                {
+                    movement.stop(&mut self.world, context.actor);
+                    return Err(RecallError::MovedTooFar);
+                }
+                self.recalls.binding_approaches.insert(
                     context.actor,
-                    object.entity,
-                    object.use_radius,
-                )
-                .is_err()
-            {
-                movement.stop(&mut self.world, context.actor);
-                return Err(RecallError::MovedTooFar);
+                    PendingBindingApproach {
+                        context,
+                        object: object.entity,
+                        animation_seconds,
+                        style,
+                        motion,
+                        movement,
+                    },
+                );
+                return Ok(());
             }
-            self.recalls.binding_approaches.insert(
-                context.actor,
-                PendingBindingApproach {
-                    context,
-                    object: object.entity,
-                    animation_seconds,
-                    style,
-                    motion,
-                    movement,
-                },
-            );
-            return Ok(());
+            if let Some(altar) = object.altar.as_deref() {
+                return self.start_altar(context, &object, altar);
+            }
         }
+        let motion = motion.ok_or(RecallError::MissingAssets)?;
         let delay =
             bace_interactions::recall_delay_ticks(RecallKind::Lifestone, animation_seconds)?;
         let due = self.tick.checked_add(delay).ok_or(RecallError::Invalid)?;
@@ -183,13 +205,19 @@ impl Kernel {
             .1
             .epoch();
         let has_style = style.is_some();
-        self.begin_binding_motion(context.actor, motion_owner, style, motion)?;
+        self.begin_binding_motion(
+            context.actor,
+            motion_owner,
+            style,
+            motion,
+            if lite { 0x1000_0167 } else { 0x1000_0057 },
+        )?;
         self.recalls.next = motion_owner;
         self.recalls.pending_bindings.insert(
             context.actor,
             PendingBinding {
                 context,
-                object: object.entity,
+                object,
                 due,
                 motion_owner,
                 start_epoch,
@@ -197,11 +225,12 @@ impl Kernel {
                 action_sequence: if has_style { 2 } else { 1 },
                 action_started: !has_style,
                 action_announced: !has_style,
+                pk: lite.then_some(bace_interactions::bindings::PkResponse::EnteredLite),
             },
         );
         self.recalls.events.push_back(RecallEvent::BindingStarted {
             context,
-            object: object.entity,
+            object,
             until_tick: due,
         });
         Ok(())
@@ -314,6 +343,13 @@ impl Kernel {
             if !cancelled && p.due > self.tick {
                 continue;
             }
+            let pk = p.pk;
+            if !cancelled
+                && pk == Some(bace_interactions::bindings::PkResponse::EnteredLite)
+                && p.completed != Some(true)
+            {
+                continue;
+            }
             if !self.stop_binding_motion(actor, p.motion_owner) {
                 continue;
             }
@@ -321,6 +357,18 @@ impl Kernel {
                 self.recalls
                     .events
                     .push_back(RecallEvent::Cancelled { context });
+                self.recalls.pending_bindings.remove(&actor);
+                continue;
+            }
+            if let Some(response) = pk {
+                match self.complete_pk_binding(context, object, response) {
+                    Err(RecallError::Busy | RecallError::Capacity) => continue,
+                    Err(error) => self
+                        .recalls
+                        .events
+                        .push_back(RecallEvent::Rejected { context, error }),
+                    Ok(()) => (),
+                }
                 self.recalls.pending_bindings.remove(&actor);
                 continue;
             }
@@ -371,6 +419,7 @@ impl Kernel {
             .current;
         let effect = bace_interactions::complete_binding(object.kind, position, within, stamina)?;
         match object.kind {
+            BindingKind::PkAltar | BindingKind::PkLite => Err(RecallError::Invalid),
             BindingKind::Allegiance => {
                 let result = self
                     .prepare_allegiance_sanctuary(

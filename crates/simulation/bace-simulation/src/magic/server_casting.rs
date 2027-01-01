@@ -70,6 +70,8 @@ impl Magic {
             }
             if let Some(existing) = self.spells.get(&id) {
                 if existing.spell != definition.spell.spell
+                    || self.mana_modifiers.get(&id).copied().unwrap_or(0)
+                        != definition.mana_modifier
                     || existing.fast_resistable_pk_spell
                         != definition.spell.fast_resistable_pk_spell
                     || self.enchantment_metadata.get(&id).copied() != definition.metadata
@@ -181,8 +183,46 @@ impl Magic {
         let mut definitions: BTreeMap<u32, &PreparedMagicDefinition> = BTreeMap::new();
         let mut shapes: BTreeMap<u32, &bace_physics::CollisionShape> = BTreeMap::new();
         for (_, input) in assets {
-            let required = bace_magic::required_proc_spells(&input.damage, &input.physical)
+            let mut required = bace_magic::required_proc_spells(&input.damage, &input.physical)
                 .map_err(|_| CastRejection::InvalidState)?;
+            required.extend(bace_combat::physical::physical_dirty_spell_dependencies(
+                &input.physical,
+            ));
+            let book = input
+                .monster_spellbook()
+                .map_err(|_| CastRejection::InvalidState)?;
+            if book.is_some() == input.monster_cast_motions.is_empty()
+                || input.monster_cast_motions.len() > 4
+                || input.monster_cast_motions.iter().any(|chain| {
+                    chain.motion != 0x400000d3
+                        || chain.speed != 2.
+                        || chain.stop_chain().is_none()
+                        || chain.source_transition().is_none()
+                })
+            {
+                return Err(CastRejection::MissingAssets);
+            }
+            let unsupported = &input.unsupported_monster_spells;
+            if unsupported.len() > 64
+                || unsupported.iter().any(|(id, reason)| {
+                    reason.is_empty()
+                        || reason.len() > 512
+                        || required.contains(id)
+                        || book
+                            .as_ref()
+                            .is_none_or(|b| !b.entries().iter().any(|entry| entry.spell == *id))
+                })
+            {
+                return Err(CastRejection::InvalidState);
+            }
+            if let Some(book) = book {
+                required.extend(
+                    book.entries()
+                        .iter()
+                        .map(|entry| entry.spell)
+                        .filter(|id| !unsupported.contains_key(id)),
+                );
+            }
             let supplied: BTreeSet<_> = input
                 .server_magic
                 .definitions
@@ -201,6 +241,7 @@ impl Magic {
                         || old.flags != definition.flags
                         || old.formula_level != definition.formula_level
                         || old.category != definition.category
+                        || old.mana_modifier != definition.mana_modifier
                         || old.target_mask != definition.target_mask
                         || old.spell.fast_resistable_pk_spell
                             != definition.spell.fast_resistable_pk_spell)

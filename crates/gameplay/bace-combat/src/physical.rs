@@ -3,6 +3,7 @@
 mod damage;
 mod maneuver;
 mod policy;
+mod pose;
 pub use damage::{
     PhysicalContact, PhysicalDamageInput, finish_physical_contact, imbue,
     physical_dirty_spell_dependencies, physical_dirty_spells, physical_rating_modifier,
@@ -15,6 +16,7 @@ pub use maneuver::{
 pub use policy::{
     hostile_pk_allowed, physical_permission, physical_permission_with_status, pk_action_allowed,
 };
+pub use pose::DefensePose;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhysicalError {
     InvalidInput,

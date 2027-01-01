@@ -319,7 +319,10 @@ fn specialize_confirmation_combines_consumption_and_skill_after_exact_durable_re
     assert_eq!(k.character(EntityId(1)).unwrap().revision(), 4);
     assert!(k.inventory_item(EntityId(10)).is_some());
     assert!(k.confirm_skill_device_committed(&receipt(&t)).is_err()); // unsubmitted
-    assert!(k.confirm_skill_committed(t.skill).is_err()); // cannot split operation
+    assert!(
+        k.confirm_skill_committed(t.skill.as_skill().unwrap())
+            .is_err()
+    ); // cannot split operation
     assert!(k.confirm_inventory_committed(&receipt(&t)).is_err());
     assert!(k.take_inventory_proposal().is_none());
     assert_eq!(k.take_skill_device_proposal(), Some(t.clone()));
@@ -421,7 +424,7 @@ fn augmentation_and_definite_rollback_retain_all_before_state() {
             .confirm_skill_device(context(2), q.token, true)
             .unwrap()
             .unwrap();
-        assert!(t.skill.change.augmentation_added);
+        assert!(t.skill.as_skill().unwrap().change.augmentation_added);
         k.reject_skill_device(t.inventory.operation).unwrap();
         assert_eq!(k.character(EntityId(1)).unwrap().revision(), 4);
         assert_eq!(
@@ -435,7 +438,7 @@ fn augmentation_and_definite_rollback_retain_all_before_state() {
         assert!(k.inventory_item(EntityId(10)).is_some());
         assert!(k.take_skill_device_proposal().is_none());
     }
-    assert!(PreparedSkillDevice::augmentation(1, 100).is_err());
+    assert!(PreparedSkillDevice::augmentation(41, 100).is_err());
     assert!(PreparedSkillDevice::augmentation(7, -1).is_err());
 }
 
@@ -634,4 +637,78 @@ fn inactive_device_use_authorizes_without_quote_cooldown_or_item_mutation() {
         Err(SkillDeviceError::Ownership)
     ));
     assert!(k.take_skill_device_proposal().is_none());
+}
+
+// ACE AugmentationDevice.VerifyRequirements/DoAugmentation. The action's
+// second confirmation must read the updated rank and the charge happens once.
+#[test]
+fn bonus_xp_augmentation_reserves_cost_and_gem_until_exact_receipt() {
+    let mut k = kernel(31);
+    let program = bace_emotes::NativeProgram::prepare(vec![], Default::default()).unwrap();
+    k.register_native_npc_with_properties(
+        EntityId(1),
+        Arc::new(program),
+        3.,
+        bace_entity::EntityProperties::new(32).unwrap(),
+    )
+    .unwrap();
+    let device = PreparedSkillDevice::augmentation(17, 900).unwrap();
+    k.register_skill_device(EntityId(10), 1, device).unwrap();
+    let quote = k
+        .request_skill_device(context(1), EntityId(10), 100)
+        .unwrap();
+    let first = k
+        .confirm_skill_device(context(2), quote.token, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(k.take_skill_device_proposal(), Some(first.clone()));
+    assert_eq!(
+        k.character(EntityId(1)).unwrap().available_experience(),
+        1000
+    );
+    k.reject_skill_device(first.inventory.operation).unwrap();
+    assert_eq!(
+        k.character(EntityId(1)).unwrap().available_experience(),
+        1000
+    );
+    assert!(k.inventory_item(EntityId(10)).is_some());
+    let quote = k
+        .request_skill_device(context(3), EntityId(10), 100)
+        .unwrap();
+    let ticket = k
+        .confirm_skill_device(context(4), quote.token, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(k.take_skill_device_proposal(), Some(ticket.clone()));
+    assert!(matches!(
+        ticket.skill.change,
+        DeviceChange::Augmentation(AugmentationChange {
+            rank: 1,
+            kind: 17,
+            available_experience: 100,
+            ..
+        })
+    ));
+    assert!(k.confirm_skill_device_committed(&receipt(&first)).is_err());
+    k.confirm_skill_device_committed(&receipt(&ticket)).unwrap();
+    assert!(k.confirm_skill_device_committed(&receipt(&ticket)).is_err());
+    assert_eq!(
+        k.character(EntityId(1)).unwrap().available_experience(),
+        100
+    );
+    assert!(k.inventory_item(EntityId(10)).is_none());
+    k.register_inventory_item(item(11, 0)).unwrap();
+    k.register_skill_device(
+        EntityId(11),
+        1,
+        PreparedSkillDevice::augmentation(17, 100).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        k.request_skill_device(context(5), EntityId(11), 100),
+        Err(SkillDeviceError::Domain(
+            SkillTransitionError::AlreadyAugmented
+        ))
+    );
+    assert!(k.inventory_item(EntityId(11)).is_some());
 }

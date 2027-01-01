@@ -228,6 +228,7 @@ fn prepare_inner(
                 None
             };
             out.roots.push(PreparedWorldRegionRoot {
+                dwelling: false,
                 entity: id,
                 location: bace_gameplay_api::GeneratorLocation {
                     cell: p.obj_cell_id,
@@ -266,12 +267,12 @@ fn prepare_inner(
         if saved.construction.is_some() {
             out.constructed.push(prepare_constructed_creature(
                 actor,
-                saved,
                 &saved_items,
                 &sources,
                 &ancestry,
                 prepared,
                 assets,
+                spells,
             )?);
         }
     }
@@ -360,7 +361,7 @@ fn static_shop_forest_ids(
                     !source.source.is_link_child && source.template.weenie_type == 12
                 }) {
                     // A pre-ephemeral runtime may have left a Shop root and
-                    // stock in PostgreSQL. The accepted authored actor wins;
+                    // stock in SQLite. The accepted authored actor wins;
                     // this obsolete tree is never restored into the region.
                     roots.insert(id);
                 }
@@ -481,18 +482,19 @@ fn constructed_source_parent_valid(
 
 fn prepare_constructed_creature(
     actor: EntityId,
-    root: &ItemSaveV4,
     saved: &BTreeMap<EntityId, ItemSaveV4>,
     sources: &BTreeMap<u32, RegionItemSource>,
     places: &BTreeMap<EntityId, bace_inventory::ItemPlace>,
     prepared: &crate::region_activation::PreparedRegionActivation,
     assets: &mut crate::region_activation::VerifiedRegionAssets,
+    spells: &bace_dat::SpellTable,
 ) -> Result<PreparedRestoredConstructedCreature, String> {
     use bace_gameplay_api::{
         GeneratorDestination, GeneratorIdentity, GeneratorPositionSpec, GeneratorProfile,
         GeneratorSpawnIntent, GeneratorSpawnKey,
     };
     use bace_loot::PreparedCreatureEquipment;
+    let root = saved.get(&actor).ok_or("constructed root missing")?;
     let construction = root
         .construction
         .as_ref()
@@ -593,14 +595,12 @@ fn prepare_constructed_creature(
         if parent != actor.0 && parent_index.is_none() {
             return Err("constructed child parent crosses owner boundary".into());
         }
-        let mut source = row.entity.state.clone();
-        // Saved registries are the only enchantment owner on restore. Preparing
-        // constructor spell casts a second time would duplicate active auras.
-        source.properties.spell_book.clear();
+        // Preserve the book for Armor Cleaving. The restored loadout path
+        // leaves existing auras exclusively under the saved registry.
         gear.push((
             *id,
             PreparedCreatureEquipment {
-                source,
+                source: row.entity.state.clone(),
                 source_destination: sources
                     .get(&id.0)
                     .ok_or("constructed child durable source missing")?
@@ -637,12 +637,13 @@ fn prepare_constructed_creature(
             );
         }
     }
-    let mut loadout = crate::generator_equipment::prepare_creature_loadout(
+    let mut loadout = crate::generator_equipment::prepare_restored_creature_loadout(
         actor,
         &root.entity.state,
         &gear,
         &template,
         &shapes,
+        spells,
     )?;
     let profile = Arc::make_mut(&mut loadout.profile);
     for stamp in &mut profile.equipment {

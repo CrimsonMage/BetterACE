@@ -1,8 +1,10 @@
 //! Real owner-thread delivery with a bounded synthetic repository. Contained
 //! objects need no geometry; this deliberately does not qualify client placement.
 use super::*;
+mod allocation;
 mod definition;
 mod fixture;
+mod seed_budget;
 use crate::saves::{SaveWorkerConfig, spawn_save_worker};
 use crate::simulation::{SimulationConfig, SimulationWorker};
 use fixture::*;

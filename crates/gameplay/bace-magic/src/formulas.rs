@@ -7,12 +7,14 @@ pub enum MagicFormulaError {
     InvalidDraw,
     MissingDraw,
 }
+/// ACE Spell.TryBurnComponents, with diminishing savings once the player
+/// conserves 99.5% of this particular component. Zero-cost data stays free.
 pub fn component_burn_rate(
     component_loss: f32,
     destruction_modifier: f32,
     power: u32,
     skill: u32,
-) -> Result<f32, MagicFormulaError> {
+) -> Result<f64, MagicFormulaError> {
     if skill == 0 {
         return Err(MagicFormulaError::InvalidSkill);
     }
@@ -26,7 +28,20 @@ pub fn component_burn_rate(
     if !rate.is_finite() {
         return Err(MagicFormulaError::InvalidDraw);
     }
-    Ok(rate)
+    if rate > 0.005 {
+        return Ok(f64::from(rate));
+    }
+    // Recompute from the original inputs. A rounded f32 skill can stop
+    // distinguishing adjacent levels and a tiny product can underflow.
+    let raw = f64::from(component_loss)
+        * f64::from(destruction_modifier)
+        * (f64::from(power) / f64::from(skill)).min(1.0);
+    if raw >= 0.005 || raw == 0.0 {
+        return Ok(raw);
+    }
+    // This joins the original rate with the same slope. As skill increases,
+    // burn falls like 1/sqrt(skill) instead of 1/skill.
+    Ok(0.005 * (raw / (0.01 - raw)).sqrt())
 }
 fn chance(skill: u32, difficulty: u32, factor: f32) -> Result<f64, MagicFormulaError> {
     let skill = i32::try_from(skill).map_err(|_| MagicFormulaError::InvalidSkill)?;
@@ -39,12 +54,28 @@ fn chance(skill: u32, difficulty: u32, factor: f32) -> Result<f64, MagicFormulaE
 pub fn cast_chance(skill: u32, difficulty: u32) -> Result<f64, MagicFormulaError> {
     chance(skill, difficulty, 0.07)
 }
-pub fn resisted(skill: u32, defense: u32, draw: f32) -> Result<(bool, f32), MagicFormulaError> {
+pub fn resisted(
+    skill: u32,
+    defense: u32,
+    draw: impl Into<f64>,
+) -> Result<(bool, f64), MagicFormulaError> {
+    let draw = draw.into();
     if !draw.is_finite() || !(0.0..1.0).contains(&draw) {
         return Err(MagicFormulaError::InvalidDraw);
     }
-    let chance = chance(skill, defense, 0.03)?;
-    Ok((chance <= f64::from(draw), (1.0 - chance) as f32))
+    if skill > i32::MAX as u32 || defense > i32::MAX as u32 {
+        return Err(MagicFormulaError::InvalidSkill);
+    }
+    let hit = bace_gameplay_api::DefenseCheck::Magic.hit_chance(skill, defense);
+    Ok((hit <= draw, 1.0 - hit))
+}
+
+/// A targeted item's resistance property is independent of creature Magic Defense.
+pub fn item_resisted(skill: u32, resistance: u32, draw: f32) -> Result<bool, MagicFormulaError> {
+    if !(0.0..1.0).contains(&draw) {
+        return Err(MagicFormulaError::InvalidDraw);
+    }
+    Ok(chance(skill, resistance, 0.03)? <= f64::from(draw))
 }
 /// Returns cost and exact number of consumed random draws (0, 2, or 3).
 pub fn mana_cost(

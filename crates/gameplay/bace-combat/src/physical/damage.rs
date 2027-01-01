@@ -15,7 +15,9 @@ pub struct PhysicalDamageInput<'a> {
     pub power: f32,
     pub target_angle_degrees: f64,
     pub defender_stamina: u32,
+    pub defender_burden_modifier: f64,
     pub defender_in_combat: bool,
+    pub defender_pose: super::DefensePose,
     pub rolls: PhysicalRolls,
 }
 /// Verbatim scalar ordering from CombatFormulas::GetImbueMultiplier.
@@ -108,19 +110,35 @@ pub fn prepare_physical_contact(
     };
     let defense_id = if i.kind == PhysicalKind::Melee { 6 } else { 7 };
     let defense = skill(d, defense_id);
-    let modifier = if i.kind == PhysicalKind::Melee {
+    // ACE WorldObject_Weapon.GetWeapon{Melee,Missile}DefenseModifier.
+    // Keep the equipped projection intact across mode changes.
+    let modifier = if !i.defender_in_combat {
+        1.0
+    } else if i.kind == PhysicalKind::Melee {
         d.melee_defense_modifier
     } else {
         d.missile_defense_modifier
     };
-    let defense_level = (f64::from(defense.current) * modifier).round();
+    if !(0.0..=1.0).contains(&i.defender_burden_modifier) {
+        return Err(PhysicalError::InvalidInput);
+    }
+    let stance = i.defender_pose.modifier(d.player, i.defender_in_combat, bp);
+    let defense_level =
+        (f64::from(defense.current) * modifier * i.defender_burden_modifier * f64::from(stance))
+            .round();
     if defense_level > f64::from(i32::MAX) {
         return Err(PhysicalError::Overflow);
     }
     if i.defender_stamina > 0 && defense.current > 0 {
-        let chance = 1.0
-            - (1.0 / (1.0 + (0.03 * (f64::from(i.selected.skill_level) - defense_level)).exp()));
-        if r.evade > chance.clamp(0.0, 1.0) {
+        let attack_level = if i.kind == PhysicalKind::Missile {
+            // GDLE Ammunition.cpp applies accuracy only to the evasion check.
+            (i.selected.skill_level as f32 * (i.power + 0.5)) as u32
+        } else {
+            i.selected.skill_level
+        };
+        let chance = bace_gameplay_api::DefenseCheck::Physical
+            .hit_chance(attack_level, defense_level as u32);
+        if r.evade > chance {
             out.evaded = true;
             return Ok(PhysicalContact {
                 initial: out,
@@ -139,13 +157,19 @@ pub fn prepare_physical_contact(
             .as_ref()
             .or(w)
             .ok_or(PhysicalError::MissingWeapon)?;
+        // GDLE Ammunition.cpp stores preVarianceDamage as an int before
+        // rolling variance, even when the launcher multiplier is fractional.
+        let raw = projectile.damage
+            * a.missile
+                .ok_or(PhysicalError::InvalidInput)?
+                .damage_modifier;
+        if !(0.0..=f64::from(i32::MAX)).contains(&raw) {
+            return Err(PhysicalError::Overflow);
+        }
         (
-            projectile.damage
-                * a.missile
-                    .ok_or(PhysicalError::InvalidInput)?
-                    .damage_modifier,
+            raw.trunc(),
             projectile.variance,
-            if projectile.damage_type == 0 {
+            if matches!(projectile.damage_type, 0 | 0x10000000) {
                 w.map_or(2, |w| if w.damage_type == 0 { 2 } else { w.damage_type })
             } else {
                 projectile.damage_type
@@ -220,18 +244,24 @@ pub fn prepare_physical_contact(
     if imbues & 2 != 0 {
         critical_multiplier = imbue(level, minimum, maximum, critical_multiplier, 7.0);
     }
+    // ACE WorldObject_Weapon.GetWeaponCriticalChance adds percentage points
+    // after Critical Strike. Preserve the original curve without a rating.
+    if ar.critical_chance != 0 {
+        chance = f64::from(chance as f32 + ar.critical_chance as f32 * 0.01);
+    }
     out.critical = r.critical < chance;
-    let base = damage
-        * if out.critical {
-            1.0
-        } else {
-            f64::from(1.0 - r.variance * variance)
-        }
-        * if i.kind == PhysicalKind::Melee {
-            0.5 + f64::from(i.power)
-        } else {
-            1.0
-        };
+    // GDLE MeleeAttackEventData.cpp and Ammunition.cpp first multiply in
+    // float precision. A critical uses full damage without a variance roll.
+    let rolled = if out.critical {
+        damage
+    } else {
+        f64::from(damage as f32 * (1.0 - r.variance * variance))
+    };
+    let base = if i.kind == PhysicalKind::Melee {
+        rolled * (0.5 + f64::from(i.power))
+    } else {
+        rolled
+    };
     out.weapon_proc = w
         .filter(|w| r.weapon_proc < w.proc_chance)
         .and_then(|w| w.proc_spell);
@@ -414,9 +444,33 @@ pub fn finish_physical_contact(
         }
         sum += weight;
     }
-    let body = body
-        .or_else(|| d.armor.iter().find(|p| p.part == 0))
-        .ok_or(PhysicalError::MissingBody)?;
+    let neutral_body;
+    let body = match body {
+        Some(body) => body,
+        None if d.player && sum == 0.0 => {
+            let part = super::armor::humanoid_hit_part(i.height, r.body_part);
+            neutral_body = PhysicalBodyDefense {
+                part,
+                hit_weights: [0.0; 12],
+                armor: [PhysicalQuality {
+                    raw: 0.0,
+                    increasing: 1.0,
+                    decreasing: 1.0,
+                    additive_increasing: 0.0,
+                    additive_decreasing: 0.0,
+                }; 8],
+            };
+            d.armor
+                .iter()
+                .find(|p| p.part == part)
+                .unwrap_or(&neutral_body)
+        }
+        None => d
+            .armor
+            .iter()
+            .find(|p| p.part == 0)
+            .ok_or(PhysicalError::MissingBody)?,
+    };
     out.body_part = body.part;
     let mut resistance = d.resistances[di];
     let rend_flag = [8, 16, 32, 128, 512, 64, 256, 0][di];
@@ -462,23 +516,25 @@ pub fn finish_physical_contact(
         damage *= f64::from(regular);
     }
     if imbues & 0x80000000 == 0 {
-        let rending = if imbues & 4 != 0 {
-            Some(if i.kind == PhysicalKind::Melee {
-                1.0 / imbue(level, 150.0, 400.0, 1.0, 2.5).max(1.0)
+        let rend = imbues & 4 != 0;
+        let rending = super::armor::retained_armor(
+            i.kind,
+            if rend {
+                skill(a, i.selected.skill).base
             } else {
-                1.0 / (0.25 + imbue(level, 125.0, 360.0, 1.0, 2.25)).max(1.0)
-            })
-        } else {
-            None
-        };
-        // GDLE computes armor-cleaving metadata but only isArmorRending gates
-        // the Monster armor consumer. Preserve that pinned behavior explicitly.
+                0
+            },
+            rend,
+            w.and_then(|weapon| weapon.armor_cleaving),
+            a.innate_armor_cleaving,
+        );
         let armor = super::armor::effective_armor(super::armor::ArmorInput {
             defender: d,
             body,
             index: di,
             raw: w.is_some_and(|w| w.ignore_magic_armor),
-            front: !(90.0..270.0).contains(&angle),
+            // ACE Creature_Combat.GetShieldMod includes both side edges.
+            shield_active: i.defender_in_combat && (angle <= 90.0 || angle >= 270.0),
             ignore_shield: a.ignore_shield,
             rending,
         })?;
@@ -490,9 +546,11 @@ pub fn finish_physical_contact(
         damage *= f64::from(factor);
     }
     damage *= 1.0 - 0.1 * f64::from(resistance.augmentation);
-    if !damage.is_finite() || damage < 0.0 || damage > f64::from(u32::MAX) {
+    if !damage.is_finite() || damage > f64::from(u32::MAX) {
         return Err(PhysicalError::Overflow);
     }
+    // GDLE WeenieObject.cpp clamps negative non-vital damage, including
+    // attacks whose negative attribute bonus exceeds the base damage.
     out.damage = (damage - f64::from(0.0002f32)).ceil().max(0.0) as u32;
     (out.dirty_spells, out.dirty_count) =
         physical_dirty_spells(a, i.selected.skill_level, i.height, r.dirty)?;

@@ -6,6 +6,7 @@ use crate::{
     game_runtime::{GameRuntime, GameRuntimeLimits, GameRuntimeShutdown, GameRuntimeStartup},
 };
 use std::{
+    borrow::Cow,
     future::Future,
     pin::Pin,
     task::{Context, Poll, Waker},
@@ -42,14 +43,47 @@ pub(super) async fn run(
     let mut closed = false;
     let mut failure = None::<String>;
     let mut logged_failure = None::<String>;
-    let mut running_after = None::<f64>;
-    let mut running_resources = None::<String>;
+    let mut running_detail = String::new();
     let mut first = true;
+    let mut network_activity: Option<Arc<tokio::sync::Notify>> = None;
+    let mut ingress_turns = 0;
+    let mut lifecycle_completions = 0;
     let mut ownership_check = tokio::time::Instant::now();
     let mut turns = tokio::time::interval(Duration::from_millis(5));
     turns.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        turns.tick().await;
+        tokio::select! {
+            biased;
+            _ = turns.tick() => {
+                ingress_turns = 0;
+                lifecycle_completions = 0;
+            }
+            _ = async {
+                if let Some(activity) = &network_activity {
+                    activity.notified().await;
+                }
+            }, if network_activity.is_some() && ingress_turns < 4
+                && drain.is_none() && !lost.load(Ordering::Acquire) => {
+                ingress_turns += 1;
+                let runtime = game.as_mut().expect("live game owner");
+                if let Err(error) = runtime.poll_network_activity() {
+                    failure = Some(error);
+                }
+                continue;
+            }
+            result = async {
+                match game.as_mut() {
+                    Some(runtime) => runtime.wait_for_lifecycle_io().await,
+                    None => std::future::pending().await,
+                }
+            }, if lifecycle_completions < 3 => {
+                lifecycle_completions += 1;
+                if let Err(error) = result {
+                    failure = Some(error);
+                }
+                continue;
+            }
+        }
         while let Ok(operation) = controls.try_recv() {
             drain.get_or_insert(operation);
         }
@@ -82,10 +116,14 @@ pub(super) async fn run(
                 Ok(Some(mut runtime)) => {
                     runtime.attach_diagnostic_log(log.clone());
                     failure = runtime.attach_staff_broadcast_log(log.clone()).err();
+                    network_activity = Some(runtime.network_activity());
                     game = Some(runtime);
                     startup = None;
-                    running_after = Some(trace.elapsed_seconds());
-                    running_resources = Some(crate::startup_trace::resource_summary());
+                    running_detail = format!(
+                        "Game services running after {:.3}s; {}. Stock-client playability remains unqualified.",
+                        trace.elapsed_seconds(),
+                        crate::startup_trace::resource_summary(),
+                    );
                 }
                 Ok(None) => {}
                 Err(error) => failure = Some(error),
@@ -115,9 +153,11 @@ pub(super) async fn run(
             }
             if drain.is_some() && !runtime.requires_drain() {
                 let runtime = game.take().expect("retained game owner");
+                network_activity = None;
                 match runtime.into_shutdown() {
                     Ok(owner) => shutdown = Some(owner),
                     Err((error, owner)) => {
+                        network_activity = Some(owner.network_activity());
                         game = Some(owner);
                         failure = Some(error);
                     }
@@ -146,9 +186,9 @@ pub(super) async fn run(
             }
             logged_failure = failure.clone();
         }
-        let ready = game.as_ref().is_some_and(|g| !g.status().quiescing) && failure.is_none();
-        let detail = if let Some(error) = &failure {
-            format!("Game lifecycle blocked; retained owner: {error}")
+        let ready = game.as_ref().is_some_and(|g| !g.is_quiescing()) && failure.is_none();
+        let detail: Cow<'_, str> = if let Some(error) = &failure {
+            format!("Game lifecycle blocked; retained owner: {error}").into()
         } else if closed {
             "Durable game shutdown complete; world lease released.".into()
         } else if drain.is_some() || lost.load(Ordering::Acquire) {
@@ -156,29 +196,27 @@ pub(super) async fn run(
                 Some(runtime) => format!(
                     "Draining admitted players, world state and reliable output: {}.",
                     runtime.pending_drain_reason()
-                ),
+                )
+                .into(),
                 None => "Draining final durable shutdown work.".into(),
             }
         } else if ready {
-            format!(
-                "Game services running after {:.3}s; {}. Stock-client playability remains unqualified.",
-                running_after.unwrap_or_else(|| trace.elapsed_seconds()),
-                running_resources
-                    .as_deref()
-                    .unwrap_or("resource counters pending")
-            )
+            running_detail.as_str().into()
         } else {
-            format!("Preparing: {}.", trace.current())
+            format!("Preparing: {}.", trace.current()).into()
         };
-        if first
-            || publish.borrow().detail != detail
-            || publish.borrow().ready != ready
-            || publish.borrow().drained != closed
-        {
+        let changed = {
+            let status = publish.borrow();
+            first
+                || status.detail.as_str() != detail.as_ref()
+                || status.ready != ready
+                || status.drained != closed
+        };
+        if changed {
             publish.send_replace(Status {
                 ready,
                 drained: closed,
-                detail,
+                detail: detail.into_owned(),
             });
             first = false;
         }
@@ -219,13 +257,7 @@ async fn prepare(
     trace: StartupTrace,
 ) -> Result<GameRuntimeStartup, String> {
     let treasure_table_set_id = config.treasure_table_set_id;
-    let limits = GameRuntimeLimits {
-        sessions: config.max_sessions,
-        loading: 4,
-        messages: 1024,
-        message_bytes: 64 * 1024 * 1024,
-        work_per_poll: 64,
-    };
+    let limits = GameRuntimeLimits::for_host(config.max_sessions);
     let mut bootstrap = GameBootstrap::prepare(config, &trace).await?;
     let manifest = bootstrap.assets.clone();
     let generation = bootstrap.pack.generation.clone();

@@ -39,10 +39,50 @@ pub fn prepare_native_recipe(
     revision: u64,
     rows: NativeRecipeRows<'_>,
 ) -> Result<NativeRecipe, CraftError> {
+    prepare(source, revision, rows, vec![])
+}
+
+/// Only reviewed ammunition results use this path. Failures can
+/// consume ingredients but must never construct another result.
+pub fn prepare_ammunition_recipe(
+    source: &RecipeRowV1,
+    revision: u64,
+    rows: NativeRecipeRows<'_>,
+    stacks: Vec<crate::AmmunitionStack>,
+) -> Result<NativeRecipe, CraftError> {
+    if source.skill != 37
+        || source.salvage_type != 0
+        || source.difficulty == 0
+        || source.success_w_c_i_d == 0
+        || stacks.is_empty()
+        || stacks.len() > 4
+        || stacks.iter().any(|stack| {
+            source.success_w_c_i_d != stack.template
+                || stack.amount == 0
+                || stack.amount > stack.maximum
+        })
+        || stacks
+            .iter()
+            .try_fold(0u32, |sum, stack| sum.checked_add(stack.amount))
+            != Some(source.success_amount)
+        || source.fail_amount != 0
+        || !rows.mods.is_empty()
+    {
+        return Err(CraftError::Unsupported);
+    }
+    prepare(source, revision, rows, stacks)
+}
+
+pub(crate) fn prepare(
+    source: &RecipeRowV1,
+    revision: u64,
+    rows: NativeRecipeRows<'_>,
+    ammunition: Vec<crate::AmmunitionStack>,
+) -> Result<NativeRecipe, CraftError> {
     if source.id == 0 || revision == 0 {
         return Err(CraftError::InvalidState);
     }
-    if source.success_w_c_i_d != 0
+    if (source.success_w_c_i_d != 0 && ammunition.is_empty())
         || source.fail_w_c_i_d != 0
         || rows
             .mods
@@ -105,6 +145,8 @@ pub fn prepare_native_recipe(
         return Err(CraftError::Unsupported);
     }
     let mut recipe = PreparedRecipe {
+        keyring: None,
+        ammunition,
         id: source.id,
         revision,
         requirements: Vec::new(),

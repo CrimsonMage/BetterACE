@@ -12,7 +12,7 @@ use bace_simulation::{InventoryInspection, InventoryLivePrepared};
 use bace_storage_codec::{PackGeneration, PackKey, PackLookup};
 
 pub(super) async fn prepare(
-    store: bace_db_postgres::PgStore,
+    store: bace_db_sqlite::SqliteStore,
     generation: Arc<PackGeneration>,
     manifest: RegionAssetManifest,
     actor: WeenieV1,
@@ -47,6 +47,15 @@ pub(super) async fn prepare(
             return Err("inspected inventory source fence mismatch".into());
         }
     }
+    if let Some(target) = evidence.target
+        && let Some(target_row) = metadata.get(&target.0)
+        && matches!(target_row.entity.state.weenie_type, 56 | 57)
+        && evidence.house_view.is_none_or(|v| {
+            v.container.id != target || v.container.template != target_row.entity.state.weenie_id
+        })
+    {
+        return Err("missing authorized housing container view".into());
+    }
     let mut constructed_acquisition = false;
     for item in &evidence.rows {
         let source = metadata
@@ -72,7 +81,31 @@ pub(super) async fn prepare(
             | InventoryRequest::SplitToWorld { .. }
             | InventoryRequest::SplitToWield { .. }
     );
+    // ACE Player_Inventory.HandleActionStackableSplitToContainer rejects a
+    // corpse destination. The inspected external root can instead be the
+    // source of a pickup into the actor's accepted inventory.
+    let destination_corpse = evidence.target_corpse
+        && matches!(
+            evidence.request,
+            InventoryRequest::SplitToContainer {container,..}
+                if container != evidence.context.actor && !owned.contains(&container.0)
+        );
+    if destination_corpse {
+        return Err("corpse split destination".into());
+    }
     let fresh_id = if split {
+        let source = item_id(evidence.request);
+        let item = evidence
+            .rows
+            .iter()
+            .find(|i| i.id == source)
+            .ok_or("inspected split source missing")?;
+        let state = &metadata
+            .get(&source.0)
+            .ok_or("split source metadata missing")?
+            .entity
+            .state;
+        cold::check_split_source(evidence.request, state, Some(item.stack))?;
         let ids = store
             .allocate_dynamic_ids(1)
             .await
@@ -90,6 +123,23 @@ pub(super) async fn prepare(
             .ok_or("physical source metadata missing")?
             .entity
             .state;
+        if let Some(view) = evidence.house_view
+            && owned.contains(&item_id(evidence.request).0)
+        {
+            // Pinned HookType flags and Int151/152. The retail UI filters
+            // placement targets, but a submitted target is still untrusted.
+            let mask = |id| {
+                source
+                    .properties
+                    .ints
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map_or(0, |p| p.value as u32)
+            };
+            if !view.container.kind.accepts_item(mask(151), mask(1)) {
+                return Err("incompatible house hook".into());
+            }
+        }
         if source.properties.bools.iter().any(|p| p.id == 1 && p.value) {
             return Err("stuck inventory source".into());
         }
@@ -180,8 +230,7 @@ pub(super) async fn prepare(
                 source_stackable: bace_loot::is_stackable(source.weenie_type),
                 source_stuck: false,
                 source_vendor: false,
-                destination_corpse: evidence.target_corpse
-                    && matches!(evidence.request, InventoryRequest::SplitToContainer { .. }),
+                destination_corpse,
             });
             fresh = Some(prepared);
         }

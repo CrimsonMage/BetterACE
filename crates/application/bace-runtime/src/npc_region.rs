@@ -77,8 +77,8 @@ pub(crate) fn install(
     Ok(())
 }
 pub(crate) async fn request(
-    store: &bace_db_postgres::PgStore,
-    head: bace_db_postgres::StoredNpcSourceHead,
+    store: &bace_db_sqlite::SqliteStore,
+    head: bace_db_sqlite::StoredNpcSourceHead,
 ) -> Result<NpcRegionRequest, String> {
     let checkpoint = bace_storage_codec::NpcWorkflowSaveV3::decode_or_migrate(&head.checkpoint)
         .map_err(|e| e.to_string())?;

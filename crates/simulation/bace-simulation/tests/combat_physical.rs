@@ -16,10 +16,21 @@ use bace_world::World;
 
 #[path = "physical/resources.rs"]
 mod resources;
+#[path = "physical/shield.rs"]
+mod shield;
 #[path = "physical/motion.rs"]
 mod trusted_motion;
 
 fn kernel(commands: usize, characters: usize, outcomes: usize) -> Kernel {
+    kernel_with_world(commands, characters, outcomes, |_| {})
+}
+
+fn kernel_with_world(
+    commands: usize,
+    characters: usize,
+    outcomes: usize,
+    setup: impl FnOnce(&mut World),
+) -> Kernel {
     let mut world = World::default();
     let cell = CellId(1);
     world
@@ -76,6 +87,7 @@ fn kernel(commands: usize, characters: usize, outcomes: usize) -> Kernel {
             )
             .unwrap();
     }
+    setup(&mut world);
     let mut kernel = Kernel::with_gameplay_limits(world, commands, characters, outcomes).unwrap();
     kernel.register_character(binding(), character()).unwrap();
     kernel
@@ -157,7 +169,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         cleave_targets: 1,
         ignore_magic_armor: false,
         ignore_magic_resistance: false,
-        armor_cleaving: false,
+        armor_cleaving: None,
         resistance_cleaving: None,
         proc_spell: None,
         proc_chance: 0.0,
@@ -168,6 +180,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         armor: [quality(0.0); 8],
     };
     PhysicalCombatProfile {
+        innate_armor_cleaving: None,
         equipment: vec![PhysicalEquipmentStamp {
             entity: if player { 100 } else { 200 },
             revision: 1,
@@ -212,6 +225,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 6,
                 PhysicalSkill {
                     advancement: 2,
+                    base: 100,
                     current: 100,
                 },
             ),
@@ -219,6 +233,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 44,
                 PhysicalSkill {
                     advancement: 3,
+                    base: 300,
                     current: 300,
                 },
             ),
@@ -242,6 +257,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         shield: None,
         shield_skill: PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         },
         ratings: PhysicalRatings::default(),
@@ -252,7 +268,10 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
     }
 }
 fn native() -> Kernel {
-    let mut k = kernel(16, 4, 16);
+    native_with_target(kernel(16, 4, 16), prepared(false))
+}
+
+fn native_with_target(mut k: Kernel, defender: PhysicalCombatProfile) -> Kernel {
     k.configure_combat_random_shared(
         Arc::new(bace_random::RandomRoot::new([9; 32], 1).unwrap()),
         1,
@@ -273,10 +292,10 @@ fn native() -> Kernel {
         .unwrap();
     }
     gear(&mut k, 1, 100, 1, 0x100000, 1);
-    gear(&mut k, 2, 200, 1, 0x100000, 1);
+    gear(&mut k, 2, 200, 1, defender.equipment[0].location, 1);
     k.register_physical_combat(EntityId(1), Arc::new(prepared(true)))
         .unwrap();
-    k.register_physical_combat(EntityId(2), Arc::new(prepared(false)))
+    k.register_physical_combat(EntityId(2), Arc::new(defender))
         .unwrap();
     k
 }
@@ -419,12 +438,25 @@ fn missile_ammunition_receipt_gates_world_projectile_and_actual_impact() {
             .ammunition_count,
         2
     );
+    assert!(matches!(
+        k.take_physical_combat_event(),
+        Some(bace_simulation::PhysicalCombatEvent::AttackCancelled {
+            actor: EntityId(1),
+            ..
+        })
+    ));
+    assert!(k.take_physical_combat_event().is_none());
     while k.take_combat_outcome().is_some() {}
     for _ in 0..100 {
         k.step().unwrap();
     }
     assert!(!k.physical_recovery_pending(EntityId(1)));
-    k.supply_physical_projectile_id(EntityId(1000)).unwrap();
+    // The canceled projectile never entered the world or the wire. Its ID
+    // returned to this pool and duplicate allocation is rejected.
+    assert_eq!(
+        k.supply_physical_projectile_id(EntityId(1000)),
+        Err(bace_gameplay_api::CombatRejection::InvalidRequest)
+    );
     k.enqueue(combat(4, CombatRequest::ChangeMode(4))).unwrap();
     k.enqueue(combat(
         5,
@@ -466,6 +498,15 @@ fn missile_ammunition_receipt_gates_world_projectile_and_actual_impact() {
         );
     }
     assert_eq!(k.world().combatant(EntityId(1)).unwrap().mode(), 4);
+    while let Some(event) = k.take_physical_combat_event() {
+        assert!(
+            !matches!(
+                event,
+                bace_simulation::PhysicalCombatEvent::AttackCancelled { .. }
+            ),
+            "durable ammunition retains the attack owner until receipt"
+        );
+    }
 
     assert!(k.world().projectile(EntityId(1000)).is_none());
     assert_eq!(k.world().combatant(EntityId(2)).unwrap().health(), 100);
@@ -494,6 +535,7 @@ fn missile_ammunition_receipt_gates_world_projectile_and_actual_impact() {
     })
     .unwrap();
     k.confirm_physical_launch(receipt).unwrap();
+    assert!(k.world().projectile(EntityId(1000)).is_some());
     assert!(k.confirm_physical_launch(receipt).is_err());
     assert_eq!(
         k.world()

@@ -2,7 +2,7 @@
 //! durable owner receipts, asset preparation and target resolution remain required.
 use crate::{AuthorizedCommand, CommandError};
 use bace_auth::AccessLevel;
-use bace_gameplay_api::staff::StaffDestination;
+use bace_gameplay_api::staff::{StaffDestination, StaffPkMode};
 #[derive(Clone)]
 pub struct SecretArgument(String);
 impl SecretArgument {
@@ -71,6 +71,8 @@ pub enum TeleportOperation {
 }
 #[derive(Clone, Debug)]
 pub enum StaffOperation {
+    PlayerKiller(StaffPkMode),
+    AddTitles(Option<u32>),
     Time,
     ListPlayers {
         access: Option<String>,
@@ -90,6 +92,10 @@ pub enum StaffOperation {
         reason: Option<String>,
     },
     GrantExperience {
+        target: StaffTarget,
+        amount: u64,
+    },
+    GrantLuminance {
         target: StaffTarget,
         amount: u64,
     },
@@ -186,6 +192,24 @@ pub fn prepare_staff_operation(
     let first = || argument(args, 0).map(str::to_owned);
     let result = match command.spec.name {
         "time" => StaffOperation::Time,
+        "addtitle" => StaffOperation::AddTitles(Some(
+            argument(args, 0)?
+                .parse()
+                .map_err(|_| CommandError::InvalidParameterCount)?,
+        )),
+        "addalltitles" => StaffOperation::AddTitles(None),
+        "pktimer" => StaffOperation::PlayerKiller(StaffPkMode::UpdateTimer),
+        "pk" => StaffOperation::PlayerKiller(
+            match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+                None => StaffPkMode::Inspect,
+                Some("npk") => StaffPkMode::Npk,
+                Some("pk") => StaffPkMode::Pk,
+                Some("pkl") => StaffPkMode::PkLite,
+                Some("free") => StaffPkMode::Free,
+                // Never emit ACE's misleading success and Audit for a typo.
+                _ => return Err(CommandError::InvalidParameterCount),
+            },
+        ),
         "listplayers" => StaffOperation::ListPlayers {
             // Pinned handler reads only parameters[0] and validates after
             // command authorization, including numeric enum values.
@@ -224,10 +248,12 @@ pub fn prepare_staff_operation(
                 reason,
             }
         }
-        "grantxp" => {
+        "grantxp" | "grantluminance" => {
+            // ACE PositiveLong consumes the final argument, leaving the
+            // complete (possibly multi-word) online name or decimal IID.
             let (target, amount) = match args {
                 [amount] => (StaffTarget::SelfActor, amount),
-                [name, amount, ..] => (StaffTarget::Named(name.clone()), amount),
+                [name @ .., amount] => (StaffTarget::Named(name.join(" ")), amount),
                 _ => return Err(CommandError::InvalidParameterCount),
             };
             let amount: u64 = amount
@@ -236,7 +262,11 @@ pub fn prepare_staff_operation(
             if amount == 0 || amount > i64::MAX as u64 {
                 return Err(CommandError::InvalidParameterCount);
             }
-            StaffOperation::GrantExperience { target, amount }
+            if command.spec.name == "grantluminance" {
+                StaffOperation::GrantLuminance { target, amount }
+            } else {
+                StaffOperation::GrantExperience { target, amount }
+            }
         }
         "acecommands" | "acehelp" => StaffOperation::Help {
             filter: args.first().cloned(),

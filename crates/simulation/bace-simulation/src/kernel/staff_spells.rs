@@ -1,7 +1,7 @@
-//! Receipt-gated addspell/removespell handlers; prepared names come from DAT.
+//! Receipt-gated spellbook and title registry changes.
 use super::*;
 use bace_gameplay_api::staff::{
-    StaffError as E, StaffEvent, StaffSpellDefinition, StaffSpellTicket,
+    StaffError as E, StaffEvent, StaffSpellDefinition, StaffSpellTicket, StaffTitleTicket,
 };
 impl Kernel {
     pub fn register_staff_spell_definitions(
@@ -37,43 +37,17 @@ impl Kernel {
             return Err(E::Invalid);
         }
         let definition = self.staff.spells.get(&spell).ok_or(E::Invalid)?.clone();
-        self.authorize_staff(context, 4, sudo)?;
-        let actor = context.actor;
-        let now = self.tick as f64 / 30.;
-        if self.staff.spell_registries.contains_key(&operation)
-            || self.magic.registry_reserved(actor)
-        {
-            return Err(E::Busy);
-        }
-        self.magic.prepare_registry_time(now).map_err(|_| E::Busy)?;
-        self.sync_registry_revisions().map_err(|_| E::Overflow)?;
-        let reserved = self.magic.registry(actor).is_some();
-        if reserved {
-            self.magic
-                .reserve_registry(actor, true, now)
-                .map_err(|_| E::Busy)?;
-        }
-        let ticket = match self.characters.prepare_staff_spell(
-            context,
-            operation,
-            spell,
-            definition.name,
-            learn,
-        ) {
+        self.reserve_staff_book(context, operation, sudo)?;
+        let result =
+            self.characters
+                .prepare_staff_spell(context, operation, spell, definition.name, learn);
+        let ticket = match result {
             Ok(ticket) => ticket,
             Err(error) => {
-                if reserved {
-                    self.magic
-                        .reserve_registry(actor, false, now)
-                        .expect("same-time registry release");
-                }
+                self.release_staff_book(context, operation)?;
                 return Err(error);
             }
         };
-        if reserved {
-            self.staff.spell_registries.insert(operation, actor);
-        }
-
         self.staff.push(StaffEvent::SpellProposal(ticket.clone()));
         Ok(ticket)
     }
@@ -82,15 +56,7 @@ impl Kernel {
             return Err(E::Capacity);
         }
         self.characters.validate_staff_spell(ticket)?;
-        if let Some(&actor) = self.staff.spell_registries.get(&ticket.operation) {
-            if actor != ticket.context.actor {
-                return Err(E::Stale);
-            }
-            self.magic
-                .reserve_registry(actor, false, self.tick as f64 / 30.)
-                .map_err(|_| E::Busy)?;
-            self.staff.spell_registries.remove(&ticket.operation);
-        }
+        self.release_staff_book(ticket.context, ticket.operation)?;
         self.characters.adopt_staff_spell(ticket)?;
         self.magic
             .staff_known_spell(ticket.context.actor, ticket.spell, ticket.learn);
@@ -106,15 +72,79 @@ impl Kernel {
     }
     pub fn reject_staff_spellbook(&mut self, ticket: &StaffSpellTicket) -> Result<(), E> {
         self.characters.validate_staff_spell(ticket)?;
-        if let Some(&actor) = self.staff.spell_registries.get(&ticket.operation) {
-            if actor != ticket.context.actor {
+        self.release_staff_book(ticket.context, ticket.operation)?;
+        self.characters.reject_staff_spell(ticket)
+    }
+
+    fn reserve_staff_book(
+        &mut self,
+        context: ActionContext,
+        operation: u64,
+        sudo: bool,
+    ) -> Result<(), E> {
+        self.authorize_staff(context, 4, sudo)?;
+        let actor = context.actor;
+        let now = self.tick as f64 / 30.;
+        if self.staff.spell_registries.contains_key(&operation)
+            || self.magic.registry_reserved(actor)
+        {
+            return Err(E::Busy);
+        }
+        self.magic.prepare_registry_time(now).map_err(|_| E::Busy)?;
+        self.sync_registry_revisions().map_err(|_| E::Overflow)?;
+        let reserved = self.magic.registry(actor).is_some();
+        if reserved {
+            self.magic
+                .reserve_registry(actor, true, now)
+                .map_err(|_| E::Busy)?;
+            self.staff.spell_registries.insert(operation, actor);
+        }
+        Ok(())
+    }
+    fn release_staff_book(&mut self, context: ActionContext, operation: u64) -> Result<(), E> {
+        if let Some(&actor) = self.staff.spell_registries.get(&operation) {
+            if actor != context.actor {
                 return Err(E::Stale);
             }
             self.magic
                 .reserve_registry(actor, false, self.tick as f64 / 30.)
                 .map_err(|_| E::Busy)?;
-            self.staff.spell_registries.remove(&ticket.operation);
+            self.staff.spell_registries.remove(&operation);
         }
-        self.characters.reject_staff_spell(ticket)
+        Ok(())
+    }
+    pub(super) fn prepare_staff_titles(
+        &mut self,
+        context: ActionContext,
+        operation: u64,
+        title: Option<u32>,
+        sudo: bool,
+    ) -> Result<bool, E> {
+        self.reserve_staff_book(context, operation, sudo)?;
+        match self
+            .characters
+            .prepare_staff_titles(context, operation, title)
+        {
+            Ok(Some(ticket)) => {
+                self.staff.push(StaffEvent::TitleProposal(ticket));
+                Ok(true)
+            }
+            result => {
+                self.release_staff_book(context, operation)?;
+                result.map(|_| false)
+            }
+        }
+    }
+    pub(super) fn resolve_staff_titles(
+        &mut self,
+        ticket: &StaffTitleTicket,
+        committed: bool,
+    ) -> Result<(), E> {
+        self.characters.validate_staff_titles(ticket)?;
+        self.release_staff_book(ticket.context, ticket.operation)?;
+        self.characters.resolve_staff_titles(ticket, committed)?;
+        if committed { Ok(()) } else { Err(E::Stale) }
     }
 }
+#[cfg(test)]
+mod titles;

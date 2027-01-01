@@ -65,3 +65,22 @@ fn original_gdle_transfer_heal_and_natural_resistance_vectors() {
         }
     }
 }
+
+#[test]
+fn signed_loss_distinguishes_native_take_cap_from_ace_two_sided_cap() {
+    let source = VitalState {
+        current: 500,
+        maximum: 500,
+    };
+    let destination = VitalState {
+        current: 0,
+        maximum: 200,
+    };
+    // Drain Health Other I. GDLE DoTransferSpell caps the debit before
+    // applying the multiplier. ACE HandleCastSpell_Transfer then scales
+    // both changes to a maximum gain of 60 in the alternate scalar path.
+    let native = gdle_transfer(source, destination, 0.25, -1., 60, 1., 1.).unwrap();
+    assert_eq!((native.source.delta, native.destination.delta), (-60, 120));
+    let ace = bace_magic::transfer(source, destination, 0.25, -1., 60, 1., 1.).unwrap();
+    assert_eq!((ace.source.delta, ace.destination.delta), (-30, 60));
+}

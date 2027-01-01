@@ -602,13 +602,13 @@ status = "knowledge_tracker_regression_tested; world_visibility_composition_pend
 
 [[regressions]]
 id = "character-rare-rng-isolation"
-owners = ["bace-random", "bace-loot", "bace-db-postgres"]
+owners = ["bace-random", "bace-loot", "bace-db-sqlite"]
 description = "Owner requirement: another player's successes must not advance this character's rare stream. Ordinary loot is event/table-local. Keyed domains, persisted per-character ordinals and atomic reward saves must preserve the exact decision across retries/reconnect. See docs/rare-evidence.toml; emitter probabilities are not retail evidence."
 status = "rng_and_evaluator_isolation_tested; atomic_postgres_save_replay_and_rollback_tested"
 
 [[regressions]]
 id = "native-profile-publication"
-owners = ["bace-content-tools", "bace-runtime", "bace-db-postgres"]
+owners = ["bace-content-tools", "bace-runtime", "bace-db-sqlite"]
 description = "Native loot/rare edits share the durable candidate journal, including SQL inserts. Validate frozen identities and item references before mapped acceptance; preserve rejected heads and one base plus at most two active deltas. Mixed weenie/profile transactions remain explicitly unsupported by the native-only worker."
 status = "postgres_journal_rejection_restart_and_three_pack_compaction_tested"
 
@@ -668,7 +668,7 @@ status = "approved_dat_synthetic_entry_and_drain_pass; stock_client_testing_defe
 
 [[regressions]]
 id = "ace-cold-constructed-creature-identity"
-owners = ["bace-spawning", "bace-simulation", "bace-runtime", "bace-storage-codec", "bace-persistence", "bace-db-postgres"]
+owners = ["bace-spawning", "bace-simulation", "bace-runtime", "bace-storage-codec", "bace-persistence", "bace-db-sqlite"]
 description = "Pinned ACE Creature.cs constructs a cold creature and calls GenerateWieldedTreasure; Creature_Equipment.cs GenerateWieldedTreasure draws a new equipment set. BetterACE deliberately restores an already durable contained Creature/Cow and its V4 construction companion with the exact saved creature, nested item identities, equipment order, enchantments and death roster. It reconciles generator profile occupancy before the first population tick, instead of rerolling equipment on cold entry. A mismatched or incomplete companion fails closed. This is an identity-preserving durability correction, not a claim of exact ACE cold-construction behavior. Source: official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b, Source/ACE.Server/WorldObjects/Creature.cs and Creature_Equipment.cs."
 status = "contained_V4_cold_restore_and_occupancy_regressions; dedicated_constructed_creature_first_promotion_receipt_and_postgres_rollback_replay_tests_pass; recursive_nested_contain_source_and_cold_owner_tests_pass; authenticated_live_move_graph_and_open_source_view_receipt_tests_pass; player_logout_cold_login_owner_handoff_and_dat_backed_composed_nested_admission_reload_pending"
 
@@ -722,7 +722,7 @@ status = "default_buy_quote_bounds_and_overflow_regressions_pass; live_buy_sell_
 
 [[regressions]]
 id = "ace-staff-ban-durable-audit-order"
-owners = ["bace-admin", "bace-gameplay-api", "bace-simulation", "bace-runtime", "bace-persistence", "bace-db-postgres"]
+owners = ["bace-admin", "bace-gameplay-api", "bace-simulation", "bace-runtime", "bace-persistence", "bace-db-sqlite"]
 description = "Pinned ACE SentinelCommands handles @ban/@unban with database mutation, private results, online boot and Audit broadcasts through its live command flow. BetterACE gates the private result and exact-generation AccountBoot behind a revision-fenced durable ban receipt and one correlated authoritative in-game Audit acceptance. This changes relative output timing so a failed or uncertain write cannot report success or boot a replacement session. If the issuer detaches before post-commit Audit admission, the committed phase remains retained with failure rather than fabricating Audit or success. BetterACE's separate non-durable external Audit feed has no pinned ACE counterpart; its bounded publisher now reserves capacity before assigning sequence, retains Full for retry, and surfaces Closed as a recoverable degraded state. Source: official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b, Source/ACE.Server/Command/Handlers/SentinelCommands.cs."
 status = "real_postgres_ban_replay_runtime_audit_generation_disconnect_and_feed_pressure_recovery_tests_pass; stock_client_testing_deferred"
 
@@ -745,6 +745,12 @@ description = "Pinned ACE GameActionSetCharacterOptions consumes the shortcut li
 status = "domain_frozen_save_and_real_udp_postgres_reentry_regressions_pass; retail_quickslot_presentation_pending"
 
 [[regressions]]
+id = "retail-window-layout-save-and-login"
+owners = ["bace-wire", "bace-runtime"]
+description = "ACE GameActionSetCharacterOptions reads the remaining 0x0200 layout bytes and ignores full options until FirstEnterWorldDone. GameEventPlayerDescription writes those bytes after options2 and before possessions. Indexed retail PlayerModule.cpp and GenericQualitiesData.cpp at da50a01324b658ff3b9bbc0ccc69094671865cff establish the preceding 0x0080 and 0x0100 field widths. BetterACE checks those fields against the message bounds and saves the opaque layout with the character revision. It waits for the matching initial LoginComplete receipt when that control is pending. An unconfirmed full options upload cannot replace the saved layout. The wire regressions use compiled pinned ACE and GDLE serializers. The approved-DAT runtime regression exercises a pre-ready upload, a routine save, the most recent upload immediately before LogOff, and the ordered layout bytes in the reentry PlayerDescription."
+status = "source_wire_fixtures_approved_udp_reentry_and_retail_panel_placement_across_restart_pass"
+
+[[regressions]]
 id = "ace-item-appraisal-profile-details"
 owners = ["bace-runtime", "bace-wire"]
 description = "Pinned ACE AppraiseInfo.BuildWeapon, BuildArmor and AddPropertyEnchantments include melee, missile and ammunition weapon profiles, shield armor, an appraisal-only skill-limit property, and long-description decoration. BetterACE's source-only IdentifyObject profile now includes those authored fields and the mana-stone Use text. Item mana cost/rate come from source properties; current/max are overlaid from a bounded simulation-owned live item-mana query for an exactly bound owned item, because the saved baseline can lag during equipped mana consumption. Source: official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b, Source/ACE.Server/Network/Structure/AppraiseInfo.cs and Source/ACE.Server/WorldObjects/Player.cs. Existing C9 byte fixtures, source-profile, simulation query, worker recovery and runtime overlay regressions pass; retail panel detail confirmation remains pending."
@@ -757,10 +763,16 @@ description = "Pinned ACE player melee and missile attacks spend stamina from St
 status = "source_vector_and_connected_owner_stamina_regressions_pass; retail_stamina_ui_pending"
 
 [[regressions]]
+id = "stamina-heartbeat-and-physical-fatigue"
+owners = ["bace-character", "bace-combat", "bace-magic", "bace-simulation"]
+description = "Pinned ACE Creature_Vitals and EnchantmentManager supply the stamina heartbeat, exact-key rejuvenation modifiers and fractional carry. The accepted human template has a five-second heartbeat and three stamina per heartbeat. Combat mode or accepted forward running halves the rate. Players in peace otherwise recover at the normal rate. Crouch, sit and sleep are pending accepted posture support. Accepted stamina uses the existing revision and incarnation fenced private vital output and routine save path. Pinned ACE Creature_Combat and GDLE WeenieObject::TryAttackEvade reduce evasion by carried burden. Pinned GDLE Ammunition.cpp applies accuracy to the evasion skill check, and MissileAttackEventData.cpp halves the projectile's skill when stamina cannot pay its cost. BetterACE combines those with the existing ACE stamina cost policy and ACE zero accuracy while exhausted. One accepted melee swing keeps its first paid power across subsequent hooks. A shield with only authored ArmorLevel uses that number as its raw ShieldValue, consistent with pinned GDLE Player.cpp and Monster.cpp equip preparation. An explicit ShieldValue is retained, including zero."
+status = "scalar_and_owner_regressions; retail_stamina_and_shield_replay_pending"
+
+[[regressions]]
 id = "ace-mana-conversion-spell-cost"
 owners = ["bace-magic", "bace-simulation", "bace-runtime"]
-description = "Pinned ACE Creature_Magic.CalculateManaUsage skips conversion below Trained or for SpellFlags.IgnoresManaConversion (0x800), selects Held SpellDID ItemManaCost, and uses GetWeaponManaConversionModifier from the active weapon plus item/wielder multiplicative Float144/171 enchantments. BetterACE now applies those gates, the selected equipped weapon, f32 ties-even rounding and the source's conditional random draws at cast release; cold restore and live skill refresh both zero untrained conversion. Target/fellowship ManaMod expansion and dual-wield attack-state alternation remain unsupported, so this does not claim full ACE cast-cost parity. Source: official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b, Source/ACE.Server/WorldObjects/Creature_Magic.cs and WorldObject_Weapon.cs. Source-focused magic/simulation tests pass; retail casting remains unverified."
-status = "source_conversion_gates_wand_cost_modifier_and_rng_regressions_pass; target_fellowship_and_dual_wield_cost_gaps_open; retail_casting_pending"
+description = "Pinned ACE Creature_Magic.CalculateManaUsage and Player_Magic.CalculateManaUsage check the calculated cost. BetterACE quotes it once at admission and rechecks available mana before release. The cost uses Held SpellDID ItemManaCost, DAT ManaMod per enchantable clothing or shield on a player for item enchantment categories 160 through 189, or the caster fellowship size for fellowship spells. Conversion requires Trained or higher, honors IgnoresManaConversion (0x800), uses PowerMod and applies active weapon and item/wielder Float144/171 modifiers. Source: official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b, Source/ACE.Server/WorldObjects/Creature_Magic.cs, Player_Magic.cs, WorldObject_Weapon.cs and SkillCheck.cs. bace-magic/oracle/mana_generate.py compiles the pinned C# methods for 144 deterministic vectors. Direct item-activation mana pool handling, dual-wield attack-state alternation and retail casting remain unverified."
+status = "ace_cost_draw_vectors_and_player_admission_tested; item_activation_dual_wield_and_retail_pending"
 
 [[regressions]]
 id = "ace-live-attribute-skill-item-buffs"
@@ -802,7 +814,13 @@ status = "bounded_motion_retry_and_frozen_skipped_checkpoint_regressions_pass; c
 id = "ace-player-npc-use-approach"
 owners = ["bace-simulation", "bace-runtime"]
 description = "Pinned ACE Player.HandleActionUseItem calls CreateMoveToChain for a landblock object and activates it after arrival. BetterACE retains the authenticated NPC Use while simulation-owned swept movement approaches the accepted source, then invokes the category-7 emote only after the authoritative cylinder-range check. The range now uses ACE Landblock.WithinUseRadius/WorldObject_Use cylinder distance across neighboring cells instead of combat line of sight. A 450-tick simulation deadline bounds the action; this does not claim exact ACE movement timing. Signed portal thresholds retain their separate behavior. Source: official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b, Source/ACE.Server/WorldObjects/Player_Use.cs, Player_Move.cs and WorldObject_Use.cs."
-status = "synthetic_out_of_range_arrival_delayed_activation_and_cylinder_radius_regressions_pass; retail_greeter_interaction_pending"
+status = "synthetic_out_of_range_arrival_delayed_activation_and_cylinder_radius_regressions_pass; retail_greeter_dialogue_replayed"
+
+[[regressions]]
+id = "retail-greeter-quest-dialogue"
+owners = ["bace-simulation", "bace-physics", "bace-runtime", "bace-replication"]
+description = "The Holtburg Society Greeter's category-7 Use runs an authored motion, a turn, and an inquiry about the player's quest state. Player admission restores the quest registry. Server movement completion returns the actor to Ready in the admitted style, and the runtime routes the selected Tell and PopUp through the recipient's reliable UI queue. A retail client completed two successive interactions and received the quest-failure dialogue. The pinned ACE EmoteManager, GameEventTell and GameEventPopupString define the operations and wire layout. GDLE MoveToManager::CleanUpAndCallWeenie stops the motion before invoking the movement-completion callback. Player-admission, motion-output and recipient packet regressions cover these boundaries."
+status = "retail_repeated_use_tells_and_popup_verified"
 
 [[regressions]]
 id = "ace-binding-object-use-approach"
@@ -823,6 +841,12 @@ description = "Pinned ACE ManaStone.Use and Player.HandleActionUseWithTarget dis
 status = "owned_single_target_mana_transfer_and_empty_inventory_extraction_staged; focused_domain_simulation_and_runtime_tests_pass; live_database_and_retail_validation_pending; equipped_extraction_and_self_target_distribution_unsupported"
 
 [[regressions]]
+id = "launcher-tracker-connectless-reply"
+owners = ["bace-runtime", "bace-wire"]
+description = "ThwargLauncher sends an account-only LoginRequest with GDLE's reserved tracker name. BetterACE replies on the login socket with unsequenced NetError after ordinary request decoding and rate admission, before allocating any login state. Pinned GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Source/Network.cpp AuthenticateUserQuery::PerformQuery and SendConnectLoginFailure, Source/NetworkDefs.h, and Source/crc.cpp GenericCRC supply the response fields. A Linux UDP regression checks the configured source socket and golden datagram and starts a normal login afterward. Password login retains pinned ACE admission."
+status = "connectless_tracker_response"
+
+[[regressions]]
 id = "gdle-player-movement-epoch-admission"
 owners = ["bace-session", "bace-runtime"]
 description = "Pinned GDLE ClientEvents.cpp MoveToState ignores instance and server-control stamps and rejects only client teleport or force-position stamps older than the server's. AutonomousPosition also requires the instance stamp to match. Both use GDLE MathLib's 16-bit wrap-aware newer-stamp comparison. BetterACE now applies these source decisions when admitting client controls; its simulation still uses the canonical server teleport epoch and never accepts a client pose, contact or velocity as physical state. Jump retains its previous exact epoch gate pending a separate source review. The first retail replay showed MoveToState admitted with ForcePosition=0, followed by a forced self-correction that advanced the server ForcePosition to 1 while the client remained 0; later movement was rejected as stale. Movement had requested forced correction for an ordinary 0.25m prediction difference, heading or contact. BetterACE now reserves forced correction for same-cell position divergence of at least 10m on MoveToState or 25m on AutonomousPosition, matching GDLE's thresholds; ordinary canonical visibility continues. Pinned GDLE simply breaks on an old teleport/force stamp before sending or advancing ForcePosition, so BetterACE now discards such an observation without requesting another forced update. Cross-cell distance requires an authored coordinate transform and remains unqualified. Source: gdlenhanced commit 353cbab52ef7da2b7063bc3e3f008461d8531693, Source/ClientEvents.cpp MoveToState and AutonomousPosition cases, Source/Moves.cpp Movement_UpdatePos, Source/ObjectMsgs.cpp MoveUpdate and Source/PhatSDK/MathLib.cpp is_newer_event_stamp. ACE at 47edade3bd3f6044b676d4eb877c4965c7eda62b remains the wire baseline, Source/ACE.Server/Network/Motion/MoveToState.cs and Source/ACE.Server/WorldObjects/Player_Tick.cs. Golden valid, stale and wrap-stamp cases, forced-correction threshold regression, and connected entered-runtime stale-stamp regression pass; retail movement after this correction remains pending."
@@ -830,7 +854,7 @@ status = "source_derived_epoch_forced_correction_and_connected_stale_stamp_regre
 
 [[regressions]]
 id = "ace-player-description-attribute-order"
-owners = ["bace-runtime", "bace-character", "bace-db-postgres"]
+owners = ["bace-runtime", "bace-character", "bace-db-sqlite"]
 description = "Pinned ACE PlayerFactory stores Quickness as property id 3 and Coordination as property id 4; GameEventPlayerDescription emits them in that order after Strength and Endurance. BetterACE creation already persisted these ids but entry projection read id 4 before id 3, so a character with distinct allocations saw those values reversed on login. The projection now emits ids 1,2,3,4,5,6. An approved-DAT and PostgreSQL regression sends nondefault six attributes and trained/specialized skill classes, reloads the save, then checks exact entry values. The existing retail-test character's saved six attributes are all 10 and no original creation packet is available, so its allocation loss cannot be attributed to a specific previous creation path. New creation diagnostics record the client's six values and 55 skill class values without identity data. Source: official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b, Source/ACE.Server/Factories/PlayerFactory.cs and Source/ACE.Server/Network/GameEvent/Events/GameEventPlayerDescription.cs."
 status = "entry_projection_corrected; approved_dat_postgresql_creation_and_reload_regression_pass; fresh_retail_creation_capture_pending"
 
@@ -847,6 +871,24 @@ description = "The 2026-10-13 retail client showed the entire nearby area disapp
 status = "forced_equip_visibility_reset_removed; multi_object_and_differential_real_udp_regressions_pass; retail_replay_pending"
 
 [[regressions]]
+id = "retail-self-movement-feedback"
+owners = ["bace-world", "bace-replication", "bace-runtime"]
+description = "The 2026-12-31 Academy retail trace advanced ObjectServerControl through ordinary forward and turn input. BetterACE's view treated a substate synthesized from the player's locomotion drive as a server-owned animation, dropped turn and sidestep rates, and fed server-owned movements back to the predicting client. Actual action playback now owns the authored motion view until its Ready cycle releases the body. The accepted manual drive keeps its modifiers and autonomous flag, so observer Motion packets consume ObjectMovement while holding ObjectServerControl. Owner visibility does not echo autonomous Motion and publishes ordinary changed position on a 30-tick cadence. A forced or teleport update, changed physics state, and a new server motion retain immediate delivery. Source: pinned ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b Source/ACE.Server/Network/Motion/MovementData.cs and Source/ACE.Server/WorldObjects/Player_Networking.cs; pinned GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Source/Animate.cpp and Source/Moves.cpp. GDLE sends ephemeral animation broadcasts; the BetterACE reliable owner stream omits redundant locally predicted motions. Regressions cover the combined run/strafe/turn and a retained Ready release, autonomous observer counters, and periodic versus forced owner packets, including continuation after force. Existing server cast, approach, death and teleport fixtures cover the server-owned path."
+status = "projection_and_delivery_regressions_pass; stock_client_academy_turn_and_crossing_pass"
+
+[[regressions]]
+id = "academy-manual-heading-between-inputs"
+owners = ["bace-physics", "bace-simulation"]
+description = "The server stopped applying a held turn after the first valid client yaw sample. The steering command now continues at the admitted DAT modifier rate between samples while forward motion remains active. A release continues at the new client yaw. Pinned GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Source/PhatSDK/MovementManager.cpp applies the interpreted forward and turn commands independently. Client positions remain observations and the body sweeps through admitted geometry. The player admission test covers turn and release, invalid yaw and stale inputs. The approved-DAT Academy test crosses the south arch from cell 0x860201b0 into the adjoining room without a teleport."
+status = "simulation_and_approved_dat_regressions_pass; stock_client_academy_crossing_pass"
+
+[[regressions]]
+id = "active-cancel-attack-completion"
+owners = ["bace-simulation", "bace-runtime"]
+description = "Explicit CancelAttack and accepted stance changes queue one private AttackDone for an active physical attack behind any previously generated CommenceAttack. Pinned ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b Source/ACE.Server/WorldObjects/Player_Combat.cs HandleActionChangeCombatMode_Inner invokes attack cancellation. Player_Melee.cs OnAttackDone and GameEventAttackDone supply the ActionCancelled payload. Pinned GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Source/Monster.cpp ChangeCombatMode sends the style motion with the default cancel_moveto flag in Source/PhatSDK/Movement.cpp. Source/combat/AttackEventData.cpp HandleMoveToDone and Source/AttackManager.cpp OnAttackCancelled complete the failed attack approach. BetterACE releases the exact approach, ends the attack's playback, and retains its recovery deadline. A retained physical proc, uncommitted ammunition launch, or full terminal output queue keeps the attack and its mode. Final detach shares the receipt fences. Tests cover authored approach and swing cancellation, idle requests, mode-change output pressure, retained proc and ammunition receipts, ordered private output, and the original ACE AttackDone bytes."
+status = "bounded_cancel_completion_and_detach_fences; stock_client_retry_pending"
+
+[[regressions]]
 id = "retail-forward-key-release"
 owners = ["bace-motion", "bace-simulation", "bace-runtime"]
 description = "Pinned ACE Player_Tick.OnMoveToState_ClientMethod issues StopMotion when the ForwardCommand becomes Invalid; its server method applies the new raw state. BetterACE's accepted physics test now presses WalkForward, receives a Ready forward state, and verifies the accepted position stops changing over subsequent steps. The 2026-10-13 retail trace logged only an initial Ready state and later AutonomousPosition observations because previous diagnostics sampled only the first three messages. Runtime now logs every changed raw movement state, bounded by session capacity, to determine whether the client's release packet is received and admitted. The retail stop complaint is not resolved by the isolated simulation test alone. Source: official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b, Source/ACE.Server/WorldObjects/Player_Tick.cs, OnMoveToState_ClientMethod and OnMoveToState_ServerMethod."
@@ -859,10 +901,70 @@ description = "The 2026-10-13 retail trace shows WalkForward, WalkBack, Ready re
 status = "transport_sequence_and_locomotion_cursor_fix_staged; focused_tests_and_retail_replay_pending"
 
 [[regressions]]
+id = "ordered-actor-output-and-unrelated-movement"
+owners = ["bace-runtime"]
+description = "The isolated 100-peer replay accepted movement for players who crossed cells and traveled more than ten meters, while only one moving client had received a position update in the first thirty seconds. Retained actor effects globally stopped fresh visibility reads, including views for unrelated players. The adapter now protects the committed and staged audience of each ordered actor effect and delays creation of the affected actor for new observers. Disjoint self and neighbor views still reach wire projection. Relocations and their visibility resets retain the global fence. The scoped regression decodes UpdatePosition for a fresh mover during repeated actor effects and verifies a new observer sees the protected actor after the fence clears. The approved DAT stale correction replay discards the old force stamp, saves Offline and drains normally. In the integrated 100-peer rerun, all 25 movers had received position updates by the 15-second sample. Clients observed 124 displacements by 60 seconds, up from 38 in the preceding run."
+status = "scoped_wire_visibility_and_approved_stale_movement_pass; integrated_100_peer_movement_confirmed"
+
+[[regressions]]
 id = "gdle-authored-door-use-runtime"
 owners = ["bace-runtime", "bace-simulation", "bace-world"]
 description = "The 2026-10-13 retail client sent Use 0x0036 for door 0x77f03033, but the runtime classified it as unsupported because no authored door was registered. The accepted pack identifies that standalone type-19 door as weenie 12705 with motion table 0x09000086. BetterACE prepares type-19 doors from accepted region roots and DAT motion links, registers their existing world identity and collider with the simulation door authority, routes authenticated Use, and projects retained motion and UseDone output. The exact GUID resides in landblock 0x7f03 despite its high bits reading 0x77f0; active door lookup searches admitted region contents rather than deriving a landblock from the GUID. Pinned GDLE MotionTable::GetObjectSequence plays Off-to-On and On-to-Off links, while their cycles are held poses; the accepted table uses high_frame=-1, signed 30 fps traversal and direction-specific EtherealHook state. Its UseManager MoveToUse and cancellation guide a bounded simulation-owned approach before activation, with accepted body collision and no client pose authority. Approved-content tests cover the exact GUID lookup and door, plus all 8602 door links; synthetic owner tests cover approach, cancellation and door state. A stock-client door-use replay remains pending. Source: gdlenhanced commit 353cbab52ef7da2b7063bc3e3f008461d8531693, Source/UseManager.cpp, Source/PhatSDK/MotionTable.cpp, Source/PhatSDK/WeenieObject.cpp and Source/PhatSDK/AnimHooks.cpp; official ACE remains the 0x0036 and UseDone wire reference."
 status = "authored_door_registration_and_use_staged; approved_dat_and_synthetic_tests_pass; connected_and_retail_replay_pending"
+
+[[regressions]]
+id = "retail-academy-greeter-hand-in-and-door-traversal"
+owners = ["bace-runtime", "bace-simulation", "bace-world"]
+description = "An isolated SQLite playtest used the installed retail acclient.exe SHA-256 bca95bbebed4b9ed1ff09d0da83144e2fc4208f63ad7ada5cb47c3ca207ccba9 with the approved DATs under Wine. Society Greeter accepted the Calling Stone by drag-and-drop, advanced her tutorial dialogue, and durably removed that single item. The player opened door 0x7860202d and crossed into Samuel's room. Samuel rejected a Training Shortsword. The sword stayed in inventory, the player moved again, and the Academy Practice Area Door 0x7860202c opened and could be crossed. Both doors returned UseDone 0 with the authored motion, and the character subsequently saved Offline. Pinned ACE Player_Inventory.HandleActionGiveObjectRequest and Door.ActOnUse define the request and completion behavior. Pinned GDLE CGiveEvent and UseManager document inventory failure completion after rejection and the server-owned approach. This replay covers those two authored doors and the accepted and rejected hand-ins observed in the Academy."
+status = "stock_client_calling_stone_hand_in_rejection_and_two_door_crossings_pass"
+
+[[regressions]]
+id = "academy-jonathan-token-quest-revision"
+owners = ["bace-simulation", "bace-runtime"]
+description = "A retail conversation with Jonathan (WCID 29324) spoke the exit-token instructions, then the target's quest stamp failed to capture the player and later movement returned Busy. The playtime update advanced the character revision while the separate NPC owner held that revision. Playtime now retains elapsed time through the NPC hold and accrues it after release. A second retail attempt durably stamped the quest and granted Academy Exit Token (WCID 29335), but the online save owner rejected a player row that the item-only grant had rewritten at its current mutation revision. NPC grants and hand-ins now retain the authenticated player lease and omit player rows that do not advance the reserved revision. The online owner can adopt the exact item receipt while retaining any pending player save. Pinned ACE EmoteManager.ExecuteEmote and Player_Inventory.HandleActionGiveObjectRequest and pinned GDLE EmoteManager::ExecuteEmote and CGiveEvent define the authored quest, Give and hand-in transitions. The playtime regression failed before the fix and now commits the target quest, and the inventory regression verifies grant and return receipts with an unchanged player version. The stock client displayed the token, accepted movement, and returned it to Jonathan by drag-and-drop. SQLite recorded its removal, two Oils of Rendering, an Academy Coat, a Facility Hub Portal Gem, the cleared token stamp and enabled recalls. The retail client completed PortalSendHoltburg (spell 3815), rendered the town, walked and used Alcott successfully. SQLite saved the landing at 0xa9b40019 [84.000 7.100 94.005]. The production bootstrap now registers the approved level table for NPC awards with the pinned ACE PropertyManager defaults of 1.0 for global and quest rates. The stock client displayed the 11000 XP award, level 5 and four available skill credits. SQLite retained exactly 11000 XP. Releasing the committed shared award journal also let the retail character log off and save Offline."
+status = "stock_client_token_item_rewards_holtburg_portal_alcott_use_xp_and_logout_pass"
+
+[[regressions]]
+id = "quest-reward-and-inventory-motion-logoff"
+owners = ["bace-simulation", "bace-world", "bace-runtime"]
+description = "The authorized retail client could reach Holtburg after Jonathan's Academy Exit Token hand-in and receive 11000 XP, but Log Off kept waiting on the NPC workflow. The committed shared award now releases the exact held NPC journal before the simulation completes the detached award. The existing joint reward regression verifies the frozen preview and a single award. The stock replay confirmed the full token exchange, level 5, walking in Holtburg and a return to character selection. SQLite recorded an Offline lease, the updated accepted pose and exactly 11000 XP. A separate delayed loot replay blocked on a world motion event after a completed inventory action. Inventory consumers require completion and cancellation only. BetterACE keeps inventory animation playback and both callbacks while keeping its visual hooks out of the server ownership queue. Pinned ACE Player_Inventory.EnqueuePickupDone ends inventory Busy after the pickup animation duration. Pinned GDLE CUseEventData::OnMotionDone consumes completion for its active use animation. The world motion regression covers a recurring Ready hook and retirement. The approved-DAT UDP regression verifies loot, close, delayed movement, Ready and durable Offline in sequence."
+status = "stock_client_jonathan_logout_and_approved_dat_delayed_loot_logout_pass"
+
+[[regressions]]
+id = "holtburg-alcott-relog-follow-up"
+owners = ["bace-runtime", "bace-simulation"]
+description = "After saving Offline following Jonathan's hand-in and Holtburg arrival, the stock client re-entered on the same connection and rendered the accepted saved Holtburg pose. Its first Alcott (WCID 44895) Use returned UseDone 0 and the player could walk, but the subsequent Log Off stayed Online. Alcott's authored Use script grants contract 185 before awarding 7000 XP. Production previously left the simulation contract catalog unregistered, so the script retained that row and its player. Verified startup now decodes portal DAT 0x0e00001d through the existing table reader and installs the contract IDs and names before player admission. Pinned ACE PortalDatDatabase and ContractManager.GetContractFromDat identify this catalog. In a second stock replay, Alcott delivered the authored dialogue through its final line and the client displayed the 7000 XP award. The player moved and Log Off returned to character selection. SQLite saved exactly 18000 cumulative XP, contract 185, an updated accepted pose and an Offline lease. The contract tracker packet projection is still unsupported."
+status = "stock_same_connection_relog_alcott_dialogue_contract_xp_and_logout_pass"
+
+[[regressions]]
+id = "resident-npc-gear-keeps-its-unload-custody"
+owners = ["bace-runtime", "bace-simulation"]
+description = "After the character saved Offline, a Holtburg region drain could remain Busy with all 29 generators notified and no outstanding requests. The production NPC adapter advances source scripts in memory and saves their player effects. Its receipt had also promoted the source's resident gear to durable custody inside the simulation. Regional teardown then held that equipment because it required a durable item owner. Production now declares resident source inventory at simulation startup. Accepted player effects still commit and the exact source holds still release. Resident equipment keeps its existing custody and reloads from accepted authored content. Simulation adapters that commit source inventory retain the separate durable adoption path. The approved fresh-owner regression checked all five worn templates with resident custody. The stock client reentered the same SQLite world after clean shutdown, saw Alcott's regenerated outfit and received his repeat dialogue with UseDone 0. The character walked and logged off again. SQLite saved the new accepted pose, the same 18000 XP and contract 185, and an Offline lease."
+status = "approved_full_drain_and_fresh_owner_gear_pass; stock_restart_repeat_use_walk_and_logout_pass"
+
+[[regressions]]
+id = "permanent-preload-entry-scheduling"
+owners = ["bace-runtime"]
+description = "A cold world trace showed Academy entry waiting for permanent Hebian-To preload reconciliation and object preparation after the preload's geometry had already prepared. An undemanded permanent preload may now yield once before its first cell-store operation. It keeps the prepared geometry, generation and activation fence, and resumes after one waiting entry region. The approved-data UDP fixture reproduced Hebian-To pausing for Academy, verified both admitted geometry sets and completed a normal durable drain."
+status = "approved_academy_entry_and_permanent_preload_geometry_and_drain_pass"
+
+[[regressions]]
+id = "academy-exit-region-root-placement"
+owners = ["bace-runtime"]
+description = "Jonathan's authored hand-in sets the sanctuary to cell 0xa9b40019 and casts Portal Send Holtburg (spell 3815) before the 11,000 XP award. The approved retail geometry and accepted Patches v0.9.295 pack reproduce shallow floor overlap at 23 placed Aluvian house doors (WCID 412) and two Royal Guards (WCID 37518) during cold admission. Pinned official ACE Source/ACE.Server/Physics/PhysicsObj.cs enter_world and SetPositionInternal and pinned GDLE Source/PhatSDK/PhysicsObj.cpp enter_world and Transition.cpp find_placement_position use the ordinary placement transition with sliding. BetterACE's bounded cold admission correction lifts a door or outdoor creature by up to 0.10 m in the resolved cell. The full original DAT collision shape must pass strict placement at the accepted pose. A deeply intersecting door still fails. An approved DAT regression covers the corrected roots. The stock client landed in Holtburg after the hand-in, accepted movement and interacted with Alcott."
+status = "approved_dat_root_placement_and_stock_holtburg_landing_pass"
+
+[[regressions]]
+id = "creature-locomotion-without-sidestep"
+owners = ["bace-runtime"]
+description = "Holtburg Cow Generator WCID 385 creates Cow WCID 14. The approved DAT motion table 0x0900000d supplies Ready, Walk, Run and Turn but lacks a Sidestep modifier. Pinned official ACE Source/ACE.Server/Physics/Animation/MotionTable.cs GetObjectSequence and pinned GDLE Source/PhatSDK/MotionTable.cpp GetObjectSequence resolve modifiers on demand and fail the requested motion when its record is absent. BetterACE prepares zero lateral and angular terms for a missing creature Sidestep modifier and still requires Ready, Walk, Run and Turn data. The player profile builder still requires the authored sidestep modifier. The Holtburg replay observed the cow generator keep the runtime in degraded state after successful destination admission, with the subsequent award and logout pending. The approved Hebian-To content also includes Mad Cow (cowmad, WCID 23623), with TargetingTactic 13 and the same motion table. Pinned ACE Creature.IsNPC rules out a passive NPC classification when a targeting tactic is set. The Hebian-To regression checks Mad Cow keeps its physical combat profile, authored turn and zero lateral modifier through region admission."
+status = "approved_cow_regression_pass; stock_replay_reached_next_holtburg_generator"
+
+[[regressions]]
+id = "passive-forge-creature-preparation"
+owners = ["bace-runtime"]
+description = "The approved Holtburg generator 0x7a9b4039 links a Fletching Forge (WCID 30467). This creature has authored body and motion data, Attackable=false, and no targeting tactic. Pinned official ACE Source/ACE.Server/WorldObjects/Creature.cs IsNPC uses Attackable and TargetingTactic for this classification. Pinned GDLE Source/MonsterAI.cpp also reads TargetingTactic in target selection. BetterACE prepares a passive creature's geometry, physical qualities and authored locomotion independently of its combat animation and attack radius. Generated inventory refresh preserves the same movement model when available and retains the Ready-only preparation for stationary signs. Stock Holtburg previously held the forge spawn when combat preparation demanded a positive melee attack radius."
+status = "approved_forge_regression_pass; post_forge_stock_award_and_logout_pending"
 
 [[regressions]]
 id = "equipment-cold-avatar-cache-and-revision-retry"
@@ -887,3 +989,69 @@ id = "health-query-reservation-retry"
 owners = ["bace-runtime"]
 description = "During the 2026-10-13 door attempt a later QueryHealth 0x01bf snapshot returned DurabilityPending while another valuable character operation held the simulation reservation. The staff adapter treated that temporary refusal as a permanent failure and blocked the lifecycle. It now retains the original authenticated query and retries the snapshot after the reservation clears, without reporting an uncommitted result. A focused reserved-operation regression covers the pending and eventual response. This is internal scheduling; ACE remains the QueryHealth wire reference. Retail replay remains pending."
 status = "reservation_retry_regression_passes; retail_replay_pending"
+
+[[regressions]]
+id = "betterace-player-fall-damage"
+owners = ["bace-physics", "bace-world", "bace-combat", "bace-simulation"]
+description = "Pinned ACE PhysicsObj.set_on_walkable invokes movement landing without damage. Pinned GDLE PhysicsObj.cpp forwards cached vertical velocity to WeenieObject.cpp HitGround, whose custom damage body is commented out. BetterACE applies an explicit gameplay rule for entered players. A descending walkable collision captures vertical speed before the sweep clips it. The physics owner subtracts the actual jump's takeoff energy and clears it on landing or teleport. The combat policy allows a five-meter equivalent drop and applies two health points per additional meter, rounded down. The existing health and death paths handle lifestone protection, unattributed damage and lethal falls. A reserved vital or full combat outbox retains damage for retry. Accepted server physics supplies the inputs and the existing health packets carry the result. The approved reference pins are recorded in docs/baselines.toml."
+status = "connected_authored_geometry_jump_and_landing_regressions; retail_fall_replay_pending"
+
+[[regressions]]
+id = "resident-vendor-commerce"
+owners = ["bace-economy", "bace-inventory", "bace-simulation", "bace-runtime"]
+description = "Pinned ACE Vendor, Player_Commerce and GameEventApproachVendor define default-item prices and quantities, alternate-currency listing and spending, and Pyreal sale payouts. The resident Shop route applies these rules to supported packed leaf items through one epoch-fenced SQLite player and item placement transaction. Sale requests require the full stack, matching the retail selection path. Duplicate and invalid items reject the whole sale. Current resident sales consume the sold items and retain the ordinary stock listing. Unique buyback, equipped sales, services and container purchases remain separate compatibility work."
+status = "receipt_gated_resident_shop_default_purchase_sale_and_alternate_currency"
+
+[[regressions]]
+id = "jump-encumbrance-cutoff"
+owners = ["bace-character", "bace-simulation", "bace-replication"]
+description = "Pinned GDLE Qualities.cpp CACQualities::CanJump disallows jumping at a load ratio of 2.0 or above. BetterACE applies that cutoff to accepted inventory and current carrying capacity before an impulse or stamina debit. Pinned ACE MotionInterp.jump_charge_is_allowed supplies CantJumpLoadedDown (0x49) for private rejection. ACE CanJump itself is a stub and GDLE's raw Jump packet handler does not enforce the gate. The character boundary, connected authoritative jump and private packet tests cover both the successful and rejected outcomes."
+status = "source_backed_cutoff_and_private_rejection"
+
+[[regressions]]
+id = "character-roster-deletion"
+owners = ["bace-db-sqlite", "bace-runtime"]
+description = "Pinned ACE CharacterHandler and pinned GDLE Config.cpp define the one-hour restore window. BetterACE selects the exact character from the published roster ordinal, requires its offline lease state and commits a revision-fenced deadline before sending the delete reply and refreshed roster. Expired rows are hidden and retire their name and account slot. BetterACE retains archived identities and snapshots referenced by durable records. GDLE's roster path physically removes expired characters."
+status = "soft_delete_restore_and_permanent_roster_retirement"
+
+[[regressions]]
+id = "enlightenment-ceremony"
+owners = ["bace-character", "bace-simulation", "bace-runtime", "bace-replication"]
+description = "Pinned ACE Entity/Enlightenment.cs defines the level, luminance, society, pack-space and tier checks, along with the reset, title and certificate. BetterACE performs the reset, quest changes, title and certificate as one exact NPC workflow and player inventory commit. Require the player to remove worn gear until the ceremony can include the full equipment-owner transaction. The private title grant uses pinned GameEventUpdateTitle."
+status = "receipt_gated_for_unequipped_characters"
+
+[[regressions]]
+id = "authored-world-portal-traversal"
+owners = ["bace-interactions", "bace-world", "bace-simulation", "bace-runtime"]
+description = "Official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b Portal.cs, Portal_Properties.cs and Player_Location.cs define portal policy, traversal and the 3.5-second recent-use rule. GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Portal.cpp supplies authored signed Use reach and ethereal contact behavior. BetterACE checks these restrictions against an accepted world anchor and authoritative travel, loads destination geometry before staging the durable transaction, and releases portal space after exact player and destination readiness. Click and movement ingress use the same traversal owner. Recallable portal destination and original WCID join the durable position update. Source portal emotes, specialized house portals, source-specific quest denial text and dungeon coordinate adjustments remain separate."
+status = "authored_portal_activation_and_access; retail_replay_pending"
+
+[[regressions]]
+id = "native-monster-death-and-corpse-preflight"
+owners = ["bace-simulation", "bace-runtime"]
+description = "The accepted ACE World Patches v0.9.295 corpse template WCID 21 carries -1 for both capacity qualities. Pinned GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Source/Container.cpp CContainerWeenie::ApplyQualityOverrides supplies 120 item slots and 10 pack slots for the authored corpse sentinel. Pinned official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b Source/ACE.Server/WorldObjects/Creature_Death.cs GetDeathMessage and GameEventKillerNotification select the accepted damage family's text and notify the last player attacker before corpse creation. Pinned GDLE Source/WeenieObject.cpp OnDealtDamage and Source/Monster.cpp OnDeathAnimComplete corroborate the independent killer notice and animation-gated corpse. BetterACE binds the notice to the authenticated killer incarnation. Native loot and its world forest pass preflight before the shared reward reservation. Corpse, loot and rewards still share one durable placement receipt. Malformed preflight retains the same operation and identities while the player's packets and movement continue. Region unload waits for the exact acknowledgment of its durable checkpoint before releasing the saved corpses. The isolated authenticated UDP replay uses approved DATs, SQLite and an accepted native pack with a private lethal-health test override for Academy Sparring Golem WCID 12698. It verifies one killer notice, corpse creation and source deletion, and durable Offline. A second private override makes the corpse capacity invalid and verifies the held failure, accepted movement, no fabricated corpse and durable Offline."
+status = "approved_dat_authenticated_udp_valid_and_malformed_corpse_replays; stock_client_death_retest_pending"
+
+[[regressions]]
+id = "npc-give-invalid-amount-completion"
+owners = ["bace-runtime"]
+description = "Official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b Source/ACE.Server/WorldObjects/Player_Inventory.cs HandleActionGiveObjectRequest rejects a nonpositive amount before starting movement or a transfer. Its private transient notice precedes InventoryServerSaveFailed for the offered item. Pinned GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Source/Monster.cpp FinishGiveItem also sends inventory failure for invalid quantities. CGiveEvent::Cancel in Source/UseManager.cpp documents that inventory failure clears the client's Busy state. BetterACE checks the signed amount for a bound NPC before starting its workflow. The runtime retains the input through output backpressure and emits a single ACE-ordered rejection batch. The ordered ingress test asserts both exact queue-9 event payloads against source-derived serializer layouts, unchanged NPC source state under pressure, and admission of the following valid hand-in action. No item transfer is simulated by the rejection."
+status = "source_derived_rejection_and_ordered_ingress_regression"
+
+[[regressions]]
+id = "character-logoff-same-connection"
+owners = ["bace-runtime"]
+description = "Official ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b Source/ACE.Server/Network/Session.cs SendFinalLogOffMessages sends CharacterLogOff, CharacterList and ServerName in that order and returns to AuthConnected. GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Source/Client.cpp CClient::ExitWorld likewise sends the logoff message and restores the login screen on the same connection. BetterACE waits for the final authoritative detach and durable Offline lease, then publishes the ordered queue-9 sequence using the existing DAT session. The detach fence excludes overlapping routine captures of that player while preserving other players' captures. The approved-DAT UDP regression verifies duplicate logoff, the ordered roster, Offline ownership, and character reselection on the original connection. An isolated stock-client run used the installed acclient.exe SHA-256 bca95bbebed4b9ed1ff09d0da83144e2fc4208f63ad7ada5cb47c3ca207ccba9 with approved DATs under Wine. Exit to Character Selection returned to the visible roster twice, with a durable Offline lease each time. Reselecting the character rendered the Academy hall again on the same authenticated session generation. Forward movement before logoff and backward movement after re-entry each changed the durable accepted pose."
+status = "approved_dat_same_connection_regression_and_stock_client_reselect_movement_pass"
+
+[[regressions]]
+id = "retail-login-command-line-auth-type"
+owners = ["bace-wire", "bace-session"]
+description = "ThwargLauncher ClientArguments.Build at 90455467253fe0f6b3410be62f2316899efb19bc uses separate -a and -v plus -h HOST:PORT for ACE, and combined -a ACCOUNT:PASSWORD plus -h HOST and -p PORT for GDLE. Pinned GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Source/Network.cpp AuthenticateUserQuery reads both type 1 and type 2. Pinned ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b AuthenticationHandler and the 2018-01-28 changelog document type 2 for direct password login. The installed retail acclient.exe SHA-256 bca95bbebed4b9ed1ff09d0da83144e2fc4208f63ad7ada5cb47c3ca207ccba9 sent client version 1802 to the selected private UDP port in all three trials. Separate -a and -v gave AccountPassword (2) with either host syntax. Combined -a with separate -h and -p gave Account (1). The probe used synthetic credentials and retained only the version, type, port and field-layout result."
+status = "installed_retail_login_probe_verified"
+
+[[regressions]]
+id = "resident-geometry-cold-budget"
+owners = ["bace-physics"]
+description = "The installed retail client exposed a black screen after relogging into Academy 8602 from a valid Offline pose while e74e and 7f03 were resident. The same three approved DAT blocks contain 1,530 cells, so the previous merged-scene rebuild reused and exceeded the 1,024-cell cold-input limit before actor admission. Pinned ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b LandblockManager and Physics/Common/Landblock.cs resolve cells through their loaded blocks. Pinned GDLE 353cbab52ef7da2b7063bc3e3f008461d8531693 Source/ServerCellManager.cpp GetObjCell resolves the high-word landblock before the local cell. BetterACE shares each bounded, validated block in the resident index and preserves the common grid used by both references' LandDefs block-offset functions. The approved-DAT replay checks that the three blocks admit together and that eviction preserves their frame translation and other immutable cells."
+status = "approved_dat_resident_merge_and_stock_client_cross_region_reselect_movement_logout_verified"

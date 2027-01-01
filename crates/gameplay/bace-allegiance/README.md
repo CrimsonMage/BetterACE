@@ -19,7 +19,7 @@ explicit and does not obtain wall time on the simulation thread.
 by `oracle/gdle_passup.py`; the generator verifies the pinned checkout and records
 source hashes. This establishes those formula/order cases, not complete social
 or stock-client qualification. Frozen DTOs and relational CAS live in
-`bace-storage-codec` and `bace-db-postgres`; this crate performs no I/O.
+`bace-storage-codec` and `bace-db-sqlite`; this crate performs no I/O.
 
 Cached skill refresh follows the pinned GDLE call sites exactly:
 `WeenieObject.cpp::GiveSkillXP` and `GiveSkillPoints` refresh both Leadership and

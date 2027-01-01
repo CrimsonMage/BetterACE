@@ -88,6 +88,17 @@ pub fn ace_strike_projectiles(
     if spec.shape != ProjectileShape::Strike || spec.gravity != 0.0 {
         return Err(E::InvalidSpec);
     }
+    ace_grid_projectiles(spec, source, target, draws)
+}
+
+/// ACE WorldObject_Magic uses the same bounded origins and initial velocity
+/// for a partially filled Flame Chain. Only strikes invert the target frame.
+pub(super) fn ace_grid_projectiles(
+    spec: &ProjectileSpec,
+    source: ProjectileActorFrame,
+    target: ProjectileActorFrame,
+    draws: &[Vec3],
+) -> Result<Vec<ProjectileLaunch>, E> {
     if !valid(source) || !valid(target) {
         return Err(E::InvalidGeometry);
     }
@@ -113,7 +124,16 @@ pub fn ace_strike_projectiles(
     // rotate * OneEighty has q.z=cos(heading/2), q.w=-sin(heading/2),
     // apart from the original f32 PI's tiny cosine. Multiplying quaternions
     // explicitly preserves that boundary instead of adding angles.
+    let strike = spec.shape == ProjectileShape::Strike;
+    let base = if strike {
+        target.position
+    } else {
+        source.position
+    };
     let transform = |v: Vec3| {
+        if !strike {
+            return rotate(v, heading);
+        }
         let (sz, cz) = (heading * 0.5).sin_cos();
         let (sp, cp) = (std::f32::consts::PI * 0.5).sin_cos();
         let z = sz * cp + sp * cz;
@@ -125,7 +145,7 @@ pub fn ace_strike_projectiles(
         )
     };
     let first = *origins.first().ok_or(E::InvalidSpec)?;
-    let start = target.position + transform(first);
+    let start = base + transform(first);
     let aim = target.position + Vec3::new(0.0, 0.0, target.height * (2.0 / 3.0));
     let velocity = ace_strike_velocity(
         start,
@@ -139,7 +159,7 @@ pub fn ace_strike_projectiles(
     )?;
     let mut out = Vec::with_capacity(origins.len());
     for origin in origins {
-        let position = target.position + transform(origin);
+        let position = base + transform(origin);
         let velocity = if spec.spread_degrees > 0.0 {
             rotate(velocity, (-origin.x).atan2(origin.y))
         } else {

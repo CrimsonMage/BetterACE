@@ -9,11 +9,29 @@ use bace_physics::*;
 use bace_simulation::*;
 use bace_types::*;
 use std::sync::Arc;
+#[path = "player_admission/attack_locomotion.rs"]
+mod attack_locomotion;
+#[path = "player_admission/enlightenment.rs"]
+mod enlightenment;
+#[path = "player_admission/flight.rs"]
+mod flight;
 #[path = "player_admission/locomotion.rs"]
 mod locomotion;
 #[path = "player_admission/magic_locomotion.rs"]
 mod magic_locomotion;
+#[path = "player_admission/pk_status.rs"]
+mod pk_status;
+#[path = "player_admission/rest.rs"]
+mod rest;
+#[path = "player_admission/stamina_recovery.rs"]
+mod stamina_recovery;
 fn fixture() -> (Kernel, PreparedPlayerAdmission) {
+    fixture_with_world(|_, _| {})
+}
+
+fn fixture_with_world(
+    prepare: impl FnOnce(&mut bace_world::World, &GeometryRegion),
+) -> (Kernel, PreparedPlayerAdmission) {
     let cell = CellId(0x100);
     let geometry = Arc::new(
         GeometryRegion::prepare(vec![GeometryCell {
@@ -64,6 +82,8 @@ fn fixture() -> (Kernel, PreparedPlayerAdmission) {
             0.,
             0.2,
         )
+        .unwrap()
+        .with_nominal_dimensions(0.5, 1.)
         .unwrap(),
     );
     let body = Body::spawn_geometry(
@@ -82,7 +102,8 @@ fn fixture() -> (Kernel, PreparedPlayerAdmission) {
     )
     .unwrap();
     let mut world = bace_world::World::default();
-    world.install_geometry(geometry).unwrap();
+    world.install_geometry(geometry.clone()).unwrap();
+    prepare(&mut world, &geometry);
     let kernel = Kernel::with_gameplay_limits(world, 32, 8, 32).unwrap();
     let binding = CharacterBinding {
         session: SessionId(7),
@@ -240,6 +261,8 @@ fn fixture() -> (Kernel, PreparedPlayerAdmission) {
     (
         kernel,
         PreparedPlayerAdmission {
+            quests: bace_quests::QuestRegistry::new(16).unwrap(),
+            identity: None,
             chat_eligibility: Default::default(),
             locomotion: fixture_locomotion(),
             locomotion_styles: vec![fixture_locomotion()],
@@ -265,7 +288,7 @@ fn fixture() -> (Kernel, PreparedPlayerAdmission) {
             },
             physical: Arc::new(prepared(true)),
             magic_damage: bace_magic::MagicDamageProfile::neutral(true),
-            physical_motions: fixture_physical_motions(),
+            physical_motions: fixture_physical_motions(0x80000040),
             physical_source: fixture_physical_source(),
             vital_inputs: PreparedVitalInputs {
                 formulas: [VitalFormula {
@@ -308,6 +331,7 @@ fn fixture() -> (Kernel, PreparedPlayerAdmission) {
                 vitae: false,
                 account_15_days: true,
                 entitlement: 0,
+                advocate: false,
                 quest_allowed: true,
                 teleporting: false,
                 recently_teleported: false,
@@ -320,6 +344,12 @@ fn fixture() -> (Kernel, PreparedPlayerAdmission) {
 #[test]
 fn late_social_rejection_returns_every_owner_and_retry_admits_once() {
     let (mut k, mut p) = fixture();
+    let quest = bace_quests::QuestProgress {
+        completions: 1,
+        last_completed_seconds: 10,
+    };
+    p.quests = bace_quests::QuestRegistry::restore_snapshot(0, vec![("ENTRYQUEST".into(), quest)])
+        .unwrap();
     p.state
         .social
         .as_mut()
@@ -330,18 +360,20 @@ fn late_social_rejection_returns_every_owner_and_retry_admits_once() {
     assert_eq!(error, PlayerAdmissionError::Social);
     assert!(!k.world().contains_identity(EntityId(1)));
     assert!(k.character(EntityId(1)).is_none());
+    assert!(k.npc_quest(EntityId(1), "EntryQuest").is_none());
     assert!(k.social_presence(EntityId(1)).is_none());
     retained.state.social.as_mut().unwrap().friends.clear();
     assert!(k.admit_player(*retained).is_ok());
     assert!(k.world().contains_identity(EntityId(1)));
     assert_eq!(k.character(EntityId(1)).unwrap().revision(), 4);
+    assert_eq!(k.npc_quest(EntityId(1), "EntryQuest"), Some(quest));
     assert!(k.social_presence(EntityId(1)).unwrap().online);
     assert!(k.player_death_state(EntityId(1)).is_some());
     assert!(k.magic_recovery(EntityId(1)).is_ok());
     assert!(k.take_social_event().is_some());
 }
 #[test]
-fn typed_admission_retains_rejected_owner_and_backpressures_the_next_request() {
+fn typed_admission_retains_rejected_owner_for_retry() {
     let (mut kernel, mut prepared) = fixture();
     prepared
         .state
@@ -380,38 +412,51 @@ fn typed_admission_retains_rejected_owner_and_backpressures_the_next_request() {
     assert!(kernel.world().contains_identity(EntityId(1)));
 }
 #[test]
-fn undelivered_admission_outcome_holds_the_next_preparation() {
-    let (mut kernel, mut first) = fixture();
-    let (_, second) = fixture();
-    first
-        .state
-        .social
-        .as_mut()
-        .unwrap()
-        .friends
-        .insert(EntityId(99));
+fn full_admission_batch_retains_its_order_and_backpressures_the_next_request() {
+    let (mut kernel, next) = fixture();
+    let first_correlation = 51;
+    let next_correlation = first_correlation + u64::try_from(PLAYER_ADMISSION_BATCH).unwrap();
+    for correlation in first_correlation..next_correlation {
+        let (_, mut rejected) = fixture();
+        rejected
+            .state
+            .social
+            .as_mut()
+            .unwrap()
+            .friends
+            .insert(EntityId(99));
+        kernel
+            .enqueue(Command::AdmitPlayer(PlayerAdmissionRequest {
+                correlation,
+                prepared: Box::new(rejected),
+            }))
+            .unwrap();
+    }
     kernel
         .enqueue(Command::AdmitPlayer(PlayerAdmissionRequest {
-            correlation: 51,
-            prepared: Box::new(first),
-        }))
-        .unwrap();
-    kernel
-        .enqueue(Command::AdmitPlayer(PlayerAdmissionRequest {
-            correlation: 52,
-            prepared: Box::new(second),
+            correlation: next_correlation,
+            prepared: Box::new(next),
         }))
         .unwrap();
     kernel.step().unwrap();
+    let first = kernel.take_player_admission_outcome().unwrap();
+    assert_eq!(first.correlation, first_correlation);
+    assert!(kernel.restore_player_admission_outcome(first).is_ok());
     kernel.step().unwrap();
     assert!(!kernel.world().contains_identity(EntityId(1)));
-    let first = kernel.take_player_admission_outcome().unwrap();
-    assert_eq!(first.correlation, 51);
-    assert!(first.result.is_err());
+    for correlation in first_correlation..next_correlation {
+        let outcome = kernel.take_player_admission_outcome().unwrap();
+        assert_eq!(outcome.correlation, correlation);
+        assert!(matches!(
+            outcome.result,
+            Err((PlayerAdmissionError::Social, _))
+        ));
+    }
+    assert!(kernel.take_player_admission_outcome().is_none());
     kernel.step().unwrap();
-    let second = kernel.take_player_admission_outcome().unwrap();
-    assert_eq!(second.correlation, 52);
-    assert!(second.result.is_ok());
+    let next = kernel.take_player_admission_outcome().unwrap();
+    assert_eq!(next.correlation, next_correlation);
+    assert!(next.result.is_ok());
 }
 fn quality(raw: f64) -> PhysicalQuality {
     PhysicalQuality {
@@ -443,7 +488,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         cleave_targets: 1,
         ignore_magic_armor: false,
         ignore_magic_resistance: false,
-        armor_cleaving: false,
+        armor_cleaving: None,
         resistance_cleaving: None,
         proc_spell: None,
         proc_chance: 0.0,
@@ -454,6 +499,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         armor: [quality(0.0); 8],
     };
     PhysicalCombatProfile {
+        innate_armor_cleaving: None,
         equipment: vec![],
         revision: 1,
         content_hash: [7; 32],
@@ -494,6 +540,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 6,
                 PhysicalSkill {
                     advancement: 2,
+                    base: 100,
                     current: 100,
                 },
             ),
@@ -501,6 +548,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
                 44,
                 PhysicalSkill {
                     advancement: 3,
+                    base: 300,
                     current: 300,
                 },
             ),
@@ -524,6 +572,7 @@ fn prepared(player: bool) -> PhysicalCombatProfile {
         shield: None,
         shield_skill: PhysicalSkill {
             advancement: 0,
+            base: 0,
             current: 0,
         },
         ratings: PhysicalRatings::default(),
@@ -553,6 +602,10 @@ fn fixture_locomotion() -> Arc<bace_motion::AnimatedLocomotion> {
         .unwrap()
     };
     Arc::new(bace_motion::AnimatedLocomotion {
+        rest: bace_motion::LocomotionAxes::REST_POSES
+            .into_iter()
+            .map(|motion| (motion, cycle()))
+            .collect(),
         profile: bace_motion::LocomotionProfile {
             style: 0x8000003d,
             ready: physics,
@@ -567,7 +620,7 @@ fn fixture_locomotion() -> Arc<bace_motion::AnimatedLocomotion> {
     })
 }
 
-fn fixture_physical_motions() -> Vec<(u32, f32, Arc<bace_motion::PreparedMotionChain>)> {
+fn fixture_physical_motions(style: u32) -> Vec<(u32, f32, Arc<bace_motion::PreparedMotionChain>)> {
     use bace_motion::{
         ExecutionClip, MotionPhysics, PreparedMotionChain, RootFrame, SourceMotionState,
         SourceMotionTransition,
@@ -575,7 +628,7 @@ fn fixture_physical_motions() -> Vec<(u32, f32, Arc<bace_motion::PreparedMotionC
     let motion = 0x10000063;
     let speed = bace_combat::physical::attack_speed(100, 0).unwrap();
     let ready = SourceMotionState {
-        style: 0x80000040,
+        style,
         substate: 0x41000003,
         speed: 1.0,
     };

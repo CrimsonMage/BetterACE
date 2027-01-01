@@ -24,6 +24,8 @@ pub enum PkStatus {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhysicalSkill {
     pub advancement: u32,
+    /// Unbuffed skill before equipment, temporary effects and attack modifiers.
+    pub base: u32,
     pub current: u32,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,7 +64,8 @@ pub struct PhysicalWeapon {
     pub cleave_targets: u32,
     pub ignore_magic_armor: bool,
     pub ignore_magic_resistance: bool,
-    pub armor_cleaving: bool,
+    /// Highest ACE spell formula level when IgnoreArmor (Float 155) is present.
+    pub armor_cleaving: Option<u8>,
     pub resistance_cleaving: Option<u32>,
     pub proc_spell: Option<u32>,
     pub proc_chance: f64,
@@ -103,6 +106,8 @@ pub struct PhysicalBodyDefense {
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PhysicalRatings {
+    /// Percentage points from ACE Creature.GetCritRating.
+    pub critical_chance: i32,
     pub damage: i32,
     pub weakness: i32,
     pub critical_damage: i32,
@@ -115,6 +120,8 @@ pub struct PhysicalRatings {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhysicalCombatProfile {
+    /// Innate IgnoreArmor uses the creature’s own spellbook.
+    pub innate_armor_cleaving: Option<u8>,
     pub equipment: Vec<PhysicalEquipmentStamp>,
     pub revision: u64,
     pub content_hash: [u8; 32],

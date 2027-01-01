@@ -14,12 +14,16 @@ pub(crate) fn record_pair(world: &mut World, source: EntityId, target: EntityId,
     {
         return;
     }
-    let deadline = (now + 20.).floor();
     for actor in [source, target] {
-        world
-            .combatant_mut(actor)
-            .expect("same-owner player preflight")
-            .set_pk_activity_deadline(deadline)
-            .expect("finite owner clock");
+        record_actor(world, actor, now);
     }
+}
+
+/// Callers preflight a player combatant and supply the simulation clock.
+pub(crate) fn record_actor(world: &mut World, actor: EntityId, now: f64) {
+    world
+        .combatant_mut(actor)
+        .expect("same-owner player preflight")
+        .set_pk_activity_deadline((now + 20.).floor())
+        .expect("finite owner clock");
 }

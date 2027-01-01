@@ -140,6 +140,40 @@ fn source_action_counter_is_assigned_once_and_failed_projection_is_atomic() {
     );
 }
 #[test]
+fn autonomous_run_and_turn_keep_the_previous_server_control_stamp() {
+    let mut counters = Sequences::new(10).unwrap();
+    let source = source();
+    let server = ObjectProjection::prepare(&source, view(), None, &mut counters, limits()).unwrap();
+    let server_control = counters.current(K::ObjectServerControl, 0);
+    let mut running = view();
+    let movement = running.motion.as_mut().unwrap().as_mut().unwrap();
+    movement.autonomous = true;
+    movement.forward_motion = 0x44000007;
+    movement.forward_rate = 1.25;
+    movement.turn_rate = -1.5;
+    movement.actions.clear();
+    let projected =
+        ObjectProjection::prepare(&source, running, Some(&server), &mut counters, limits())
+            .unwrap();
+    let motion = projected.motion_message(limits()).unwrap().unwrap();
+    // Pinned ACE MovementData.Write holds ObjectServerControl while advancing
+    // ObjectMovement on an autonomous Motion event.
+    assert_eq!(&motion.bytes[12..14], &server_control.to_le_bytes());
+    assert_eq!(motion.bytes[14], 1);
+    assert_eq!(counters.current(K::ObjectServerControl, 0), server_control);
+    assert_eq!(counters.current(K::ObjectMovement, 0), 1);
+    let Some(PhysicsMovement::Motion(movement)) = &projected.description.physics.options.movement
+    else {
+        panic!("missing run-and-turn movement state");
+    };
+    assert!(matches!(
+        &movement.body,
+        MotionBody::State { state, .. }
+            if state.forward_command == Some(7) && state.turn_speed == Some(-1.5)
+    ));
+}
+
+#[test]
 fn held_body_is_frozen_without_faking_idle_or_erasing_velocity() {
     let mut counters = Sequences::new(10).unwrap();
     let first =

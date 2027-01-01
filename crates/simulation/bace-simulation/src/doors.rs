@@ -1,12 +1,17 @@
 //! GDLE-led door authority joined to the same world's synthetic dynamic collider.
 //! Prepared animations are immutable inputs, not durations/flags from clients.
+mod keys;
 mod residency;
+mod switches;
 use crate::kernel::world_use::WorldApproach;
 use bace_gameplay_api::{ActionContext, DoorChange, DoorOutcome, DoorRejection};
 use bace_interactions::{DoorAction, DoorAuthority, DoorError, DoorMotion, DoorPhysics};
 use bace_types::EntityId;
 use bace_world::{DoorCollider, World};
 use std::collections::{BTreeMap, VecDeque};
+pub use switches::{
+    MAX_DOOR_SWITCH_CHAIN, PreparedDoorSwitch, PreparedSwitchAnimation, SwitchMotion,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreparedDoorHook {
@@ -24,6 +29,8 @@ pub struct PreparedDoor {
     pub style: u16,
     pub initially_open: bool,
     pub initially_locked: bool,
+    /// Authored LockCode (String 12), independent of current lock state.
+    pub lock_code: Option<Box<str>>,
     pub reset_interval_ticks: Option<u64>,
     pub use_radius: f32,
     pub open: PreparedDoorAnimation,
@@ -34,6 +41,7 @@ pub struct DoorEvent {
     pub door: EntityId,
     pub style: u16,
     pub motion: Option<DoorMotion>,
+    pub switch_motion: Option<SwitchMotion>,
     pub physics: Option<DoorPhysics>,
     pub locked: Option<bool>,
 }
@@ -46,6 +54,7 @@ struct Animation {
 struct Entry {
     prepared: PreparedDoor,
     authority: DoorAuthority,
+    unlock: Option<u64>,
     animation: Option<Animation>,
 }
 struct PendingUse {
@@ -56,6 +65,7 @@ struct PendingUse {
 }
 pub(crate) struct Doors {
     entries: BTreeMap<EntityId, Entry>,
+    switches: BTreeMap<EntityId, switches::Switch>,
     events: VecDeque<DoorEvent>,
     approaches: BTreeMap<EntityId, PendingUse>,
     approach_scratch: Vec<EntityId>,
@@ -66,6 +76,7 @@ impl Doors {
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
             entries: BTreeMap::new(),
+            switches: BTreeMap::new(),
             events: VecDeque::with_capacity(capacity),
             approaches: BTreeMap::new(),
             approach_scratch: Vec::with_capacity(capacity),
@@ -81,6 +92,7 @@ impl Doors {
     }
     pub(crate) fn has_state(&self) -> bool {
         !self.entries.is_empty()
+            || !self.switches.is_empty()
             || !self.events.is_empty()
             || !self.approaches.is_empty()
             || !self.completions.is_empty()
@@ -106,19 +118,17 @@ impl Doors {
         if self.approaches.contains_key(&context.actor) {
             return Err(DoorRejection::InvalidState);
         }
-        let entry = self.entries.get(&door).ok_or(DoorRejection::MissingDoor)?;
-        let (in_range, _) = world
-            .door_use_geometry(context.actor, door, entry.prepared.use_radius)
-            .map_err(|_| DoorRejection::MissingGeometry)?;
+        let use_radius = self.use_radius(door).ok_or(DoorRejection::MissingDoor)?;
+        let in_range = self.in_use_range(context.actor, door, world, use_radius)?;
         if in_range {
-            return self.apply(context.actor, door, world, tick).map(Some);
+            return self.apply_use(context.actor, door, world, tick).map(Some);
         }
         if self.approaches.len() >= self.capacity {
             return Err(DoorRejection::Capacity);
         }
         let mut approach = WorldApproach::new(tick);
         if approach
-            .advance(world, context.actor, door, entry.prepared.use_radius)
+            .advance(world, context.actor, door, use_radius)
             .is_err()
         {
             approach.stop(world, context.actor);
@@ -159,8 +169,8 @@ impl Doors {
             } else if tick.saturating_sub(pending.approach.started_tick) >= 450 {
                 Some(Err(DoorRejection::OutOfRange))
             } else {
-                let use_radius = match self.entries.get(&pending.door) {
-                    Some(entry) => entry.prepared.use_radius,
+                let use_radius = match self.use_radius(pending.door) {
+                    Some(use_radius) => use_radius,
                     None => {
                         pending.approach.stop(world, actor);
                         self.completions.push_back(DoorOutcome {
@@ -170,13 +180,13 @@ impl Doors {
                         continue;
                     }
                 };
-                match world.door_use_geometry(actor, pending.door, use_radius) {
-                    Err(_) => Some(Err(DoorRejection::MissingGeometry)),
-                    Ok((true, _)) => {
+                match self.in_use_range(actor, pending.door, world, use_radius) {
+                    Err(error) => Some(Err(error)),
+                    Ok(true) => {
                         pending.approach.stop(world, actor);
-                        Some(self.apply(actor, pending.door, world, tick))
+                        Some(self.apply_use(actor, pending.door, world, tick))
                     }
-                    Ok((false, _)) => {
+                    Ok(false) => {
                         if pending
                             .approach
                             .advance(world, actor, pending.door, use_radius)
@@ -223,6 +233,7 @@ impl Doors {
             Entry {
                 prepared,
                 authority,
+                unlock: None,
                 animation: None,
             },
         );
@@ -289,16 +300,30 @@ impl Doors {
         let (range, clear) = world
             .door_use_geometry(actor, door, entry.prepared.use_radius)
             .map_err(|_| DoorRejection::MissingGeometry)?;
+        Self::activate(entry, &mut self.events, door, tick, range, clear)
+    }
+    fn activate(
+        entry: &mut Entry,
+        events: &mut VecDeque<DoorEvent>,
+        door: EntityId,
+        tick: u64,
+        range: bool,
+        clear: bool,
+    ) -> Result<DoorChange, DoorRejection> {
+        if entry.unlock.is_some() {
+            return Ok(DoorChange::Busy);
+        }
         let action = entry
             .authority
             .activate(tick, range, clear)
             .map_err(rejection)?;
         if let DoorAction::Motion(motion) = action {
             Self::started(entry, motion, tick)?;
-            self.events.push_back(DoorEvent {
+            events.push_back(DoorEvent {
                 door,
                 style: entry.prepared.style,
                 motion: Some(motion),
+                switch_motion: None,
                 physics: None,
                 locked: None,
             });
@@ -318,6 +343,9 @@ impl Doors {
             .entries
             .get_mut(&door)
             .ok_or(DoorRejection::MissingDoor)?;
+        if entry.unlock.is_some() {
+            return Ok(DoorChange::Busy);
+        }
         let action = entry
             .authority
             .scripted_state(open, tick)
@@ -328,6 +356,7 @@ impl Doors {
                 door,
                 style: entry.prepared.style,
                 motion: Some(motion),
+                switch_motion: None,
                 physics: None,
                 locked: None,
             });
@@ -377,6 +406,7 @@ impl Doors {
                     door: id,
                     style: entry.prepared.style,
                     motion: Some(motion),
+                    switch_motion: None,
                     physics: None,
                     locked: None,
                 });
@@ -424,7 +454,8 @@ impl Doors {
             if entry.authority.physics().retry_solidity {
                 let _ = entry.authority.retry_solidity(true, overlapping);
             }
-            if let Ok(reset) = entry.authority.poll_reset(tick)
+            if entry.unlock.is_none()
+                && let Ok(reset) = entry.authority.poll_reset(tick)
                 && let DoorAction::Motion(command) = reset.action
                 && Self::started(entry, command, tick).is_ok()
             {
@@ -442,6 +473,7 @@ impl Doors {
                     door,
                     style: entry.prepared.style,
                     motion,
+                    switch_motion: None,
                     physics,
                     locked,
                 });
@@ -459,7 +491,7 @@ fn change(door: EntityId, action: DoorAction) -> DoorChange {
             animation_sequence: m.animation_sequence,
         },
         DoorAction::Busy => DoorChange::Busy,
-        DoorAction::Locked => DoorChange::Locked,
+        DoorAction::Locked => DoorChange::Locked { door },
         DoorAction::Unchanged => DoorChange::Unchanged,
     }
 }

@@ -118,15 +118,27 @@ pub fn initial_physics_state(source: &WeenieV1, setup_flags: u32, player: bool) 
     let mut state = if player {
         0x00404410
     } else {
-        p.int("PhysicsState").map_or(0x00400c08, |v| v as u32)
+        // Resolve collision bits directly even when cold preparation precedes
+        // the appearance enum catalog. PropertyInt.PhysicsState is 93.
+        source
+            .properties
+            .ints
+            .iter()
+            .find(|p| p.id == 93)
+            .map_or(0x00400c08, |p| p.value as u32)
     };
     // These nullable wrappers read GetPhysicsState(), which returns false while
     // PhysicsObj is absent (even when the default Int93 contains the bit).
     state &= !(1 | 64 | 128 | 256 | 512 | 4096 | 16384 | 1048576 | 8388608);
+    // ACE PropertyBool.IgnoreCollisions (11) and Ethereal (13) are
+    // independent nullable overrides, including explicit false.
+    for (key, bit) in [(11, 16), (13, 4)] {
+        if let Some(row) = source.properties.bools.iter().find(|p| p.id == key) {
+            state = if row.value { state | bit } else { state & !bit };
+        }
+    }
     for (name, bit) in [
-        ("Ethereal", 4),
         ("ReportCollisions", 8),
-        ("IgnoreCollisions", 16),
         ("NoDraw", 32),
         ("GravityStatus", 1024),
         ("LightsStatus", 2048),

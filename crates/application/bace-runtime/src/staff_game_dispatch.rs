@@ -24,24 +24,61 @@ pub enum PreparedStaffGame {
 }
 pub fn prepare_staff_game_command(
     input: StaffGameInput<'_>,
+    resolve: impl FnMut(StaffTarget) -> Result<EntityId, String>,
+) -> Result<PreparedStaffGame, String> {
+    let prepared = prepare_staff_line(input.line, input.principal)
+        .map_err(|error| format!("staff command rejected: {error:?}"))?;
+    dispatch_staff_game_command(input, prepared, resolve)
+}
+
+pub(crate) struct PreparedStaffLine(AuthorizedCommand, Option<StaffOperation>);
+impl PreparedStaffLine {
+    pub(crate) fn teleport(&self) -> Option<(&bace_admin::TeleportOperation, bool)> {
+        match &self.1 {
+            Some(StaffOperation::Teleport(operation)) => Some((operation, self.0.sudo)),
+            _ => None,
+        }
+    }
+    pub(crate) fn is_direct_reward(&self) -> bool {
+        matches!(
+            self.1,
+            Some(StaffOperation::GrantExperience { .. } | StaffOperation::GrantLuminance { .. })
+        )
+    }
+}
+pub(crate) fn prepare_staff_line(
+    line: &str,
+    principal: StaffPrincipal,
+) -> Result<PreparedStaffLine, bace_admin::CommandError> {
+    let authorized = authorize_command(parse_command(line)?, Some(principal))?;
+    let operation = prepare_staff_operation(&authorized)?;
+    Ok(PreparedStaffLine(authorized, operation))
+}
+
+pub(crate) fn dispatch_staff_game_command(
+    input: StaffGameInput<'_>,
+    PreparedStaffLine(authorized, operation): PreparedStaffLine,
     mut resolve: impl FnMut(StaffTarget) -> Result<EntityId, String>,
 ) -> Result<PreparedStaffGame, String> {
     if input.token == 0 || input.equipment.len() > 4096 {
         return Err("staff command identity/capacity".into());
     }
-    let authorized = authorize_command(
-        parse_command(input.line).map_err(|e| format!("staff syntax: {e:?}"))?,
-        Some(input.principal),
-    )
-    .map_err(|e| format!("staff authorization: {e:?}"))?;
-    let Some(operation) =
-        prepare_staff_operation(&authorized).map_err(|e| format!("staff parameters: {e:?}"))?
-    else {
+    let Some(operation) = operation else {
         return Ok(PreparedStaffGame::Other(authorized));
     };
     let context = input.context;
     let sudo = authorized.sudo;
     let action = match operation {
+        StaffOperation::AddTitles(title) => StaffAction::AddTitles {
+            context,
+            title,
+            sudo,
+        },
+        StaffOperation::PlayerKiller(mode) => StaffAction::PlayerKiller {
+            context,
+            mode,
+            sudo,
+        },
         StaffOperation::Broadcast { text, emote, local } => StaffAction::Broadcast {
             context,
             text,
@@ -50,6 +87,12 @@ pub fn prepare_staff_game_command(
             sudo,
         },
         StaffOperation::GrantExperience { target, amount } => StaffAction::GrantExperience {
+            context,
+            target: resolve(target)?,
+            amount,
+            sudo,
+        },
+        StaffOperation::GrantLuminance { target, amount } => StaffAction::GrantLuminance {
             context,
             target: resolve(target)?,
             amount,
@@ -169,6 +212,123 @@ mod tests {
     use bace_auth::{AccessLevel, CharacterPrivileges};
     use bace_gameplay_api::SessionId;
     use bace_types::AccountId;
+
+    #[test]
+    fn pk_and_title_commands_are_developer_only_in_world_self_actions() {
+        use bace_gameplay_api::staff::StaffPkMode as Mode;
+        let context = ActionContext {
+            actor: EntityId(0x5000_0001),
+            account: AccountId(7),
+            session: SessionId(9),
+            sequence: 11,
+        };
+        let issue = |line: &str, principal| {
+            prepare_staff_game_command(
+                StaffGameInput {
+                    line,
+                    principal,
+                    context,
+                    token: 1,
+                    definitions: &[],
+                    equipment: vec![],
+                },
+                |_| panic!("Self commands never resolve a selected or named target"),
+            )
+        };
+        let dev = StaffPrincipal {
+            account_access: AccessLevel::Developer,
+            character: CharacterPrivileges::from_account(AccessLevel::Developer),
+            in_world: true,
+        };
+        let cloaked = StaffPrincipal {
+            character: Default::default(),
+            ..dev
+        };
+        for (line, mode) in [
+            ("@pk", Mode::Inspect),
+            ("@PK Pk", Mode::Pk),
+            ("@pk NPK", Mode::Npk),
+            ("@pk pkl extra", Mode::PkLite),
+            ("@pk free", Mode::Free),
+            ("@pktimer", Mode::UpdateTimer),
+        ] {
+            assert!(issue(line, cloaked).is_err());
+            assert!(
+                issue(
+                    line,
+                    StaffPrincipal {
+                        in_world: false,
+                        ..dev
+                    }
+                )
+                .is_err()
+            );
+            let PreparedStaffGame::Simulation(cmd) = issue(line, dev).unwrap() else {
+                panic!("missing handler")
+            };
+            assert_eq!(
+                cmd.action,
+                StaffAction::PlayerKiller {
+                    context,
+                    mode,
+                    sudo: false
+                }
+            );
+        }
+        for (line, title) in [("@addtitle 894", Some(894)), ("@addalltitles", None)] {
+            assert!(issue(line, cloaked).is_err());
+            assert!(
+                issue(
+                    line,
+                    StaffPrincipal {
+                        in_world: false,
+                        ..dev
+                    }
+                )
+                .is_err()
+            );
+            let PreparedStaffGame::Simulation(cmd) = issue(line, dev).unwrap() else {
+                panic!("missing title handler")
+            };
+            assert_eq!(
+                cmd.action,
+                StaffAction::AddTitles {
+                    context,
+                    title,
+                    sudo: false
+                }
+            );
+        }
+        for line in [
+            "@addtitle",
+            "@addtitle abc",
+            "@addtitle 4294967296",
+            "@pk pky",
+        ] {
+            assert!(issue(line, dev).is_err());
+        }
+        assert!(
+            issue(
+                "@sudo pk free",
+                StaffPrincipal {
+                    account_access: AccessLevel::Player,
+                    ..cloaked
+                }
+            )
+            .is_err()
+        );
+        let PreparedStaffGame::Simulation(cmd) = issue("@sudo pk free", cloaked).unwrap() else {
+            panic!("missing sudo handler")
+        };
+        assert_eq!(
+            cmd.action,
+            StaffAction::PlayerKiller {
+                context,
+                mode: Mode::Free,
+                sudo: true
+            }
+        );
+    }
 
     #[test]
     fn developer_myloc_dispatches_only_the_authoritative_self_inspection() {

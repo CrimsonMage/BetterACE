@@ -4,12 +4,14 @@ impl Kernel {
     pub fn take_player_admission_outcome(&mut self) -> Option<crate::PlayerAdmissionOutcome> {
         self.player_admission_outcomes.pop_front()
     }
-    /// A worker may restore an undelivered outcome into the slot it just drained.
+    /// A worker restores an undelivered outcome ahead of later admissions.
     pub fn restore_player_admission_outcome(
         &mut self,
         outcome: crate::PlayerAdmissionOutcome,
     ) -> Result<(), crate::PlayerAdmissionOutcome> {
-        if !self.player_admission_outcomes.is_empty() {
+        if self.player_admission_outcomes.len()
+            >= self.outcome_capacity.min(crate::PLAYER_ADMISSION_BATCH)
+        {
             return Err(outcome);
         }
         self.player_admission_outcomes.push_front(outcome);

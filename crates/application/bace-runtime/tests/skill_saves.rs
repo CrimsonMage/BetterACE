@@ -404,7 +404,7 @@ async fn composite_consumption_and_skill_write_share_one_fenced_receipt() {
     let cooldown_proposal = registry.propose_cooldown(7, 42, 30.0).unwrap();
     let cooldown_after = registry.preview(&cooldown_proposal).unwrap();
     let device = bace_simulation::SkillDeviceTicket {
-        skill,
+        skill: skill.into(),
         cooldown: Some(bace_simulation::SkillDeviceCooldown {
             group: 7,
             seconds: 30.0,
@@ -437,7 +437,7 @@ async fn composite_consumption_and_skill_write_share_one_fenced_receipt() {
     }];
     let positions = std::collections::BTreeMap::new();
     let leases = [lease()];
-    let input = InventoryFreezeInput {
+    let input = || InventoryFreezeInput {
         operation_id: "ignored-local-counter",
         proposal: &device.inventory.proposal,
         items: &items,
@@ -446,13 +446,62 @@ async fn composite_consumption_and_skill_write_share_one_fenced_receipt() {
         storage_views: &[],
         admitted_positions: &positions,
     };
+    // The same owned consumable and cooldown must also join a non-skill
+    // augmentation. ACE debits available XP only and increments both the
+    // resistance and its shared family counter.
+    let mut resistance = device.clone();
+    let mut change = bace_character::AugmentationChange {
+        kind: 26,
+        cost: 750,
+        available_experience: 250,
+        revision: 5,
+        rank: 1,
+        extra: Some(1),
+        attribute: None,
+        capacity: None,
+    };
+    resistance.skill.change = bace_character::DeviceChange::Augmentation(change);
+    let freeze = |ticket| {
+        freeze_skill_device(
+            SkillOperationId::new([8; 16]).unwrap(),
+            ticket,
+            &saved,
+            9,
+            lease(),
+            input(),
+        )
+    };
+    let augmented = freeze(resistance.clone()).unwrap();
+    assert_eq!(augmented.operation().snapshots.len(), 2);
+    let row = augmented
+        .operation()
+        .snapshots
+        .iter()
+        .find(|r| r.object_id == actor.0)
+        .unwrap();
+    let loaded = PlayerSaveV6::decode(&row.bytes).unwrap();
+    let p = &loaded.player.entity.state.properties;
+    assert_eq!(loaded.player.entity.mutation_revision, 5);
+    assert_eq!(p.skills, saved.player.entity.state.properties.skills);
+    assert!(p.int64s.contains(&Property { id: 2, value: 250 }));
+    assert!(p.int64s.contains(&Property { id: 1, value: 5000 }));
+    for id in [239, 244] {
+        assert!(p.ints.contains(&Property { id, value: 1 }));
+    }
+    change.extra = Some(2);
+    resistance.skill.change = bace_character::DeviceChange::Augmentation(change);
+    assert!(freeze(resistance.clone()).is_err());
+    change.extra = Some(1);
+    change.cost = 1;
+    resistance.skill.change = bace_character::DeviceChange::Augmentation(change);
+    assert!(freeze(resistance).is_err());
     let mut pending = freeze_skill_device(
         SkillOperationId::new([9; 16]).unwrap(),
         device.clone(),
         &saved,
         9,
         lease(),
-        input,
+        input(),
     )
     .unwrap();
     assert_eq!(pending.operation().snapshots.len(), 2);

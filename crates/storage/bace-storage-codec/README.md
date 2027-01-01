@@ -24,7 +24,7 @@ and quests), items, corpses and housing/access/rent state. They embed only froze
 WeenieV1 values, not evolving runtime structs. Dedicated encoders validate identity,
 finite properties, collection bounds and a 2 MiB payload cap; unsupported schema
 versions require an explicit migration. Relational owner/name checks remain in the
-PostgreSQL adapter, while simulation owns live state and mutation revisions.
+SQLite adapter, while simulation owns live state and mutation revisions.
 
 Schema2 adds explicit item/corpse placement and nullable house ownership with an
 access generation and rent-payment state. V1 item/corpse migration requires an
@@ -39,7 +39,7 @@ schema downgrades and rare-state identity/counter rewinds. Enchantment expiry an
 removal remain legitimate typed mutations, not an immutable-field restriction.
 The corpse V5 access transition permits a legacy unknown V3/V4 source identity to
 be filled once at a newer revision, then freezes that source and its derived
-victim/monster rights. A V5 codec regression and real PostgreSQL V3-to-V4
+victim/monster rights. A V5 codec regression and real SQLite V3-to-V4
 transfer test cover the migration; later identity changes remain rejected.
 
 Unreleased player schema 4 adds cast recovery with an explicit capture clock and
@@ -109,6 +109,6 @@ Vendor stock kind 105/schema 1 is an unplaced, bounded owner marker. It freezes
 the vendor and marker IDs, accepted source revision/hash, loaded state, ordered
 default and unique stock tree IDs, display counts, source contribution units,
 unique sale time and stock revision. Every referenced item remains an ItemSaveV5
-aggregate; the marker never stands in for an item or world creature. The Postgres
+aggregate; the marker never stands in for an item or world creature. The SQLite
 adapter validates the complete relational tree in the same transaction as stock
 publication. Commerce output and cold restoration remain separate runtime work.

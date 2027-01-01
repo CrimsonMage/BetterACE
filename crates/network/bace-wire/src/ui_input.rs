@@ -19,6 +19,7 @@ pub struct UiOptions {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
+    TitleSet(u32),
     Options(UiOptions),
     SingleOption { option: u32, enabled: bool },
     AddShortcut(UiShortcut),
@@ -40,6 +41,7 @@ impl UiInput {
         }
         let mut r = Reader::new(payload);
         let action = match op {
+            Op::TitleSet => UiAction::TitleSet(r.u32()?),
             Op::SetCharacterOptions => UiAction::Options(options(&mut r)?),
             Op::SetSingleCharacterOption => UiAction::SingleOption {
                 option: r.u32()?,
@@ -89,9 +91,10 @@ fn shortcut(r: &mut Reader<'_>) -> Result<UiShortcut, WireError> {
 }
 fn options(r: &mut Reader<'_>) -> Result<UiOptions, WireError> {
     let flags = r.u32()?;
-    // Timestamp/GenericQualities have no implemented authoritative projection.
-    // Refuse them before changing any options rather than silently discarding them.
-    if flags & !0x67d != 0 {
+    const LEGACY_TIMESTAMP: u32 = 0x0080;
+    const GENERIC_QUALITIES: u32 = 0x0100;
+    const GAMEPLAY_OPTIONS: u32 = 0x0200;
+    if flags & !(0x067d | LEGACY_TIMESTAMP | GENERIC_QUALITIES) != 0 {
         return Err(WireError::InvalidEncoding);
     }
     let options1 = r.u32()?;
@@ -135,7 +138,14 @@ fn options(r: &mut Reader<'_>) -> Result<UiOptions, WireError> {
     } else {
         None
     };
-    let gameplay = if flags & 512 != 0 {
+    // PlayerModule packs these historical fields before the opaque layout.
+    if flags & LEGACY_TIMESTAMP != 0 {
+        skip_pstring(r)?;
+    }
+    if flags & GENERIC_QUALITIES != 0 {
+        skip_generic_qualities(r)?;
+    }
+    let gameplay = if flags & GAMEPLAY_OPTIONS != 0 {
         if r.remaining() > 65536 {
             return Err(WireError::LimitExceeded);
         }
@@ -152,4 +162,57 @@ fn options(r: &mut Reader<'_>) -> Result<UiOptions, WireError> {
         components,
         gameplay,
     })
+}
+
+/// Retail's GenericQualitiesData packs tables in this order. Each key is a
+/// DWORD, followed by an integer, boolean, double, or padded PString<char>.
+fn skip_generic_qualities(r: &mut Reader<'_>) -> Result<(), WireError> {
+    let flags = r.u32()?;
+    if flags & !0x0f != 0 {
+        return Err(WireError::InvalidEncoding);
+    }
+    for (flag, width) in [(1, 8), (2, 8), (4, 12)] {
+        if flags & flag != 0 {
+            let entries = quality_table_entries(r)?;
+            r.take(entries * width)?;
+        }
+    }
+    if flags & 8 != 0 {
+        let entries = quality_table_entries(r)?;
+        // Each string entry requires four bytes for the key and at least
+        // four for its length and alignment. The input has a byte budget.
+        if entries > r.remaining() / 8 {
+            return Err(WireError::Truncated);
+        }
+        for _ in 0..entries {
+            r.u32()?;
+            skip_pstring(r)?;
+        }
+    }
+    Ok(())
+}
+
+fn quality_table_entries(r: &mut Reader<'_>) -> Result<usize, WireError> {
+    let entries = usize::from(r.u16()?);
+    let buckets = r.u16()?;
+    if buckets == 0 && entries != 0 {
+        return Err(WireError::InvalidEncoding);
+    }
+    Ok(entries)
+}
+
+/// Retail PString<char> carries a byte count and pads the cursor to four bytes.
+fn skip_pstring(r: &mut Reader<'_>) -> Result<(), WireError> {
+    let short_len = r.u16()?;
+    let len = if short_len == u16::MAX {
+        r.u32()? as usize
+    } else {
+        usize::from(short_len)
+    };
+    if len > r.remaining() {
+        return Err(WireError::Truncated);
+    }
+    r.take(len)?;
+    r.take((4 - r.position() % 4) % 4)?;
+    Ok(())
 }

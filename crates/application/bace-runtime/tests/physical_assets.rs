@@ -67,6 +67,7 @@ fn normal_humanoid_actions_and_cast_return_use_actual_dat_style_links() {
                 s,
                 PhysicalSkill {
                     advancement: 2,
+                    base: 200,
                     current: 200,
                 },
             )

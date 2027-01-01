@@ -84,3 +84,52 @@ impl Magic {
         }
     }
 }
+
+// GDLE MovementManager::HandleTurnToHeading stops at the requested heading.
+// Use a fractional final physics step instead of crossing the heading and
+// alternating full-speed turns forever. A manual override owns its own input.
+pub(super) fn cast_turn_intent(rate: f32, delta: f32) -> Result<TurnIntent, CastRejection> {
+    if !rate.is_finite() || rate <= 0. {
+        return Err(CastRejection::MissingAssets);
+    }
+    TurnIntent::new((delta / (rate * bace_physics::STEP_SECONDS)).clamp(-1., 1.))
+        .map_err(|_| CastRejection::InvalidState)
+}
+impl Attempt {
+    fn clear_cast_turn(&mut self) {
+        self.turn_heading = None;
+        self.turn_control = None;
+    }
+    pub(super) fn advance_cast_turn(
+        &mut self,
+        world: &mut World,
+        observation: &mut CastObservation,
+    ) {
+        let (Some(desired), Some(control)) = (self.turn_heading, self.turn_control) else {
+            return;
+        };
+        let Ok(body) = world.body_mut(self.origin.actor()) else {
+            return;
+        };
+        if body.server_turn() != Some(control) {
+            self.clear_cast_turn();
+            return;
+        }
+        // TurnToObject snapshots one bearing at the start of each command.
+        // The driver separately rechecks the target's *current* bearing for
+        // the 45-degree gate and requests a fresh turn when necessary.
+        let state = body.accepted();
+        let delta = heading_delta(state.heading_radians(), desired).expect("accepted cast heading");
+        if delta.abs() <= 1e-5 {
+            body.finish_server_turn(control);
+            self.clear_cast_turn();
+            observation.turning_to_target = false;
+        } else {
+            let intent =
+                cast_turn_intent(body.maximum_turn_rate(), delta).expect("validated cast rate");
+            body.continue_server_turn(state.epoch(), control, intent)
+                .expect("owned cast turn");
+            observation.turning_to_target = true;
+        }
+    }
+}

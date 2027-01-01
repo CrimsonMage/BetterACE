@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 #[derive(Default, Debug)]
 pub struct PreparedWorldRegionItems {
+    pub barriers: Vec<crate::HouseBarrier>,
     pub items: Vec<InventoryItem>,
     pub containers: Vec<InventoryContainer>,
     pub roots: Vec<PreparedWorldRegionRoot>,
@@ -16,6 +17,8 @@ pub struct PreparedWorldRegionItems {
 }
 #[derive(Debug)]
 pub struct PreparedWorldRegionRoot {
+    /// True only for a checked static link between a house and a hook or storage.
+    pub dwelling: bool,
     pub entity: EntityId,
     pub location: bace_gameplay_api::GeneratorLocation,
     pub shape: Arc<bace_physics::CollisionShape>,
@@ -59,6 +62,7 @@ pub struct PreparedResidentRegion {
     pub items: PreparedWorldRegionItems,
     /// Authored doors share identities and collision bodies with region roots.
     pub doors: Vec<(EntityId, crate::PreparedDoor)>,
+    pub door_switches: Vec<crate::PreparedDoorSwitch>,
     pub bindings: Vec<crate::PreparedBindingObject>,
     pub dungeon: bool,
     pub keep_alive: u32,
@@ -84,6 +88,8 @@ impl Kernel {
                 .state(landblock)
                 .is_some_and(|s| s.epoch == epoch && s.phase == crate::RegionPhase::Preparing);
         if !valid
+            || input.items.barriers.len() > 4096
+            || input.items.barriers.iter().any(|b| !b.valid(landblock))
             || input.source_manifest == [0; 32]
             || self.tick.checked_add(150).is_none()
             || input.keep_alive > 4096
@@ -151,6 +157,7 @@ impl Kernel {
                 };
                 id.0 == 0
                     || !door_ids.insert(*id)
+                    || root.chest.is_some()
                     || root.creature.is_some()
                     || root.shape.horizontal_radius() <= 0.0
                     || root.shape.height() <= 0.0
@@ -168,16 +175,37 @@ impl Kernel {
         {
             return Err((GeneratorServiceError::Invalid, Box::new(input)));
         }
+        if !self
+            .doors
+            .preflight_switches(&input.door_switches, &door_ids)
+            || input.door_switches.iter().any(|switch| {
+                !input.region.roots.iter().any(|root| {
+                    root.entity == switch.entity
+                        && root.chest.is_none()
+                        && root.creature.is_none()
+                        && root.location.cell == switch.cell.0
+                })
+            })
+        {
+            return Err((GeneratorServiceError::Invalid, Box::new(input)));
+        }
+        let switch_ids: BTreeSet<_> = input
+            .door_switches
+            .iter()
+            .map(|switch| switch.entity)
+            .collect();
         let roots = input.region.roots.iter().map(|r| r.entity).collect();
         let plain: BTreeSet<_> = input
             .region
             .roots
             .iter()
             .filter(|r| {
-                r.creature.is_none()
+                r.chest.is_none()
+                    && r.creature.is_none()
                     && r.loadout.is_none()
                     && r.script.is_none()
                     && !input.bindings.iter().any(|b| b.entity == r.entity)
+                    && !switch_ids.contains(&r.entity)
                     && !input
                         .region
                         .definitions
@@ -191,9 +219,15 @@ impl Kernel {
         {
             return Err((error, Box::new(input)));
         }
+        for barrier in input.items.barriers {
+            self.housing.install_barrier(barrier);
+        }
         for (id, door) in std::mem::take(&mut input.doors) {
             self.register_door(id, door)
                 .expect("preflighted authored door after region root admission");
+        }
+        for switch in std::mem::take(&mut input.door_switches) {
+            self.doors.register_switch(switch);
         }
         for binding in std::mem::take(&mut input.bindings) {
             self.register_binding_object(binding)
@@ -255,6 +289,7 @@ impl Kernel {
             || !input.items.constructed.is_empty()
             || !input.bindings.is_empty()
             || !input.doors.is_empty()
+            || !input.door_switches.is_empty()
             || !input.region.containers.is_empty()
             || input
                 .region
@@ -347,6 +382,7 @@ impl Kernel {
             self.world
                 .remove(*id)
                 .expect("preflighted plain authored root");
+            self.portals.remove_trigger(*id);
         }
         self.world.remove_visibility_region(block);
         self.world

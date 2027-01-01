@@ -1,6 +1,6 @@
 //! Bounded write service with reserved routine capacity and bounded critical bursts.
 //! Simulation owns coalescing/retry state; this worker never clears dirty state on failure.
-use bace_db_postgres::{PgStore, StoreError};
+use bace_db_sqlite::{SqliteStore, StoreError};
 use bace_persistence::{
     CharacterLease, OfflineXpEvent, OperationOutcome, SAVE_INTERVAL, SaveAck, SaveSnapshot,
     XpReceipt,
@@ -62,6 +62,8 @@ pub enum SaveFailure {
     Timeout,
     #[error("storage operation failed (uncertain commit={uncertain}): {message}")]
     Storage { message: String, uncertain: bool },
+    #[error("SQLite writer is busy")]
+    WriterContended,
 }
 #[derive(Debug)]
 pub enum WriteOutcome {
@@ -84,10 +86,11 @@ pub struct SaveWorkerSummary {
     pub routine_completed: u64,
     pub valuable_completed: u64,
     pub failed: u64,
+    pub first_failure: Option<String>,
     pub shutdown_timed_out: bool,
 }
 
-/// Testable adapter contract. Real production construction uses a dedicated PgStore pool.
+/// Testable adapter contract. Real production construction uses a dedicated SqliteStore pool.
 pub trait SaveBackend: Send + Sync + 'static {
     fn allegiance_placement(
         &self,
@@ -249,14 +252,14 @@ pub trait SaveBackend: Send + Sync + 'static {
         async {}
     }
 }
-impl SaveBackend for PgStore {
+impl SaveBackend for SqliteStore {
     async fn allegiance_placement(
         &self,
         operation: &bace_persistence::AllegiancePlacementOperation,
     ) -> Result<OperationOutcome, SaveFailure> {
         self.allegiance_placement_operation(operation)
             .await
-            .map_err(storage_failure)
+            .map_err(placement_failure)
     }
     async fn allegiance(
         &self,
@@ -270,15 +273,15 @@ impl SaveBackend for PgStore {
         &self,
         operation: &WorldPlacementOperation,
     ) -> Result<OperationOutcome, SaveFailure> {
-        PgStore::world_placement_operation(self, operation)
+        SqliteStore::world_placement_operation(self, operation)
             .await
-            .map_err(storage_failure)
+            .map_err(placement_failure)
     }
     async fn vendor_stock(
         &self,
         operation: &bace_persistence::VendorStockOperation,
     ) -> Result<OperationOutcome, SaveFailure> {
-        PgStore::vendor_stock_operation(self, operation)
+        SqliteStore::vendor_stock_operation(self, operation)
             .await
             .map_err(storage_failure)
     }
@@ -286,7 +289,7 @@ impl SaveBackend for PgStore {
         &self,
         operation: &bace_persistence::ConstructedCreaturePromotionOperation,
     ) -> Result<OperationOutcome, SaveFailure> {
-        PgStore::constructed_creature_promotion(self, operation)
+        SqliteStore::constructed_creature_promotion(self, operation)
             .await
             .map_err(storage_failure)
     }
@@ -295,7 +298,7 @@ impl SaveBackend for PgStore {
         &self,
         operation: &NpcStageOperation,
     ) -> Result<OperationOutcome, SaveFailure> {
-        PgStore::npc_stage(self, operation)
+        SqliteStore::npc_stage(self, operation)
             .await
             .map_err(storage_failure)
     }
@@ -312,7 +315,7 @@ impl SaveBackend for PgStore {
         &self,
         operation: &HousingOperation,
     ) -> Result<OperationOutcome, SaveFailure> {
-        PgStore::housing_operation(self, operation)
+        SqliteStore::housing_operation(self, operation)
             .await
             .map_err(storage_failure)
     }
@@ -343,7 +346,7 @@ impl SaveBackend for PgStore {
         operation_id: &str,
         snapshots: &[SaveSnapshot],
     ) -> Result<OperationOutcome, SaveFailure> {
-        PgStore::valuable(self, operation_id, snapshots)
+        SqliteStore::valuable(self, operation_id, snapshots)
             .await
             .map_err(storage_failure)
     }
@@ -374,13 +377,21 @@ impl SaveBackend for PgStore {
         .map_err(storage_failure)
     }
     async fn close(&self) {
-        PgStore::close(self).await;
+        SqliteStore::close(self).await;
     }
 }
 fn storage_failure(error: StoreError) -> SaveFailure {
     SaveFailure::Storage {
         uncertain: matches!(error, StoreError::CommitUncertain(_)),
         message: error.to_string(),
+    }
+}
+
+fn placement_failure(error: StoreError) -> SaveFailure {
+    if error.writer_contended() {
+        SaveFailure::WriterContended
+    } else {
+        storage_failure(error)
     }
 }
 
@@ -570,12 +581,12 @@ impl SaveHandle {
 
 /// Production factory reserves a one-connection pool exclusively for writes.
 /// Migrations are a startup/administrative prerequisite, never work on the save queue.
-pub async fn spawn_postgres_save_worker(
+pub async fn spawn_sqlite_save_worker(
     url: &str,
     config: SaveWorkerConfig,
 ) -> Result<SaveWorker, StoreError> {
     validate_config(&config).map_err(|_| StoreError::Invalid("save worker configuration"))?;
-    let store = PgStore::connect_writer(url, config.operation_timeout).await?;
+    let store = SqliteStore::connect_writer(url, config.operation_timeout).await?;
     // Validated above, so this cannot discard an open pool due to configuration failure.
     spawn_save_worker(store, config).map_err(|_| StoreError::Invalid("save worker configuration"))
 }
@@ -776,7 +787,20 @@ async fn run<B: SaveBackend>(
                 Ok(WriteOutcome::Valuable(_) | WriteOutcome::Allegiance(_)) => {
                     summary.valuable_completed += 1
                 }
-                Err(_) => summary.failed += 1,
+                Err(error) => {
+                    summary.failed += 1;
+                    summary.first_failure.get_or_insert_with(|| {
+                        let lane = if request.offline.is_some() {
+                            "offline"
+                        } else if request.gameplay.is_some() || request.operation_id.is_some() {
+                            "valuable"
+                        } else {
+                            "routine"
+                        };
+                        let reason: String = error.to_string().chars().take(512).collect();
+                        format!("{lane} save failed with {reason}")
+                    });
+                }
             }
             // Even a dropped receiver does not cancel an admitted durable write.
             let _ = request.reply.send(SaveReport {

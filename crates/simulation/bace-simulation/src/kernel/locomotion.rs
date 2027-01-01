@@ -1,10 +1,40 @@
 //! Authenticated raw controls select only cold admitted motion/capability assets.
-//! Client positions, velocity, contact and time never mutate accepted state.
+//! Client facing steers manual motion; origin and contact remain observations.
 use super::*;
 use bace_entity::{EntityVital, VitalMutation};
 use bace_gameplay_api::locomotion::*;
 use bace_motion::{RawLocomotion, interpret_raw_controls};
 impl Kernel {
+    /// Internal intent lane. Network players must use authenticated locomotion.
+    pub(super) fn submit_movement(
+        &mut self,
+        actor: EntityId,
+        epoch: u16,
+        sequence: u32,
+        intent: bace_motion::MotionIntent,
+    ) -> Result<(), WorldError> {
+        let body = self.world.body(actor)?;
+        body.validate_intent(epoch, sequence, intent)?;
+        if intent.wants_jump() || body.translates(intent) {
+            if body.collision_shape().is_some() && self.magic.busy(actor) {
+                return Err(WorldError::MotionBusy);
+            }
+            if self
+                .combat
+                .interrupt_for_locomotion(&mut self.world, actor)
+                .map_err(|_| WorldError::MotionBusy)?
+            {
+                self.magic.set_damage_target(actor, None);
+            }
+        }
+        self.world
+            .body_mut(actor)?
+            .submit_intent(epoch, sequence, intent)
+            .map_err(WorldError::from)?;
+        self.combat.stop_physical_approach(&mut self.world, actor);
+        Ok(())
+    }
+
     pub fn apply_locomotion(&mut self, command: LocomotionCommand) -> LocomotionOutcome {
         let result = self.apply_locomotion_inner(command);
         LocomotionOutcome {
@@ -50,7 +80,15 @@ impl Kernel {
         }
         let mut stamina = None;
         match command.request {
-            LocomotionRequest::ObservePosition => {}
+            LocomotionRequest::ObservePosition => {
+                if let Some(heading) = command.manual_heading {
+                    self.world
+                        .body_mut(actor)
+                        .map_err(|_| E::NotBound)?
+                        .observe_client_heading(command.teleport, context.sequence, heading)
+                        .map_err(physics_error)?;
+                }
+            }
             LocomotionRequest::State(raw) => {
                 let controls = interpret_raw_controls(RawLocomotion {
                     current_hold: raw.current_hold,
@@ -59,19 +97,55 @@ impl Kernel {
                     turn: raw.turn,
                 })
                 .map_err(|_| E::Invalid)?;
-                let current = self
+                let style = self
                     .world
                     .source_motion_state(actor)
+                    .map(|state| state.style)
+                    .or_else(|| body.prepared_locomotion_style())
                     .ok_or(E::MissingAssets)?;
-                if raw.style != current.style {
+                if raw.style != style {
                     return Err(E::Stale);
                 }
                 let profile = self
                     .world
-                    .locomotion_style(actor, current.style)
+                    .locomotion_style(actor, style)
                     .cloned()
                     .ok_or(E::MissingAssets)?;
+                if let Some(rest) = controls.rest {
+                    if style != 0x8000_003d
+                        || self.world.combatant(actor).is_none_or(|c| c.mode() != 1)
+                    {
+                        return Err(E::Invalid);
+                    }
+                    if !profile.rest.contains_key(&rest) {
+                        return Err(E::MissingAssets);
+                    }
+                    if !self.world.permits_manual_rest(actor)
+                        || self.combat.active(actor)
+                        || self.magic.busy(actor)
+                        || self.recall_busy(actor)
+                        || self.portals.reserved(actor)
+                        || self.player_death_pending(actor)
+                    {
+                        return Err(E::Busy);
+                    }
+                }
                 let run = self.live_run_rate(actor)?;
+                if controls.forward != 0. || controls.sidestep != 0. {
+                    self.world
+                        .body(actor)
+                        .map_err(|_| E::NotBound)?
+                        .validate_animated_axes(
+                            command.teleport,
+                            context.sequence,
+                            &profile,
+                            controls,
+                            run,
+                            command.manual_heading,
+                        )
+                        .map_err(physics_error)?;
+                    self.admit_player_translation(actor)?;
+                }
                 self.world
                     .body_mut(actor)
                     .map_err(|_| E::NotBound)?
@@ -81,8 +155,10 @@ impl Kernel {
                         profile,
                         controls,
                         run,
+                        command.manual_heading,
                     )
                     .map_err(physics_error)?;
+                self.combat.stop_physical_approach(&mut self.world, actor);
                 // Pinned ACE GameActionMoveToState stops a pending MoveToObject
                 // use chain when the player resumes manual movement. The body
                 // has already superseded that controller; release its visible
@@ -91,14 +167,22 @@ impl Kernel {
                 self.doors.cancel_approach(actor, &mut self.world);
             }
             LocomotionRequest::Jump { extent } => {
-                if !extent.is_finite() {
+                // ACE MotionInterp.motion_allows_jump and retail CMotionInterp
+                // 0x00527A50 reject jump charge until these poses end.
+                if !(0.0..=1.0).contains(&extent)
+                    || body.locomotion_projection().is_some_and(|(_, drive)| {
+                        matches!(drive.forward_motion, 0x4100_0012..=0x4100_0014)
+                    })
+                {
                     return Err(E::Invalid);
                 }
                 let (strength, skill, augment, _) = self.locomotion_attributes(actor, 22)?;
                 let burden = self.actor_inventory_burden(actor).map_err(|_| E::Busy)?;
-                let burden = bace_character::encumbrance(strength, augment, burden)
-                    .map_err(|_| E::Invalid)?
-                    .ratio;
+                let load = bace_character::encumbrance(strength, augment, burden)
+                    .map_err(|_| E::Invalid)?;
+                if !load.permits_jump() {
+                    return Err(E::TooEncumbered);
+                }
                 let before = self
                     .world
                     .vital(actor, EntityVital::Stamina)
@@ -106,7 +190,7 @@ impl Kernel {
                     .current;
                 let proposal = bace_character::jump_proposal(bace_character::JumpInput {
                     skill: if before == 0 { 0 } else { skill },
-                    burden,
+                    burden: load.ratio,
                     // ACE Physics/Common/WeenieObject.InqJumpVelocity passes
                     // literal1.0; visual DefaultScale only affects RunRate.
                     scale: 1.0,
@@ -135,6 +219,7 @@ impl Kernel {
                 self.world
                     .validate_vital_batch(&[change], None)
                     .map_err(|_| E::Busy)?;
+                self.admit_player_translation(actor)?;
                 self.world
                     .body_mut(actor)
                     .map_err(|_| E::NotBound)?
@@ -143,6 +228,10 @@ impl Kernel {
                 self.world
                     .apply_vital_batch(&[change], None)
                     .expect("same-owner preflighted stamina");
+                // ACE GameActionJump also cancels the player's MoveTo use
+                // chains. Finish their retained Use only after accepting jump.
+                self.cancel_player_npc_approach(actor);
+                self.doors.cancel_approach(actor, &mut self.world);
                 stamina = Some((before, proposal.remaining_stamina));
             }
         }
@@ -155,6 +244,23 @@ impl Kernel {
             stamina,
         })
     }
+    // Only validated manual translation can interrupt a swing. A stale
+    // packet cannot cancel combat or spend stamina. Preserve Ready/turn
+    // controls during a cast without admitting a new translation.
+    fn admit_player_translation(&mut self, actor: EntityId) -> Result<(), LocomotionRejection> {
+        if self.magic.busy(actor) {
+            return Err(LocomotionRejection::Busy);
+        }
+        if self
+            .combat
+            .interrupt_for_locomotion(&mut self.world, actor)
+            .map_err(|_| LocomotionRejection::Busy)?
+        {
+            self.magic.set_damage_target(actor, None);
+        }
+        Ok(())
+    }
+
     fn locomotion_attributes(
         &mut self,
         actor: EntityId,

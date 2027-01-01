@@ -85,6 +85,9 @@ impl Body {
         {
             return Err(PhysicsError::StaleSequence);
         }
+        if let Some(profile) = &self.animated {
+            self.validate_animated_style(profile, true)?;
+        }
         self.last_server_move = Some(control);
         self.server_move = Some((control, intent));
         self.server_move_speed = 1.0;
@@ -119,6 +122,12 @@ impl Body {
     pub fn finish_server_move(&mut self, control: TurnControl) {
         if self.server_move() == Some(control) {
             self.server_move = None;
+            if self.locomotion.is_none()
+                && let Some(profile) = self.animated.clone()
+            {
+                self.adopt_animated_style(profile, true)
+                    .expect("Ready drive preflighted before server movement");
+            }
         }
     }
 }

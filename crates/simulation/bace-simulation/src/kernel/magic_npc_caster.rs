@@ -175,11 +175,13 @@ impl Kernel {
             values.iter().find(|s| s.skill == id).map_or(
                 PhysicalSkill {
                     advancement: 0,
+                    base: 0,
                     current: 0,
                 },
                 |s| PhysicalSkill {
                     advancement: s.advancement as u32,
-                    current: if id == 48 { s.base } else { s.current },
+                    base: s.base,
+                    current: s.current,
                 },
             )
         });
@@ -374,6 +376,7 @@ impl Kernel {
                     skill.skill,
                     PhysicalSkill {
                         advancement: skill.advancement as u32,
+                        base: skill.base,
                         current: skill.current,
                     },
                 )
@@ -587,7 +590,7 @@ fn npc_values(
             formula,
         )
         .map_err(|_| E::InvalidInput)?;
-        if value.current > i32::MAX as u32 {
+        if value.base.max(value.current) > i32::MAX as u32 {
             return Err(E::InvalidInput);
         }
         values.push(value);

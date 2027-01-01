@@ -41,6 +41,7 @@ pub enum InventoryCommandKind {
 }
 #[derive(Clone, Debug)]
 pub struct InventoryOperation {
+    pub storage_fence: Option<crate::HouseContainerView>,
     pub corpse_decay: Vec<crate::CorpseDecayChange>,
     pub equipment: Option<std::sync::Arc<crate::EquipmentEffectsPatch>>,
     pub equipment_vitals: Option<crate::EquipmentVitalChange>,
@@ -141,6 +142,7 @@ impl InventoryCommand {
 
 #[derive(Clone, Debug)]
 pub struct InventoryInspection {
+    pub house_view: Option<crate::HouseContainerView>,
     pub context: ActionContext,
     pub request: InventoryRequest,
     pub epoch: u16,

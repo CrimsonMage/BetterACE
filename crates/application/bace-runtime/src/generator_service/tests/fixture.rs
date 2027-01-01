@@ -4,9 +4,15 @@ use bace_content::{CreateListEntry, Property, WeenieV1};
 use bace_persistence::{OperationOutcome, SaveAck, SaveSnapshot, StoredAggregate};
 use std::sync::{Mutex, atomic::AtomicBool};
 #[derive(Clone, Default)]
-pub(super) struct Repository(pub Arc<Mutex<Vec<u16>>>);
+pub(super) struct Repository(
+    pub Arc<Mutex<Vec<u16>>>,
+    pub Arc<Mutex<Option<GeneratorIdAllocationError>>>,
+);
 impl GeneratorRepository for Repository {
-    async fn allocate(&self, count: u16) -> Result<Vec<u32>, String> {
+    async fn allocate(&self, count: u16) -> Result<Vec<u32>, GeneratorIdAllocationError> {
+        if let Some(error) = self.1.lock().unwrap().take() {
+            return Err(error);
+        }
         let mut log = self.0.lock().unwrap();
         let start = 0x80000000 + log.iter().map(|n| u32::from(*n)).sum::<u32>();
         log.push(count);
@@ -92,6 +98,12 @@ pub(super) fn template(id: u32, container: bool) -> WeenieV1 {
     w
 }
 pub(super) fn service() -> (tempfile::TempDir, GeneratorService<Repository>, Regions) {
+    service_with_capacity(None)
+}
+
+pub(super) fn service_with_capacity(
+    prepared: Option<usize>,
+) -> (tempfile::TempDir, GeneratorService<Repository>, Regions) {
     let dir = tempfile::tempdir().unwrap();
     let templates = vec![template(10, true), template(11, false)];
     let pack =
@@ -131,6 +143,7 @@ pub(super) fn service() -> (tempfile::TempDir, GeneratorService<Repository>, Reg
         npc_recovery: BTreeMap::new(),
         generation: generation.clone(),
         visibility: vec![],
+        door_switches: BTreeMap::new(),
         fence: crate::region_activation::RegionActivationFence {
             token: 1,
             activation_epoch: 1,
@@ -157,7 +170,7 @@ pub(super) fn service() -> (tempfile::TempDir, GeneratorService<Repository>, Reg
     });
     let config = GeneratorServiceConfig {
         world_epoch: 9,
-        capacity: 2,
+        capacity: prepared.unwrap_or(2),
         assets: crate::region_activation::RegionAssetManifest {
             portal: dir.path().join("absent-portal.dat"),
             cell: dir.path().join("absent-cell.dat"),
@@ -170,7 +183,11 @@ pub(super) fn service() -> (tempfile::TempDir, GeneratorService<Repository>, Reg
         random: Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
         drop_plain_wield: false,
     };
-    let service = GeneratorService::start(Repository::default(), config).unwrap();
+    let service = if prepared.is_some() {
+        GeneratorService::start_prepared(Repository::default(), config).unwrap()
+    } else {
+        GeneratorService::start(Repository::default(), config).unwrap()
+    };
     (
         dir,
         service,
@@ -190,6 +207,7 @@ pub(super) fn kernel_with_count(
     count: i32,
 ) -> bace_simulation::Kernel {
     let mut k = bace_simulation::Kernel::new(bace_world::World::default(), 16).unwrap();
+    k.require_prepared_generator_births().unwrap();
     k.configure_generators(random, 1000, true).unwrap();
     k.register_inventory_container(bace_inventory::InventoryContainer {
         id: EntityId(1),

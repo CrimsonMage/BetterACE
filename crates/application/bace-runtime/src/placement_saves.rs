@@ -2,6 +2,7 @@
 //! commits. No caller may turn an ambiguous outcome into a rollback.
 use crate::saves::{SaveFailure, SaveHandle, SaveSubmitError, SaveTicket, WriteOutcome};
 use bace_persistence::{OperationOutcome, PlacementOperation, SaveAck};
+pub(crate) const WRITER_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 #[derive(Debug)]
 pub enum PlacementResolution {
     Committed(Vec<SaveAck>),
@@ -147,11 +148,12 @@ impl PendingPlacementSave {
                 }
             }
             Err(
-                failure @ SaveFailure::Storage {
+                failure @ (SaveFailure::WriterContended
+                | SaveFailure::Storage {
                     uncertain: false, ..
-                },
+                }),
             ) if !self.uncertain => {
-                self.terminal = true;
+                self.terminal = !matches!(failure, SaveFailure::WriterContended);
                 Some(PlacementResolution::Rejected(failure))
             }
             Err(error) => {

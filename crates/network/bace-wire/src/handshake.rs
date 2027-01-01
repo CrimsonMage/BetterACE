@@ -1,4 +1,25 @@
-use crate::{Reader, WireError, Writer};
+use crate::{PacketHeader, Reader, WireError, Writer, encode_server_packet, flags};
+
+/// GDLE `SendConnectLoginFailure` sends this clear, unsequenced reply on the
+/// login socket. A server tracker uses the rejection to confirm reachability.
+pub fn encode_connectless_login_failure(server_id: u16) -> Result<Vec<u8>, WireError> {
+    const STR_LOGIN_FAILED: u32 = 0x04df_9c54;
+    const ST_SERVER_ERRORS: u32 = 8;
+    let mut body = [0; 8];
+    body[..4].copy_from_slice(&STR_LOGIN_FAILED.to_le_bytes());
+    body[4..].copy_from_slice(&ST_SERVER_ERRORS.to_le_bytes());
+    encode_server_packet(
+        PacketHeader {
+            flags: flags::NET_ERROR,
+            id: server_id,
+            iteration: 1,
+            ..PacketHeader::default()
+        },
+        &body,
+        &[],
+        0,
+    )
+}
 /// PacketOutboundConnectRequest payload; transport header is separate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConnectRequest {

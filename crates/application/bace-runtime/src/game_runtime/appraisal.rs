@@ -1,5 +1,10 @@
 //! Bounded IdentifyObject ingress and private source-property response.
 //! The full ACE dynamic assessment, creature roll and wake remain separate work.
+#[cfg(test)]
+mod authored_descriptions;
+#[cfg(test)]
+mod shield_tests;
+mod weapon;
 use super::*;
 use bace_simulation::{Command, ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues};
 use bace_transport::ReceivedMessage;
@@ -22,7 +27,7 @@ struct PendingAppraisal {
     key: SessionKey,
     binding: bace_gameplay_api::CharacterBinding,
     target: EntityId,
-    profile: AppraisalProfile,
+    owner: bace_gameplay_api::CharacterBinding,
 }
 
 impl AppraisalRuntime {
@@ -69,35 +74,57 @@ impl GameRuntime {
             return Ok(I::Blocked);
         }
         let target = EntityId(request.target);
-        let owned_item = target != binding.actor
-            && self
-                .online_saves
-                .inventory_baseline(binding.actor.0, target.0)
-                .is_some();
-        let (profile, found) = {
-            let owned = if target == binding.actor {
-                Some(&loading.loaded.player.player.entity.state)
+        let visible = self.visibility.service.knows(key, target);
+        let item = self
+            .online_saves
+            .item_baseline(target.0)
+            .filter(|(owner, _)| *owner == binding.actor.0 || visible);
+        let live_owner = item
+            .filter(|(owner, item)| {
+                weapon::applies(&item.entity.state)
+                    || bace_combat::preparation::is_shield(&item.entity.state)
+                    || *owner == binding.actor.0 && needs_live_item_mana(&item.entity.state)
+            })
+            .and_then(|(owner, _)| self.players.replication(EntityId(owner)))
+            .map(|replica| replica.binding);
+        let (profile, found) = if live_owner.is_some() {
+            // Defer all property-table allocation until the live read returns.
+            (AppraisalProfile::default(), true)
+        } else if (target == binding.actor || visible)
+            && self.players.entered(target)
+            && let Some(replica) = self.players.replication(target)
+            && let Some((saved, _, _)) = self.online_saves.baseline(target.0)
+        {
+            // A visible peer exposes only the title fields. Never project a
+            // peer's private saved record through the self-appraisal path.
+            let mut profile = if target == binding.actor {
+                source_profile(&saved.player.entity.state)
             } else {
-                self.online_saves
-                    .inventory_baseline(binding.actor.0, target.0)
-                    .map(|item| &item.entity.state)
+                AppraisalProfile::default()
             };
-            let source = owned.or_else(|| {
-                if !self.visibility.service.knows(key, target) {
-                    return None;
-                }
-                self.online_saves
-                    .item_baseline(target.0)
-                    .map(|(_, item)| &item.entity.state)
-                    .or_else(|| self.npc.appraisal_source(target))
-                    .or_else(|| {
-                        self.world
-                            .as_ref()
-                            .and_then(|world| world.regions.appraisal_source(target))
-                    })
-            });
+            let (title, count) = self.progression.title_view(replica.key, saved)?;
+            overlay_titles(&mut profile, title, count);
+            (profile, true)
+        } else {
+            let source = if target == binding.actor {
+                Some(&loading.loaded.player.player.entity.state)
+            } else if let Some((_, item)) = item {
+                Some(&item.entity.state)
+            } else if visible {
+                self.npc.appraisal_source(target).or_else(|| {
+                    self.world
+                        .as_ref()
+                        .and_then(|world| world.regions.appraisal_source(target))
+                })
+            } else {
+                None
+            };
             (
-                source.map_or_else(AppraisalProfile::default, source_profile),
+                source.map_or_else(AppraisalProfile::default, |source| {
+                    let mut profile = source_profile(source);
+                    overlay_scroll(&mut profile, source, loading.spell_table.as_deref());
+                    profile
+                }),
                 source.is_some(),
             )
         };
@@ -109,7 +136,7 @@ impl GameRuntime {
                 key.id, key.generation, target.0, found
             ),
         );
-        if owned_item && needs_live_item_mana(&profile) {
+        if let Some(owner) = live_owner {
             if self.appraisal.pending.len() >= self.limits.messages {
                 return Ok(I::Blocked);
             }
@@ -119,7 +146,7 @@ impl GameRuntime {
                 .input()
                 .try_submit(Command::ItemManaQuery(ItemManaQueryRequest {
                     correlation: token,
-                    binding,
+                    binding: owner,
                     target,
                 })) {
                 Ok(()) => {
@@ -129,7 +156,7 @@ impl GameRuntime {
                             key,
                             binding,
                             target,
-                            profile,
+                            owner,
                         },
                     );
                     self.appraisal.by_session.insert(key, token);
@@ -137,7 +164,7 @@ impl GameRuntime {
                 }
                 Err(TrySendError::Full(_)) => return Ok(I::Blocked),
                 Err(TrySendError::Disconnected(_)) => {
-                    return Err("IdentifyObject mana query simulation closed".into());
+                    return Err("IdentifyObject live item query simulation closed".into());
                 }
             }
         }
@@ -147,7 +174,7 @@ impl GameRuntime {
 
     pub(super) fn poll_appraisal(&mut self) -> Result<(), String> {
         if self.appraisal.unexpected.is_some() {
-            return Err("unmatched item mana query retained".into());
+            return Err("unmatched live item query retained".into());
         }
         for _ in 0..self.limits.work_per_poll {
             let outcome = match self.appraisal.retained.take() {
@@ -159,7 +186,7 @@ impl GameRuntime {
             };
             let Some(pending) = self.appraisal.pending.get(&outcome.correlation) else {
                 self.appraisal.unexpected = Some(outcome);
-                return Err("unmatched item mana query retained".into());
+                return Err("unmatched live item query retained".into());
             };
             let detached = self.sessions.get(&pending.key).is_none_or(|session| {
                 session.disconnected
@@ -183,25 +210,49 @@ impl GameRuntime {
                     "info",
                     "game.identify_cancelled",
                     &format!(
-                        "target {:#010x}: session detached before mana response",
+                        "target {:#010x}: session detached before item response",
                         pending.target.0
                     ),
                 );
                 continue;
             }
-            let mut profile = pending.profile;
-            match outcome.result {
-                Ok(Some(values)) => overlay_item_mana(&mut profile, values),
-                Ok(None) => {}
-                Err(error) => {
-                    self.diagnostic(
-                        "warn",
-                        "game.identify_stale",
-                        &format!("target {:#010x}: {error:?}", pending.target.0),
-                    );
-                    profile = AppraisalProfile::default();
+            let private = pending.owner == pending.binding;
+            // Recheck the exact owner, visibility and revision before joining
+            // the rolled/tinkered item row to live enchantments. A revision
+            // can run ahead of the durable baseline during routine mana drain.
+            let current = self
+                .online_saves
+                .inventory_baseline(pending.owner.actor.0, pending.target.0)
+                .filter(|item| item.entity.mutation_revision <= outcome.item_revision);
+            let profile = if let (Ok(mana), Some(item)) = (outcome.result, current)
+                && (private || self.visibility.service.knows(pending.key, pending.target))
+                && self
+                    .players
+                    .replication(pending.owner.actor)
+                    .is_some_and(|r| r.binding == pending.owner)
+            {
+                let mut profile = live_profile(&item.entity.state, outcome.item, outcome.wielder);
+                if let Some(details) = outcome.shield {
+                    overlay_shield(&mut profile, &item.entity.state, Some(details));
                 }
-            }
+                let spells = self
+                    .sessions
+                    .get(&pending.key)
+                    .and_then(|s| s.loading.as_ref())
+                    .and_then(|l| l.spell_table.as_deref());
+                overlay_scroll(&mut profile, &item.entity.state, spells);
+                if private && let Some(values) = mana {
+                    overlay_item_mana(&mut profile, values);
+                }
+                profile
+            } else {
+                self.diagnostic(
+                    "warn",
+                    "game.identify_stale",
+                    &format!("stale item appraisal {:#010x}", pending.target.0),
+                );
+                AppraisalProfile::default()
+            };
             self.send_appraisal(pending.key, pending.binding, pending.target, &profile)?;
         }
         Ok(())
@@ -256,6 +307,18 @@ impl GameRuntime {
     }
 }
 
+fn overlay_titles(profile: &mut AppraisalProfile, title: u32, count: Option<usize>) {
+    // ACE AppraiseInfo.BuildProperties removes Int262 when CharacterOptions2
+    // DisplayNumberCharacterTitles is clear. Int261 remains visible.
+    profile.success = true;
+    set_int(&mut profile.integers, 261, title as i32);
+    if let Some(count) = count {
+        set_int(&mut profile.integers, 262, count as i32);
+    } else {
+        profile.integers.retain(|(id, _)| *id != 262);
+    }
+}
+
 fn overlay_item_mana(profile: &mut AppraisalProfile, values: ItemManaValues) {
     for (id, value) in [(107, values.current), (108, values.maximum)] {
         if let Some(value) = value {
@@ -266,14 +329,44 @@ fn overlay_item_mana(profile: &mut AppraisalProfile, values: ItemManaValues) {
     }
 }
 
-fn needs_live_item_mana(profile: &AppraisalProfile) -> bool {
-    profile
-        .integers
+fn needs_live_item_mana(source: &bace_content::WeenieV1) -> bool {
+    source
+        .properties
+        .ints
         .iter()
-        .any(|(id, _)| matches!(*id, 107 | 108))
+        .any(|row| matches!(row.id, 107 | 108))
 }
 
+// ACE 47edade3 Scroll.SetEphemeralValues derives Use and LongDesc on restored
+// as well as new items. Keep those display strings out of the durable item.
+pub(super) fn overlay_scroll(
+    profile: &mut AppraisalProfile,
+    source: &bace_content::WeenieV1,
+    spells: Option<&bace_dat::SpellTable>,
+) {
+    if source.weenie_type != 34 {
+        return;
+    }
+    set_string(
+        &mut profile.strings,
+        14,
+        "Use this item to attempt to learn its spell.".into(),
+    );
+    if let Some(row) = data_id(source, 28).and_then(|id| spells?.spells.get(&id)) {
+        let description = format!("Inscribed spell: {}\n{}", row.name, row.description);
+        if description.len() <= 4096 {
+            set_string(&mut profile.strings, 16, description);
+        }
+    }
+}
 fn source_profile(source: &bace_content::WeenieV1) -> AppraisalProfile {
+    live_profile(source, Default::default(), Default::default())
+}
+fn live_profile(
+    source: &bace_content::WeenieV1,
+    item: bace_simulation::WeaponAppraisalModifiers,
+    wielder: bace_simulation::WeaponAppraisalModifiers,
+) -> AppraisalProfile {
     // ACE AppraiseInfo.BuildProperties first applies the AssessmentProperty
     // allowlists. These property tables and BuildSpells' primary/proc/source
     // spell order are immutable; dynamic effects are not inferred from a DTO.
@@ -355,33 +448,7 @@ fn source_profile(source: &bace_content::WeenieV1) -> AppraisalProfile {
                 .map_or(1.0, |row| row.value.clamp(-2.0, 2.0) as f32)
         })
     });
-    // ACE BuildWeapon creates this section for damaging objects and the
-    // concrete weapon classes, except Caster (which only contributes defense
-    // and enchantment presentation). GetDamage/Speed clamp negative bases to
-    // zero; GetDamageVariance/Multiplier/Offense return float before their
-    // values are stored as doubles in WeaponProfile.
-    let weapon = ((int(source, 44).is_some() && source.weenie_type != 2)
-        || matches!(source.weenie_type, 3..=6))
-    .then(|| {
-        (source.weenie_type != 35).then(|| AppraisalWeapon {
-            damage_type: int(source, 45).unwrap_or(0) as u32,
-            time: int(source, 49).unwrap_or(0).max(0) as u32,
-            skill: int(source, 48).unwrap_or(0) as u32,
-            damage: int(source, 44).unwrap_or(0).max(0) as u32,
-            variance: f64::from(float(source, 22).unwrap_or(0.0) as f32),
-            damage_modifier: f64::from(float(source, 63).unwrap_or(1.0) as f32),
-            length: float(source, 21).unwrap_or(1.0),
-            maximum_velocity: float(source, 26).unwrap_or(1.0),
-            offense: f64::from(if source.weenie_type == 5 {
-                1.0
-            } else {
-                float(source, 62).unwrap_or(1.0)
-            } as f32),
-            velocity_estimated: 0,
-        })
-    })
-    .flatten();
-    AppraisalProfile {
+    let mut profile = AppraisalProfile {
         success: true,
         integers: selected.integers,
         integers64: selected.integers64,
@@ -391,8 +458,32 @@ fn source_profile(source: &bace_content::WeenieV1) -> AppraisalProfile {
         data_ids: selected.data_ids,
         spells,
         armor,
-        weapon,
         ..Default::default()
+    };
+    overlay_shield(&mut profile, source, None);
+    weapon::project(&mut profile, source, item, wielder);
+    profile
+}
+
+// Indexed retail da50a013 pack 09 ItemExamineUI.cpp:2804–2849 reads
+// ArmorLevel for both shield lines. The client caps the second line itself.
+// ACE AppraiseInfo.AddPropertyEnchantments and ArmorMask.ArmorLevel (bit 0).
+fn overlay_shield(
+    profile: &mut AppraisalProfile,
+    source: &bace_content::WeenieV1,
+    details: Option<bace_gameplay_api::weapon_combat::PhysicalQuality>,
+) {
+    if !bace_combat::preparation::is_shield(source) {
+        return;
+    }
+    let base = bace_combat::preparation::shield_base(source);
+    let level = details.map_or(base, |mut q| {
+        q.raw = f64::from(base);
+        bace_combat::physical::enchanted(q).round() as i32
+    });
+    set_int(&mut profile.integers, 28, level);
+    if level != base {
+        profile.armor_mask = Some((1, u16::from(level > base)));
     }
 }
 
@@ -452,6 +543,16 @@ fn set_string(entries: &mut Vec<(u16, String)>, id: u16, value: String) {
 mod tests {
     use super::*;
     use bace_content::Property;
+
+    #[test]
+    fn title_appraisal_removes_private_counts_even_if_present_at_entry() {
+        let mut profile = AppraisalProfile::default();
+        overlay_titles(&mut profile, 42, Some(3));
+        assert_eq!(profile.integers, [(261, 42), (262, 3)]);
+        overlay_titles(&mut profile, 0, None);
+        assert_eq!(profile.integers, [(261, 0)]);
+        assert!(profile.strings.is_empty() && profile.integers64.is_empty());
+    }
 
     #[test]
     fn pinned_source_properties_and_spell_order_enter_response() {
@@ -772,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_item_details_do_not_require_simulation_mana_query() {
+    fn rolled_weapon_requires_live_appraisal_even_without_mana() {
         let mut source = bace_content::WeenieV1 {
             schema_version: 1,
             weenie_id: 130,
@@ -782,8 +883,12 @@ mod tests {
             properties: Default::default(),
         };
         source.properties.ints.push(Property { id: 44, value: 7 });
-        assert!(!needs_live_item_mana(&source_profile(&source)));
+        assert!(weapon::applies(&source));
+        assert!(!needs_live_item_mana(&source));
         source.properties.ints.push(Property { id: 107, value: 0 });
-        assert!(needs_live_item_mana(&source_profile(&source)));
+        assert!(needs_live_item_mana(&source));
     }
 }
+
+#[cfg(test)]
+mod consumables;

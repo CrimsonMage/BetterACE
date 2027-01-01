@@ -3,7 +3,7 @@ use super::*;
 use bace_gameplay_api::visibility::VisibilityOutcome;
 #[derive(Default)]
 pub struct RecoveredVisibility {
-    pub outcomes: Vec<Arc<VisibilityOutcome>>,
+    pub outcomes: Vec<VisibilityOutcome>,
 }
 impl RecoveredVisibility {
     pub(super) fn has_state(&self) -> bool {
@@ -11,10 +11,10 @@ impl RecoveredVisibility {
     }
 }
 pub(super) struct VisibilityReceivers {
-    outcomes: mpsc::Receiver<Arc<VisibilityOutcome>>,
+    outcomes: mpsc::Receiver<VisibilityOutcome>,
 }
 pub(super) struct VisibilitySenders {
-    outcomes: mpsc::SyncSender<Arc<VisibilityOutcome>>,
+    outcomes: mpsc::SyncSender<VisibilityOutcome>,
 }
 pub(super) fn channels(capacity: usize) -> (VisibilitySenders, VisibilityReceivers) {
     let (outcomes, receiver) = mpsc::sync_channel(capacity);
@@ -26,13 +26,16 @@ pub(super) fn channels(capacity: usize) -> (VisibilitySenders, VisibilityReceive
 impl VisibilitySenders {
     pub(super) fn flush(&self, kernel: &mut Kernel, budget: usize) {
         for _ in 0..budget {
-            let Some(outcome) = kernel.peek_visibility_outcome() else {
-                break;
-            };
-            if self.outcomes.try_send(outcome.clone()).is_err() {
+            if !kernel.deliver_visibility_outcome(|outcome| {
+                self.outcomes
+                    .try_send(outcome)
+                    .map_err(|error| match error {
+                        mpsc::TrySendError::Full(outcome)
+                        | mpsc::TrySendError::Disconnected(outcome) => outcome,
+                    })
+            }) {
                 break;
             }
-            kernel.take_visibility_outcome();
         }
     }
 }
@@ -42,7 +45,7 @@ impl VisibilityReceivers {
     }
 }
 impl SimulationWorker {
-    pub fn visibility_outcomes(&self) -> &mpsc::Receiver<Arc<VisibilityOutcome>> {
+    pub fn visibility_outcomes(&self) -> &mpsc::Receiver<VisibilityOutcome> {
         &self.visibility.outcomes
     }
 }

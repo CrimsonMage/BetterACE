@@ -1,10 +1,12 @@
 //! Authored door Use ingress and retained output. Door state stays on the
 //! simulation owner; this adapter only submits requests and projects receipts.
 use super::*;
-use bace_gameplay_api::{ActionContext, DoorOutcome, UseDoor};
+use bace_gameplay_api::{ActionContext, DoorChange, DoorOutcome, DoorRejection, UseDoor};
 use bace_simulation::{Command, DoorEvent};
 use bace_types::EntityId;
 use bace_wire::{GameActionEnvelope, InventoryAction};
+#[cfg(test)]
+mod tests;
 
 pub(super) enum DoorIngress {
     Accepted,
@@ -16,6 +18,8 @@ pub(super) enum DoorIngress {
 pub(super) struct DoorRuntime {
     outcome: Option<DoorOutcome>,
     event: Option<DoorEvent>,
+    #[cfg(test)]
+    pub(super) accepted_physics: Option<(EntityId, bace_interactions::DoorPhysics)>,
 }
 
 impl GameRuntime {
@@ -53,7 +57,7 @@ impl GameRuntime {
         let Some(world) = self.world.as_ref() else {
             return Ok(DoorIngress::Blocked);
         };
-        if !world.regions.is_active_door(door) {
+        if !world.regions.is_active_door(door) && !world.regions.is_active_door_switch(door) {
             return Ok(DoorIngress::Unsupported);
         }
         let Some(session) = self.sessions.get(&key) else {
@@ -96,14 +100,47 @@ impl GameRuntime {
     }
 
     pub(in crate::game_runtime) fn poll_doors(&mut self) -> Result<(), String> {
+        let motion = self.poll_door_motion();
+        let outcome = self.poll_door_outcome();
+        motion.and(outcome)
+    }
+
+    fn poll_door_motion(&mut self) -> Result<(), String> {
         if self.doors.event.is_none() {
             self.doors.event = self.simulation.door_events().try_recv().ok();
         }
         if let Some(event) = self.doors.event {
-            if let Some(motion) = event.motion {
-                if !self.observer_room(1, 4096) {
-                    return Ok(());
+            #[cfg(test)]
+            if let Some(physics) = event.physics {
+                self.doors.accepted_physics = Some((event.door, physics));
+            }
+            let projected_motion = event
+                .switch_motion
+                .map(|m| (m.forward, m.command, m.sequence));
+            let door_update = event.motion.is_some() || event.physics.is_some();
+            if (projected_motion.is_some() || door_update || event.locked.is_some())
+                && !self.observer_room(1, 4096)
+            {
+                return Ok(());
+            }
+            if door_update {
+                match self.visibility.service.publish_door(event) {
+                    Ok(()) => {}
+                    Err(crate::visibility_service::VisibilityServiceError::Stale) => {
+                        if self
+                            .world
+                            .as_ref()
+                            .is_none_or(|w| !w.regions.is_active_door(event.door))
+                        {
+                            self.doors.event = None;
+                        }
+                        return Ok(());
+                    }
+                    Err(error) => return Err(format!("door state projection: {error:?}")),
                 }
+            }
+            let mut messages = Vec::new();
+            if let Some((forward, command, sequence)) = projected_motion {
                 let view = bace_wire::MovementDescription {
                     autonomous: false,
                     motion_flags: 0,
@@ -111,10 +148,10 @@ impl GameRuntime {
                     body: bace_wire::MotionBody::State {
                         state: bace_wire::InterpretedMotion {
                             current_style: Some(event.style),
-                            forward_command: Some(3),
+                            forward_command: Some(forward),
                             commands: vec![bace_wire::MotionCommandItem {
-                                raw_command: if motion.open { 0x000b } else { 0x000c },
-                                sequence: motion.animation_sequence,
+                                raw_command: command,
+                                sequence,
                                 autonomous: false,
                                 speed: 1.0,
                             }],
@@ -133,21 +170,49 @@ impl GameRuntime {
                         // The region may be admitted before its visibility
                         // source arrives. Retain the exact event until it does;
                         // discard only after that authored region retired.
-                        if !self
-                            .world
-                            .as_ref()
-                            .is_none_or(|world| world.regions.is_active_door(event.door))
-                        {
+                        if !self.world.as_ref().is_none_or(|world| {
+                            world.regions.is_active_door(event.door)
+                                || world.regions.is_active_door_switch(event.door)
+                        }) {
                             self.doors.event = None;
                         }
                         return Ok(());
                     }
                     Err(error) => return Err(format!("door motion projection: {error:?}")),
                 };
-                self.retain_observer_messages(vec![(event.door, vec![projected])])?;
+                messages.push(projected);
+            }
+            // ACE Door.Reset emits the Locked property when the reset timer
+            // relocks a door. Send after its closing motion, if any.
+            if let Some(locked) = event.locked {
+                match self
+                    .visibility
+                    .service
+                    .project_lock_change(event.door, locked)
+                {
+                    Ok(property) => messages.push(property),
+                    Err(crate::visibility_service::VisibilityServiceError::Stale) => {
+                        if self
+                            .world
+                            .as_ref()
+                            .is_none_or(|w| !w.regions.is_active_door(event.door))
+                        {
+                            self.doors.event = None;
+                        }
+                        return Ok(());
+                    }
+                    Err(error) => return Err(format!("door reset projection: {error:?}")),
+                }
+            }
+            if !messages.is_empty() {
+                self.retain_observer_messages(vec![(event.door, messages)])?;
             }
             self.doors.event = None;
         }
+        Ok(())
+    }
+
+    fn poll_door_outcome(&mut self) -> Result<(), String> {
         if self.doors.outcome.is_none() {
             self.doors.outcome = self.simulation.door_outcomes().try_recv().ok();
         }
@@ -173,17 +238,39 @@ impl GameRuntime {
         if self.network_output.len() >= self.limits.messages {
             return Ok(());
         }
-        let code = match outcome.result {
+        let result = outcome.result;
+        let sequence = outcome.context.sequence;
+        // GDLE's UseManager sends one NotifyUseDone for both completed and
+        // cancelled world Uses. Error IDs follow ACE's WeenieError enum.
+        let code = match result {
             Ok(_) => 0,
-            Err(error) => {
-                self.diagnostic(
-                    "warn",
-                    "game.door_use_rejected",
-                    &format!("actor {:#010x}: {error:?}", binding.actor.0),
-                );
-                0x0036
-            }
+            Err(DoorRejection::OutOfRange) => 0x0498,
+            Err(DoorRejection::MissingDoor) => 0x0037,
+            Err(DoorRejection::Capacity) => 0x001d,
+            Err(_) => 0x0036,
         };
+        // ACE Door.ActOnUse sends the transient only to the issuer. Sound
+        // originates at the door, even when a switch activated it remotely.
+        use bace_replication::InventoryProjection as P;
+        let locked = if let Ok(DoorChange::Locked { door }) = result {
+            let sound = bace_wire::CombatEffect::Sound {
+                object_id: door.0,
+                sound_id: 0x94,
+                volume: 1.,
+            }
+            .encode(1024, self.limits.message_bytes)
+            .map_err(|e| e.to_string())?;
+            if !self.observer_room(1, sound.len()) {
+                return Ok(());
+            }
+            Some((door, sound))
+        } else {
+            None
+        };
+        let steps = [
+            P::Social(bace_wire::SocialEvent::Transient("The door is locked!")),
+            P::Simple(bace_wire::SimpleGameEvent::UseDone(code)),
+        ];
         let replica = self
             .players
             .replication(binding.actor)
@@ -192,9 +279,11 @@ impl GameRuntime {
             .events
             .project_inventory(
                 binding,
-                &[bace_replication::InventoryProjection::Simple(
-                    bace_wire::SimpleGameEvent::UseDone(code),
-                )],
+                if locked.is_some() {
+                    &steps
+                } else {
+                    &steps[1..]
+                },
                 &mut replica.item_properties,
                 bace_wire::ObjectCodecLimits {
                     max_message_bytes: self.limits.message_bytes,
@@ -212,6 +301,12 @@ impl GameRuntime {
                 },
             )
             .map_err(|error| format!("door UseDone: {error:?}"))?;
+        if let Some((door, bytes)) = locked {
+            self.retain_observer_messages(vec![(
+                door,
+                vec![bace_replication::ReplicationMessage { queue: 10, bytes }],
+            )])?;
+        }
         self.network_output
             .push_back(NetworkCommand::SendOrderedBatch {
                 key,
@@ -222,6 +317,14 @@ impl GameRuntime {
                     .collect(),
             });
         self.doors.outcome = None;
+        self.diagnostic(
+            if result.is_ok() { "info" } else { "warn" },
+            "game.door_use_completed",
+            &format!(
+                "actor {:#010x}, action sequence {sequence}, result {result:?}, UseDone {code:#06x}",
+                binding.actor.0,
+            ),
+        );
         Ok(())
     }
 }

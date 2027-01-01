@@ -160,10 +160,12 @@ impl WorldApproach {
                 ServerMovementGoal::MoveToObject {
                     target,
                     parameters: AcceptedMoveParameters {
-                        flags: 0x1f09eff0,
-                        distance_to_object: use_radius,
-                        min_distance: 0.1,
-                        fail_distance: 15.0,
+                        // GDLE CUseEventData::MoveToUse starts with default
+                        // MovementParameters and sets only its minimum distance.
+                        flags: 0x1f09ee0f,
+                        distance_to_object: 0.6,
+                        min_distance: use_radius,
+                        fail_distance: f32::MAX,
                         speed: 1.0,
                         walk_run_threshold: 15.0,
                         desired_heading: 0.0,

@@ -124,6 +124,7 @@ pub fn freeze_services(
         }
     }
     if state.titles != previous.titles {
+        set(&mut props.ints, 262, state.titles.len() as i32);
         // ACE GetTitles returns registry order and AddTitleToRegistry appends.
         // The owner uses a sorted membership projection; do not let that reorder
         // the frozen title book or its later CharacterTitle packet.

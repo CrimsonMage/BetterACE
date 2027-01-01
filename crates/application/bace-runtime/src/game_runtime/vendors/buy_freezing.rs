@@ -637,6 +637,7 @@ pub(super) mod tests {
                 }],
                 total_cost: 2,
             },
+            resident: false,
             inventory: InventoryTicket {
                 operation: 1,
                 actor: EntityId(ACTOR),

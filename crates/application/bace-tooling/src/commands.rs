@@ -2,7 +2,7 @@ use bace_auth::{
     AccountName, AccountRepository, CreateAccountOutcome, NewAccount, PasswordService,
 };
 use bace_content::WeenieTemplate;
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_persistence::ContentCandidate;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ enum Command {
         #[arg(long, default_value_t = 10000)]
         events: u32,
     },
-    /// Provision a private RNG key and bind its fingerprint in PostgreSQL.
+    /// Provision a private RNG key and bind its fingerprint in SQLite.
     RngInit {
         #[arg(long)]
         key_file: PathBuf,
@@ -62,7 +62,7 @@ enum Command {
         #[arg(long)]
         output_directory: PathBuf,
     },
-    /// Validate and accept the initial world pack in PostgreSQL.
+    /// Validate and accept the initial world pack in SQLite.
     WorldActivate {
         #[arg(long)]
         manifest: PathBuf,
@@ -70,9 +70,9 @@ enum Command {
         #[arg(long)]
         reindex: bool,
     },
-    /// Initialize/start a private local PostgreSQL and apply migrations (Unix).
+    /// Initialize a local SQLite file and apply migrations.
     LocalDatabase {
-        #[arg(long, default_value = ".local/postgres")]
+        #[arg(long, default_value = ".local")]
         directory: PathBuf,
     },
     /// Provision host-console credentials once; read a password from piped stdin.
@@ -112,7 +112,7 @@ enum Command {
         #[arg(long, value_enum)]
         format: InputFormat,
     },
-    /// Apply the native PostgreSQL schema migrations.
+    /// Apply the native SQLite schema migrations.
     Migrate,
     /// Show persisted generation and exact content counts without loading payloads.
     ContentStatus,
@@ -182,9 +182,9 @@ pub async fn execute(args: Arguments) -> Result<(), Box<dyn std::error::Error>> 
             crate::world_tools::activate(&manifest, &args.database_url_env, reindex).await?;
         }
         Command::LocalDatabase { directory } => {
-            let url = bace_db_postgres::initialize_local_database(&directory).await?;
+            let url = bace_db_sqlite::initialize_local_database(&directory).await?;
             println!(
-                "Local PostgreSQL is ready. Set {}={url}",
+                "SQLite database initialized. Set {}={url}",
                 args.database_url_env
             );
         }
@@ -262,9 +262,8 @@ pub async fn execute(args: Arguments) -> Result<(), Box<dyn std::error::Error>> 
         }
         Command::Migrate => {
             let store = connect(&args.database_url_env).await?;
-            store.migrate().await?;
             store.close().await;
-            println!("Native PostgreSQL migrations applied.");
+            println!("Native SQLite migrations applied.");
         }
         Command::ContentStatus => {
             let store = connect(&args.database_url_env).await?;
@@ -284,7 +283,7 @@ pub async fn execute(args: Arguments) -> Result<(), Box<dyn std::error::Error>> 
                     bace_storage_codec::PackLimits::default(),
                 )?;
                 println!(
-                    "Disk world: pack generation {}; {} base records; {} active .bace files. PostgreSQL stores its manifest metadata.",
+                    "Disk world: pack generation {}; {} base records; {} active .bace files. SQLite stores its manifest metadata.",
                     manifest.generation,
                     manifest.base.record_count,
                     manifest.deltas.len() + 1,
@@ -385,8 +384,13 @@ fn read_template(
     }
 }
 
-async fn connect(variable: &str) -> Result<PgStore, Box<dyn std::error::Error>> {
-    let url = std::env::var(variable)
-        .map_err(|_| format!("{variable} must contain the PostgreSQL URL"))?;
-    Ok(PgStore::connect(&url, 2).await?)
+pub(crate) async fn connect(variable: &str) -> Result<SqliteStore, Box<dyn std::error::Error>> {
+    let config = bace_config::ServerConfig {
+        database_url_env: variable.into(),
+        database_url: Some("sqlite://.local/betterace.sqlite3".into()),
+        ..Default::default()
+    };
+    let store = SqliteStore::connect(&config.resolve_database_url()?, 2).await?;
+    store.migrate().await?;
+    Ok(store)
 }

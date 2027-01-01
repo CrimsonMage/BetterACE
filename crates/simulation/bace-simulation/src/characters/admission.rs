@@ -1,5 +1,16 @@
 use super::*;
 impl Characters {
+    pub(crate) fn set_admitted_identity(&mut self, actor: EntityId, identity: ObjectIdentity) {
+        self.entries
+            .get_mut(&actor)
+            .expect("admitted character")
+            .identity = Some(identity);
+    }
+
+    pub(crate) fn identity(&self, actor: EntityId) -> Option<ObjectIdentity> {
+        self.entries.get(&actor)?.identity
+    }
+
     pub(crate) fn validate_player_admission(
         &self,
         binding: CharacterBinding,

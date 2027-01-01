@@ -4,4 +4,4 @@
 
 mod ids;
 
-pub use ids::{AccountId, CellId, EntityId, WeenieId};
+pub use ids::{AccountId, CellId, EntityId, ObjectGuid, ObjectIdentity, WeenieId};

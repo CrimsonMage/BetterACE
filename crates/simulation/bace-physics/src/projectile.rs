@@ -18,6 +18,7 @@ pub enum ProjectileStep {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectileBody {
     position: Vec3,
+    collision_offset: Vec3,
     velocity: Vec3,
     radius: f32,
     gravity: f32,
@@ -49,6 +50,7 @@ impl ProjectileBody {
         }
         Ok(Self {
             position,
+            collision_offset: Vec3::ZERO,
             velocity: if [velocity.x, velocity.y, velocity.z]
                 .into_iter()
                 .all(|v| v.abs() < 0.0002)
@@ -72,6 +74,21 @@ impl ProjectileBody {
         }
         self.position = position;
         Ok(())
+    }
+    /// The authenticated pose is the model origin. A native setup can carry
+    /// a single displaced sphere. Its launch-frame center travels with the body.
+    pub fn with_collision_offset(mut self, offset: Vec3) -> Result<Self, PhysicsError> {
+        if !offset.is_finite()
+            || offset.length_squared() > 400.
+            || !(self.position + offset).is_finite()
+        {
+            return Err(PhysicsError::InvalidState);
+        }
+        self.collision_offset = offset;
+        Ok(self)
+    }
+    pub fn collision_offset(&self) -> Vec3 {
+        self.collision_offset
     }
     pub fn position(&self) -> Vec3 {
         self.position

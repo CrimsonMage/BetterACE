@@ -7,6 +7,7 @@ pub fn restore_ui(saved: &PlayerSaveV6) -> Result<CharacterUi, SaveCodecError> {
     saved.validate()?;
     let metadata = &saved.player.metadata;
     let mut value = CharacterUi {
+        display_title: display_title(saved)?,
         options1: metadata.options1,
         options2: metadata.options2,
         filters: saved.ui.spellbook_filters,
@@ -61,6 +62,9 @@ pub fn freeze_ui(
         return Err(SaveCodecError::Invalid("UI revision must advance"));
     }
     let mut next = saved.clone();
+    if value.display_title != display_title(saved)? {
+        set_display_title(&mut next, value.display_title)?;
+    }
     next.player.entity.mutation_revision = revision;
     next.player.metadata.options1 = value.options1;
     next.player.metadata.options2 = value.options2;
@@ -101,6 +105,37 @@ pub fn freeze_ui(
     next.ui.gameplay_options = value.gameplay.clone();
     next.validate()?;
     Ok(next)
+}
+pub(crate) fn display_title(saved: &PlayerSaveV6) -> Result<u32, SaveCodecError> {
+    let value = saved
+        .player
+        .entity
+        .state
+        .properties
+        .ints
+        .iter()
+        .find(|p| p.id == 261)
+        .map_or(0, |p| p.value as u32);
+    if value != 0 && !saved.player.metadata.titles.contains(&value) {
+        return Err(SaveCodecError::Invalid("unearned display title"));
+    }
+    Ok(value)
+}
+pub(crate) fn set_display_title(
+    saved: &mut PlayerSaveV6,
+    title: u32,
+) -> Result<(), SaveCodecError> {
+    if title > bace_character::CharacterServiceState::MAX_TITLE
+        || title != 0 && !saved.player.metadata.titles.contains(&title)
+    {
+        return Err(SaveCodecError::Invalid("invalid display title"));
+    }
+    crate::game_inventory::set(
+        &mut saved.player.entity.state.properties.ints,
+        261,
+        title as i32,
+    );
+    Ok(())
 }
 pub fn project_ui(
     value: &CharacterUi,

@@ -20,7 +20,24 @@ impl VerifiedRegionAssets {
         if ids.len() > 32 {
             return Err("proc dependency capacity".into());
         }
+        self.prepare_server_spells(generation, spells, ids, &[], &mut BTreeMap::new())
+    }
+    pub(super) fn prepare_server_spells(
+        &mut self,
+        generation: &PackGeneration,
+        spells: &bace_dat::SpellTable,
+        mut ids: Vec<u32>,
+        book: &[u32],
+        unsupported: &mut BTreeMap<u32, String>,
+    ) -> Result<crate::native_magic_assets::PreparedProcMagic, String> {
         let required_spells = ids.clone();
+        ids.extend_from_slice(book);
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() > 64 {
+            return Err("server spell dependency capacity".into());
+        }
+        let mut used_shapes = std::collections::BTreeSet::new();
         let mut definitions = Vec::with_capacity(ids.len());
         let mut shapes = BTreeMap::new();
         let mut budget = 64 * 1024 * 1024usize;
@@ -94,14 +111,28 @@ impl VerifiedRegionAssets {
             } else {
                 None
             };
-            let prepared = crate::native_magic_assets::prepare_instant_native_magic_spell(
+            let prepared = match crate::native_magic_assets::prepare_instant_native_magic_spell(
                 id,
                 base,
                 &row,
                 projectile.as_ref().map(|(w, s)| (w, s.clone())),
-            )?;
+            ) {
+                Ok(prepared) => prepared,
+                // The source pack includes unimplemented effects (for example,
+                // variable dispels). Preserve the exact rejection for the AI;
+                // proc dependencies and pack/asset integrity remain mandatory.
+                Err(reason) if !required_spells.contains(&id) => {
+                    unsupported.insert(id, reason);
+                    continue;
+                }
+                Err(reason) => return Err(reason),
+            };
+            if let Some((id, _)) = prepared.projectile {
+                used_shapes.insert(id);
+            }
             definitions.push(prepared.definition);
         }
+        shapes.retain(|wcid, _| used_shapes.contains(wcid));
         Ok(crate::native_magic_assets::PreparedProcMagic {
             required_spells,
             batch: bace_simulation::PreparedMagicAssetBatch {

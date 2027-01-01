@@ -169,12 +169,7 @@ impl SocialDirectory {
                             && (recipient.society == society || recipient.access >= 5)
                     }
                     ChatChannel::Olthoi => recipient.olthoi || recipient.access >= 5,
-                    ChatChannel::Audit => {
-                        legal_legacy_channel(recipient.access, 4)
-                            && self
-                                .preferences(*candidate)
-                                .is_some_and(|p| p.channels.contains(&4))
-                    }
+                    ChatChannel::Audit => self.receives_audit(*candidate),
                     ChatChannel::Legacy(channel) if channel < 2048 => {
                         legal_legacy_channel(recipient.access, channel)
                             && self

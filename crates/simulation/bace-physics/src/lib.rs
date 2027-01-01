@@ -6,9 +6,11 @@ mod body;
 mod projectile;
 pub use projectile::{ProjectileBody, ProjectileHit, ProjectileStep};
 mod collision;
+mod dynamic_colliders;
 
-pub use body::{AcceptedState, Body, GeometrySpawn, PhysicsError, STEP_SECONDS};
+pub use body::{AcceptedState, Body, GeometrySpawn, LandingImpact, PhysicsError, STEP_SECONDS};
 pub use collision::SyntheticScene;
+pub use dynamic_colliders::DynamicSphereIndex;
 mod gdle_bsp;
 mod gdle_polygon;
 mod geometry_scene;

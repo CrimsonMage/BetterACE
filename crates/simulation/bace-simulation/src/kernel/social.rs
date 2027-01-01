@@ -295,11 +295,14 @@ impl Kernel {
                             .access,
                         channel,
                     )
-                    && !self
-                        .social
-                        .directory
-                        .preferences(actor)
-                        .is_some_and(|p| p.channels.contains(&channel))
+                    && !(if channel == 4 {
+                        self.social.directory.receives_audit(actor)
+                    } else {
+                        self.social
+                            .directory
+                            .preferences(actor)
+                            .is_some_and(|p| p.channels.contains(&channel))
+                    })
                 {
                     return Ok(());
                 }

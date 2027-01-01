@@ -14,6 +14,7 @@ mod attribute_transfer;
 mod creation;
 mod entry;
 mod healing_kits;
+pub(crate) mod housing;
 mod ingress;
 mod inventory;
 mod magic;
@@ -66,7 +67,7 @@ pub use policy::PlayerLoginPolicy;
 pub use shard::ShardHostRecord;
 pub use staff::StaffBroadcastRecord;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     pin::Pin,
     rc::Rc,
@@ -99,6 +100,7 @@ pub struct GameRuntimeAssets {
     pub staff_definitions: Arc<[bace_gameplay_api::staff::StaffSpellDefinition]>,
     pub spell_rows: Arc<BTreeMap<u32, bace_content::SpellRowV1>>,
     pub component_templates: Arc<[u32]>,
+    pub component_names: Arc<BTreeMap<u32, String>>,
     pub projectile_shapes: Arc<BTreeMap<u32, Arc<bace_physics::CollisionShape>>>,
     pub projectile_visibility:
         Arc<BTreeMap<u32, Arc<crate::visibility_assets::PreparedProjectileVisibilityTemplate>>>,
@@ -114,10 +116,28 @@ pub struct GameRuntimeLimits {
     pub message_bytes: usize,
     pub work_per_poll: usize,
 }
+const STANDARD_PLAYER_LOADING: usize = 4;
+// Overlap cold preparation, durable lease changes and simulation receipts.
+// The preparation worker still accepts only eight jobs including results.
+const MAX_LOADING: usize = 4 * bace_simulation::PLAYER_ADMISSION_BATCH;
 impl GameRuntimeLimits {
+    pub(crate) fn for_host(sessions: usize) -> Self {
+        Self {
+            sessions,
+            loading: if sessions >= 250 {
+                MAX_LOADING
+            } else {
+                STANDARD_PLAYER_LOADING
+            },
+            messages: 1024,
+            message_bytes: 64 * 1024 * 1024,
+            work_per_poll: 64,
+        }
+    }
+
     fn validate(self) -> Result<(), String> {
         if !(1..=4096).contains(&self.sessions)
-            || !(1..=4).contains(&self.loading)
+            || !(1..=MAX_LOADING).contains(&self.loading)
             || !(1..=4096).contains(&self.messages)
             || !(4096..=64 * 1024 * 1024).contains(&self.message_bytes)
             || !(1..=256).contains(&self.work_per_poll)
@@ -151,6 +171,7 @@ pub struct GameRuntime {
     healing_kits: healing_kits::HealingKitRuntime,
     mana_stones: mana_stones::ManaStoneRuntime,
     vendors: vendors::VendorRuntime,
+    housing: housing::HousingRuntime,
     crafting: crafting::CraftingRuntime,
     combat: combat::CombatRuntime,
     deaths: deaths::DeathRuntime,
@@ -193,12 +214,12 @@ pub struct GameRuntime {
     deferred_entry_actions: std::collections::BTreeSet<SessionKey>,
     entry_phase_timing: BTreeMap<SessionKey, (lifecycle::Phase, Duration)>,
     login_job: Option<Job<PlayerIoCompletion>>,
-    login_key: Option<SessionKey>,
+    login_owner: Option<(SessionKey, PlayerIoAction)>,
     metadata_job: Option<Job<lifecycle::MetadataCompletion>>,
-    receipt_job: Option<Job<lifecycle::ReceiptCompletion>>,
     resolution: Option<Job<RoutineResolutionOutcome>>,
     logout_job: Option<Job<logout::Completion>>,
     logout: BTreeMap<SessionKey, logout::Work>,
+    logoff_requested: std::collections::BTreeSet<SessionKey>,
     unexpected_detach: Option<Box<bace_simulation::PlayerDetachOutcome>>,
     input: VecDeque<NetworkEvent>,
     input_bytes: usize,
@@ -213,7 +234,7 @@ pub struct GameRuntime {
     regions_quiesced: bool,
     social_controls: BTreeMap<u64, SessionKey>,
     unexpected_social_control: Option<bace_simulation::SocialControlOutcome>,
-    snapshot: Option<(u64, SessionKey)>,
+    entry_snapshots: BTreeMap<u64, SessionKey>,
     unexpected_snapshot: Option<bace_simulation::PlayerSnapshotOutcome>,
     unexpected_admission: Option<Box<bace_simulation::PlayerAdmissionOutcome>>,
     unexpected_entered: Option<bace_simulation::PlayerEnteredOutcome>,
@@ -268,7 +289,7 @@ impl GameRuntime {
         };
         let creation = match creation::CreationRuntime::new(
             owners.bootstrap.assets.clone(),
-            limits.loading,
+            limits.loading.min(STANDARD_PLAYER_LOADING),
             owners.players.maximum_slots(),
         ) {
             Ok(value) => value,
@@ -312,6 +333,7 @@ impl GameRuntime {
             healing_kits: healing_kits::HealingKitRuntime::new(),
             mana_stones: mana_stones::ManaStoneRuntime::new(),
             vendors: vendors::VendorRuntime::new(),
+            housing: housing::HousingRuntime::new(),
             crafting: crafting::CraftingRuntime::new(),
             combat: combat::CombatRuntime::new(),
             deaths: deaths::DeathRuntime::new(),
@@ -357,12 +379,12 @@ impl GameRuntime {
             deferred_entry_actions: Default::default(),
             entry_phase_timing: BTreeMap::new(),
             login_job: None,
-            login_key: None,
+            login_owner: None,
             metadata_job: None,
-            receipt_job: None,
             resolution: None,
             logout_job: None,
             logout: BTreeMap::new(),
+            logoff_requested: Default::default(),
             unexpected_detach: None,
             input: VecDeque::new(),
             input_bytes: 0,
@@ -377,7 +399,7 @@ impl GameRuntime {
             regions_quiesced: false,
             social_controls: BTreeMap::new(),
             unexpected_social_control: None,
-            snapshot: None,
+            entry_snapshots: BTreeMap::new(),
             unexpected_snapshot: None,
             unexpected_admission: None,
             unexpected_entered: None,
@@ -429,19 +451,26 @@ impl GameRuntime {
         self.reported_session_failures = current;
     }
     fn report_entry_phases(&mut self, elapsed: Duration) {
-        let phases: Vec<_> = self
-            .sessions
+        if self.entry_pending.is_empty() && self.entry_phase_timing.is_empty() {
+            return;
+        }
+        let keys: BTreeSet<_> = self
+            .entry_pending
             .iter()
-            .filter_map(|(&key, session)| {
-                session.loading.as_ref().map(|loading| (key, loading.phase))
-            })
+            .chain(self.entry_phase_timing.keys())
+            .copied()
             .collect();
         let previous = std::mem::take(&mut self.entry_phase_timing);
-        for (key, phase) in phases {
-            match previous.get(&key) {
-                Some((old, started)) if *old == phase => {
-                    self.entry_phase_timing.insert(key, (phase, *started));
-                }
+        for key in keys {
+            let Some(phase) = self
+                .sessions
+                .get(&key)
+                .and_then(|session| session.loading.as_ref().map(|loading| loading.phase))
+            else {
+                continue;
+            };
+            let start = match previous.get(&key) {
+                Some((old, started)) if *old == phase => *started,
                 Some((old, started)) => {
                     self.diagnostic(
                         "info",
@@ -453,7 +482,7 @@ impl GameRuntime {
                             elapsed.saturating_sub(*started).as_secs_f64()
                         ),
                     );
-                    self.entry_phase_timing.insert(key, (phase, elapsed));
+                    elapsed
                 }
                 None => {
                     self.diagnostic(
@@ -464,8 +493,11 @@ impl GameRuntime {
                             key.id, key.generation
                         ),
                     );
-                    self.entry_phase_timing.insert(key, (phase, elapsed));
+                    elapsed
                 }
+            };
+            if phase != lifecycle::Phase::Entered {
+                self.entry_phase_timing.insert(key, (phase, start));
             }
         }
     }
@@ -515,6 +547,7 @@ impl GameRuntime {
             self.poll_ddd(elapsed),
             self.poll_creation(unix),
             self.poll_logout(elapsed, unix),
+            self.refill_routine_captures(elapsed),
             self.poll_world(elapsed, unix),
             self.poll_generator_publications(),
             self.poll_npcs(elapsed),
@@ -531,6 +564,7 @@ impl GameRuntime {
             self.poll_healing_kits(),
             self.poll_mana_stones(),
             self.poll_vendors(),
+            self.poll_housing(unix),
             self.poll_crafting(),
             self.poll_recalls(),
             self.poll_skill_devices(),
@@ -606,6 +640,7 @@ impl GameRuntime {
             || self.healing_kits.has_pending()
             || self.mana_stones.has_pending()
             || self.vendors.has_pending()
+            || self.housing.has_pending()
             || self.crafting.has_pending()
             || self.deaths.has_pending()
             || self.pve_deaths.has_pending()
@@ -632,7 +667,6 @@ impl GameRuntime {
             || self.login_job.is_some()
             || self.world_job.is_some()
             || self.metadata_job.is_some()
-            || self.receipt_job.is_some()
             || self.resolution.is_some()
             || self.logout_job.is_some()
             || !self.logout.is_empty()
@@ -640,7 +674,7 @@ impl GameRuntime {
             || self.preparation.pending() != 0
             || self.dat.as_ref().is_some_and(ddd::DatRuntime::pending)
             || self.unexpected_cold.is_some()
-            || self.snapshot.is_some()
+            || !self.entry_snapshots.is_empty()
             || self.unexpected_snapshot.is_some()
             || self.unexpected_admission.is_some()
             || self.unexpected_entered.is_some()

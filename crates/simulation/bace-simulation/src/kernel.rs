@@ -10,6 +10,7 @@ mod allegiance_cache;
 mod allegiance_commands;
 mod allegiances;
 mod constructed_creatures;
+mod item_activation;
 pub use constructed_creatures::PreparedRestoredConstructedCreature;
 mod experience_events;
 mod fellowships;
@@ -43,11 +44,17 @@ mod crafting_wand;
 mod device_commands;
 mod equipment_effects;
 mod equipment_mana;
+mod fall_damage;
 mod item_mana_query;
-pub use item_mana_query::{ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues};
+pub use item_mana_query::{
+    ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues, WeaponAppraisalModifiers,
+};
 mod healing_kits;
 mod housing;
+pub use housing::{HouseContainer, HouseContainerKind, HouseContainerView};
 mod inventory;
+#[cfg(test)]
+mod inventory_capacity_tests;
 mod inventory_commands;
 mod inventory_magic;
 mod live_vitals;
@@ -72,6 +79,7 @@ mod skill_devices;
 mod skill_modifiers;
 mod skill_refresh;
 mod visibility;
+mod vital_recovery;
 use crate::combat::{Combat, CombatEvent};
 use crate::doors::{DoorEvent, Doors, PreparedDoor};
 use crate::pve::{DeathProposal, NpcBlueprint, Population, PveError, PveEvent};
@@ -135,6 +143,7 @@ pub enum Command {
     PortalResolution(crate::PortalResolutionCommand),
     Generator(crate::GeneratorCommand),
     Vendor(Box<crate::VendorCommand>),
+    Housing(Box<crate::HousingCommand>),
     Crafting(crate::CraftingCommand),
     Inventory(Box<crate::InventoryCommand>),
     SkillDevice(crate::SkillDeviceCommand),
@@ -154,6 +163,12 @@ pub enum Command {
     },
     RollbackSkill {
         ticket: crate::SkillTicket,
+    },
+    ActivateItem {
+        context: ActionContext,
+        request: bace_gameplay_api::CastRequest,
+        activation: Box<crate::ItemActivation>,
+        program: Box<crate::PreparedActorMagicProgram>,
     },
     Cast {
         context: ActionContext,
@@ -184,6 +199,8 @@ pub enum Command {
     },
 }
 
+const VIEW_OUTCOME_BATCH: usize = 16;
+
 /// Pure, bounded, caller-driven simulation. Scheduling and clocks belong to
 /// runtime; this function never waits for network, storage or a channel.
 pub struct Kernel {
@@ -208,6 +225,7 @@ pub struct Kernel {
     generated_retirements: std::collections::BTreeMap<u64, generated_retirement::PendingRetirement>,
     generated_vendors: std::collections::BTreeMap<EntityId, vendor_generators::GeneratedVendor>,
     vendor_outcomes: VecDeque<crate::VendorOutcome>,
+    housing_outcomes: VecDeque<crate::HousingCommandOutcome>,
     generator_outcomes: VecDeque<crate::GeneratorCommandOutcome>,
     avatar_locomotion:
         std::collections::BTreeMap<EntityId, std::sync::Arc<bace_motion::AnimatedLocomotion>>,
@@ -238,9 +256,11 @@ pub struct Kernel {
     combat: Combat,
     combat_outcomes: VecDeque<CombatOutcome>,
     combat_events: VecDeque<CombatEvent>,
+    pending_fall_damage: std::collections::BTreeMap<EntityId, u32>,
     generators: crate::generators::Generators,
     population: Population,
     doors: Doors,
+    pub(crate) chests: chests::Chests,
     npcs: crate::npc::Npcs,
     npc_player_uses: std::collections::BTreeMap<EntityId, npc::player_use::Approach>,
     magic: crate::magic::Magic,
@@ -252,7 +272,7 @@ pub struct Kernel {
     item_mana_query_outcomes: VecDeque<crate::ItemManaQueryOutcome>,
     pve_service_outcomes: VecDeque<crate::PveServiceOutcome>,
     npc_service_outcomes: VecDeque<std::sync::Arc<crate::NpcServiceOutcome>>,
-    visibility_outcomes: VecDeque<std::sync::Arc<bace_gameplay_api::visibility::VisibilityOutcome>>,
+    visibility_outcomes: VecDeque<bace_gameplay_api::visibility::VisibilityOutcome>,
     object_view_outcomes:
         VecDeque<std::sync::Arc<bace_gameplay_api::visibility::ObjectViewOutcome>>,
     locomotion_outcomes: VecDeque<std::sync::Arc<bace_gameplay_api::locomotion::LocomotionOutcome>>,
@@ -271,12 +291,14 @@ pub struct Kernel {
     inventory_placements: inventory_placement::InventoryPlacements,
     inventory_registry_reservations: std::collections::BTreeMap<u64, Vec<EntityId>>,
     housing_inventory_bindings: std::collections::BTreeMap<u64, u64>,
+    house_containers: std::collections::BTreeMap<EntityId, HouseContainerView>,
     housing: crate::housing::Housing,
     cast_outcomes: VecDeque<bace_gameplay_api::CastOutcome>,
     registry_revisions: std::collections::BTreeMap<EntityId, u64>,
     recovery_revisions: std::collections::BTreeMap<EntityId, u64>,
     physical_recovery_deadlines: std::collections::BTreeMap<EntityId, f64>,
     vital_inputs: std::collections::BTreeMap<EntityId, PreparedVitalInputs>,
+    vital_recovery: std::collections::BTreeMap<EntityId, vital_recovery::VitalRecovery>,
     item_proc_inflight: Vec<bace_gameplay_api::CastOrigin>,
     item_proc_blocked: Vec<bace_gameplay_api::CastOrigin>,
     item_proc_exclusions: Vec<bace_gameplay_api::CastOrigin>,
@@ -296,12 +318,54 @@ impl Kernel {
         character_capacity: usize,
         outcome_capacity: usize,
     ) -> Result<Self, SimulationError> {
+        Self::with_residency_limits(
+            world,
+            capacity,
+            character_capacity,
+            outcome_capacity,
+            outcome_capacity.min(4096),
+            4096,
+        )
+    }
+    /// Live inventory residency is independent of the command and receipt queues.
+    pub fn new_hosted(
+        world: World,
+        capacity: usize,
+        sessions: usize,
+    ) -> Result<Self, SimulationError> {
+        if !(1..=4096).contains(&sessions) {
+            return Err(SimulationError::Capacity);
+        }
+        let world_reserve = capacity.min(4096);
+        // Budget 32 resident rows per configured session in addition to the
+        // original world allowance. Per-character inventory limits still apply.
+        let inventory_rows = (world_reserve + 32 * sessions).min(65_536);
+        // Each resident item can have its own spell registry. Reserve actor
+        // registries independently from those rows and from queued outcomes.
+        Self::with_residency_limits(
+            world,
+            capacity,
+            capacity.min(4096),
+            capacity,
+            inventory_rows,
+            inventory_rows + 4096,
+        )
+    }
+    fn with_residency_limits(
+        world: World,
+        capacity: usize,
+        character_capacity: usize,
+        outcome_capacity: usize,
+        inventory_rows: usize,
+        magic_registries: usize,
+    ) -> Result<Self, SimulationError> {
         if !(1..=65536).contains(&capacity)
             || !(1..=4096).contains(&character_capacity)
             || !(1..=65536).contains(&outcome_capacity)
         {
             return Err(SimulationError::Capacity);
         }
+        let view_outcome_capacity = outcome_capacity.min(VIEW_OUTCOME_BATCH);
         Ok(Self {
             recalls: crate::recalls::Recalls::new(outcome_capacity),
             corpse_expiry: crate::corpse_expiry::CorpseExpiries::new(outcome_capacity),
@@ -324,6 +388,7 @@ impl Kernel {
             generated_retirements: Default::default(),
             generated_vendors: Default::default(),
             vendor_outcomes: VecDeque::with_capacity(outcome_capacity),
+            housing_outcomes: VecDeque::with_capacity(outcome_capacity),
             generator_outcomes: VecDeque::with_capacity(outcome_capacity),
             avatar_locomotion: Default::default(),
             player_world_seen: Default::default(),
@@ -355,23 +420,25 @@ impl Kernel {
             combat: Combat::new(outcome_capacity),
             combat_outcomes: VecDeque::with_capacity(outcome_capacity),
             combat_events: VecDeque::with_capacity(outcome_capacity),
+            pending_fall_damage: Default::default(),
             generators: crate::generators::Generators::new(outcome_capacity),
             population: Population::new(outcome_capacity),
             doors: Doors::new(outcome_capacity),
+            chests: Default::default(),
             npcs: crate::npc::Npcs::new(outcome_capacity),
             npc_player_uses: Default::default(),
-            magic: crate::magic::Magic::new(outcome_capacity),
-            player_admission_outcomes: VecDeque::with_capacity(1),
-            player_entered_outcomes: VecDeque::with_capacity(1),
+            magic: crate::magic::Magic::new(outcome_capacity).with_registry_limit(magic_registries),
+            player_admission_outcomes: VecDeque::with_capacity(crate::PLAYER_ADMISSION_BATCH),
+            player_entered_outcomes: VecDeque::with_capacity(crate::PLAYER_ADMISSION_BATCH),
             player_detach_outcomes: VecDeque::with_capacity(1),
             region_admission_outcomes: VecDeque::with_capacity(1),
-            player_snapshot_outcomes: VecDeque::with_capacity(1),
+            player_snapshot_outcomes: VecDeque::with_capacity(crate::PLAYER_SNAPSHOT_BATCH),
             item_mana_query_outcomes: VecDeque::with_capacity(outcome_capacity),
             pve_service_outcomes: VecDeque::with_capacity(outcome_capacity),
             npc_service_outcomes: VecDeque::with_capacity(outcome_capacity),
-            visibility_outcomes: VecDeque::with_capacity(1),
-            object_view_outcomes: VecDeque::with_capacity(1),
-            locomotion_outcomes: VecDeque::with_capacity(1),
+            visibility_outcomes: VecDeque::with_capacity(view_outcome_capacity),
+            object_view_outcomes: VecDeque::with_capacity(view_outcome_capacity),
+            locomotion_outcomes: VecDeque::with_capacity(view_outcome_capacity),
             locomotion_dirty: Default::default(),
             locomotion_refresh_scratch: Vec::new(),
             physical_resource_outcomes: VecDeque::with_capacity(1),
@@ -379,19 +446,24 @@ impl Kernel {
             npc_combat_assets: Default::default(),
             npc_combat_staging: Default::default(),
             physical_resources: Default::default(),
-            inventory: crate::inventory::Inventory::new(outcome_capacity),
+            inventory: crate::inventory::Inventory::with_row_capacity(
+                outcome_capacity,
+                inventory_rows,
+            ),
             equipment_mana: crate::equipment_mana::EquipmentMana::new(4096),
             social_gags: Default::default(),
-            item_experience: crate::item_experience::ItemExperienceState::new(4096),
+            item_experience: crate::item_experience::ItemExperienceState::new(inventory_rows),
             inventory_placements: inventory_placement::InventoryPlacements::new(outcome_capacity),
             inventory_registry_reservations: std::collections::BTreeMap::new(),
             housing_inventory_bindings: std::collections::BTreeMap::new(),
+            house_containers: std::collections::BTreeMap::new(),
             housing: crate::housing::Housing::new(outcome_capacity),
             cast_outcomes: VecDeque::with_capacity(outcome_capacity),
             registry_revisions: Default::default(),
             recovery_revisions: Default::default(),
             physical_recovery_deadlines: Default::default(),
             vital_inputs: Default::default(),
+            vital_recovery: Default::default(),
             item_proc_inflight: Vec::with_capacity(32),
             item_proc_blocked: Vec::with_capacity(32),
             item_proc_exclusions: Vec::with_capacity(64),
@@ -463,6 +535,7 @@ mod generator_item_lifecycle;
 mod staff_audit;
 mod staff_commands;
 
+mod chests;
 mod region_items;
 mod region_unload;
 pub use region_items::{

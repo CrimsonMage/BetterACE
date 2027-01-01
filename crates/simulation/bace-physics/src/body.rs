@@ -1,9 +1,28 @@
+mod geometry_colliders;
+mod rest;
 mod server_move;
 use crate::SyntheticScene;
+use crate::dynamic_colliders::DynamicColliders;
 use bace_geometry::Vec3;
 use bace_motion::{Capabilities, MotionError, MotionIntent, TurnControl, TurnIntent};
 
 pub const STEP_SECONDS: f32 = 1.0 / 30.0;
+pub(crate) const GRAVITY: f32 = 9.8;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LandingImpact {
+    downward_speed: f32,
+    jump_takeoff_speed: f32,
+}
+
+impl LandingImpact {
+    /// Equivalent vertical drop below takeoff after subtracting jump energy.
+    pub fn drop_meters(self) -> f64 {
+        let impact = f64::from(self.downward_speed);
+        let takeoff = f64::from(self.jump_takeoff_speed);
+        ((impact * impact - takeoff * takeoff) / (2.0 * f64::from(GRAVITY))).max(0.0)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AcceptedState {
@@ -46,9 +65,11 @@ pub struct Body {
     locomotion_run_rate: Option<f32>,
     locomotion_controls: Option<bace_motion::LocomotionAxes>,
     authorized_jump: Option<f32>,
+    jump_takeoff_speed: f32,
     capabilities: Capabilities,
     radius: f32,
     last_sequence: Option<u32>,
+    client_facing: bool,
     intent: MotionIntent,
     jump_pending: bool,
     dynamic_contact: Option<u32>,
@@ -189,9 +210,11 @@ impl Body {
             locomotion_run_rate: None,
             locomotion_controls: None,
             authorized_jump: None,
+            jump_takeoff_speed: 0.0,
             capabilities: capabilities.validate()?,
             radius,
             last_sequence: None,
+            client_facing: false,
             intent: MotionIntent::new(Vec3::ZERO, false)?,
             jump_pending: false,
             dynamic_contact: None,
@@ -224,6 +247,25 @@ impl Body {
         allowed_restrictions: &[u32],
         player_status_override: Option<u32>,
     ) -> Result<u32, PhysicsError> {
+        self.step_geometry_with_landing(
+            region,
+            cell,
+            actor,
+            dynamics,
+            allowed_restrictions,
+            player_status_override,
+        )
+        .map(|(cell, _)| cell)
+    }
+    fn step_geometry_with_colliders(
+        &mut self,
+        region: &crate::GeometryRegion,
+        cell: u32,
+        actor: u32,
+        dynamics: DynamicColliders<'_>,
+        allowed_restrictions: &[u32],
+        player_status_override: Option<u32>,
+    ) -> Result<(u32, Option<LandingImpact>), PhysicsError> {
         if self.is_authored_stationary() {
             return Err(PhysicsError::InvalidState);
         }
@@ -231,6 +273,11 @@ impl Body {
             .geometry_shape
             .as_ref()
             .ok_or(PhysicsError::InvalidState)?;
+        let dynamics = if shape.is_ethereal() {
+            DynamicColliders::Slice(&[])
+        } else {
+            dynamics
+        };
         let mut velocity = if let Some((_, intent)) = self.server_move {
             intent.velocity(self.capabilities) * self.server_move_speed
         } else if let Some(drive) = self.locomotion {
@@ -278,34 +325,40 @@ impl Body {
             velocity.z = impulse;
         }
         let gravity = if !self.accepted.grounded || jumping.is_some() {
-            -9.8
+            -GRAVITY
         } else {
             0.0
         };
         // ACE PhysicsObj integrates displacement with half acceleration, then
         // updates velocity. Ground contact must not inject downhill idle drift.
         velocity.z += gravity * STEP_SECONDS * 0.5;
-        let next = region.move_body(crate::GeometryStep {
+        let step = crate::GeometryStep {
             cell,
             position: self.accepted.position,
             velocity,
             seconds: STEP_SECONDS,
             shape,
-            dynamics,
+            dynamics: dynamics.as_slice(),
             ignore: actor,
             was_grounded: self.accepted.grounded && jumping.is_none(),
             allowed_restrictions,
-            player_status: player_status_override.or_else(|| {
-                dynamics
-                    .iter()
-                    .find(|d| d.object == actor)
-                    .and_then(|d| d.player_status)
-            }),
-        })?;
+            player_status: player_status_override.or_else(|| dynamics.player_status(actor)),
+        };
+        let (next, landing_speed) = region.move_body_with_landing(step, dynamics)?;
         let mut final_velocity = next.velocity;
         if !next.grounded && final_velocity.z == velocity.z {
             final_velocity.z += gravity * STEP_SECONDS * 0.5;
         }
+        let jump_takeoff_speed = jumping.unwrap_or(self.jump_takeoff_speed);
+        let landing = landing_speed.map(|downward_speed| LandingImpact {
+            downward_speed,
+            jump_takeoff_speed,
+        });
+        self.jump_takeoff_speed = if next.grounded {
+            0.0
+        } else {
+            jump_takeoff_speed
+        };
         self.accepted = AcceptedState {
             position: next.position,
             velocity: final_velocity,
@@ -314,6 +367,15 @@ impl Body {
             heading: (self.accepted.heading
                 + if self.server_turn.is_some() || self.turn != 0.0 {
                     self.turn * self.maximum_turn_rate * STEP_SECONDS
+                } else if self.client_facing && self.motion_root.is_none() {
+                    // The client anchors yaw at each input. GDLE also keeps the
+                    // interpreted turn modifier active between input samples.
+                    self.animated
+                        .as_ref()
+                        .zip(self.locomotion)
+                        .map_or(0.0, |(profile, drive)| {
+                            profile.profile.turn.omega.z * drive.turn_rate * STEP_SECONDS
+                        })
                 } else {
                     root_turn.unwrap_or_else(|| {
                         self.locomotion.map_or(0.0, |d| d.angular_velocity) * STEP_SECONDS
@@ -322,25 +384,34 @@ impl Body {
             .rem_euclid(std::f32::consts::TAU),
         };
         self.root_cursor = root_cursor;
+        if !next.grounded {
+            self.leave_rest();
+        }
         self.motion_root = None;
         self.jump_pending = false;
         self.authorized_jump = None;
         self.dynamic_contact = next.contacted_object;
-        Ok(next.cell)
+        Ok((next.cell, landing))
     }
-    pub fn teleport_geometry(
+    fn teleport_geometry_with_colliders(
         &mut self,
         region: &crate::GeometryRegion,
         cell: u32,
         position: Vec3,
         actor: u32,
-        dynamics: &[crate::DynamicSphere],
+        dynamics: DynamicColliders<'_>,
     ) -> Result<(), PhysicsError> {
         let shape = self
             .geometry_shape
             .as_ref()
             .ok_or(PhysicsError::InvalidState)?;
-        region.validate_placement(cell, position, shape, dynamics, actor)?;
+        let dynamics = if shape.is_ethereal() {
+            DynamicColliders::Slice(&[])
+        } else {
+            dynamics
+        };
+        region.validate_placement_with_colliders(cell, position, shape, dynamics, actor)?;
+        self.jump_takeoff_speed = 0.0;
         self.accepted = AcceptedState {
             position,
             velocity: Vec3::ZERO,
@@ -349,6 +420,7 @@ impl Body {
             heading: self.accepted.heading,
         };
         self.last_sequence = None;
+        self.client_facing = false;
         self.server_move = None;
         self.last_turn_sequence = None;
         self.stop_motion();
@@ -397,6 +469,7 @@ impl Body {
             locomotion_run_rate: None,
             locomotion_controls: None,
             authorized_jump: None,
+            jump_takeoff_speed: 0.0,
             accepted: AcceptedState {
                 position,
                 velocity,
@@ -407,6 +480,7 @@ impl Body {
             capabilities,
             radius,
             last_sequence: None,
+            client_facing: false,
             intent: MotionIntent::new(Vec3::ZERO, false)?,
             jump_pending: false,
             dynamic_contact: None,
@@ -457,8 +531,12 @@ impl Body {
         self.validate_jump_command(epoch, sequence, height)?;
         self.authorize_jump(height)?;
         self.last_sequence = Some(sequence);
-        self.server_move = None;
-        self.server_turn = None;
+        if let Some(control) = self.server_move() {
+            self.finish_server_move(control);
+        }
+        if let Some(control) = self.server_turn() {
+            self.finish_server_turn(control);
+        }
         Ok(())
     }
     pub fn authorize_jump(&mut self, height: f32) -> Result<(), PhysicsError> {
@@ -470,7 +548,8 @@ impl Body {
         {
             return Err(PhysicsError::InvalidState);
         }
-        self.authorized_jump = Some((2.0 * 9.8 * height).sqrt());
+        self.leave_rest();
+        self.authorized_jump = Some((2.0 * GRAVITY * height).sqrt());
         Ok(())
     }
     pub fn submit_locomotion(
@@ -513,36 +592,6 @@ impl Body {
         self.animated = Some(profile);
         Ok(drive)
     }
-    pub fn submit_animated_axes(
-        &mut self,
-        epoch: u16,
-        sequence: u32,
-        profile: std::sync::Arc<bace_motion::AnimatedLocomotion>,
-        controls: bace_motion::LocomotionAxes,
-        run_rate: f32,
-    ) -> Result<bace_motion::MotionDrive, PhysicsError> {
-        let drive = profile.profile.interpret_axes(controls, run_rate)?;
-        let same = self
-            .animated
-            .as_ref()
-            .is_some_and(|old| std::sync::Arc::ptr_eq(old, &profile))
-            && self
-                .locomotion
-                .is_some_and(|old| old.forward_motion == drive.forward_motion);
-        let cursor = self.root_cursor;
-        self.submit_intent(epoch, sequence, MotionIntent::new(Vec3::ZERO, false)?)?;
-        self.turn = 0.0;
-        self.locomotion = Some(drive);
-        self.locomotion_style = Some(profile.profile.style);
-        self.locomotion_run_rate = Some(run_rate);
-        self.locomotion_controls = Some(controls);
-        self.animated = Some(profile);
-        self.locomotion_autonomous = true;
-        if same {
-            self.root_cursor = cursor;
-        }
-        Ok(drive)
-    }
     /// Source CM_Style changes forward to Ready. Side/turn survive unless the
     /// destination cycle forbids modifiers. No client epoch/sequence is consumed.
     pub fn validate_animated_style(
@@ -551,6 +600,7 @@ impl Body {
         clear_modifiers: bool,
     ) -> Result<bace_motion::MotionDrive, PhysicsError> {
         let mut controls = self.locomotion_controls.unwrap_or_default();
+        controls.rest = None;
         controls.forward = 0.0;
         if clear_modifiers {
             controls.sidestep = 0.0;
@@ -567,6 +617,7 @@ impl Body {
     ) -> Result<(), PhysicsError> {
         let drive = self.validate_animated_style(&profile, clear_modifiers)?;
         let mut controls = self.locomotion_controls.unwrap_or_default();
+        controls.rest = None;
         controls.forward = 0.0;
         if clear_modifiers {
             controls.sidestep = 0.0;
@@ -600,6 +651,26 @@ impl Body {
         }
         self.accepted.heading = heading.rem_euclid(std::f32::consts::TAU);
         Ok(())
+    }
+    pub fn observe_client_heading(
+        &mut self,
+        epoch: u16,
+        sequence: u32,
+        heading: f32,
+    ) -> Result<(), PhysicsError> {
+        self.validate_movement_sequence(epoch, sequence)?;
+        if !heading.is_finite() {
+            return Err(PhysicsError::InvalidState);
+        }
+        if self.server_move.is_none() && self.server_turn.is_none() {
+            self.last_sequence = Some(sequence);
+            self.adopt_client_heading(heading);
+        }
+        Ok(())
+    }
+    fn adopt_client_heading(&mut self, heading: f32) {
+        self.accepted.heading = heading.rem_euclid(std::f32::consts::TAU);
+        self.client_facing = true;
     }
     /// Prepared server animation output; always goes through collision before
     /// becoming accepted state. Never a client pose setter.
@@ -635,6 +706,22 @@ impl Body {
                 .expect("previously accepted style");
             self.refresh_locomotion(&profile.profile, run_rate)
                 .expect("previously accepted run rate");
+        }
+    }
+    /// Reject an unsafe sweep while keeping a valid Ready drive for the next
+    /// authenticated input. A previously stopped actor stays stopped.
+    pub fn halt_at_geometry_boundary(&mut self) {
+        self.stop_motion_to_ready();
+    }
+    /// Clear manual movement while keeping the prepared style available
+    /// for a fresh press during a server-directed turn.
+    pub fn stop_motion_to_ready(&mut self) {
+        let profile = self.animated.clone();
+        self.stop_motion();
+        if let Some(profile) = profile
+            && self.adopt_animated_style(profile, true).is_ok()
+        {
+            self.stopped_locomotion = None;
         }
     }
     /// Authoritative death/cancellation stop; accepted placement/contact still
@@ -674,6 +761,7 @@ impl Body {
         }) {
             return Err(PhysicsError::StaleSequence);
         }
+        self.leave_rest();
         self.last_turn_sequence = Some(sequence);
         self.server_move = None;
         self.turn = intent.axis();
@@ -705,6 +793,7 @@ impl Body {
         {
             return Err(PhysicsError::StaleSequence);
         }
+        self.leave_rest();
         self.server_turn = Some(control);
         self.last_server_turn = Some(control);
         self.turn = intent.axis();
@@ -742,8 +831,8 @@ impl Body {
             Err(PhysicsError::InvalidState)
         }
     }
-    pub fn submit_intent(
-        &mut self,
+    pub fn validate_intent(
+        &self,
         epoch: u16,
         sequence: u32,
         intent: MotionIntent,
@@ -751,15 +840,15 @@ impl Body {
         if self.geometry_shape.is_some() && intent.wants_jump() {
             return Err(PhysicsError::InvalidState);
         }
-        if epoch != self.accepted.epoch {
-            return Err(PhysicsError::StaleEpoch);
-        }
-        if let Some(last) = self.last_sequence {
-            let advance = sequence.wrapping_sub(last);
-            if advance == 0 || advance >= 0x8000_0000 {
-                return Err(PhysicsError::StaleSequence);
-            }
-        }
+        self.validate_movement_sequence(epoch, sequence)
+    }
+    pub fn submit_intent(
+        &mut self,
+        epoch: u16,
+        sequence: u32,
+        intent: MotionIntent,
+    ) -> Result<(), PhysicsError> {
+        self.validate_intent(epoch, sequence, intent)?;
         self.last_sequence = Some(sequence);
         self.server_move = None;
         if self.server_turn.take().is_some() {
@@ -774,6 +863,18 @@ impl Body {
         self.animated = None;
         self.root_cursor = Default::default();
         self.locomotion_controls = None;
+        Ok(())
+    }
+    fn validate_movement_sequence(&self, epoch: u16, sequence: u32) -> Result<(), PhysicsError> {
+        if epoch != self.accepted.epoch {
+            return Err(PhysicsError::StaleEpoch);
+        }
+        if self.last_sequence.is_some_and(|last| {
+            let advance = sequence.wrapping_sub(last);
+            advance == 0 || advance >= 0x8000_0000
+        }) {
+            return Err(PhysicsError::StaleSequence);
+        }
         Ok(())
     }
     pub fn step(&mut self, scene: &SyntheticScene) {

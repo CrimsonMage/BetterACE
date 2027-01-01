@@ -42,6 +42,20 @@ impl UdpEndpoints {
             server_address,
         })
     }
+    /// Allow one short selection burst per session, including kernel
+    /// bookkeeping. Request at most 2 MiB per socket. The OS can clamp
+    /// the request and may account for additional overhead separately.
+    pub fn reserve_receive_burst(&self, sessions: usize) -> io::Result<()> {
+        let target = sessions.min(1024) * 2048;
+        for socket in [&self.client, &self.server] {
+            let socket = socket2::SockRef::from(socket);
+            if socket.recv_buffer_size()? < target {
+                socket.set_recv_buffer_size(target)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn local_address(&self, endpoint: EndpointKind) -> SocketAddr {
         match endpoint {
             EndpointKind::Client => self.client_address,

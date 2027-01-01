@@ -547,6 +547,6 @@ impl AllegianceService {
     }
 }
 #[cfg(test)]
-mod postgres_tests;
+mod sqlite_tests;
 #[cfg(test)]
 mod tests;

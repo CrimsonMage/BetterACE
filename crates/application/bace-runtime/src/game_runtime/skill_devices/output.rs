@@ -150,7 +150,9 @@ impl GameRuntime {
         let kind = match quote.quote.device {
             PreparedSkillDevice::Specialize(_) => SkillDeviceKind::Specialize,
             PreparedSkillDevice::Lower(_) => SkillDeviceKind::Lower,
-            PreparedSkillDevice::Augment { .. } => SkillDeviceKind::Augment,
+            PreparedSkillDevice::Augment { .. } | PreparedSkillDevice::Stat { .. } => {
+                SkillDeviceKind::Augment
+            }
         };
         if kind == SkillDeviceKind::Augment && !self.observer_room(2, 16384) {
             return Ok(());
@@ -206,27 +208,65 @@ impl GameRuntime {
             return Err("device committed binding mismatch".into());
         }
         let max = self.limits.message_bytes;
-        let result = project_skill_device(
-            &mut replica.events,
-            b,
-            SkillDeviceView {
-                kind,
-                change: bace_gameplay_api::SkillTrainingChange {
-                    before: change.before,
-                    after: change.after,
-                    available_skill_credits: change.available_skill_credits,
-                    revision: change.revision,
+        let result = match change {
+            bace_character::DeviceChange::Skill(change) => project_skill_device(
+                &mut replica.events,
+                b,
+                SkillDeviceView {
+                    kind,
+                    change: bace_gameplay_api::SkillTrainingChange {
+                        before: change.before,
+                        after: change.after,
+                        available_skill_credits: change.available_skill_credits,
+                        revision: change.revision,
+                    },
+                    available_experience: change.available_experience,
+                    actor_name,
+                    device_name: &quote.name,
                 },
-                available_experience: change.available_experience,
-                actor_name,
-                device_name: &quote.name,
-            },
-            consumption,
-            &mut replica.item_properties,
-            &mut replica.properties,
-            objects(max),
-            limits(max),
-        )
+                consumption,
+                &mut replica.item_properties,
+                &mut replica.properties,
+                objects(max),
+                limits(max),
+            ),
+            bace_character::DeviceChange::Augmentation(change) => {
+                use bace_replication::skill_devices::{AugmentationView, project_augmentation};
+                let rule = bace_character::AugmentationRule::for_kind(change.kind)
+                    .ok_or("invalid augmentation")?;
+                let mut steps = Vec::with_capacity(consumption.len() + 6);
+                if let Some(attribute) = change.attribute {
+                    steps.push(InventoryProjection::FullAttributeOrVital(attribute));
+                }
+                if let Some((property, value)) = match rule.stat {
+                    229 => change.extra.map(|n| (7, n)),
+                    230 => change.capacity.map(|n| (96, n)),
+                    _ => None,
+                } {
+                    steps.push(InventoryProjection::PrivateProperty {
+                        property,
+                        value: bace_wire::PropertyValue::Int(value),
+                    });
+                }
+                steps.extend(consumption);
+                project_augmentation(
+                    &mut replica.events,
+                    b,
+                    AugmentationView {
+                        stat: rule.stat,
+                        rank: change.rank,
+                        available_experience: change.available_experience,
+                        actor_name,
+                        device_name: &quote.name,
+                    },
+                    steps,
+                    &mut replica.item_properties,
+                    &mut replica.properties,
+                    objects(max),
+                    limits(max),
+                )
+            }
+        }
         .map_err(|e| format!("committed device projection: {e:?}"))?;
         if item_change.after.place == bace_inventory::ItemPlace::Removed {
             replica.item_properties.remove(&p.item);
@@ -252,7 +292,10 @@ impl GameRuntime {
 pub(super) fn prompt_steps(q: &Quote) -> Result<Vec<InventoryProjection<'_>>, String> {
     let mut steps = vec![InventoryProjection::Crafting(
         CraftingEvent::ConfirmationRequest {
-            confirmation_type: if matches!(q.quote.device, PreparedSkillDevice::Augment { .. }) {
+            confirmation_type: if matches!(
+                q.quote.device,
+                PreparedSkillDevice::Augment { .. } | PreparedSkillDevice::Stat { .. }
+            ) {
                 6
             } else {
                 2
@@ -309,12 +352,32 @@ fn device_failure(
         PreparedSkillDevice::Specialize(s)
         | PreparedSkillDevice::Lower(s)
         | PreparedSkillDevice::Augment { skill: s, .. } => s,
+        PreparedSkillDevice::Stat { .. } => 0,
     };
     let error = match error {
         E::Skill(bace_simulation::SkillActionError::Domain(e)) => E::Domain(e),
         other => other,
     };
     let failure = match error {
+        E::Domain(D::FamilyLimit) => {
+            return Ok(Some(bace_replication::skill_devices::SkillDeviceNotice {
+                code: 0x558,
+                text: None,
+            }));
+        }
+        E::Domain(D::InnateLimit(id)) => {
+            let name = if id == bace_gameplay_api::AttributeId::SelfAttribute {
+                "Self".to_string()
+            } else {
+                format!("{id:?}")
+            };
+            return Ok(Some(bace_replication::skill_devices::SkillDeviceNotice {
+                code: 0x55a,
+                text: Some(format!(
+                    "You are not able to purchase this augmentation because your {name} is already at the maximum innate level!"
+                )),
+            }));
+        }
         E::Confirmation => F::ConfirmationInProgress,
         E::Domain(D::WieldRequirement) => F::WieldRequirement,
         E::Domain(D::AlreadyAugmented) => F::AlreadyAugmented,
@@ -325,7 +388,9 @@ fn device_failure(
         E::Domain(D::Training(T::NotTrained | T::AlreadyTrained)) => match device {
             PreparedSkillDevice::Specialize(_) => F::MustBeTrained,
             PreparedSkillDevice::Lower(_) => F::AlreadyUntrained,
-            PreparedSkillDevice::Augment { .. } => F::AugmentationNotTrained,
+            PreparedSkillDevice::Augment { .. } | PreparedSkillDevice::Stat { .. } => {
+                F::AugmentationNotTrained
+            }
         },
         _ => return Ok(None),
     };

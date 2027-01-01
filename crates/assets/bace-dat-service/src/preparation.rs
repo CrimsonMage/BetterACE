@@ -85,14 +85,12 @@ pub fn prepare_archive_record(
     resource_type: u32,
     limits: DddLimits,
 ) -> Result<PreparedRecord, DddError> {
-    let record = *archive
-        .records()
-        .get(&object_id)
-        .ok_or(DddError::NotFound)?;
+    let entry = archive.entry(object_id).ok_or(DddError::NotFound)?;
+    let record = entry.metadata();
     if record.size as usize > limits.max_record_bytes {
         return Err(DddError::Capacity);
     }
-    let bytes = archive.read(object_id)?;
+    let bytes = entry.read()?;
     prepare_record(
         database,
         object_id,
@@ -114,14 +112,12 @@ pub fn prepare_archive_record_uncompressed(
     limits: DddLimits,
 ) -> Result<PreparedRecord, DddError> {
     limits.validate()?;
-    let record = *archive
-        .records()
-        .get(&object_id)
-        .ok_or(DddError::NotFound)?;
+    let entry = archive.entry(object_id).ok_or(DddError::NotFound)?;
+    let record = entry.metadata();
     if record.size as usize > limits.max_record_bytes {
         return Err(DddError::Capacity);
     }
-    let bytes = archive.read(object_id)?;
+    let bytes = entry.read()?;
     Ok(PreparedRecord {
         metadata: RecordMetadata {
             database,

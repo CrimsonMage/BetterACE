@@ -333,6 +333,9 @@ async fn confirmed_shop_use_waits_for_private_reliable_admission() {
     );
     let vendor_id = EntityId(0x8000_2000);
     let listing = preparation::listing(&vendor(), vendor_id, &[]).unwrap();
+    let bytes = listing
+        .encode(0x5000_0001, 9, 1024, preparation::listing_limits(8192))
+        .unwrap();
     runtime.vendors.completion = Some(VendorCompletion {
         key,
         context: ActionContext {
@@ -354,7 +357,7 @@ async fn confirmed_shop_use_waits_for_private_reliable_admission() {
         },
         listing,
     });
-    runtime.project_vendor_output().unwrap();
+    runtime.queue_vendor_listing(key, (9, bytes));
     let Some(NetworkCommand::SendReliableBatch {
         key: sent,
         correlation,
@@ -454,7 +457,8 @@ fn approved_academy_shop_and_shoushi_location_are_source_backed() {
 
 /// The accepted template and DAT start stay immutable. Only one placement and
 /// its copied landblock index are published into this test's private pack.
-fn nearby_academy_shop_records() -> (Vec<bace_storage_codec::PackRecord>, u32) {
+pub(in crate::game_runtime) fn nearby_academy_shop_records()
+-> (Vec<bace_storage_codec::PackRecord>, u32) {
     use bace_content::{LandblockInstanceRowV1, WorldRecordV1};
     use bace_storage_codec::{PackKey, PackLookup, PackRecord};
     const VENDOR: u32 = 0x7f00_a001;
@@ -597,7 +601,7 @@ fn approved_dat_nearby_academy_shop_placement() {
 }
 
 #[tokio::test]
-#[ignore = "requires PostgreSQL, approved DATs, and accepted full native pack"]
+#[ignore = "requires SQLite, approved DATs, and accepted full native pack"]
 async fn authenticated_nearby_academy_shop_use_keeps_stock_ephemeral() {
     use bace_wire::opcode::{GameActionType, GameEventType, GameMessageOpcode};
     const VENDOR: u32 = 0x7f00_a001;
@@ -749,3 +753,5 @@ async fn authenticated_nearby_academy_shop_use_keeps_stock_ephemeral() {
     );
     fixture.shutdown().await;
 }
+
+mod commerce;

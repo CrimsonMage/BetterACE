@@ -1,7 +1,7 @@
 # Native loot and rare policies
 
 BetterACE authoring uses TOML; runtime lookup uses frozen binary records in the
-accepted aggregate `.bace` generation. PostgreSQL contains incremental candidate
+accepted aggregate `.bace` generation. SQLite contains incremental candidate
 journal entries and accepted manifest/head metadata, not a second copy of the
 bulk imported world.
 
@@ -66,7 +66,7 @@ is disabled. Uniform-second sampling is an available operator policy, not an
 assertion about retail's interval distribution.
 
 `rng-init --key-file <private-path> --version 1` provisions a Unix-private key and
-binds its fingerprint in PostgreSQL. Existing keys are not overwritten and an
+binds its fingerprint in SQLite. Existing keys are not overwritten and an
 existing version cannot be rebound to different material. Keys must accompany
 protected database backups. Automatic private-file provisioning on Windows is
 not qualified; externally supplied key loading remains separate from gameplay.

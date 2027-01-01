@@ -1,4 +1,8 @@
 use super::*;
+#[path = "attack_locomotion.rs"]
+mod attack_locomotion;
+#[path = "dual_wield.rs"]
+mod dual_wield;
 #[path = "motion/refresh.rs"]
 mod refresh;
 use bace_motion::{
@@ -259,16 +263,92 @@ fn sticky_approach_uses_accepted_physics_and_cancel_clears_controller() {
     k.enqueue(combat(3, CombatRequest::CancelAttack)).unwrap();
     k.step().unwrap();
     assert!(k.world().body(EntityId(1)).unwrap().server_move().is_none());
+    let output = drain(&mut k);
+    assert!(matches!(
+        output.as_slice(),
+        [bace_simulation::PhysicalCombatEvent::AttackCancelled { actor, .. }] if *actor == EntityId(1)
+    ));
     let stopped = k.world().actor_state(EntityId(1)).unwrap().1.position();
+    k.enqueue(combat(4, CombatRequest::CancelAttack)).unwrap();
     for _ in 0..10 {
         k.step().unwrap();
-        drain(&mut k);
+        assert!(drain(&mut k).is_empty(), "idle cancel has no completion");
     }
     assert_eq!(
         k.world().actor_state(EntityId(1)).unwrap().1.position(),
         stopped
     );
 }
+
+#[test]
+fn changing_stance_finishes_an_active_approach_or_swing_once() {
+    use bace_gameplay_api::CombatChange;
+    use bace_simulation::PhysicalCombatEvent;
+
+    for distance in [8.0, 1.5] {
+        let mut k = connected(distance);
+        k.register_physical_motion(
+            EntityId(1),
+            0x8000003d,
+            1.0,
+            style_chain(0x80000040, 0x8000003d),
+        )
+        .unwrap();
+        k.enqueue(attack(2)).unwrap();
+        k.step().unwrap();
+        let started = drain(&mut k);
+        if distance > 2.0 {
+            assert!(k.world().body(EntityId(1)).unwrap().server_move().is_some());
+        } else {
+            assert!(
+                started
+                    .iter()
+                    .any(|event| matches!(event, PhysicalCombatEvent::Motion { .. }))
+            );
+        }
+        assert_eq!(k.world().combatant(EntityId(2)).unwrap().health(), 1000);
+
+        k.enqueue(combat(3, CombatRequest::ChangeMode(1))).unwrap();
+        k.step().unwrap();
+        assert_eq!(
+            k.take_combat_outcome().unwrap().result,
+            Ok(CombatChange::Mode(1))
+        );
+        assert!(k.world().body(EntityId(1)).unwrap().server_move().is_none());
+        let output = drain(&mut k);
+        assert!(matches!(
+            output.first(),
+            Some(PhysicalCombatEvent::AttackCancelled {
+                actor: EntityId(1),
+                ..
+            })
+        ));
+        assert!(
+            output[1..]
+                .iter()
+                .all(|event| matches!(event, PhysicalCombatEvent::Motion { .. }))
+        );
+
+        k.enqueue(combat(4, CombatRequest::ChangeMode(1))).unwrap();
+        k.enqueue(combat(5, CombatRequest::CancelAttack)).unwrap();
+        for _ in 0..30 {
+            k.step().unwrap();
+            assert!(
+                drain(&mut k)
+                    .iter()
+                    .all(|event| matches!(event, PhysicalCombatEvent::Motion { .. }))
+            );
+        }
+        if distance <= 2.0 {
+            assert_eq!(
+                k.world().source_motion_state(EntityId(1)).unwrap().style,
+                0x8000003d
+            );
+        }
+        assert_eq!(k.world().combatant(EntityId(2)).unwrap().health(), 1000);
+    }
+}
+
 #[test]
 fn trusted_cancel_retains_charge_and_motion_admission_fence() {
     let mut k = connected(1.5);
@@ -276,10 +356,20 @@ fn trusted_cancel_retains_charge_and_motion_admission_fence() {
     k.step().unwrap();
     k.enqueue(combat(3, CombatRequest::CancelAttack)).unwrap();
     k.enqueue(attack(4)).unwrap();
+    let mut cancellations = 0;
     for _ in 0..8 {
         k.step().unwrap();
-        drain(&mut k);
+        cancellations += drain(&mut k)
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    bace_simulation::PhysicalCombatEvent::AttackCancelled { .. }
+                )
+            })
+            .count();
     }
+    assert_eq!(cancellations, 1);
     assert_eq!(k.world().combatant(EntityId(2)).unwrap().health(), 1000);
     assert!(k.capture_physical_recovery(EntityId(1)) > 0.0);
     for _ in 0..40 {
@@ -377,45 +467,11 @@ fn missile_kernel() -> Kernel {
 fn connected_dual_repeat_is_faster_and_alternates_the_successful_hand() {
     let mut gaps = vec![];
     for dual in [false, true] {
-        let mut k = connected(1.5);
-        if dual {
-            let mut p = prepared(true);
-            p.style = 0x80000046;
-            p.maneuvers[0].style = p.style;
-            let mut off = p.main.clone().unwrap();
-            off.entity = 102;
-            p.offhand = Some(off);
-            p.equipment.push(PhysicalEquipmentStamp {
-                entity: 102,
-                revision: 1,
-                location: 0x200000,
-            });
-            p.skills.push((
-                49,
-                PhysicalSkill {
-                    advancement: 2,
-                    current: 200,
-                },
-            ));
-            let mut maneuver = p.maneuvers[0].clone();
-            maneuver.motion = 0x10000187;
-            maneuver.attack_type = 0x400;
-            p.maneuvers.push(maneuver);
-            gear(&mut k, 1, 102, 1, 0x200000, 1);
-            k.register_physical_combat(EntityId(1), Arc::new(p.clone()))
-                .unwrap();
-            for offhand in [false, true] {
-                let selected = bace_combat::physical::select_melee(&p, 2, 0.5, offhand).unwrap();
-                let motion = p.maneuvers[selected.maneuver].motion;
-                k.register_physical_motion(
-                    EntityId(1),
-                    motion,
-                    selected.speed,
-                    chain_in_style(motion, selected.speed, 16, 9, p.style),
-                )
-                .unwrap();
-            }
-        }
+        let mut k = if dual {
+            dual_wield::equipped()
+        } else {
+            connected(1.5)
+        };
         k.set_physical_options(EntityId(1), 2, 0).unwrap();
         k.enqueue(attack(2)).unwrap();
         let mut starts = vec![];

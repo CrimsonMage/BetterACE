@@ -1,6 +1,9 @@
 //! Cold prepared inputs transfer together to the one live simulation owner.
 use bace_types::EntityId;
 use std::sync::Arc;
+
+/// Per-step limit for each of the prepared-admission and entered receipt lanes.
+pub const PLAYER_ADMISSION_BATCH: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreparedItemSpellTarget {
     pub item: EntityId,
@@ -11,11 +14,13 @@ pub struct PreparedItemSpellTarget {
 pub struct PreparedPlayerAdmission {
     pub chat_eligibility: bace_social::ChatEligibility,
     pub binding: bace_gameplay_api::CharacterBinding,
+    pub identity: Option<bace_types::ObjectIdentity>,
     pub actor: bace_entity::Actor,
     pub locomotion: Arc<bace_motion::AnimatedLocomotion>,
     pub locomotion_styles: Vec<Arc<bace_motion::AnimatedLocomotion>>,
     pub death_motions: Vec<bace_motion::PreparedDeathMotion>,
     pub state: crate::OwnedPlayerState,
+    pub quests: bace_quests::QuestRegistry,
     pub properties: bace_entity::EntityProperties,
     pub combatant: bace_entity::Combatant,
     pub caster: crate::MagicCaster,

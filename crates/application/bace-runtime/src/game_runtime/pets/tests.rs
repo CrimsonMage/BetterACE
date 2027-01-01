@@ -290,6 +290,7 @@ async fn no_charges_uses_source_chat_then_use_done() {
                 is_plussed: false,
                 key,
                 binding,
+                identity: crate::game_login::fixture_identity(actor),
                 lease: CharacterLease {
                     character_id: actor.0,
                     epoch: 1,

@@ -251,6 +251,16 @@ impl Kernel {
                 });
             return Ok(());
         }
+        // Player_Death.SetMinimumTimeSincePK follows the accepted teleport.
+        let pk_change = match (ticket.before.pk_status, ticket.after.pk_status) {
+            (4, 2) => Some(crate::PkStatusOrigin::Death),
+            (64, 2) => Some(crate::PkStatusOrigin::LiteDeath),
+            _ => None,
+        };
+        if pk_change.is_some() && self.player_deaths.events.len() + 2 > self.player_deaths.capacity
+        {
+            return Err(E::Capacity);
+        }
         if self
             .characters
             .get(actor)
@@ -424,6 +434,16 @@ impl Kernel {
                     corpse: ticket.corpse,
                     accepted_corpse: self.world.accepted_object_view(ticket.corpse),
                     accepted_player: self.world.accepted_object_view(actor),
+                });
+        }
+        if let Some(origin) = pk_change {
+            self.player_deaths
+                .events
+                .push_back(PlayerDeathEvent::PkStatus {
+                    actor,
+                    status: ticket.after.pk_status,
+                    origin,
+                    recipient: self.characters.entered_binding(actor),
                 });
         }
         Ok(())

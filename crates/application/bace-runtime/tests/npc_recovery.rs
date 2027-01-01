@@ -1,5 +1,5 @@
 use bace_content::{Emote, EmoteAction, Property, WeenieV1};
-use bace_db_postgres::StoredNpcSourceHead;
+use bace_db_sqlite::StoredNpcSourceHead;
 use bace_runtime::npc_recovery::{NpcRecoveryRequest, NpcRecoveryWorker, prepare_npc_source};
 use bace_storage_codec::{
     NpcSourceArchiveV3, NpcWorkflowSaveV1, NpcWorkflowSaveV3, PackKey, PackLimits, PackManifest,

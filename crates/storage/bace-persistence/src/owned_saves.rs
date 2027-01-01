@@ -4,6 +4,9 @@ use crate::{CharacterLease, ItemLocation, SaveSnapshot, StoredAggregate};
 /// lock-only ancestors need no redundant save snapshot. Leases fence all characters.
 #[derive(Clone, Debug)]
 pub struct OwnedSaveBatch {
+    /// Durable mappings captured by login, rechecked under the writer lock.
+    pub actor_identity: Option<bace_types::ObjectIdentity>,
+    pub item_identities: Vec<bace_types::ObjectIdentity>,
     pub snapshots: Vec<SaveSnapshot>,
     pub participants: Vec<u32>,
     pub leases: Vec<CharacterLease>,
@@ -26,6 +29,7 @@ impl Default for InventoryLoadLimits {
 #[derive(Clone, Debug)]
 pub struct StoredInventoryItem {
     pub aggregate: StoredAggregate,
+    pub identity: bace_types::ObjectIdentity,
     pub location: ItemLocation,
     pub depth: u16,
     pub pack_slot: bool,

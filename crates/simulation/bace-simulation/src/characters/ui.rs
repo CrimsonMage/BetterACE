@@ -74,12 +74,16 @@ impl Characters {
             return Err(UiError::RevisionExhausted);
         }
         let ui = entry.ui.as_mut().ok_or(UiError::Invalid)?;
-        if bace_character::ui::apply(
+        if bace_character::ui::apply_with_titles(
             &mut ui.state,
             request,
             ui.entered,
             &ui.known_spells,
             &ui.component_templates,
+            entry
+                .native_services
+                .as_ref()
+                .map_or(&[], |s| s.titles.as_slice()),
         )? {
             entry
                 .progression

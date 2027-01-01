@@ -1,4 +1,4 @@
-//! Real PostgreSQL commit with an injected lost reply; live owner state remains
+//! Real SQLite commit with an injected lost reply; live owner state remains
 //! in the real simulation worker while the immutable operation is retried.
 use super::*;
 use crate::{
@@ -25,7 +25,7 @@ mod fixture;
 use fixture::*;
 #[derive(Clone)]
 struct LostReply {
-    store: bace_db_postgres::PgStore,
+    store: bace_db_sqlite::SqliteStore,
     gate: Arc<tokio::sync::Semaphore>,
     attempts: Arc<AtomicUsize>,
     operations: Arc<Mutex<Vec<PlacementOperation>>>,
@@ -53,7 +53,7 @@ impl SaveBackend for LostReply {
             })?;
         if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
             Err(SaveFailure::Storage {
-                message: "injected reply loss after PostgreSQL commit".into(),
+                message: "injected reply loss after SQLite commit".into(),
                 uncertain: true,
             })
         } else {
@@ -97,12 +97,12 @@ fn source(id: u32, stack: u32) -> EntitySaveV1 {
 }
 async fn setup() -> (
     Cluster,
-    bace_db_postgres::PgStore,
+    bace_db_sqlite::SqliteStore,
     OnlinePlayerSaveService,
     CharacterBinding,
 ) {
     let cluster = Cluster::start();
-    let store = bace_db_postgres::PgStore::connect(&cluster.url(), 4)
+    let store = bace_db_sqlite::SqliteStore::connect(&cluster.url(), 4)
         .await
         .unwrap();
     store.migrate().await.unwrap();

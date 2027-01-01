@@ -213,7 +213,7 @@ pub fn prepare_npc_motion_assets(
     let locomotion = styles
         .into_iter()
         .map(|style| {
-            crate::world_admission::prepare_animated_locomotion(
+            crate::world_admission::prepare_npc_animated_locomotion(
                 assets.table,
                 style,
                 assets.animations,

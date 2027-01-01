@@ -9,6 +9,7 @@ mod preparation;
 #[path = "player_death/protection_tests.rs"]
 mod protection_tests;
 mod selection;
+mod staff_pk;
 mod timers;
 mod vitals;
 use super::*;

@@ -1,4 +1,5 @@
 mod health_observations;
+mod identity;
 pub use health_observations::HealthObservation;
 mod anchors;
 mod cell_access;
@@ -89,7 +90,7 @@ pub struct World {
     damage_owners: BTreeMap<EntityId, EntityId>,
     scenes: BTreeMap<CellId, SyntheticScene>,
     geometry: Option<std::sync::Arc<bace_physics::GeometryRegion>>,
-    geometry_dynamic: Vec<bace_physics::DynamicSphere>,
+    geometry_dynamic: bace_physics::DynamicSphereIndex,
     geometry_blocked: BTreeMap<EntityId, bace_physics::GeometryError>,
     actors: BTreeMap<EntityId, Actor>,
     combatants: BTreeMap<EntityId, Combatant>,
@@ -97,7 +98,9 @@ pub struct World {
     doors: BTreeMap<EntityId, DoorCollider>,
     properties: BTreeMap<EntityId, bace_entity::EntityProperties>,
     projectiles: BTreeMap<EntityId, OwnedProjectile>,
-    projectile_frames: BTreeMap<EntityId, (CellId, Vec3)>,
+    transient_epoch: u32,
+    transient_serial: u32,
+    projectile_frames: BTreeMap<EntityId, (CellId, Vec3, bace_types::ObjectGuid)>,
 }
 
 impl World {
@@ -349,10 +352,18 @@ impl World {
     ) -> Result<(bool, bool), WorldError> {
         let actor = self.actors.get(&actor).ok_or(WorldError::MissingActor)?;
         let door = self.doors.get(&id).ok_or(WorldError::MissingActor)?;
-        if actor.cell != door.cell {
-            return Ok((false, false));
-        }
         let position = actor.body.accepted().position();
+        let target = if actor.cell == door.cell {
+            door.position
+        } else {
+            let Some(geometry) = self.geometry.as_ref() else {
+                return Ok((false, false));
+            };
+            door.position
+                + geometry
+                    .frame_offset(actor.cell.0, door.cell.0)
+                    .map_err(PhysicsError::from)?
+        };
         // GDLE WeenieObject::DistanceTo(use_spheres=true) subtracts both
         // collision radii before UseManager::InUseRange compares Float54.
         let actor_radius = actor
@@ -360,19 +371,26 @@ impl World {
             .collision_shape()
             .and_then(|shape| shape.nominal_radius())
             .unwrap_or_else(|| actor.body.collision_radius());
-        let door_radius = self
-            .actors
-            .get(&id)
-            .and_then(|actor| actor.body.collision_shape())
-            .map_or(0.0, |shape| {
-                shape
-                    .nominal_radius()
-                    .unwrap_or_else(|| shape.horizontal_radius())
-            });
-        let center_distance = (door.position - position).length_squared().sqrt();
+        let door_shape = self.actors.get(&id).and_then(|a| a.body.collision_shape());
+        let door_radius = door_shape.map_or(0.0, |shape| {
+            shape
+                .nominal_radius()
+                .unwrap_or_else(|| shape.horizontal_radius())
+        });
+        let center_distance = (target - position).length_squared().sqrt();
+        let in_range = center_distance - actor_radius - door_radius <= range + f32::EPSILON;
+        // Authored origins are at floor height. Cast through the collision
+        // shapes so a floor seam cannot occlude an otherwise reachable door.
+        let actor_height = actor
+            .body
+            .collision_shape()
+            .map_or(0.0, |shape| shape.height());
+        let door_height = door_shape.map_or(0.0, |shape| shape.height());
+        let from = position + Vec3::new(0.0, 0.0, actor_height * 0.5);
+        let to = target + Vec3::new(0.0, 0.0, door_height * 0.5);
         Ok((
-            center_distance - actor_radius - door_radius <= range + f32::EPSILON,
-            self.segment_clear(door.cell, position, door.position, Some(id.0))?,
+            in_range,
+            in_range && self.segment_clear(actor.cell, from, to, Some(id.0))?,
         ))
     }
 
@@ -465,13 +483,20 @@ impl World {
     pub fn register_combatant(
         &mut self,
         actor: EntityId,
-        combatant: Combatant,
+        mut combatant: Combatant,
     ) -> Result<(), WorldError> {
         if !self.actors.contains_key(&actor) {
             return Err(WorldError::MissingActor);
         }
         if self.combatants.contains_key(&actor) {
             return Err(WorldError::DuplicateActor);
+        }
+        if combatant.body_guid().0 == 0 {
+            combatant
+                .stamp_body(self.next_transient_guid()?)
+                .map_err(|_| WorldError::InvalidObjectGuid)?;
+        } else if combatant.profile().player {
+            return Err(WorldError::InvalidObjectGuid);
         }
         self.combatants.insert(actor, combatant);
         Ok(())
@@ -559,9 +584,38 @@ impl World {
             .map(|a| (a.id, a.cell, a.body.accepted()))
     }
     pub fn tick(&mut self) -> Result<(), WorldError> {
+        self.tick_with_landings(|_, _| {})
+    }
+    pub fn tick_with_landings(
+        &mut self,
+        landed: impl FnMut(EntityId, bace_physics::LandingImpact),
+    ) -> Result<(), WorldError> {
+        self.tick_observed(landed, |_, _, _| {})
+    }
+
+    /// Report accepted motion, never an input pose or an attempted sweep.
+    pub fn tick_observed(
+        &mut self,
+        landed: impl FnMut(EntityId, bace_physics::LandingImpact),
+        moved: impl FnMut(EntityId, (CellId, Vec3), (CellId, Vec3)),
+    ) -> Result<(), WorldError> {
+        self.tick_with_entry_permissions(landed, moved, |_, _| false)
+    }
+
+    /// Resolve adjacent restricted cells against the simulation's current
+    /// permission projection. A sweep cannot retain a grant into a later tick.
+    pub fn tick_with_entry_permissions(
+        &mut self,
+        mut landed: impl FnMut(EntityId, bace_physics::LandingImpact),
+        mut moved: impl FnMut(EntityId, (CellId, Vec3), (CellId, Vec3)),
+        permits: impl Fn(EntityId, u32) -> bool,
+    ) -> Result<(), WorldError> {
         self.start_pending_death_motions();
         self.advance_motions()?;
         self.refresh_geometry_dynamic()?;
+        // Both collections are ordered by object ID. Earlier actors' accepted
+        // poses remain visible to later sweeps in the same tick.
+        let mut dynamic_cursor = 0;
         for actor in self.actors.values_mut() {
             if (self
                 .dormant_landblocks
@@ -589,17 +643,14 @@ impl World {
             {
                 actor.body.stop_motion();
             }
+            let before = (actor.cell, actor.body.accepted().position());
             if actor.body.collision_shape().is_some() {
                 let region = self.geometry.as_ref().ok_or(WorldError::MissingGeometry)?;
                 // Pinned ACE Player.InitPhysicsObj keeps IgnoreCollisions on
                 // through the entry pink bubble. Static DAT geometry still
                 // participates; only dynamic actor contacts are suppressed.
                 let pending_entry = self.entry_pending.contains(&actor.id);
-                let dynamics = if pending_entry {
-                    &[][..]
-                } else {
-                    self.geometry_dynamic.as_slice()
-                };
+                let dynamics = (!pending_entry).then_some(&self.geometry_dynamic);
                 let mut allowed = [0u32; 64];
                 let mut count = 0;
                 if let Some(grants) = self.cell_access.get(&actor.id) {
@@ -610,7 +661,24 @@ impl World {
                         }
                     }
                 }
-                match actor.body.step_geometry_with_access(
+                if let Some(cell) = region.cell(actor.cell.0) {
+                    for restriction in cell
+                        .portals
+                        .iter()
+                        .filter_map(|p| region.cell(p.destination)?.restriction)
+                    {
+                        if count == allowed.len() {
+                            break;
+                        }
+                        if !allowed[..count].contains(&restriction)
+                            && permits(actor.id, restriction)
+                        {
+                            allowed[count] = restriction;
+                            count += 1;
+                        }
+                    }
+                }
+                match actor.body.step_geometry_with_indexed_landing(
                     region,
                     actor.cell.0,
                     actor.id.0,
@@ -621,14 +689,18 @@ impl World {
                     // cell-access checks at a portal boundary.
                     pending_entry.then_some(2),
                 ) {
-                    Ok(cell) => {
+                    Ok((cell, impact)) => {
+                        self.geometry_blocked.remove(&actor.id);
                         if actor.cell != CellId(cell) {
                             self.visibility.invalidate();
                         }
                         actor.cell = CellId(cell);
+                        if !pending_entry && let Some(impact) = impact {
+                            landed(actor.id, impact);
+                        }
                     }
                     Err(PhysicsError::Geometry(error)) => {
-                        actor.body.stop_motion();
+                        actor.body.halt_at_geometry_boundary();
                         self.geometry_blocked.insert(actor.id, error);
                         continue;
                     }
@@ -636,14 +708,27 @@ impl World {
                 }
                 let position = actor.body.accepted().position();
                 if let Some(shape) = actor.body.collision_shape() {
-                    for (entry, (sphere, _)) in self
+                    while self
                         .geometry_dynamic
-                        .iter_mut()
-                        .filter(|v| v.object == actor.id.0)
-                        .zip(shape.obstacles())
+                        .as_slice()
+                        .get(dynamic_cursor)
+                        .is_some_and(|entry| entry.object < actor.id.0)
                     {
-                        entry.cell = actor.cell.0;
-                        entry.sphere.center = position + sphere.center;
+                        dynamic_cursor += 1;
+                    }
+                    for (offset, (sphere, _)) in shape.movement_obstacles().enumerate() {
+                        let index = dynamic_cursor + offset;
+                        if self
+                            .geometry_dynamic
+                            .as_slice()
+                            .get(index)
+                            .is_none_or(|entry| entry.object != actor.id.0)
+                        {
+                            break;
+                        }
+                        self.geometry_dynamic
+                            .reposition(index, actor.cell.0, position + sphere.center)
+                            .map_err(PhysicsError::from)?;
                     }
                 }
             } else {
@@ -652,6 +737,10 @@ impl World {
                     .get(&actor.cell)
                     .ok_or(WorldError::MissingGeometry)?;
                 actor.body.step(scene);
+            }
+            let after = (actor.cell, actor.body.accepted().position());
+            if after != before {
+                moved(actor.id, before, after);
             }
         }
         Ok(())
@@ -677,7 +766,7 @@ impl World {
             self.refresh_geometry_dynamic()?;
             let region = self.geometry.as_ref().ok_or(WorldError::MissingGeometry)?;
             let actor = self.actors.get_mut(&id).ok_or(WorldError::MissingActor)?;
-            actor.body.teleport_geometry(
+            actor.body.teleport_geometry_indexed(
                 region,
                 destination.0,
                 position,
@@ -702,6 +791,8 @@ impl World {
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorldError {
+    #[error("invalid or exhausted world object GUID domain")]
+    InvalidObjectGuid,
     #[error("accepted health notification output is full")]
     HealthBackpressure,
     #[error("authoritative vital is reserved by a pending durable operation")]

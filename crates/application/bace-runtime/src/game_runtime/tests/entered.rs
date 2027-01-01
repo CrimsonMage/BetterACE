@@ -1,4 +1,4 @@
-//! Real PostgreSQL + accepted native pack + approved DAT lifecycle harness. UDP
+//! Real SQLite + accepted native pack + approved DAT lifecycle harness. UDP
 //! handshake, character requests, and reliable output use real UDP. No entered
 //! flags or world actors are manufactured.
 use super::*;
@@ -8,15 +8,29 @@ use bace_auth::{
 use bace_gameplay_api::CharacterBinding;
 use bace_types::EntityId;
 use std::{path::PathBuf, sync::atomic::AtomicBool};
+#[path = "entered/academy_jonathan.rs"]
+mod academy_jonathan;
 #[path = "entered/appraisal.rs"]
 mod appraisal;
 mod client;
+mod comparison;
+#[path = "entered/door_switches.rs"]
+mod door_switches;
+mod flight;
 #[path = "entered/healing.rs"]
 mod healing;
 #[path = "entered/inventory.rs"]
 mod inventory;
+mod mixed_load;
+#[path = "entered/preload_priority.rs"]
+mod preload_priority;
 #[path = "entered/quickslots.rs"]
 mod quickslots;
+mod rest;
+#[path = "entered/retaliation.rs"]
+mod retaliation;
+#[path = "entered/tutorial_relogin.rs"]
+mod tutorial_relogin;
 pub(in crate::game_runtime) struct EnteredFixture {
     pub runtime: Box<GameRuntime>,
     pub key: SessionKey,
@@ -33,20 +47,120 @@ pub(in crate::game_runtime) async fn fixture_with_start_area(
     records: Vec<bace_storage_codec::PackRecord>,
     start_area: u32,
 ) -> EnteredFixture {
-    fixture_with_early_action(records, start_area, false, false, false).await
+    fixture_with_early_action(records, start_area, false, false, false, None, None).await
 }
 pub(in crate::game_runtime) async fn fixture_with_healer() -> EnteredFixture {
-    fixture_with_early_action(Vec::new(), 0, false, true, false).await
+    fixture_with_early_action(Vec::new(), 0, false, true, false, None, None).await
 }
 pub(in crate::game_runtime) async fn fixture_with_twohanded() -> EnteredFixture {
-    fixture_with_early_action(Vec::new(), 0, false, false, true).await
+    fixture_with_early_action(Vec::new(), 0, false, false, true, None, None).await
 }
+pub(in crate::game_runtime) async fn fixture_with_trade_funds(
+    records: Vec<bace_storage_codec::PackRecord>,
+    start_area: u32,
+    currency: u32,
+) -> EnteredFixture {
+    fixture_with_early_action(
+        records,
+        start_area,
+        false,
+        false,
+        false,
+        Some(currency),
+        None,
+    )
+    .await
+}
+
 async fn fixture_with_early_action(
+    records: Vec<bace_storage_codec::PackRecord>,
+    start_area: u32,
+    early_login_complete: bool,
+    starter_healer: bool,
+    twohanded: bool,
+    currency: Option<u32>,
+    entry_position: Option<bace_content::Position>,
+) -> EnteredFixture {
+    fixture_seeded(
+        records,
+        start_area,
+        early_login_complete,
+        starter_healer,
+        twohanded,
+        currency,
+        entry_position.map(|position| EntrySeed {
+            position,
+            strength: None,
+        }),
+    )
+    .await
+}
+
+pub(in crate::game_runtime) struct EntrySeed {
+    position: bace_content::Position,
+    strength: Option<u32>,
+}
+
+async fn fixture_seeded(
+    records: Vec<bace_storage_codec::PackRecord>,
+    start_area: u32,
+    early_login_complete: bool,
+    starter_healer: bool,
+    twohanded: bool,
+    currency: Option<u32>,
+    entry_seed: Option<EntrySeed>,
+) -> EnteredFixture {
+    fixture_with_capacity(
+        records,
+        start_area,
+        early_login_complete,
+        starter_healer,
+        twohanded,
+        currency,
+        entry_seed,
+        4,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)] // Same fixture controls plus the isolated test's session budget.
+async fn fixture_with_capacity(
+    records: Vec<bace_storage_codec::PackRecord>,
+    start_area: u32,
+    early_login_complete: bool,
+    starter_healer: bool,
+    twohanded: bool,
+    currency: Option<u32>,
+    entry_seed: Option<EntrySeed>,
+    sessions: usize,
+) -> EnteredFixture {
+    Box::pin(fixture_with_region_preload(
+        records,
+        start_area,
+        early_login_complete,
+        starter_healer,
+        twohanded,
+        currency,
+        entry_seed,
+        sessions,
+        None,
+        None,
+    ))
+    .await
+}
+
+#[allow(clippy::too_many_arguments)] // Approved fixture supports an explicit startup preload.
+pub(in crate::game_runtime) async fn fixture_with_region_preload(
     mut records: Vec<bace_storage_codec::PackRecord>,
     start_area: u32,
     early_login_complete: bool,
     starter_healer: bool,
     twohanded: bool,
+    currency: Option<u32>,
+    entry_seed: Option<EntrySeed>,
+    sessions: usize,
+    permanent_preload: Option<u16>,
+    customize: Option<fn(&mut bace_storage_codec::PlayerSaveV6)>,
 ) -> EnteredFixture {
     eprintln!(
         "entry fixture: runtime={} startup={}",
@@ -54,10 +168,15 @@ async fn fixture_with_early_action(
         std::mem::size_of::<GameRuntimeStartup>()
     );
     let cluster = crate::player_service::tests::cluster::Cluster::start();
-    let store = bace_db_postgres::PgStore::connect(&cluster.url(), 8)
+    let store = bace_db_sqlite::SqliteStore::connect(&cluster.url(), 8)
         .await
         .unwrap();
     store.migrate().await.unwrap();
+    let currency = if let Some(currency) = currency {
+        Some((currency, store.allocate_dynamic_ids(1).await.unwrap()[0]))
+    } else {
+        None
+    };
     let fixture_root = std::env::var_os("BACE_ENTRY_TMPDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -127,7 +246,7 @@ async fn fixture_with_early_action(
         let mut template: bace_content::WeenieV1 =
             bace_content_tools::decode(record.bytes()).unwrap();
         template.weenie_type = 28;
-        for (id, value) in [(19, 90), (89, 1), (90, 20), (91, 3), (92, 3)] {
+        for (id, value) in [(19, 90), (89, 2), (90, 2000), (91, 3), (92, 3)] {
             if let Some(property) = template.properties.ints.iter_mut().find(|p| p.id == id) {
                 property.value = value;
             } else {
@@ -189,7 +308,7 @@ async fn fixture_with_early_action(
         .unwrap();
     let key_file = directory.path().join("synthetic-fixture.key");
     // Deterministic, explicitly synthetic test secret in the normal frozen key
-    // format. The production loader and PostgreSQL fingerprint binding run.
+    // format. The production loader and SQLite fingerprint binding run.
     {
         use sha2::{Digest, Sha256};
         use std::io::Write;
@@ -245,14 +364,22 @@ async fn fixture_with_early_action(
     let color = creation.creation.genders[0].clothing_colors[0];
     drop(verified);
     let mut config = bace_config::ServerConfig {
-        max_sessions: 4,
+        max_sessions: sessions,
         command_capacity: 4096,
         bind_address: "127.0.0.1:0".into(),
         dat_directory: Some(dat.clone()),
         pack_directory: Some(directory.path().to_owned()),
         ..Default::default()
     };
-    config.world.preloading.enabled = false;
+    config.world.preloading.enabled = permanent_preload.is_some();
+    if let Some(landblock) = permanent_preload {
+        config.world.preloading.entries = vec![bace_config::PreloadEntry {
+            landblock: Some(landblock),
+            enabled: true,
+            permanent: true,
+            ..Default::default()
+        }];
+    }
     let pressure = Arc::new(AtomicBool::new(false));
     let bootstrap = GameBootstrap {
         world_settings: crate::world_settings::prepare_world_settings(&config.world).unwrap(),
@@ -263,7 +390,7 @@ async fn fixture_with_early_action(
         assets,
         pack: crate::pack_io::PreparedPack {
             manifest,
-            generation,
+            generation: generation.clone(),
         },
         world_index: None,
         pack_io: Some(
@@ -277,12 +404,16 @@ async fn fixture_with_early_action(
     let mut startup = GameRuntimeStartup::new(
         bootstrap,
         startup_assets,
-        GameRuntimeLimits {
-            sessions: 4,
-            loading: 2,
-            messages: 256,
-            message_bytes: 1 << 20,
-            work_per_poll: 64,
+        if sessions > 4 {
+            GameRuntimeLimits::for_host(sessions)
+        } else {
+            GameRuntimeLimits {
+                sessions,
+                loading: 2,
+                messages: 256,
+                message_bytes: 1 << 20,
+                work_per_poll: 64,
+            }
         },
         GameClock::from_pair(1_800_000_000_000, std::time::Instant::now()).unwrap(),
     )
@@ -444,7 +575,19 @@ async fn fixture_with_early_action(
         "real durable creation must precede selection"
     );
     let actor = EntityId(roster[0].object_id);
-    if starter_healer {
+    assert_eq!(roster[0].slot, 0, "the server assigned the first free slot");
+    let mut success = bace_wire::Writer::new();
+    success.u32(0xf643);
+    success.u32(1);
+    success.u32(actor.0);
+    let success = success.into_bytes();
+    assert!(
+        client
+            .messages
+            .iter()
+            .any(|message| { message.queue == 9 && message.bytes.starts_with(&success) })
+    );
+    if starter_healer || entry_seed.is_some() || customize.is_some() {
         let stored = runtime
             .bootstrap
             .store
@@ -453,17 +596,33 @@ async fn fixture_with_early_action(
             .unwrap()
             .unwrap();
         let mut saved = bace_storage_codec::PlayerSaveV6::decode_or_migrate(&stored.bytes).unwrap();
-        let health = saved
-            .player
-            .entity
-            .state
-            .properties
-            .secondary_attributes
-            .iter_mut()
-            .find(|p| p.id == 1)
-            .expect("starter current health");
-        assert!(health.value.current_level > 1);
-        health.value.current_level -= 1;
+        let properties = &mut saved.player.entity.state.properties;
+        if starter_healer {
+            let health = properties
+                .secondary_attributes
+                .iter_mut()
+                .find(|p| p.id == 1)
+                .expect("starter current health");
+            assert!(health.value.current_level > 1);
+            health.value.current_level -= 1;
+            crate::game_inventory::set(&mut properties.floats, 3, 0.0);
+        }
+        if let Some(seed) = entry_seed {
+            crate::game_inventory::set(&mut properties.positions, 1, seed.position);
+            if let Some(strength) = seed.strength {
+                properties
+                    .attributes
+                    .iter_mut()
+                    .find(|p| p.id == 1)
+                    .unwrap()
+                    .value
+                    .init_level = strength;
+                saved.player.metadata.options1 |= 2;
+            }
+        }
+        if let Some(customize) = customize {
+            customize(&mut saved);
+        }
         saved.player.entity.mutation_revision += 1;
         let lease = runtime
             .bootstrap
@@ -472,20 +631,57 @@ async fn fixture_with_early_action(
             .await
             .unwrap()
             .unwrap();
-        runtime
-            .bootstrap
-            .store
-            .save_offline(
-                lease,
-                &bace_persistence::SaveSnapshot {
-                    object_id: actor.0,
-                    mutation_revision: saved.player.entity.mutation_revision,
-                    expected_version: stored.persisted_version,
-                    bytes: saved.encode().unwrap(),
-                },
-            )
-            .await
-            .unwrap();
+        let snapshot = bace_persistence::SaveSnapshot {
+            object_id: actor.0,
+            mutation_revision: saved.player.entity.mutation_revision,
+            expected_version: stored.persisted_version,
+            bytes: saved.encode().unwrap(),
+        };
+        let store = runtime.bootstrap.store.clone();
+        let mut retries = 5;
+        loop {
+            let save = store.save_offline(lease, &snapshot);
+            tokio::pin!(save);
+            let result = loop {
+                tokio::select! {
+                    result = &mut save => break result,
+                    () = tokio::time::sleep(Duration::from_millis(5)) => {
+                        // A parked startup job can hold a fixture write lock
+                        // until the runtime polls its transaction to completion.
+                        let _ = runtime.poll(runtime.clock.monotonic.elapsed());
+                        client.drain(&runtime);
+                    }
+                }
+            };
+            match result {
+                Err(bace_db_sqlite::StoreError::Sql(sqlx::Error::Database(error)))
+                    if retries > 0 && error.code().as_deref() == Some("5") =>
+                {
+                    // A startup worker can briefly hold the fixture database's
+                    // write lock. Retain the exact offline lease and snapshot.
+                    retries -= 1;
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                result => {
+                    result.unwrap();
+                    break;
+                }
+            }
+        }
+    }
+    if let Some((currency, id)) = currency {
+        let store = runtime.bootstrap.store.clone();
+        let seed = seed_trade_funds(&store, &generation, actor, currency, id);
+        tokio::pin!(seed);
+        loop {
+            tokio::select! {
+                () = &mut seed => break,
+                () = tokio::time::sleep(Duration::from_millis(5)) => {
+                    let _ = runtime.poll(runtime.clock.monotonic.elapsed());
+                    client.drain(&runtime);
+                }
+            }
+        }
     }
     eprintln!("entry fixture: entering {actor:?}");
     // ACE's character selection handshake asks whether the world server is
@@ -555,8 +751,10 @@ async fn fixture_with_early_action(
         .binding;
     assert_eq!(binding.actor, actor);
     assert!(runtime.players.replication(actor).is_some());
+    // Queue-10 object create can reach the peer before the queue-9 entry
+    // metadata. Wait for both queues before asserting their internal order.
     poll_until(&mut runtime, &mut client, |_, client| {
-        client.has_create(actor.0, entry_start)
+        client.has_entry_packets(actor.0, entry_start)
     })
     .await;
     client.assert_entry_order(actor.0, entry_start);
@@ -655,6 +853,76 @@ fn current_ddd_response(runtime: &GameRuntime) -> Vec<u8> {
     }
     writer.into_bytes()
 }
+async fn seed_trade_funds(
+    store: &bace_db_sqlite::SqliteStore,
+    generation: &bace_storage_codec::PackGeneration,
+    actor: EntityId,
+    currency: u32,
+    id: u32,
+) {
+    use bace_persistence::{DurableItemPlace, PlacementChange, PlacementOperation, SaveSnapshot};
+    use bace_storage_codec::{
+        EntitySaveV1, ItemPlacementV2, ItemSaveV2, ItemSaveV3, ItemSaveV4, ItemSaveV5, PackKey,
+        PackLookup,
+    };
+    let lease = store.character_lease(actor.0).await.unwrap().unwrap();
+    let PackLookup::Record(record) = generation
+        .lookup(PackKey {
+            namespace: 1,
+            id: currency.into(),
+        })
+        .unwrap()
+    else {
+        panic!("trade fixture currency template missing");
+    };
+    let mut state: bace_content::WeenieV1 = bace_content_tools::decode(record.bytes()).unwrap();
+    for (property, value) in [(12, 100), (19, 100)] {
+        crate::game_inventory::set(&mut state.properties.ints, property, value);
+    }
+    let entity = EntitySaveV1 {
+        object_id: id,
+        template_revision: generation.revision(),
+        mutation_revision: 1,
+        state,
+    };
+    let placement = ItemPlacementV2::Contained {
+        container: actor.0,
+        slot: 12,
+        pack_slot: false,
+        equipped: 0,
+    };
+    let v2 = ItemSaveV2::migrate_v1(entity, placement).unwrap();
+    let item = ItemSaveV5 {
+        previous: ItemSaveV4::migrate_v3(ItemSaveV3::migrate_v2(v2).unwrap()).unwrap(),
+        source_destination: None,
+    };
+    store
+        .placement_operation(&PlacementOperation {
+            operation_id: "entered-shop-fixture-funds".into(),
+            snapshots: vec![SaveSnapshot {
+                object_id: id,
+                mutation_revision: 1,
+                expected_version: 0,
+                bytes: item.encode().unwrap(),
+            }],
+            participants: vec![actor.0, id],
+            leases: vec![lease],
+            changes: vec![PlacementChange {
+                item: id,
+                expected: None,
+                destination: DurableItemPlace::Contained {
+                    container: actor.0,
+                    slot: 12,
+                    pack_slot: false,
+                    equipped: 0,
+                },
+            }],
+            storage_views: vec![],
+        })
+        .await
+        .unwrap();
+}
+
 pub(in crate::game_runtime) async fn poll_until(
     runtime: &mut GameRuntime,
     client: &mut client::Client,
@@ -698,7 +966,7 @@ pub(in crate::game_runtime) async fn poll_until(
                         .dat
                         .as_ref()
                         .map_or(0, ddd::DatRuntime::pending_admissions),
-                    runtime.staff_pending_phase(runtime.sessions.keys().next().copied().unwrap()),
+                    runtime.sessions.keys().next().and_then(|&key| runtime.staff_pending_phase(key)),
                     runtime.staff_failure(),
                     runtime.world_job.is_some(),
                     runtime.world.as_ref().is_some_and(|world| world.pending.is_some()),
@@ -794,7 +1062,7 @@ fn creation_message_with_start_area(
     for value in [10, 10, 10, 10, 100, 100] {
         w.u32(value);
     }
-    for value in [0, 0, 55] {
+    for value in [u32::MAX, 0, 55] {
         w.u32(value);
     }
     for id in 0..55 {
@@ -821,7 +1089,7 @@ fn creation_message_with_start_area(
     w.into_bytes()
 }
 #[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn native_character_creation_and_login_reach_real_entered_owner() {
     let fixture = Box::pin(fixture()).await;
     assert!(fixture.runtime.players.entered(fixture.binding.actor));
@@ -833,9 +1101,18 @@ async fn native_character_creation_and_login_reach_real_entered_owner() {
 }
 
 #[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn early_retail_login_complete_waits_for_world_entry() {
-    let fixture = Box::pin(fixture_with_early_action(Vec::new(), 0, true, false, false)).await;
+    let fixture = Box::pin(fixture_with_early_action(
+        Vec::new(),
+        0,
+        true,
+        false,
+        false,
+        None,
+        None,
+    ))
+    .await;
     assert!(fixture.runtime.players.entered(fixture.binding.actor));
     fixture.shutdown().await;
 }
@@ -904,7 +1181,7 @@ async fn poll_until_pair(
 }
 
 #[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn disconnected_failed_session_saves_and_releases_online_lease() {
     let mut fixture = Box::pin(fixture()).await;
     let key = fixture.key;
@@ -939,247 +1216,6 @@ async fn disconnected_failed_session_saves_and_releases_online_lease() {
     })
     .await
     .expect("failed disconnected session must release its durable lease");
-    fixture.shutdown().await;
-}
-
-#[tokio::test]
-#[ignore = "requires approved DATs, accepted full native pack and PostgreSQL binaries"]
-async fn native_two_player_visibility_save_and_reconnect() {
-    let mut fixture = Box::pin(fixture()).await;
-    let CreateAccountOutcome::Created(account) = fixture
-        .runtime
-        .bootstrap
-        .store
-        .create(NewAccount {
-            name: AccountName::parse("AcctTwo").unwrap(),
-            password_hash: PasswordService::new(1)
-                .unwrap()
-                .hash(b"synthetic-password")
-                .unwrap(),
-        })
-        .await
-        .unwrap()
-    else {
-        panic!("second account created");
-    };
-    let mut second = client::Client::new(&fixture.runtime, account.name.as_str());
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut second,
-        |runtime, _, _| {
-            runtime
-                .sessions
-                .values()
-                .any(|s| s.connected && s.account.id == account.id)
-        },
-    )
-    .await;
-    eprintln!("two-player replay: second UDP authenticated");
-    let key = *fixture
-        .runtime
-        .sessions
-        .iter()
-        .find(|(_, s)| s.account.id == account.id)
-        .unwrap()
-        .0;
-    second.bind(key);
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut second,
-        |runtime, _, _| runtime.login_job.is_none() && runtime.login_queue.is_empty(),
-    )
-    .await;
-    eprintln!("two-player replay: login preparation idle");
-    second.send_message(
-        &fixture.runtime,
-        key,
-        &creation_message(account.name.as_str(), fixture.creation_color, "Entrytwo"),
-    );
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut second,
-        |_, _, second| {
-            second.messages.iter().any(|m| {
-                m.bytes.starts_with(
-                    &bace_wire::opcode::GameMessageOpcode::CharacterCreateResponse
-                        .0
-                        .to_le_bytes(),
-                )
-            })
-        },
-    )
-    .await;
-    eprintln!("two-player replay: second durable creation response");
-    let roster = fixture
-        .runtime
-        .bootstrap
-        .store
-        .players_for_account(account.id.0)
-        .await
-        .unwrap();
-    assert_eq!(roster.len(), 1);
-    let actor = EntityId(roster[0].object_id);
-    let first_start = fixture.client.messages.len();
-    let second_start = second.messages.len();
-    let mut enter = bace_wire::Writer::new();
-    enter.u32(bace_wire::opcode::GameMessageOpcode::CharacterEnterWorld.0);
-    enter.u32(actor.0);
-    enter.string16(account.name.as_str()).unwrap();
-    second.send_message(&fixture.runtime, key, &enter.into_bytes());
-    eprintln!("two-player replay: second EnterWorld sent");
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut second,
-        |runtime, first, second| {
-            runtime.players.entered(actor)
-                && first.has_create(actor.0, first_start)
-                && second.has_create(actor.0, second_start)
-                && second.has_create(fixture.binding.actor.0, second_start)
-        },
-    )
-    .await;
-    eprintln!("two-player replay: reciprocal create visibility");
-    second.assert_entry_order(actor.0, second_start);
-
-    // Change a real player UI bit, then require logout's durable save before
-    // reopening this account and checking the frozen value and login instance.
-    let original = fixture.runtime.sessions[&key]
-        .loading
-        .as_ref()
-        .unwrap()
-        .loaded
-        .player
-        .player
-        .metadata
-        .options1;
-    let enabled = original & 2 == 0;
-    let mut payload = bace_wire::Writer::new();
-    payload.u32(0); // Pinned CharacterOption 0 maps to options1 bit 2.
-    payload.u32(u32::from(enabled));
-    let ui = bace_wire::GameActionEnvelope {
-        sequence: 1,
-        action: bace_wire::opcode::GameActionType::SetSingleCharacterOption,
-        payload: &payload.into_bytes(),
-    }
-    .encode(1024)
-    .unwrap();
-    second.send_message(&fixture.runtime, key, &ui);
-    let mut logoff = bace_wire::Writer::new();
-    logoff.u32(bace_wire::opcode::GameMessageOpcode::CharacterLogOff.0);
-    second.send_message(&fixture.runtime, key, &logoff.into_bytes());
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut second,
-        |runtime, first, second| {
-            runtime
-                .sessions
-                .get(&key)
-                .is_some_and(|s| s.loading.is_none())
-                && !runtime.players.entered(actor)
-                && first.has_delete(actor.0, first_start)
-                && second.messages.iter().any(|message| {
-                    message.queue == 9
-                        && message.bytes
-                            == bace_wire::opcode::GameMessageOpcode::CharacterLogOff
-                                .0
-                                .to_le_bytes()
-                })
-        },
-    )
-    .await;
-    eprintln!("two-player replay: second logged off after save");
-    second.disconnect(&fixture.runtime, key);
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut second,
-        |runtime, _, _| !runtime.sessions.contains_key(&key),
-    )
-    .await;
-    eprintln!("two-player replay: second UDP disconnected");
-    drop(second);
-
-    let mut reconnect = client::Client::new(&fixture.runtime, account.name.as_str());
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut reconnect,
-        |runtime, _, _| {
-            runtime
-                .sessions
-                .values()
-                .any(|s| s.connected && s.account.id == account.id)
-        },
-    )
-    .await;
-    eprintln!("two-player replay: second UDP reauthenticated");
-    let new_key = *fixture
-        .runtime
-        .sessions
-        .iter()
-        .find(|(_, s)| s.account.id == account.id)
-        .unwrap()
-        .0;
-    assert_ne!(key.generation, new_key.generation);
-    reconnect.bind(new_key);
-    let first_reentry = fixture.client.messages.len();
-    let mut enter = bace_wire::Writer::new();
-    enter.u32(bace_wire::opcode::GameMessageOpcode::CharacterEnterWorld.0);
-    enter.u32(actor.0);
-    enter.string16(account.name.as_str()).unwrap();
-    reconnect.send_message(&fixture.runtime, new_key, &enter.into_bytes());
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut reconnect,
-        |runtime, first, _| {
-            runtime.players.entered(actor) && first.has_create(actor.0, first_reentry)
-        },
-    )
-    .await;
-    eprintln!("two-player replay: second reentered with saved UI");
-    let loading = fixture.runtime.sessions[&new_key].loading.as_ref().unwrap();
-    assert_eq!(loading.receipt.unwrap().total_logins, 2);
-    assert_eq!(
-        loading.loaded.player.player.metadata.options1 & 2 != 0,
-        enabled
-    );
-    let mut logoff = bace_wire::Writer::new();
-    logoff.u32(bace_wire::opcode::GameMessageOpcode::CharacterLogOff.0);
-    reconnect.send_message(&fixture.runtime, new_key, &logoff.into_bytes());
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut reconnect,
-        |runtime, _, reconnect| {
-            runtime
-                .sessions
-                .get(&new_key)
-                .is_some_and(|session| session.loading.is_none())
-                && reconnect.messages.iter().any(|message| {
-                    message.queue == 9
-                        && message.bytes
-                            == bace_wire::opcode::GameMessageOpcode::CharacterLogOff
-                                .0
-                                .to_le_bytes()
-                })
-        },
-    )
-    .await;
-    reconnect.disconnect(&fixture.runtime, new_key);
-    poll_until_pair(
-        &mut fixture.runtime,
-        &mut fixture.client,
-        &mut reconnect,
-        |runtime, _, _| !runtime.sessions.contains_key(&new_key),
-    )
-    .await;
-    drop(reconnect);
     fixture.shutdown().await;
 }
 

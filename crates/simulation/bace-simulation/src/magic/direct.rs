@@ -66,7 +66,7 @@ impl Magic {
         };
         if minimum < 0 || maximum < 0 {
             let mut source = self.live_damage_profile(actor)?;
-            self.compose_damage_wand(actor, &mut source, false)?;
+            self.compose_damage_wand(world, actor, &mut source, false)?;
             if matches!(attempt.origin, CastOrigin::ItemProc { .. }) {
                 source.wand = None;
             }
@@ -93,7 +93,7 @@ impl Magic {
                 maximum: hi,
                 life_damage: None,
                 projectile: false,
-                target_in_combat: !accepted_peace_style(world, target),
+                target_in_combat: world.combatant(target).is_some_and(|c| c.mode() != 1),
                 target_angle_degrees: 0.,
                 rolls: bace_magic::MagicDamageRolls {
                     variance: f64::from(unit(random)?),
@@ -127,6 +127,7 @@ impl Magic {
         }
         let current = vital_after_cost(world, target, entity_vital(vital), actor, cost)?;
         let change = self.native_boost_heal(
+            world,
             attempt.origin,
             target,
             vital,
@@ -151,8 +152,10 @@ impl Magic {
         attempt.random = random.clone();
         Ok(true)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn native_boost_heal(
         &self,
+        world: &World,
         origin: CastOrigin,
         target: EntityId,
         vital: Vital,
@@ -166,7 +169,7 @@ impl Magic {
             return Err(CastRejection::InvalidState);
         }
         let mut source = self.live_damage_profile(actor)?;
-        self.compose_damage_wand(actor, &mut source, false)?;
+        self.compose_damage_wand(world, actor, &mut source, false)?;
         if matches!(origin, CastOrigin::ItemProc { .. }) {
             source.wand = None;
         }
@@ -203,18 +206,28 @@ impl Magic {
     ) -> Result<(f64, f64), CastRejection> {
         let mut drain = 1.;
         let mut boost = 1.;
-        let index = match source_vital {
-            Vital::Health => 8,
-            Vital::Stamina => 9,
-            Vital::Mana => 10,
+        let (index, key) = match source_vital {
+            Vital::Health => (8, 125),
+            Vital::Stamina => (9, 72),
+            Vital::Mana => (10, 74),
+        };
+        // DoTransferSpell calls InqFloat. Use the sequential EnchantFloat
+        // scalar, not the separate f64 details used for damage mitigation.
+        let scalar = |id, key, raw| {
+            let registry = self
+                .registries
+                .get(&id)
+                .ok_or(CastRejection::MissingAssets)?;
+            bace_magic::enchant_physical_quality(registry, 8, key, raw, false)
+                .map(|(_, value)| value.max(0.))
+                .map_err(|_| CastRejection::InvalidState)
         };
         if src != actor {
-            let source = self.live_damage_profile(src)?;
-            let q = source.resistances[index].quality;
-            drain = (q.raw * q.increasing * q.decreasing
-                + q.additive_increasing
-                + q.additive_decreasing)
-                .max(0.);
+            let source = self
+                .damage_profiles
+                .get(&src)
+                .ok_or(CastRejection::MissingAssets)?;
+            drain = scalar(src, key, source.resistances[index].quality.raw)?;
             if source.player {
                 drain = drain.min(f64::from(
                     bace_magic::gdle_natural_resistance(
@@ -226,17 +239,15 @@ impl Magic {
             }
         }
         if dst != actor {
-            let target = self.live_damage_profile(dst)?;
-            // Source switches on the source vital, and uses stamina/mana drain
-            // qualities even for the receiving side of a transfer.
+            let target = self
+                .damage_profiles
+                .get(&dst)
+                .ok_or(CastRejection::MissingAssets)?;
+            // GDLE switches on the source vital even for the receiving side.
             boost = if index == 8 {
-                target.boost_resistances[0]
+                scalar(dst, 71, target.boost_resistances[0])?
             } else {
-                let q = target.resistances[index].quality;
-                (q.raw * q.increasing * q.decreasing
-                    + q.additive_increasing
-                    + q.additive_decreasing)
-                    .max(0.)
+                scalar(dst, key, target.resistances[index].quality.raw)?
             };
         }
         Ok((drain, boost))

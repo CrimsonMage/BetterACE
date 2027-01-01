@@ -3,7 +3,11 @@
 use super::*;
 use bace_gameplay_api::locomotion::*;
 fn casting_kernel() -> (Kernel, CharacterBinding) {
-    let (mut kernel, mut input) = fixture();
+    casting_kernel_in(fixture())
+}
+fn casting_kernel_in(
+    (mut kernel, mut input): (Kernel, PreparedPlayerAdmission),
+) -> (Kernel, CharacterBinding) {
     let mut traits: Vec<_> = input
         .state
         .character
@@ -169,127 +173,309 @@ fn begin(kernel: &mut Kernel, binding: CharacterBinding) {
         })
         .unwrap();
     kernel.step().unwrap();
-    assert!(matches!(
-        kernel.take_cast_outcome().unwrap().result,
-        Ok(CastChange::Started { .. })
-    ));
+    let result = kernel.take_cast_outcome().unwrap().result;
+    assert!(
+        matches!(result, Ok(CastChange::Started { .. })),
+        "{result:?}"
+    );
     while kernel.take_magic_event().is_some() {}
 }
-#[test]
-fn animated_state_during_cast_preserves_slide_and_displacement_fizzles_once() {
-    let (mut kernel, binding) = casting_kernel();
-    begin(&mut kernel, binding);
-    let before = kernel
-        .world()
-        .body(binding.actor)
-        .unwrap()
-        .accepted()
-        .position();
-    kernel
-        .enqueue(Command::Locomotion(LocomotionCommand {
-            correlation: 2,
-            context: context(binding, 2),
-            teleport: 0,
-            request: LocomotionRequest::State(RawLocomotionState {
-                style: 0x80000049,
-                current_hold: 2,
-                forward: (0x45000005, 0, 1.),
-                sidestep: (0, 0, 1.),
-                turn: (0, 0, 1.),
-            }),
-        }))
-        .unwrap();
-    kernel.step().unwrap();
-    assert!(kernel.take_locomotion_outcome().unwrap().result.is_ok());
-    for _ in 0..35 {
-        kernel.step().unwrap();
-        while kernel.take_magic_event().is_some() {}
+fn run() -> RawLocomotionState {
+    RawLocomotionState {
+        style: 0x80000049,
+        current_hold: 2,
+        forward: (0x45000005, 0, 1.),
+        sidestep: (0, 0, 1.),
+        turn: (0, 0, 1.),
     }
-    let after = kernel
-        .world()
-        .body(binding.actor)
-        .unwrap()
-        .accepted()
-        .position();
-    assert!(
-        after.y > before.y + 1.,
-        "accepted animated slide must not be lost behind zero cast root: {before:?} -> {after:?}"
-    );
-    assert_eq!(
-        kernel
-            .world()
-            .vital(binding.actor, EntityVital::Mana)
-            .unwrap()
-            .current,
-        50
-    );
-    for _ in 0..80 {
-        kernel.step().unwrap();
-        while kernel.take_magic_event().is_some() {}
-    }
-    let terminal = kernel.take_cast_outcome().unwrap();
-    assert!(
-        matches!(terminal.result, Ok(CastChange::Completed { .. })),
-        "GDLE movement fizzle ends successfully without applying the spell: {terminal:?}"
-    );
-    assert_eq!(
-        kernel
-            .world()
-            .vital(binding.actor, EntityVital::Mana)
-            .unwrap()
-            .current,
-        45
-    );
 }
+
 #[test]
-fn authenticated_jump_during_cast_debits_stamina_once_and_cancel_preserves_mana() {
+fn running_into_cast_stops_the_existing_drive_and_does_not_resume_it() {
     let (mut kernel, binding) = casting_kernel();
-    begin(&mut kernel, binding);
-    kernel
-        .enqueue(Command::Locomotion(LocomotionCommand {
-            correlation: 2,
-            context: context(binding, 2),
-            teleport: 0,
-            request: LocomotionRequest::Jump { extent: 1. },
-        }))
-        .unwrap();
+    let actor = binding.actor;
     kernel.step().unwrap();
-    let jumped = kernel.take_locomotion_outcome().unwrap();
-    assert!(jumped.result.as_ref().unwrap().stamina.is_some());
-    let stamina = kernel
-        .world()
-        .vital(binding.actor, EntityVital::Stamina)
-        .unwrap()
-        .current;
-    assert!(stamina < 50);
-    kernel
-        .enqueue(Command::Cast {
-            context: context(binding, 3),
-            request: CastRequest::Cancel,
-        })
-        .unwrap();
-    for _ in 0..100 {
+    let input = locomotion::command(binding, 1, LocomotionRequest::State(run()));
+    assert!(kernel.apply_locomotion(input).result.is_ok());
+    kernel.step().unwrap();
+    let body = kernel.world().body(actor).unwrap();
+    assert!(body.has_manual_translation());
+    let before = body.accepted().position();
+    assert!(before.y > 0.);
+    begin(&mut kernel, binding);
+    for _ in 0..120 {
+        let body = kernel.world().body(actor).unwrap();
+        assert!(!body.has_manual_translation());
+        assert_eq!(body.accepted().position(), before);
         kernel.step().unwrap();
         while kernel.take_magic_event().is_some() {}
     }
     assert!(matches!(
         kernel.take_cast_outcome().unwrap().result,
-        Ok(CastChange::Cancelled { .. })
+        Ok(CastChange::Completed { .. })
     ));
     assert_eq!(
         kernel
             .world()
-            .vital(binding.actor, EntityVital::Mana)
+            .vital(actor, EntityVital::Mana)
             .unwrap()
             .current,
-        50
+        49 // The trained conversion fixture spends one mana.
     );
+}
+
+#[test]
+fn authenticated_run_strafe_and_jump_during_windup_do_not_move_or_spend_stamina() {
+    let (mut kernel, binding) = casting_kernel();
+    let actor = binding.actor;
+    begin(&mut kernel, binding);
+    let before = kernel.world().body(actor).unwrap().accepted().position();
+    let mut strafe = run();
+    strafe.forward = (0x41000003, 0, 1.);
+    strafe.sidestep = (0x6500000f, 0, 1.);
+    for (seq, request) in [
+        (2, LocomotionRequest::State(run())),
+        (3, LocomotionRequest::State(strafe)),
+        (4, LocomotionRequest::Jump { extent: 1. }),
+    ] {
+        kernel
+            .enqueue(Command::Locomotion(locomotion::command(
+                binding, seq, request,
+            )))
+            .unwrap();
+        kernel.step().unwrap();
+        let outcome = kernel.take_locomotion_outcome().unwrap();
+        assert_eq!(outcome.result, Err(LocomotionRejection::Busy));
+        let body = kernel.world().body(actor).unwrap();
+        assert_eq!(body.accepted().position(), before);
+        assert!(!body.has_manual_translation());
+        assert!(!body.jump_pending());
+        assert_eq!(
+            kernel
+                .world()
+                .vital(actor, EntityVital::Stamina)
+                .unwrap()
+                .current,
+            50
+        );
+    }
+    for _ in 0..120 {
+        kernel.step().unwrap();
+        while kernel.take_magic_event().is_some() {}
+    }
+    assert!(matches!(
+        kernel.take_cast_outcome().unwrap().result,
+        Ok(CastChange::Completed { .. })
+    ));
     assert_eq!(
         kernel
             .world()
-            .vital(binding.actor, EntityVital::Stamina)
+            .vital(actor, EntityVital::Mana)
             .unwrap()
             .current,
-        stamina
+        49 // The trained conversion fixture spends one mana.
+    );
+    assert_eq!(
+        kernel.world().body(actor).unwrap().accepted().position(),
+        before
+    );
+    assert!(
+        kernel
+            .apply_locomotion(locomotion::command(
+                binding,
+                5,
+                LocomotionRequest::State(run())
+            ))
+            .result
+            .is_ok()
+    );
+}
+
+#[test]
+fn authenticated_jump_blocks_cast_in_same_command_batch_and_while_airborne() {
+    for airborne in [false, true] {
+        let (mut kernel, binding) = casting_kernel();
+        let actor = binding.actor;
+        kernel.step().unwrap();
+        let jump = locomotion::command(binding, 1, LocomotionRequest::Jump { extent: 1. });
+        let stamina = kernel
+            .apply_locomotion(jump)
+            .result
+            .unwrap()
+            .stamina
+            .unwrap()
+            .1;
+        assert!(kernel.world().body(actor).unwrap().jump_pending());
+        if airborne {
+            kernel.step().unwrap();
+            assert!(!kernel.world().body(actor).unwrap().accepted().grounded());
+        }
+        kernel
+            .enqueue(Command::Cast {
+                context: context(binding, 2),
+                request: CastRequest::Targeted {
+                    target: actor,
+                    spell: 100,
+                },
+            })
+            .unwrap();
+        kernel.step().unwrap();
+        assert_eq!(
+            kernel.take_cast_outcome().unwrap().result,
+            Err(CastRejection::Busy)
+        );
+        assert!(!kernel.world().body(actor).unwrap().accepted().grounded());
+        assert_eq!(
+            kernel
+                .world()
+                .vital(actor, EntityVital::Stamina)
+                .unwrap()
+                .current,
+            stamina
+        );
+        assert_eq!(
+            kernel
+                .world()
+                .vital(actor, EntityVital::Mana)
+                .unwrap()
+                .current,
+            50
+        );
+    }
+}
+
+#[test]
+fn cast_turn_ignores_autonomous_yaw_but_fresh_manual_turn_takes_control() {
+    // A fresh press can reclaim control from TurnToObject. A position
+    // observation is never a manual turn command. See bace-magic's turn tests.
+    let target = EntityId(22);
+    let (mut k, binding) = casting_kernel_in(fixture_with_world(|world, geometry| {
+        let shape = CollisionShape::prepare(
+            vec![CollisionSphere {
+                center: Vec3::new(0., 0., 0.5),
+                radius: 0.5,
+            }],
+            0.,
+            0.,
+        )
+        .unwrap()
+        .with_nominal_dimensions(0.5, 1.)
+        .unwrap();
+        let body = Body::spawn_geometry(
+            geometry,
+            GeometrySpawn {
+                cell: 0x100,
+                position: Vec3::new(-5., 0., 0.),
+                shape: Arc::new(shape),
+                capabilities: bace_motion::Capabilities {
+                    speed: 5.,
+                    jump_impulse: 5.,
+                },
+                heading: 0.,
+                maximum_turn_rate: 3.,
+            },
+        )
+        .unwrap();
+        world
+            .insert(Actor {
+                id: target,
+                cell: CellId(0x100),
+                body,
+            })
+            .unwrap();
+        world
+            .register_combatant(
+                target,
+                Combatant::new(CombatantProfile {
+                    maximum_health: 100,
+                    melee_damage: 1,
+                    melee_range: 2.,
+                    attack_duration: 1.,
+                    strike_offsets: vec![0.5],
+                    player: false,
+                })
+                .unwrap()
+                .with_resources(
+                    Some(VitalPool {
+                        current: 100,
+                        maximum: 100,
+                    }),
+                    Some(VitalPool {
+                        current: 100,
+                        maximum: 100,
+                    }),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }));
+    k.register_magic_caster(
+        target,
+        MagicCaster {
+            player: false,
+            known_spells: Default::default(),
+            school_skills: [0; 5],
+            magic_defense: 0,
+            mana_conversion: 0,
+            components_required: false,
+            safe_components: false,
+        },
+    )
+    .unwrap();
+    k.register_magic_damage_profile(target, bace_magic::MagicDamageProfile::neutral(false))
+        .unwrap();
+    k.enqueue(Command::Cast {
+        context: context(binding, 1),
+        request: CastRequest::Targeted { target, spell: 100 },
+    })
+    .unwrap();
+    k.step().unwrap();
+    let started = k.take_cast_outcome().unwrap().result;
+    assert!(
+        matches!(started, Ok(CastChange::Started { .. })),
+        "{started:?}"
+    );
+    let turn = k
+        .world()
+        .body(binding.actor)
+        .unwrap()
+        .server_turn()
+        .expect("admitted spell turn");
+    let submit = |k: &mut Kernel, sequence, request| {
+        let outcome = k.apply_locomotion(LocomotionCommand {
+            correlation: u64::from(sequence),
+            context: context(binding, sequence),
+            teleport: 0,
+            manual_heading: Some(0.5),
+            request,
+        });
+        assert!(outcome.result.is_ok(), "{outcome:?}");
+    };
+    submit(&mut k, 2, LocomotionRequest::ObservePosition);
+    let body = k.world().body(binding.actor).unwrap();
+    assert_eq!(body.server_turn(), Some(turn));
+    assert!(body.accepted().heading_radians() < 0.3);
+    submit(
+        &mut k,
+        3,
+        LocomotionRequest::State(RawLocomotionState {
+            style: 0x80000049,
+            current_hold: 0,
+            forward: (0x41000003, 0, 1.),
+            sidestep: (0, 0, 1.),
+            turn: (0x6500000d, 0, 1.),
+        }),
+    );
+    let body = k.world().body(binding.actor).unwrap();
+    assert!(body.server_turn().is_none());
+    assert!(body.manual_turning());
+    assert_eq!(body.accepted().heading_radians(), 0.5);
+    k.step().unwrap();
+    assert!(
+        k.world()
+            .body(binding.actor)
+            .unwrap()
+            .server_turn()
+            .is_none()
     );
 }

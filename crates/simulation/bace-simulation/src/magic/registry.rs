@@ -20,7 +20,7 @@ impl Magic {
     ) -> Result<(), (CastRejection, EnchantmentRegistry)> {
         let error = if actor.0 == 0 || actor.0 == u32::MAX || self.registries.contains_key(&actor) {
             Some(CastRejection::InvalidState)
-        } else if self.registries.len() >= 4096 {
+        } else if !self.registry_room(1) {
             Some(CastRejection::Capacity)
         } else if !now.is_finite()
             || now < self.current_time
@@ -330,14 +330,16 @@ impl Magic {
             return;
         }
         self.current_time = now;
-        for (&actor, registry) in &mut self.registries {
-            let clock = self
-                .registry_clocks
-                .get_mut(&actor)
-                .expect("registry clock admitted atomically");
+        // Most clocks are idle between five-second boundaries. Touch the
+        // larger registry only when its clock actually owes a pulse.
+        for (&actor, clock) in &mut self.registry_clocks {
             if !clock.active || clock.reserved || clock.error.is_some() || now < clock.next_due {
                 continue;
             }
+            let registry = self
+                .registries
+                .get_mut(&actor)
+                .expect("registry clock admitted atomically");
             let pulse = if self.damage_profiles.contains_key(&actor) {
                 match super::periodic_native::native_pulse(
                     actor,

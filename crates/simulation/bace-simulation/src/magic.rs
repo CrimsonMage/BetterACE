@@ -1,6 +1,9 @@
 //! Single-owner magic integration over admitted prepared spells and accepted world
 //! state. Synthetic same-cell geometry remains explicitly separate from stock
 //! client / full AC transition qualification.
+mod activation;
+pub use activation::ItemActivation;
+pub(crate) use activation::ItemCast;
 mod admission;
 mod damage;
 mod direct;
@@ -29,6 +32,7 @@ mod style_entry;
 pub use components::MagicResourceCommit;
 mod effects;
 mod fellowship;
+mod mana_cost;
 mod monsters;
 mod motion;
 mod npc_registry_restore;
@@ -61,6 +65,7 @@ pub(crate) mod portals;
 mod projectile_launch;
 mod projectiles;
 mod registry;
+mod rings;
 mod specializations;
 pub use specializations::MagicDefenseProfile;
 #[cfg(test)]
@@ -179,6 +184,7 @@ pub enum MagicEvent {
         entries: Vec<(u32, u16)>,
     },
     ProjectileCreated {
+        guid: bace_types::ObjectGuid,
         actor: EntityId,
         launch: Option<Arc<bace_gameplay_api::visibility::AcceptedProjectileLaunch>>,
         effect_intensity: f32,
@@ -189,11 +195,13 @@ pub enum MagicEvent {
         velocity: Vec3,
     },
     ProjectileExploded {
+        guid: bace_types::ObjectGuid,
         actor: EntityId,
         tick: u64,
         spell: u32,
     },
     ProjectileRemoved {
+        guid: bace_types::ObjectGuid,
         actor: EntityId,
         tick: u64,
     },
@@ -230,6 +238,7 @@ pub enum MagicEvent {
     },
     /// Remains pending until the owning inventory service confirms consumption.
     ComponentsRequired {
+        item_mana: bool,
         cast: u64,
         actor: EntityId,
         requirements: Vec<(u32, u32)>,
@@ -251,6 +260,8 @@ struct Motion {
     completion: Option<bool>,
 }
 struct Attempt {
+    item_cast: Option<ItemCast>,
+    player_mana_cost: u32,
     item_target: Option<item_targets::ItemSpellTarget>,
     cast_skill: u32,
     pending_direct: Option<direct::PendingDirectDamage>,
@@ -265,7 +276,7 @@ struct Attempt {
     random: RandomStream,
     resources: Option<ResourcePlan>,
     motion: Option<Motion>,
-    turn_target: Option<EntityId>,
+    turn_heading: Option<f32>,
     turn_control: Option<TurnControl>,
     cast: u64,
     components_confirmed: bool,
@@ -295,6 +306,8 @@ struct PendingProjectileDamage {
     sigils: Vec<bace_magic::MagicItemProc>,
 }
 struct Flying {
+    ring: Option<rings::RingRay>,
+    guid: bace_types::ObjectGuid,
     proc_parent: Option<(CastOrigin, u8)>,
     pending_damage: Option<PendingProjectileDamage>,
     launch_wand: Option<bace_magic::MagicWand>,
@@ -318,6 +331,7 @@ pub(crate) struct Magic {
     object_casters: BTreeMap<EntityId, Arc<bace_content::WeenieV1>>,
     server_mana: BTreeMap<EntityId, bool>,
     spell_categories: BTreeMap<u32, u32>,
+    mana_modifiers: BTreeMap<u32, u32>,
     recovery: BTreeMap<EntityId, bace_magic::CastRecoveryClock>,
     component_operations: BTreeMap<u64, MagicResourceCommit>,
     actor_components: BTreeMap<(EntityId, u32), Arc<PreparedMagicSpell>>,
@@ -326,7 +340,7 @@ pub(crate) struct Magic {
     vitae_template: Option<EnchantmentEntry>,
     vitae_sequences: BTreeMap<EntityId, u64>,
     vitae_removals: BTreeMap<EntityId, (f64, u64)>,
-    monster_ai: BTreeMap<EntityId, (bace_ai::MonsterSpellcasting, u64)>,
+    monster_ai: BTreeMap<EntityId, monsters::MonsterBook>,
     defense_profiles: BTreeMap<EntityId, MagicDefenseProfile>,
     damage_profiles: BTreeMap<EntityId, bace_magic::MagicDamageProfile>,
     damage_wands: BTreeMap<u32, (bace_magic::MagicWand, Option<EntityId>)>,
@@ -349,6 +363,7 @@ pub(crate) struct Magic {
     actor_scratch: Vec<EntityId>,
     projectile_scratch: Vec<EntityId>,
     registries: BTreeMap<EntityId, EnchantmentRegistry>,
+    registry_limit: usize,
     registry_clocks: BTreeMap<EntityId, registry::RegistryClock>,
     enchantment_metadata: BTreeMap<u32, EnchantmentMetadata>,
     heartbeat_scratch: Vec<(u32, u16)>,
@@ -357,8 +372,11 @@ pub(crate) struct Magic {
     periodic: VecDeque<periodic::PeriodicPulse>,
     periodic_profiles: BTreeMap<EntityId, PeriodicDefenseProfile>,
     flying: BTreeMap<EntityId, Flying>,
+    rings: BTreeMap<bace_types::ObjectGuid, rings::RingCast>,
     ids: VecDeque<EntityId>,
     events: VecDeque<MagicEvent>,
+    direct_spell_resists: VecDeque<resist_notices::DirectSpellResistance>,
+    direct_spell_resist_overflow: usize,
     outcomes: VecDeque<CastOutcome>,
     server_outcomes: VecDeque<ServerCastOutcome>,
     server_sequences: BTreeMap<(EntityId, u8), u64>,
@@ -378,6 +396,7 @@ impl Magic {
             object_casters: BTreeMap::new(),
             server_mana: BTreeMap::new(),
             spell_categories: BTreeMap::new(),
+            mana_modifiers: BTreeMap::new(),
             recovery: BTreeMap::new(),
             component_operations: BTreeMap::new(),
             actor_components: BTreeMap::new(),
@@ -406,6 +425,7 @@ impl Magic {
             actor_scratch: Vec::new(),
             projectile_scratch: Vec::new(),
             registries: BTreeMap::new(),
+            registry_limit: 4096,
             registry_clocks: BTreeMap::new(),
             enchantment_metadata: BTreeMap::new(),
             heartbeat_scratch: Vec::with_capacity(4096),
@@ -414,8 +434,11 @@ impl Magic {
             periodic: VecDeque::with_capacity(capacity),
             periodic_profiles: BTreeMap::new(),
             flying: BTreeMap::new(),
+            rings: BTreeMap::new(),
             ids: VecDeque::with_capacity(capacity),
             events: VecDeque::with_capacity(capacity),
+            direct_spell_resists: VecDeque::new(),
+            direct_spell_resist_overflow: 0,
             outcomes: VecDeque::with_capacity(capacity),
             server_outcomes: VecDeque::with_capacity(capacity),
             server_sequences: BTreeMap::new(),
@@ -426,6 +449,13 @@ impl Magic {
             synthetic_cast_timing: false,
             random: None,
         }
+    }
+    pub(crate) fn with_registry_limit(mut self, limit: usize) -> Self {
+        self.registry_limit = limit;
+        self
+    }
+    fn registry_room(&self, count: usize) -> bool {
+        count <= self.registry_limit.saturating_sub(self.registries.len())
     }
     pub(crate) fn configure_random(&mut self, root: RandomRoot) -> Result<(), CastRejection> {
         self.configure_random_shared(Arc::new(root))
@@ -461,40 +491,6 @@ impl Magic {
     pub(crate) fn reserves_identity(&self, id: EntityId) -> bool {
         self.ids.contains(&id) || self.flying.contains_key(&id)
     }
-    pub(crate) fn projectile_id_capacity(&self) -> (usize, usize) {
-        (self.ids.len(), self.capacity)
-    }
-    pub(crate) fn preflight_projectile_ids(
-        &self,
-        ids: &[EntityId],
-        world: &World,
-    ) -> Result<(), CastRejection> {
-        if ids.len() > 64 || ids.len() > self.capacity.saturating_sub(self.ids.len()) {
-            return Err(CastRejection::Capacity);
-        }
-        if ids.windows(2).any(|p| p[0] >= p[1])
-            || ids
-                .iter()
-                .any(|id| id.0 == 0 || world.contains_identity(*id) || self.reserves_identity(*id))
-        {
-            return Err(CastRejection::InvalidState);
-        }
-        Ok(())
-    }
-    pub(crate) fn supply_projectile_id(
-        &mut self,
-        id: EntityId,
-        world: &World,
-    ) -> Result<(), CastRejection> {
-        if id.0 == 0 || world.contains_identity(id) || self.reserves_identity(id) {
-            return Err(CastRejection::InvalidState);
-        }
-        if self.ids.len() >= self.capacity {
-            return Err(CastRejection::Capacity);
-        }
-        self.ids.push_back(id);
-        Ok(())
-    }
     pub(crate) fn can_accept(&self) -> bool {
         self.events.len() < self.capacity
             && self.outcomes.len() < self.capacity
@@ -506,6 +502,30 @@ impl Magic {
     }
     pub(crate) fn take_event(&mut self) -> Option<MagicEvent> {
         self.events.pop_front()
+    }
+    /// The caller retains a coalesced update on backpressure. Replication
+    /// fences each pool separately by player incarnation and vital revision.
+    pub(crate) fn try_queue_regeneration(
+        &mut self,
+        actor: EntityId,
+        incarnation: u64,
+        vital: EntityVital,
+        before: u32,
+        after: u32,
+        revision: u64,
+    ) -> bool {
+        if self.events.len() == self.capacity {
+            return false;
+        }
+        self.events.push_back(MagicEvent::Vital {
+            actor,
+            incarnation,
+            vital,
+            before,
+            after,
+            revision,
+        });
+        true
     }
     pub(crate) fn take_outcome(&mut self) -> Option<CastOutcome> {
         self.outcomes.pop_front()
@@ -608,7 +628,7 @@ impl Magic {
                         .map_err(|_| CastRejection::MissingActor)?
                         .stop_motion();
                 }
-                attempt.turn_target = None;
+                attempt.turn_heading = None;
                 attempt.motion = Some(Motion {
                     sequence,
                     motion,
@@ -631,7 +651,6 @@ impl Magic {
                 {
                     return Err(CastRejection::MissingAssets);
                 }
-                attempt.turn_target = Some(EntityId(target));
                 let (cell, accepted) = world
                     .actor_state(attempt.origin.actor())
                     .map_err(|_| CastRejection::MissingActor)?;
@@ -639,20 +658,22 @@ impl Magic {
                     .actor_in_frame(EntityId(target), cell)
                     .map_err(|_| CastRejection::InvalidTarget)?;
                 let offset = target_position - accepted.position();
-                let delta = heading_delta(accepted.heading_radians(), (-offset.x).atan2(offset.y))
+                let desired = (-offset.x).atan2(offset.y);
+                let delta = heading_delta(accepted.heading_radians(), desired)
                     .map_err(|_| CastRejection::InvalidState)?;
                 let control = world
                     .next_server_control(attempt.origin.actor())
                     .map_err(|_| CastRejection::InvalidState)?;
-                world
+                let body = world
                     .body_mut(attempt.origin.actor())
-                    .map_err(|_| CastRejection::MissingActor)?
-                    .begin_server_turn(
-                        accepted.epoch(),
-                        control,
-                        TurnIntent::new(delta.signum()).map_err(|_| CastRejection::InvalidState)?,
-                    )
+                    .map_err(|_| CastRejection::MissingActor)?;
+                let intent = motion::cast_turn_intent(body.maximum_turn_rate(), delta)?;
+                // GDLE MovementParameters defaults stop_completely to true.
+                // TurnToObject supersedes the old input, never a future press.
+                body.stop_motion_to_ready();
+                body.begin_server_turn(accepted.epoch(), control, intent)
                     .map_err(|_| CastRejection::InvalidState)?;
+                attempt.turn_heading = Some(desired);
                 // GDLE BeginNextMotion: default MovementParameters with
                 // modify_interpreted_state cleared; the accepted control owner
                 // supplies renderer evidence for the same physical turn.
@@ -682,7 +703,15 @@ impl Magic {
                 intensity,
                 ..
             } => {
-                attempt.peace_fizzle = Some((mana_cost, intensity, false));
+                attempt.peace_fizzle = Some((
+                    if attempt.item_cast.is_some() {
+                        0
+                    } else {
+                        mana_cost
+                    },
+                    intensity,
+                    false,
+                ));
                 self.flush_peace_fizzle(attempt, world, now)?;
             }
             CastSignal::MovementFizzle {
@@ -690,7 +719,15 @@ impl Magic {
                 intensity,
                 ..
             } => {
-                attempt.peace_fizzle = Some((mana_cost, intensity, true));
+                attempt.peace_fizzle = Some((
+                    if attempt.item_cast.is_some() {
+                        0
+                    } else {
+                        mana_cost
+                    },
+                    intensity,
+                    true,
+                ));
                 self.flush_peace_fizzle(attempt, world, now)?;
             }
             CastSignal::Finished { error, .. } => {
@@ -869,37 +906,7 @@ impl Magic {
                         if attempt.origin.instant() {
                             observation.peace_mode = false;
                         }
-                        if let (Some(target), Some(control)) =
-                            (attempt.turn_target, attempt.turn_control)
-                            && let Ok((cell, state)) = world.actor_state(actor)
-                            && let Ok((target_position, _)) = world.actor_in_frame(target, cell)
-                        {
-                            let still_owned = world
-                                .body(actor)
-                                .is_ok_and(|body| body.server_turn() == Some(control));
-                            let offset = target_position - state.position();
-                            let desired = (-offset.x).atan2(offset.y);
-                            let delta =
-                                heading_delta(state.heading_radians(), desired).unwrap_or(0.0);
-                            if !still_owned {
-                                attempt.turn_target = None;
-                                attempt.turn_control = None;
-                            } else if delta.abs() <= 0.02 {
-                                if let Ok(body) = world.body_mut(actor) {
-                                    body.finish_server_turn(control);
-                                }
-                                attempt.turn_target = None;
-                                attempt.turn_control = None;
-                                observation.turning_to_target = false;
-                            } else if let Ok(body) = world.body_mut(actor) {
-                                let _ = body.continue_server_turn(
-                                    state.epoch(),
-                                    control,
-                                    TurnIntent::new(delta.signum()).expect("finite signed delta"),
-                                );
-                                observation.turning_to_target = true;
-                            }
-                        }
+                        attempt.advance_cast_turn(world, &mut observation);
                         let signal = if peace {
                             attempt.driver.update(now, observation).map_err(rejection)
                         } else if let Some(motion) = &attempt.motion

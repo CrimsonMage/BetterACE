@@ -3,10 +3,14 @@
 mod admission;
 mod archive;
 pub use admission::{NpcScriptIdentity, PreparedNpcScriptSource};
+pub(crate) mod enlightenment;
 mod handin;
 mod host;
+mod monster_emotes;
+pub use enlightenment::NpcEnlightenmentSnapshot;
 mod idle;
 mod inventory_snapshot;
+mod portal_quest;
 pub use archive::{NpcSourceArchive, NpcSourceLocation};
 pub use inventory_snapshot::NpcSourceInventorySnapshot;
 mod signals;
@@ -105,6 +109,7 @@ pub struct NpcInventoryTicket {
     pub character_revision: u64,
     pub npc: NpcProposal,
     pub inventory: crate::InventoryTicket,
+    pub enlightenment: Option<NpcEnlightenmentSnapshot>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct NpcSpellbookTicket {
@@ -189,6 +194,7 @@ pub(crate) struct NativeInvocation {
 }
 pub(crate) struct Npcs {
     durable_dirty: std::collections::BTreeSet<EntityId>,
+    pub(crate) keep_source_inventory_resident: bool,
     pub(crate) source_inventory: BTreeMap<EntityId, NpcSourceInventorySnapshot>,
     pub(crate) deletion_retired: std::collections::BTreeSet<u64>,
     pub(crate) deletion_committed: std::collections::BTreeSet<u64>,
@@ -207,6 +213,7 @@ pub(crate) struct Npcs {
     pub(crate) spell_catalog: Option<std::collections::BTreeSet<u32>>,
     pub(crate) moves: BTreeMap<u64, NpcMoveState>,
     pub(crate) inventory_services: BTreeMap<u64, NpcInventoryTicket>,
+    pub(crate) enlightenments: BTreeMap<u64, enlightenment::NpcEnlightenmentHold>,
     pub(crate) cast_services: BTreeMap<u64, NpcProposal>,
     pub(crate) cast_completions: BTreeMap<u64, bace_gameplay_api::ServerCastOutcome>,
     pub(crate) motion_services:
@@ -229,10 +236,17 @@ pub(crate) struct Npcs {
     capacity: usize,
     next_ticket: u64,
     ticket_limit: u64,
+    monster_emote_ids: monster_emotes::MonsterEmoteIds,
     scratch: Vec<EntityId>,
     resumed: Vec<u64>,
 }
 impl Npcs {
+    pub(crate) fn unix_seconds_at(&self, tick: u64) -> Result<u32, NpcFailure> {
+        self.epoch
+            .ok_or(NpcFailure::MissingContent)?
+            .checked_add(u32::try_from(tick / 30).map_err(|_| NpcFailure::InvalidInput)?)
+            .ok_or(NpcFailure::InvalidInput)
+    }
     pub(crate) fn player_use_radius(&self, source: EntityId) -> Option<f32> {
         self.sources.get(&source).map(|state| state.use_radius)
     }
@@ -252,10 +266,9 @@ impl Npcs {
         name: &str,
         now: i32,
     ) -> Result<bace_gameplay_api::GeneratorEventState, bace_world_events::EventError> {
-        let Some(state) = self.events.state(name) else {
+        let Some(enabled) = self.events.enabled(name) else {
             return Ok(bace_gameplay_api::GeneratorEventState::Missing);
         };
-        let enabled = state != bace_world_events::EventState::Disabled;
         let started = self.events.started(name, now)?;
         Ok(bace_gameplay_api::GeneratorEventState::Available { enabled, started })
     }
@@ -264,6 +277,7 @@ impl Npcs {
         let capacity = capacity.min(4096);
         Self {
             durable_dirty: Default::default(),
+            keep_source_inventory_resident: false,
             source_inventory: BTreeMap::new(),
             deletion_retired: std::collections::BTreeSet::new(),
             deletion_committed: std::collections::BTreeSet::new(),
@@ -281,6 +295,7 @@ impl Npcs {
             spell_catalog: None,
             moves: BTreeMap::new(),
             inventory_services: BTreeMap::new(),
+            enlightenments: BTreeMap::new(),
             cast_services: BTreeMap::new(),
             cast_completions: BTreeMap::new(),
             motion_services: BTreeMap::new(),
@@ -303,6 +318,7 @@ impl Npcs {
             capacity,
             next_ticket: 0,
             ticket_limit: u64::MAX,
+            monster_emote_ids: Default::default(),
             scratch: Vec::with_capacity(capacity),
             resumed: Vec::with_capacity(capacity),
         }
@@ -381,14 +397,21 @@ impl Npcs {
         actor: EntityId,
         quests: QuestRegistry,
     ) -> Result<(), NpcFailure> {
+        self.validate_quest_registration(actor)?;
+        self.quests.insert(actor, quests);
+        Ok(())
+    }
+    pub(crate) fn validate_quest_registration(&self, actor: EntityId) -> Result<(), NpcFailure> {
         if self.quests.contains_key(&actor) {
             return Err(NpcFailure::Conflict);
         }
         if self.quests.len() >= 4096 {
             return Err(NpcFailure::Capacity);
         }
-        self.quests.insert(actor, quests);
         Ok(())
+    }
+    pub(crate) fn remove_player_quests(&mut self, actor: EntityId) {
+        self.quests.remove(&actor);
     }
     pub(crate) fn has_active(&self) -> bool {
         self.sources.values().any(|s| s.manager.busy()) || !self.pending.is_empty()
@@ -647,7 +670,7 @@ impl Npcs {
         }
         let completion = pending.completion;
         if !pending.adopted {
-            let aggregate = match &receipt.effect {
+            let mut aggregate = match &receipt.effect {
                 NpcEffect::Property {
                     actor, aggregate, ..
                 }
@@ -675,6 +698,19 @@ impl Npcs {
                 } => characters
                     .adopt_contract(*actor, *before_revision, change.clone())
                     .map_err(|_| NpcFailure::Conflict)?,
+                NpcEffect::Property {
+                    actor,
+                    change,
+                    aggregate: Some(_),
+                } if change.family == bace_entity::PropertyFamily::Int64
+                    && matches!(change.stat, 6 | 7) =>
+                {
+                    characters
+                        .adopt_luminance_property(*actor, change)
+                        .map_err(|_| NpcFailure::Conflict)?;
+                    // Progression has already advanced the aggregate revision.
+                    aggregate = None;
+                }
                 NpcEffect::Property { actor, change, .. } => {
                     let properties = if let Some(properties) = world.properties_mut(*actor) {
                         properties

@@ -225,6 +225,7 @@ pub(super) fn bind(
                 &items,
                 creature,
                 shapes,
+                &spells.table,
             )?
         } else {
             crate::generator_equipment::prepare_creature_loadout_with_enchantments(

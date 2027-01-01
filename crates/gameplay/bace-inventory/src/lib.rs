@@ -55,4 +55,7 @@ pub use wield_slots::{
 mod npc_grants;
 pub use npc_grants::{propose_npc_grants, propose_npc_inspection};
 mod vendor_purchase;
-pub use vendor_purchase::{propose_vendor_purchase, select_vendor_currency_debits};
+pub use vendor_purchase::{
+    propose_housing_checkout, propose_vendor_purchase, propose_vendor_sale,
+    select_vendor_currency_debits,
+};

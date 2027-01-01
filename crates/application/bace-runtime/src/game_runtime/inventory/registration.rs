@@ -4,8 +4,11 @@ use super::*;
 use bace_inventory::ItemPlace;
 use bace_storage_codec::ItemPlacementV2;
 impl GameRuntime {
-    pub(super) fn register_inventory_world_sources(&mut self) -> Result<bool, String> {
-        let Some(pending) = self.inventory.pending.as_mut() else {
+    pub(super) fn register_inventory_world_sources(
+        &mut self,
+        lane: &mut InventoryLane,
+    ) -> Result<bool, String> {
+        let Some(pending) = lane.pending.as_mut() else {
             return Ok(true);
         };
         let Some(completion) = pending.completion.as_ref().filter(|c| c.committed) else {
@@ -98,6 +101,41 @@ impl GameRuntime {
             }
         }
         world.regions.forget_inventory_sources(&acquired)?;
+        if let Some(view) = completion.work.operation.storage_fence
+            && matches!(
+                view.container.kind,
+                bace_simulation::HouseContainerKind::Hook { .. }
+            )
+        {
+            let hook = view.container.id;
+            let root = world
+                .regions
+                .world_item_source(hook)
+                .ok_or("missing committed hook")?;
+            let children = world.regions.container_children(hook)?;
+            let child = match children.as_slice() {
+                [] => None,
+                [child] => Some(&child.item.entity.state),
+                _ => return Err("multiple committed items on one hook".into()),
+            };
+            let appearance = pending
+                .prepared
+                .as_ref()
+                .and_then(|p| p.appearance.as_ref())
+                .ok_or("missing hook appearance closure")?;
+            let character = self
+                .character_assets
+                .as_ref()
+                .ok_or("missing hook character assets")?;
+            let description = crate::visibility_assets::hook_description(
+                hook,
+                &root.item.entity.state,
+                child,
+                &appearance.borrowed(character.char_gen()),
+            )?;
+            self.visibility.service.update_hook(description)?;
+            self.apply_hook_visibility(view.container.house, true)?;
+        }
         pending.sources_registered = true;
         Ok(true)
     }

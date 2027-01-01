@@ -221,10 +221,7 @@ pub fn prepare_inventory_item(
     let bytes = bace_content_tools::compile_template(&stack_identity).map_err(|e| e.to_string())?;
     let hash = Sha256::digest(&bytes);
     let item = InventoryItem {
-        structure: int(92)
-            .map(u32::try_from)
-            .transpose()
-            .map_err(|_| "negative structure")?,
+        structure: crate::game_inventory::structure(template)?,
         id,
         revision,
         template: template.weenie_id,
@@ -246,6 +243,12 @@ pub fn prepare_inventory_item(
         wield_requirements_met: false,
     };
     let container = if is_container {
+        let corpse_capacity = |property, fallback| match int(property) {
+            // Pinned GDLE CContainerWeenie::ApplyQualityOverrides applies
+            // these defaults to the authored corpse's negative capacities.
+            Some(-1) if template.weenie_type == 14 => Ok(fallback),
+            _ => positive(property, 0),
+        };
         let creature_capacity = |property| match int(property).unwrap_or(0) {
             -1 => Ok(0),
             value => u32::try_from(value).map_err(|_| "invalid creature container capacity"),
@@ -257,12 +260,12 @@ pub fn prepare_inventory_item(
             slots: if is_creature {
                 creature_capacity(6)?
             } else {
-                positive(6, 0)?
+                corpse_capacity(6, 120)?
             },
             pack_slots: if is_creature {
                 creature_capacity(7)?
             } else {
-                positive(7, 0)?
+                corpse_capacity(7, 10)?
             },
             burden_limit: if is_creature {
                 u64::MAX

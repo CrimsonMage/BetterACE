@@ -116,6 +116,13 @@ async fn complete(runtime: &mut GameRuntime) {
 async fn missing_assets_disconnect_retains_allocations_until_exact_cold_failure() {
     let (_cluster, _dir, mut runtime) = super::super::tests::fixture::fixture().await;
     let (key, account) = account(&mut runtime).await;
+    let first = runtime
+        .bootstrap
+        .store
+        .allocate_dynamic_ids(1)
+        .await
+        .unwrap()[0]
+        + 1;
     assert!(matches!(
         runtime.handle_creation_message(key, &message(1)).unwrap(),
         CreationIngress::Accepted
@@ -132,6 +139,15 @@ async fn missing_assets_disconnect_retains_allocations_until_exact_cold_failure(
         .unwrap();
     assert!(runtime.sessions.contains_key(&key));
     complete(&mut runtime).await;
+    assert_eq!(
+        runtime
+            .bootstrap
+            .store
+            .allocate_dynamic_ids(1)
+            .await
+            .unwrap(),
+        [first]
+    );
     assert!(
         runtime
             .bootstrap
@@ -158,6 +174,13 @@ async fn missing_assets_disconnect_retains_allocations_until_exact_cold_failure(
 async fn actual_creation_commits_after_disconnect_and_before_success() {
     let (_cluster, _dir, mut runtime) = super::super::tests::fixture::fixture().await;
     let (key, account) = account(&mut runtime).await;
+    let first = runtime
+        .bootstrap
+        .store
+        .allocate_dynamic_ids(1)
+        .await
+        .unwrap()[0]
+        + 1;
     let path = std::path::PathBuf::from(std::env::var_os("BACE_CREATION_PACK_MANIFEST").unwrap());
     let manifest = bace_storage_codec::load_manifest(&path, Default::default()).unwrap();
     let generation = Arc::new(
@@ -220,6 +243,23 @@ async fn actual_creation_commits_after_disconnect_and_before_success() {
         .unwrap();
     assert_eq!(roster.len(), 1);
     assert_eq!(roster[0].name, "Creationprobe");
+    let next = runtime
+        .bootstrap
+        .store
+        .allocate_dynamic_ids(1)
+        .await
+        .unwrap()[0];
+    assert!((1..=1023).contains(&(next - first)));
+    for item in first..next {
+        let location = runtime
+            .bootstrap
+            .store
+            .item_location(item)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(location.container, roster[0].object_id);
+    }
     let stored = runtime
         .bootstrap
         .store

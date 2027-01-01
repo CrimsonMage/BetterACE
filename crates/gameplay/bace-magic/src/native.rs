@@ -82,7 +82,12 @@ fn enchantment(
             layer: 0,
             stat_type: required(row.stat_mod_type, "stat_mod_type")?
                 | if beneficial { 0x02000000 } else { 0 },
-            stat_key: required(row.stat_mod_key, "stat_mod_key")?,
+            // ACE SpellProperties.StatModKey defaults to zero. ArmorLevel
+            // (Imperil) applies to the armor stat family as a whole.
+            stat_key: match (row.stat_mod_key, row.stat_mod_type) {
+                (None, Some(0xa080)) => 0,
+                (value, _) => required(value, "stat_mod_key")?,
+            },
             value,
             beneficial,
             set_id: None,
@@ -115,20 +120,45 @@ fn projectile(
         return Err(E::Invalid("projectile assets"));
     }
     let declared = unsigned(row.num_projectiles, "num_projectiles")?;
-    let dims =
-        [row.dims_origin_x, row.dims_origin_y, row.dims_origin_z].map(|d| -> Result<u16, E> {
-            let d = required(d, "projectile dimensions")?;
-            if !d.is_finite() || !(0.5..=1024.0).contains(&d) {
-                return Err(E::Invalid("projectile dimensions"));
-            }
-            Ok((d + 0.5) as u16)
-        });
+    // ACE WorldObject_Magic defaults null dimensions to (NumProjectiles,1,1).
+    // Retain explicit source axes and reject contradictory counts below.
+    let dims = [
+        row.dims_origin_x.unwrap_or(declared as f32),
+        row.dims_origin_y.unwrap_or(1.),
+        row.dims_origin_z.unwrap_or(1.),
+    ]
+    .map(|d| -> Result<u16, E> {
+        if !d.is_finite() || !(0.5..=1024.0).contains(&d) {
+            return Err(E::Invalid("projectile dimensions"));
+        }
+        Ok((d + 0.5) as u16)
+    });
     let dimensions = [dims[0]?, dims[1]?, dims[2]?];
-    let count = u32::from(dimensions[0]) * u32::from(dimensions[1]) * u32::from(dimensions[2]);
-    if count == 0 || count > 1024 || count != declared {
+    let capacity = u32::from(dimensions[0]) * u32::from(dimensions[1]) * u32::from(dimensions[2]);
+    let spread = row.spread_angle.unwrap_or(0.);
+    // ACE 47edade3 WorldObject_Magic.CalculateProjectileOrigins stops at the
+    // earlier of NumProjectiles and the final z/y/x cell. Restrict partial
+    // grids to reviewed DAT + server rows. Dark Vortex uses the nine emitted
+    // rays for its full 360-degree sweep, not a twelve-slot arc with a hole.
+    let reviewed = header.meta_type == 2
+        && motion.gravity == 0.
+        && matches!(
+            (
+                header.id,
+                header.category,
+                template,
+                dimensions,
+                declared,
+                spread
+            ),
+            (1836, 238, 7304, [3, 3, 2], 12, 0.)
+                | (3931, 223, 33498, [9, 1, 1], 12, 360.)
+                | (4096, 121, 1499, [1, 8, 1], 5, 0.)
+        );
+    if capacity == 0 || capacity > 1024 || (capacity != declared && !reviewed) {
         return Err(E::Invalid("inconsistent projectile count"));
     }
-    let spread = row.spread_angle.unwrap_or(0.);
+    let count = capacity.min(declared);
     if !spread.is_finite() || !(0.0..=360.0).contains(&spread) {
         return Err(E::Invalid("spread angle"));
     }
@@ -154,8 +184,14 @@ fn projectile(
     } else {
         ProjectileShape::Group
     };
-    let minimum = unsigned(row.base_intensity, "base_intensity")?;
-    let variance = unsigned(row.variance, "variance")?;
+    // Life and enchantment projectiles use the drain or enchantment payload
+    // in place of direct intensity. SpellProperties defaults these to zero.
+    let payload = matches!(header.meta_type, 10 | 15);
+    let minimum = unsigned(
+        row.base_intensity.or(payload.then_some(0)),
+        "base_intensity",
+    )?;
+    let variance = unsigned(row.variance.or(payload.then_some(0)), "variance")?;
     let maximum = minimum
         .checked_add(variance)
         .filter(|v| *v <= i32::MAX as u32)
@@ -194,7 +230,10 @@ fn projectile(
         dimensions,
         minimum_damage: minimum,
         maximum_damage: maximum,
-        damage_type: required(row.e_type, "e_type")?,
+        damage_type: required(
+            row.e_type.or((header.meta_type == 15).then_some(0)),
+            "e_type",
+        )?,
         enchantment: None,
     })
 }
@@ -322,11 +361,7 @@ pub fn prepare_native_spell(
             };
             let proportion = required(row.proportion, "proportion")?;
             let loss = required(row.loss_percent, "loss_percent")?;
-            if !proportion.is_finite()
-                || !(0.0..=1.0).contains(&proportion)
-                || !loss.is_finite()
-                || !(0.0..=1.0).contains(&loss)
-            {
+            if !valid_transfer_rates(proportion, loss) {
                 return Err(E::Invalid("transfer proportions"));
             }
             SpellEffect::Transfer {
@@ -336,7 +371,9 @@ pub fn prepare_native_spell(
                 destination_is_caster,
                 proportion,
                 loss,
-                cap: unsigned(row.transfer_cap, "transfer_cap")?,
+                // ACE SpellProperties.TransferCap defaults a null row to uncapped.
+                cap: u32::try_from(row.transfer_cap.unwrap_or_default())
+                    .map_err(|_| E::Invalid("transfer_cap"))?,
             }
         }
         5 => SpellEffect::Portal(PortalEffect::Link {
@@ -359,8 +396,8 @@ pub fn prepare_native_spell(
         8 => SpellEffect::Portal(sending(row)?),
         13 => SpellEffect::FellowshipPortal(sending(row)?),
         9 | 14 => {
-            if row.number_variance.unwrap_or(0.) != 0. || row.power_variance.unwrap_or(0.) != 0. {
-                return Err(E::Unsupported("variable dispel selection"));
+            if !matches!(row.power_variance.unwrap_or(0.), 0. | 1.) {
+                return Err(E::Unsupported("variable dispel power"));
             }
             let min = unsigned(row.min_power, "min_power")?;
             let max = unsigned(row.max_power, "max_power")?;
@@ -370,6 +407,24 @@ pub fn prepare_native_spell(
             let count = match required(row.number, "dispel number")? {
                 -1 => u32::MAX,
                 v => u32::try_from(v).map_err(|_| E::Invalid("dispel number"))?,
+            };
+            // GDLE SpellcastingManager.cpp Dispel/FellowDispel and
+            // PhatSDK.h F_EPSILON. A negative number means all. Treat zero
+            // variance as fixed instead of attempting a division by zero.
+            let variance = row.number_variance.unwrap_or(0.);
+            if !(0.0..=1.0).contains(&variance) {
+                return Err(E::Invalid("dispel variance"));
+            }
+            let (minimum_count, maximum_count) = if count == u32::MAX || matches!(variance, 0. | 1.)
+            {
+                (count, count)
+            } else {
+                let lower = count as f32 * variance + 0.0002f32;
+                let upper = f64::from(count) * (1. / f64::from(variance)) + f64::from(0.0002f32);
+                if upper >= f64::from(i32::MAX) + 1. {
+                    return Err(E::Invalid("dispel count overflow"));
+                }
+                (lower as u32, upper as u32)
             };
             let align = required(row.align, "dispel alignment")?;
             if !(0..=2).contains(&align) {
@@ -382,7 +437,8 @@ pub fn prepare_native_spell(
             let spec = DispelSpec {
                 minimum_power: min,
                 maximum_power: max,
-                count,
+                minimum_count,
+                maximum_count,
                 harmful: align != 1,
                 beneficial: align != 2,
                 school,
@@ -410,4 +466,27 @@ pub fn prepare_native_spell(
         metadata,
         fast_resistable_pk_spell: header.flags & (1 | 2 | 0x4000) == 1 | 2 | 0x4000,
     })
+}
+
+impl DispelSpec {
+    /// Pinned ACE EnchantmentManager.SelectDispel and
+    /// ThreadSafeRandom.Next(int, int). Food uses the authored number as
+    /// an inclusive cap. Other native casts retain their GDLE range.
+    pub fn apply_food_dispel_count(&mut self, row: &SpellRowV1) -> Result<(), NativeSpellError> {
+        let variance = row.number_variance.unwrap_or(0.);
+        if !(0.0..=1.0).contains(&variance) {
+            return Err(E::Invalid("food dispel variance"));
+        }
+        let count = match required(row.number, "dispel number")? {
+            -1 => u32::MAX,
+            value => u32::try_from(value).map_err(|_| E::Invalid("food dispel number"))?,
+        };
+        self.minimum_count = if count == u32::MAX || variance == 1. {
+            count
+        } else {
+            ((count as f32 * (1.0 - variance)).round_ties_even() as u32).min(count)
+        };
+        self.maximum_count = count;
+        Ok(())
+    }
 }

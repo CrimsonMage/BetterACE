@@ -20,7 +20,7 @@ BACE_MARIADB_BASEDIR=/absolute/private/mariadb/usr cargo test -p bace-import --t
 
 The prerequisite test is ignored in the normal dependency-free suite; an ignored test is not a passed MariaDB integration check. `probe_mariadb` diagnoses a PATH client only; configured private binaries do not need to appear on PATH. The weenie-only API continues rejecting non-weenie rows; use the complete-world API below to preserve them.
 
-Never execute the upstream dump against production PostgreSQL or an existing ACE database: its database recreation statements are destructive. Do not regex-parse SQL. Complete-world conversion requires the explicit API below; weenie-only extraction does not imply whole-world support.
+Never execute the upstream dump against production SQLite or an existing ACE database: its database recreation statements are destructive. Do not regex-parse SQL. Complete-world conversion requires the explicit API below; weenie-only extraction does not imply whole-world support.
 
 Legacy exports: `export_weenie_json` emits the pinned ACE.Entity.Models.Weenie
 JSON shape; `export_weenie_sql` emits INSERT-only SQL for the pinned world schema.

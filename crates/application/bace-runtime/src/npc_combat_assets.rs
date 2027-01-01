@@ -152,19 +152,19 @@ pub fn prepare_npc_combat_assets(
         base_shield_skill: values.iter().find(|s| s.skill == 48).map_or(0, |s| s.base),
     })
     .map_err(|e| format!("NPC magic profile: {e:?}"))?;
-    let actor_qualities = raw_qualities(&source, filter)?;
+    let actor_qualities = raw_qualities(&source, false, filter)?;
     let mut equipment_qualities = Vec::new();
     for item in equipment {
-        equipment_qualities.extend(raw_qualities(&item.weenie, filter)?.into_iter().map(|q| {
-            PhysicalQualityProjection {
+        equipment_qualities.extend(raw_qualities(&item.weenie, true, filter)?.into_iter().map(
+            |q| PhysicalQualityProjection {
                 entity: item.entity,
                 family: q.family,
                 stat: q.stat,
                 part: q.part,
                 details: q.details,
                 value: q.value,
-            }
-        }));
+            },
+        ));
     }
     if actor_qualities.len() + equipment_qualities.len() > 32768 {
         return Err("NPC raw quality closure capacity".into());
@@ -179,7 +179,7 @@ pub fn prepare_npc_combat_assets(
         damage
             .shield
             .map(|(_, magic_absorption)| bace_simulation::PreparedShield {
-                effective_armor: s.armor.raw as f32,
+                effective_armor: bace_combat::physical::enchanted(s.armor) as f32,
                 magic_absorption,
             })
     });
@@ -189,6 +189,8 @@ pub fn prepare_npc_combat_assets(
             .iter()
             .map(|item| bace_types::EntityId(item.entity))
             .collect(),
+        monster_cast_motions: Vec::new(),
+        unsupported_monster_spells: Default::default(),
         server_magic: bace_simulation::PreparedMagicAssetBatch {
             definitions: Vec::new(),
             projectile_shapes: Vec::new(),
@@ -213,6 +215,7 @@ pub fn prepare_npc_combat_assets(
 }
 fn raw_qualities(
     source: &bace_content::WeenieV1,
+    equipment: bool,
     filter: &bace_dat::QualityFilter,
 ) -> Result<Vec<PreparedNpcQuality>, String> {
     let mut result = Vec::new();
@@ -222,8 +225,8 @@ fn raw_qualities(
     ]);
     ints.extend(source.properties.ints.iter().map(|p| p.id));
     let mut floats = BTreeSet::from([
-        13, 14, 15, 16, 17, 18, 19, 62, 64, 65, 66, 67, 68, 69, 70, 136, 138, 147, 151, 165, 166,
-        168,
+        13, 14, 15, 16, 17, 18, 19, 29, 62, 64, 65, 66, 67, 68, 69, 70, 136, 138, 147, 151, 165,
+        166, 168, 169,
     ]);
     floats.extend(source.properties.floats.iter().map(|p| p.id));
     if ints.len() + floats.len() > 2048 || source.properties.body_parts.len() > 256 {
@@ -236,13 +239,24 @@ fn raw_qualities(
         additive_increasing: 0.,
         additive_decreasing: 0.,
     };
+    let shield = equipment && bace_combat::preparation::is_shield(source);
     for stat in ints.into_iter().filter(|id| filter.allows_int(*id)) {
+        // Retail QualityFilter permits ArmorLevel, but omits ShieldValue.
+        // Preserve the DAT admission check and project exactly one shield stat.
+        if shield && stat == 56 {
+            continue;
+        }
         let raw = source
             .properties
             .ints
             .iter()
             .find(|p| p.id == stat)
             .map_or(0., |p| f64::from(p.value));
+        let (stat, raw) = if shield && stat == 28 {
+            (56, f64::from(bace_combat::preparation::shield_base(source)))
+        } else {
+            (stat, raw)
+        };
         result.push(PreparedNpcQuality {
             family: F::Int,
             stat,
@@ -256,6 +270,7 @@ fn raw_qualities(
             13, 14, 15, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 165, 166,
         ]
         .contains(&stat)
+            || (equipment && matches!(stat, 29 | 62))
         {
             1.
         } else {

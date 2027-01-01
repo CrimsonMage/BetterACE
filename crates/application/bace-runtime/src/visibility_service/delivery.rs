@@ -1,4 +1,14 @@
 use super::*;
+use std::ops::Bound::{Excluded, Unbounded};
+
+const OBSERVER_PHASES_PER_POLL: usize = 16;
+const MAX_PENDING_READS_PER_KIND: usize = 16;
+
+struct ObserverReadSlots {
+    visibility: usize,
+    object_view: usize,
+}
+
 impl VisibilityService {
     pub fn accept_visibility(
         &mut self,
@@ -25,7 +35,9 @@ impl VisibilityService {
         snapshot.candidates.retain(|c| {
             self.objects.get(&c.entity).is_some_and(|object| {
                 object.blueprint.admitted_tick <= snapshot.tick
-                    && object.blueprint.description.game.description_flags & 0x80 == 0
+                    && object
+                        .hook_visible
+                        .unwrap_or(object.blueprint.description.game.description_flags & 0x80 == 0)
             })
         });
         let ids: Vec<_> = snapshot.candidates.iter().map(|c| c.entity).collect();
@@ -85,6 +97,9 @@ impl VisibilityService {
         correlation: u64,
         accepted: bool,
     ) -> Result<bool, VisibilityServiceError> {
+        if self.take_retired_admission(key, correlation) {
+            return Ok(true);
+        }
         let Some(o) = self.observers.get_mut(&key) else {
             return Ok(false);
         };
@@ -95,11 +110,11 @@ impl VisibilityService {
         else {
             return Ok(false);
         };
+        p.inflight = None;
         if !accepted {
             o.failed = Some(VisibilityServiceError::Rejected);
             return Err(VisibilityServiceError::Rejected);
         }
-        p.inflight = None;
         p.messages.pop_front();
         if p.messages.is_empty() {
             let p = o.publication.take().expect("present");
@@ -122,38 +137,88 @@ impl VisibilityService {
         }
         Ok(true)
     }
+    pub(crate) fn defer_reliable_admission(&mut self, key: SessionKey, correlation: u64) -> bool {
+        if self.take_retired_admission(key, correlation) {
+            return true;
+        }
+        let Some(publication) = self
+            .observers
+            .get_mut(&key)
+            .and_then(|observer| observer.publication.as_mut())
+            .filter(|publication| publication.inflight == Some(correlation))
+        else {
+            return false;
+        };
+        publication.inflight = None;
+        true
+    }
     pub fn drive(
         &mut self,
         input: &SimulationInput,
         network: &NetworkThread,
+        fenced_recipients: &BTreeSet<SessionKey>,
     ) -> Result<(), VisibilityServiceError> {
-        self.drive_mode(input, network, false)
+        self.drive_mode(input, network, false, fenced_recipients)
     }
     pub(super) fn drive_pending(
         &mut self,
         input: &SimulationInput,
         network: &NetworkThread,
     ) -> Result<(), VisibilityServiceError> {
-        self.drive_mode(input, network, true)
+        self.drive_mode(input, network, true, &BTreeSet::new())
     }
     fn drive_mode(
         &mut self,
         input: &SimulationInput,
         network: &NetworkThread,
         pending_only: bool,
+        fenced_recipients: &BTreeSet<SessionKey>,
     ) -> Result<(), VisibilityServiceError> {
-        // Round-robin one observer per poll keeps peer count from starving other
-        // lifecycle/durability services; results are drained separately.
-        let key = self
-            .observers
-            .keys()
-            .find(|key| self.cursor.is_none_or(|old| **key > old))
-            .copied()
-            .or_else(|| self.observers.keys().next().copied());
-        let Some(key) = key else {
-            return Ok(());
+        let mut pending_visibility = 0;
+        let mut pending_views = 0;
+        for observer in self.observers.values() {
+            pending_visibility += usize::from(observer.query.is_some());
+            pending_views += usize::from(observer.view_query.is_some());
+        }
+        // Keep the shared simulation FIFO from accumulating multiple ticks of
+        // read work ahead of admitted gameplay and lifecycle commands.
+        let mut reads = ObserverReadSlots {
+            visibility: MAX_PENDING_READS_PER_KIND.saturating_sub(pending_visibility),
+            object_view: MAX_PENDING_READS_PER_KIND.saturating_sub(pending_views),
         };
-        self.cursor = Some(key);
+        for key in self.observer_batch().into_iter().flatten() {
+            self.cursor = Some(key);
+            self.drive_observer(
+                key,
+                input,
+                network,
+                pending_only || fenced_recipients.contains(&key),
+                &mut reads,
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn observer_batch(&self) -> [Option<SessionKey>; OBSERVER_PHASES_PER_POLL] {
+        // The two ranges are disjoint, so a short round visits each observer once.
+        let mut keys = self
+            .observers
+            .range((self.cursor.map_or(Unbounded, Excluded), Unbounded))
+            .chain(
+                self.cursor
+                    .into_iter()
+                    .flat_map(|cursor| self.observers.range(..=cursor)),
+            )
+            .map(|(&key, _)| key);
+        std::array::from_fn(|_| keys.next())
+    }
+    fn drive_observer(
+        &mut self,
+        key: SessionKey,
+        input: &SimulationInput,
+        network: &NetworkThread,
+        pending_only: bool,
+        reads: &mut ObserverReadSlots,
+    ) -> Result<(), VisibilityServiceError> {
         if self.observers[&key].failed.is_some() {
             return Ok(());
         }
@@ -182,10 +247,16 @@ impl VisibilityService {
         if o.query.is_some() || o.view_query.is_some() {
             return Ok(());
         }
+        if reads.object_view == 0 && o.view_request.is_some() {
+            return Ok(());
+        }
         if let Some(request) = o.view_request.take() {
             let correlation = request.correlation;
             match input.try_submit(Command::ObjectView(Box::new(request))) {
-                Ok(()) => o.view_query = Some(correlation),
+                Ok(()) => {
+                    o.view_query = Some(correlation);
+                    reads.object_view -= 1;
+                }
                 Err(TrySendError::Full(Command::ObjectView(request))) => {
                     o.view_request = Some(*request)
                 }
@@ -205,7 +276,7 @@ impl VisibilityService {
         if !o.retirements.is_empty() {
             return self.publish_retirement(key);
         }
-        if pending_only || !o.launches.is_empty() {
+        if pending_only || reads.visibility == 0 || !o.launches.is_empty() {
             return Ok(());
         }
         let correlation = self.next()?;
@@ -217,7 +288,10 @@ impl VisibilityService {
             candidates: std::mem::take(&mut o.buffer),
         };
         match input.try_submit(Command::Visibility(Box::new(request))) {
-            Ok(()) => o.query = Some(correlation),
+            Ok(()) => {
+                o.query = Some(correlation);
+                reads.visibility -= 1;
+            }
             Err(TrySendError::Full(Command::Visibility(request))) => o.buffer = request.candidates,
             Err(TrySendError::Disconnected(_)) => return Err(VisibilityServiceError::WorkerClosed),
             _ => return Err(VisibilityServiceError::Projection),
@@ -232,7 +306,7 @@ impl VisibilityService {
             .observers
             .get_mut(&key)
             .ok_or(VisibilityServiceError::Stale)?;
-        let (id, tick) = o
+        let (id, tick, _) = o
             .retirements
             .front()
             .copied()
@@ -290,7 +364,7 @@ impl VisibilityService {
         messages: Vec<ReplicationMessage>,
         sent: BTreeMap<EntityId, Sent>,
         removes: Vec<EntityId>,
-        self_sent: Option<Sent>,
+        self_sent: Option<SelfSent>,
     ) -> Result<(), VisibilityServiceError> {
         let bytes: usize = messages.iter().map(|m| m.bytes.len()).sum();
         if bytes > self.limits.retained_bytes - self.retained_bytes {
@@ -313,6 +387,7 @@ impl VisibilityService {
         if !chunk.is_empty() {
             chunks.push_back(chunk);
         }
+        self.record_exposures(key, &sent);
         let o = self.observers.get_mut(&key).expect("selected");
         if chunks.is_empty() {
             if let Some(snapshot) = o.knowledge.commit(ticket).map_err(|error| {
@@ -355,5 +430,40 @@ pub(super) fn append_deletes(out: &mut Vec<ReplicationMessage>, blueprint: &Blue
             }
             .encode(),
         });
+    }
+}
+
+impl VisibilityService {
+    /// Let normal observer publications own removal and re-entry sequences.
+    pub(crate) fn set_hook_visible(&mut self, id: EntityId, visible: bool) {
+        if let Some(object) = self.objects.get_mut(&id) {
+            object.hook_visible = Some(visible);
+        }
+    }
+}
+
+impl VisibilityService {
+    pub(crate) fn update_hook(
+        &mut self,
+        description: Arc<bace_wire::ObjectDescription>,
+    ) -> Result<(), String> {
+        let id = EntityId(description.object_id);
+        let old = &self.objects.get(&id).ok_or("unregistered hook")?.blueprint;
+        if old.description == description {
+            return Ok(());
+        }
+        if old.description.game.class_id != description.game.class_id || !old.children.is_empty() {
+            return Err("inconsistent hook projection".into());
+        }
+        self.register_object(
+            old.incarnation,
+            old.revision
+                .checked_add(1)
+                .ok_or("hook revision exhausted")?,
+            old.admitted_tick,
+            description,
+            vec![],
+        )
+        .map_err(|e| format!("hook display: {e:?}"))
     }
 }

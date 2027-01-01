@@ -1,66 +1,23 @@
-use std::process::Command;
 struct Cluster {
     directory: tempfile::TempDir,
 }
 impl Cluster {
     fn start() -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let data = directory.path().join("data");
-        let output = Command::new("initdb")
-            .args([
-                "-A",
-                "trust",
-                "-U",
-                "bace_test",
-                "--no-locale",
-                "-E",
-                "UTF8",
-                "-D",
-            ])
-            .arg(&data)
-            .output()
-            .expect("PostgreSQL initdb must be installed for database tests");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let options = format!("-h '' -k {}", directory.path().display());
-        let output = Command::new("pg_ctl")
-            .arg("-D")
-            .arg(&data)
-            .arg("-l")
-            .arg(directory.path().join("log"))
-            .args(["-o", &options, "-w", "start"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Self { directory }
+        Self {
+            directory: tempfile::tempdir().unwrap(),
+        }
     }
     fn url(&self) -> String {
         format!(
-            "postgresql:///postgres?host={}&user=bace_test",
+            "sqlite://{}/betterace.sqlite3",
             self.directory.path().display()
         )
-    }
-}
-impl Drop for Cluster {
-    fn drop(&mut self) {
-        let _ = Command::new("pg_ctl")
-            .arg("-D")
-            .arg(self.directory.path().join("data"))
-            .args(["-m", "immediate", "-w", "stop"])
-            .output();
     }
 }
 use bace_auth::{
     AccountName, AccountRepository, CreateAccountOutcome, NewAccount, PasswordService,
 };
-use bace_db_postgres::PgStore;
+use bace_db_sqlite::SqliteStore;
 use bace_persistence::{OwnershipState, SaveSnapshot};
 use bace_runtime::{
     game_lifecycle::GameLoginPhase, game_login::*, game_messages::*, network::NetworkCommand,
@@ -68,7 +25,7 @@ use bace_runtime::{
 use bace_session::SessionKey;
 use bace_storage_codec::{EntitySaveV1, PlayerSaveV1};
 use bace_wire::{CharacterList, CharacterReply};
-async fn new_account(store: &PgStore, name: &str) -> bace_auth::AccountRecord {
+async fn new_account(store: &SqliteStore, name: &str) -> bace_auth::AccountRecord {
     let CreateAccountOutcome::Created(account) = store
         .create(NewAccount {
             name: AccountName::parse(name).unwrap(),
@@ -105,10 +62,54 @@ fn player(id: u32, account: u64) -> PlayerSaveV1 {
         metadata: Default::default(),
     }
 }
+
+#[tokio::test]
+async fn login_retries_contended_claim_with_the_original_offline_lease() {
+    use std::time::Duration;
+
+    let cluster = Cluster::start();
+    let store = SqliteStore::connect_bounded(&cluster.url(), 3, Duration::from_millis(80))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let account = new_account(&store, "synthetic-retry").await;
+    let key = SessionKey {
+        id: 1,
+        generation: 100,
+    };
+    let mut service = GameLoginService::new(store.clone(), 1, 11).unwrap();
+    service.register_authenticated(key, &account).unwrap();
+    let id = service.allocate_character_id(key).await.unwrap();
+    let character = player(id, account.id.0);
+    let offline = store
+        .create_player(&character, Some(0), 11, &[])
+        .await
+        .unwrap();
+
+    let pool = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
+    let writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let blocked = store.begin_login(offline).await.unwrap_err();
+    assert!(blocked.writer_contended());
+    let (loaded, ()) = tokio::join!(service.load_character(key, id), async {
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        writer.rollback().await.unwrap();
+    });
+    let loaded = loaded.unwrap();
+    assert_eq!(loaded.lease.character_id, id);
+    assert_eq!(loaded.lease.state, OwnershipState::Loading);
+    assert_eq!(loaded.lease.epoch, offline.epoch + 1);
+    assert_eq!(loaded.player.player, character);
+    assert_eq!(store.character_lease(id).await.unwrap(), Some(loaded.lease));
+    assert_eq!(
+        service.abort_loading(key).await.unwrap().state,
+        OwnershipState::Offline
+    );
+}
+
 #[tokio::test]
 async fn roster_creation_ownership_fenced_load_abort_admission_and_durable_logout() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 4).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 4).await.unwrap();
     store.migrate().await.unwrap();
     let account = new_account(&store, "synthetic-one").await;
     let other = new_account(&store, "synthetic-two").await;
@@ -143,7 +144,7 @@ async fn roster_creation_ownership_fenced_load_abort_admission_and_durable_logou
                 key,
                 PreparedCharacter {
                     player: &prepared,
-                    slot: 0,
+                    slot: Some(0),
                     items: &[]
                 }
             )
@@ -161,7 +162,7 @@ async fn roster_creation_ownership_fenced_load_abort_admission_and_durable_logou
             key,
             PreparedCharacter {
                 player: &prepared,
-                slot: 0,
+                slot: Some(0),
                 items: &items,
             },
         )
@@ -256,7 +257,7 @@ async fn roster_creation_ownership_fenced_load_abort_admission_and_durable_logou
 #[tokio::test]
 async fn refused_wire_names_and_duplicate_slots_never_report_created() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 2).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 2).await.unwrap();
     store.migrate().await.unwrap();
     let account = new_account(&store, "synthetic-three").await;
     let key = SessionKey {
@@ -274,7 +275,7 @@ async fn refused_wire_names_and_duplicate_slots_never_report_created() {
                 key,
                 PreparedCharacter {
                     player: &prepared,
-                    slot: 0,
+                    slot: Some(0),
                     items: &[]
                 }
             )
@@ -288,7 +289,7 @@ async fn refused_wire_names_and_duplicate_slots_never_report_created() {
             key,
             PreparedCharacter {
                 player: &prepared,
-                slot: 0,
+                slot: Some(0),
                 items: &[],
             },
         )
@@ -302,7 +303,7 @@ async fn refused_wire_names_and_duplicate_slots_never_report_created() {
                 key,
                 PreparedCharacter {
                     player: &prepared,
-                    slot: 0,
+                    slot: Some(0),
                     items: &[]
                 }
             )
@@ -317,7 +318,7 @@ async fn refused_wire_names_and_duplicate_slots_never_report_created() {
 #[tokio::test]
 async fn cancelled_creation_retains_identity_and_retries_only_exact_prepared_state() {
     let cluster = Cluster::start();
-    let store = PgStore::connect(&cluster.url(), 3).await.unwrap();
+    let store = SqliteStore::connect(&cluster.url(), 3).await.unwrap();
     store.migrate().await.unwrap();
     let account = new_account(&store, "synthetic-cancel").await;
     let key = SessionKey {
@@ -330,13 +331,8 @@ async fn cancelled_creation_retains_identity_and_retries_only_exact_prepared_sta
     let prepared = player(id, account.id.0);
     // Hold the same account lock as creation to force cancellation after admission
     // but before the transaction can report success. Only test code contains SQL.
-    let pool = sqlx::PgPool::connect(&cluster.url()).await.unwrap();
-    let mut blocker = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
-        .bind(account.id.0 as i64)
-        .fetch_one(&mut *blocker)
-        .await
-        .unwrap();
+    let pool = sqlx::SqlitePool::connect(&cluster.url()).await.unwrap();
+    let blocker = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     assert!(
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
@@ -344,7 +340,7 @@ async fn cancelled_creation_retains_identity_and_retries_only_exact_prepared_sta
                 key,
                 PreparedCharacter {
                     player: &prepared,
-                    slot: 0,
+                    slot: Some(0),
                     items: &[]
                 }
             )
@@ -368,7 +364,7 @@ async fn cancelled_creation_retains_identity_and_retries_only_exact_prepared_sta
                 key,
                 PreparedCharacter {
                     player: &prepared,
-                    slot: 1,
+                    slot: Some(1),
                     items: &[]
                 }
             )
@@ -380,7 +376,7 @@ async fn cancelled_creation_retains_identity_and_retries_only_exact_prepared_sta
             key,
             PreparedCharacter {
                 player: &prepared,
-                slot: 0,
+                slot: Some(0),
                 items: &[],
             },
         )

@@ -45,11 +45,36 @@ impl Combat {
         &mut self,
         world: &mut World,
         now: f64,
-        inventory: &Inventory,
+        inventory: &mut Inventory,
         characters: &crate::characters::Characters,
     ) {
         self.step_internal_observed(world, now, Some(inventory), Some(characters));
     }
+}
+
+pub(super) fn defense_burden_modifier(
+    profile: &bace_gameplay_api::weapon_combat::PhysicalCombatProfile,
+    actor: EntityId,
+    inventory: Option<&mut Inventory>,
+    source: Option<&std::sync::Arc<bace_combat::preparation::PreparedPhysicalRefreshSource>>,
+) -> f64 {
+    let Some(inventory) = inventory.filter(|_| profile.player) else {
+        return 1.0;
+    };
+    let augmentations = source
+        .and_then(|source| {
+            source
+                .weenie
+                .properties
+                .ints
+                .iter()
+                .find(|property| property.id == 230)
+        })
+        .map_or(0, |property| property.value.max(0) as u32);
+    inventory.actor_burden(actor).map_or(1.0, |burden| {
+        bace_character::encumbrance(profile.strength, augmentations, burden)
+            .map_or(0.0, |load| f64::from(load.modifier))
+    })
 }
 pub(super) fn equipment_current(
     profile: &bace_gameplay_api::weapon_combat::PhysicalCombatProfile,

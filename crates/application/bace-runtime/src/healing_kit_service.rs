@@ -1,5 +1,6 @@
 //! One retained healing-kit operation. The kit, player vital and stamina are
 //! frozen in one revision-fenced durable placement before owner adoption.
+mod scroll;
 use crate::{
     game_inventory::{InventoryFreezeInput, freeze_inventory},
     online_player_saves::OnlinePlayerSaveService,
@@ -27,7 +28,7 @@ enum Phase {
     Barrier,
     CaptureReady,
     Capturing(u64),
-    Captured(Arc<PlayerReadSnapshot>, u64),
+    Captured,
     Saving {
         save: Box<PendingPlacementSave>,
         submitted: bool,
@@ -46,7 +47,19 @@ struct Pending {
     ticket: HealingKitTicket,
     phase: Phase,
     reserved: bool,
+    actors: Vec<u32>,
+    captures: Vec<(Arc<PlayerReadSnapshot>, u64)>,
 }
+impl Pending {
+    fn next_capture(&self) -> Option<(CharacterBinding, u64)> {
+        match self.captures.len() {
+            0 => Some((self.binding, self.ticket.actor_revision)),
+            1 => self.ticket.patient,
+            _ => None,
+        }
+    }
+}
+
 pub struct HealingKitService {
     pending: Option<Pending>,
     completion: Option<HealingKitCompletion>,
@@ -83,7 +96,20 @@ impl HealingKitService {
         if self.has_pending()
             || identity == [0; 16]
             || binding.actor != ticket.context.actor
-            || binding.actor != ticket.vitals.first().map_or(binding.actor, |v| v.actor)
+            || binding.account != ticket.context.account
+            || binding.session != ticket.context.session
+            || ticket
+                .patient
+                .map_or(binding.actor != ticket.target, |(b, _)| {
+                    b.actor != ticket.target
+                        || b.actor == binding.actor
+                        || ticket.learned_spell.is_some()
+                        || ticket.spell_change.is_some()
+                })
+            || ticket
+                .vitals
+                .iter()
+                .any(|v| v.actor != binding.actor && v.actor != ticket.target)
         {
             return Err(Box::new(ticket));
         }
@@ -94,6 +120,10 @@ impl HealingKitService {
         }
         self.pending = Some(Pending {
             identity: operation,
+            actors: std::iter::once(binding.actor.0)
+                .chain(ticket.patient.map(|(b, _)| b.actor.0))
+                .collect(),
+            captures: Vec::with_capacity(2),
             binding,
             ticket,
             phase: Phase::Barrier,
@@ -117,8 +147,22 @@ impl HealingKitService {
         }
         let p = self.pending.as_mut().expect("matched capture");
         match outcome.result {
-            Ok(snapshot) if snapshot.binding() == p.binding => {
-                p.phase = Phase::Captured(snapshot, unix)
+            Ok(snapshot)
+                if p.next_capture().is_some_and(|(b, revision)| {
+                    snapshot.binding() == b
+                        && snapshot.operation()
+                            == Some((
+                                PlayerSnapshotOperation::HealingKit(p.ticket.operation),
+                                revision,
+                            ))
+                }) =>
+            {
+                p.captures.push((snapshot, unix));
+                p.phase = if p.captures.len() == p.actors.len() {
+                    Phase::Captured
+                } else {
+                    Phase::CaptureReady
+                };
             }
             Err(error) => {
                 p.phase = Phase::CaptureReady;
@@ -178,8 +222,8 @@ impl HealingKitService {
         let result = (|| -> Result<(), String> {
             match &mut p.phase {
                 Phase::Barrier => {
-                    if online.critical_ready(&[p.binding.actor.0])? {
-                        online.begin_critical(&[p.binding.actor.0])?;
+                    if online.critical_ready(&p.actors)? {
+                        online.begin_critical(&p.actors)?;
                         p.reserved = true;
                         p.phase = Phase::CaptureReady;
                     }
@@ -188,12 +232,13 @@ impl HealingKitService {
                     if correlation == 0 || correlation <= self.last_capture {
                         return Err("healing stale capture correlation".into());
                     }
+                    let (binding, revision) = p.next_capture().ok_or("healing capture overflow")?;
                     let request = PlayerSnapshotRequest {
                         correlation,
-                        binding: p.binding,
+                        binding,
                         operation: Some((
                             PlayerSnapshotOperation::HealingKit(p.ticket.operation),
-                            p.ticket.actor_revision,
+                            revision,
                         )),
                     };
                     match input.try_submit(Command::PlayerSnapshot(request)) {
@@ -208,8 +253,9 @@ impl HealingKitService {
                     }
                 }
                 Phase::Capturing(_) => {}
-                Phase::Captured(snapshot, unix) => {
-                    let save = freeze(&p.identity, p.binding, &p.ticket, snapshot, *unix, online)?;
+                Phase::Captured => {
+                    let save = freeze(&p.identity, p.binding, &p.ticket, &p.captures, online)?;
+                    p.captures.clear();
                     p.phase = Phase::Saving {
                         save: Box::new(save),
                         submitted: false,
@@ -288,7 +334,7 @@ impl HealingKitService {
                     if let Some(rows) = rows {
                         online.finish_critical(rows)?;
                     } else if p.reserved {
-                        online.cancel_critical(&[p.binding.actor.0])?;
+                        online.cancel_critical(&p.actors)?;
                     }
                     self.completion = Some(HealingKitCompletion {
                         ticket: p.ticket.clone(),
@@ -313,10 +359,10 @@ fn freeze(
     identity: &str,
     binding: CharacterBinding,
     ticket: &HealingKitTicket,
-    snapshot: &PlayerReadSnapshot,
-    unix: u64,
+    captures: &[(Arc<PlayerReadSnapshot>, u64)],
     online: &OnlinePlayerSaveService,
 ) -> Result<PendingPlacementSave, String> {
+    let (snapshot, unix) = captures.first().ok_or("healing actor capture missing")?;
     let (baseline, version, lease) = online
         .baseline(binding.actor.0)
         .ok_or("healing baseline missing")?;
@@ -325,16 +371,129 @@ fn freeze(
         snapshot,
         PlayerSnapshotOperation::HealingKit(ticket.operation),
         ticket.actor_revision,
-        unix,
+        *unix,
     )
     .map_err(|e| e.to_string())?;
     if player.player.entity.mutation_revision != ticket.actor_revision || version <= 0 {
         return Err("healing player revision mismatch".into());
     }
-    for change in &ticket.vitals {
-        if change.actor != binding.actor {
-            return Err("healing cross-player vital unsupported".into());
+    scroll::freeze(&mut player, ticket, online)?;
+    if let Some(patch) = &ticket.proficiency {
+        if !ticket.success
+            || patch.change.usage.skill != 21
+            || !patch.change.additional_change
+            || ticket.actor_revision.checked_add(1)
+                != Some(patch.change.earned.experience.after_revision)
+            || (!patch.vitals.is_empty()
+                && !patch
+                    .vitals
+                    .iter()
+                    .eq(ticket.vitals.iter().filter(|v| v.actor == binding.actor)))
+        {
+            return Err("healing proficiency mismatch".into());
         }
+        player = crate::crafting_saves::freeze_skill_use(&player, binding.actor, patch)
+            .map_err(|err| err.to_string())?;
+    }
+    if let Some(change) = &ticket.spell_change {
+        let before = snapshot.enchantments().ok_or("food registry missing")?;
+        if change.actor != binding.actor
+            || before.revision() != change.before_revision
+            || before.entries() != change.before
+        {
+            return Err("food registry baseline mismatch".into());
+        }
+        player.enchantments = change
+            .after
+            .iter()
+            .map(crate::enchantment_saves::freeze_enchantment)
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+    }
+    let mut players = vec![vital_row(
+        binding,
+        ticket.actor_revision,
+        player,
+        version,
+        ticket,
+    )?];
+    let mut leases = vec![lease];
+    if let Some((patient, revision)) = ticket.patient {
+        let (snapshot, unix) = captures
+            .get(1)
+            .filter(|(s, _)| s.binding() == patient)
+            .ok_or("healing patient missing")?;
+        let (baseline, version, lease) = online
+            .baseline(patient.actor.0)
+            .ok_or("patient baseline missing")?;
+        let saved = crate::player_saves::freeze_player_operation_baseline(
+            baseline,
+            snapshot,
+            PlayerSnapshotOperation::HealingKit(ticket.operation),
+            revision,
+            *unix,
+        )
+        .map_err(|e| e.to_string())?;
+        players.push(vital_row(patient, revision, saved, version, ticket)?);
+        leases.push(lease);
+    }
+    let mut operation = if let Some(inventory) = &ticket.inventory {
+        let items = online.operation_inventory_baselines(snapshot)?;
+        freeze_inventory(InventoryFreezeInput {
+            operation_id: identity,
+            proposal: &inventory.proposal,
+            items: &items,
+            other_snapshots: &players,
+            leases: &leases,
+            storage_views: &[],
+            admitted_positions: &BTreeMap::new(),
+        })
+        .map_err(|e| e.to_string())?
+    } else {
+        bace_persistence::PlacementOperation {
+            operation_id: identity.to_owned(),
+            participants: players.iter().map(|p| p.object_id).collect(),
+            snapshots: players,
+            leases,
+            changes: Vec::new(),
+            storage_views: Vec::new(),
+        }
+    };
+    for (snapshot, _) in captures {
+        for row in online.operation_inventory_changes(snapshot)? {
+            if operation
+                .snapshots
+                .iter()
+                .any(|r| r.object_id == row.object_id)
+            {
+                continue;
+            }
+            operation.participants.push(row.object_id);
+            operation.snapshots.push(row);
+        }
+    }
+    operation.snapshots.sort_by_key(|row| row.object_id);
+    operation.participants.sort_unstable();
+    operation.participants.dedup();
+    PendingPlacementSave::new(operation).map_err(|e| e.to_string())
+}
+
+// A single operation contains each participant's own vital deltas. In
+// particular a stamina kit must debit the healer and credit the patient.
+fn vital_row(
+    binding: CharacterBinding,
+    before: u64,
+    mut player: bace_storage_codec::PlayerSaveV6,
+    version: i64,
+    ticket: &HealingKitTicket,
+) -> Result<SaveSnapshot, String> {
+    if version <= 0
+        || player.player.entity.object_id != binding.actor.0
+        || player.player.account_id != binding.account.0
+    {
+        return Err("healing player identity mismatch".into());
+    }
+    for change in ticket.vitals.iter().filter(|v| v.actor == binding.actor) {
         let id = match change.vital {
             bace_entity::EntityVital::Health => 1,
             bace_entity::EntityVital::Stamina => 3,
@@ -354,52 +513,14 @@ fn freeze(
         }
         current.value.current_level = change.after;
     }
-    player.player.entity.mutation_revision = ticket
-        .actor_revision
+    player.player.entity.mutation_revision = before
         .checked_add(1)
         .ok_or("healing player revision overflow")?;
     player.validate().map_err(|e| e.to_string())?;
-    let player_row = SaveSnapshot {
+    Ok(SaveSnapshot {
         object_id: binding.actor.0,
         mutation_revision: player.player.entity.mutation_revision,
         expected_version: version,
         bytes: player.encode().map_err(|e| e.to_string())?,
-    };
-    let mut operation = if let Some(inventory) = &ticket.inventory {
-        let items = online.operation_inventory_baselines(snapshot)?;
-        freeze_inventory(InventoryFreezeInput {
-            operation_id: identity,
-            proposal: &inventory.proposal,
-            items: &items,
-            other_snapshots: &[player_row],
-            leases: &[lease],
-            storage_views: &[],
-            admitted_positions: &BTreeMap::new(),
-        })
-        .map_err(|e| e.to_string())?
-    } else {
-        bace_persistence::PlacementOperation {
-            operation_id: identity.to_owned(),
-            snapshots: vec![player_row],
-            participants: vec![binding.actor.0],
-            leases: vec![lease],
-            changes: Vec::new(),
-            storage_views: Vec::new(),
-        }
-    };
-    for row in online.operation_inventory_changes(snapshot)? {
-        if operation
-            .snapshots
-            .iter()
-            .any(|r| r.object_id == row.object_id)
-        {
-            continue;
-        }
-        operation.participants.push(row.object_id);
-        operation.snapshots.push(row);
-    }
-    operation.snapshots.sort_by_key(|row| row.object_id);
-    operation.participants.sort_unstable();
-    operation.participants.dedup();
-    PendingPlacementSave::new(operation).map_err(|e| e.to_string())
+    })
 }

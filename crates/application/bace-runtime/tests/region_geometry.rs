@@ -1,15 +1,12 @@
 use bace_dat::{CombatManeuverTable, DatArchive, Landblock, RegionLand};
+use bace_runtime::{
+    generator_preparation::CreatureAdmissionPolicy,
+    region_activation::{RegionActivationRequest, RegionAssetManifest, VerifiedRegionAssets},
+};
+use bace_storage_codec::{PackKey, PackLimits, PackLookup, load_manifest};
+use std::{path::PathBuf, sync::Arc};
 
-#[test]
-#[ignore = "requires approved DATs and accepted full native pack"]
-fn supplied_e74e_placed_npcs_admit_without_unneeded_generator_targets() {
-    use bace_runtime::{
-        generator_preparation::CreatureAdmissionPolicy,
-        region_activation::{RegionActivationRequest, RegionAssetManifest, VerifiedRegionAssets},
-    };
-    use bace_storage_codec::{PackLimits, load_manifest};
-    use std::{path::PathBuf, sync::Arc};
-
+fn approved_e74e_request() -> (VerifiedRegionAssets, RegionActivationRequest) {
     let directory = PathBuf::from(std::env::var_os("BACE_DAT_DIRECTORY").unwrap());
     let path = PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
     let manifest = load_manifest(&path, PackLimits::default()).unwrap();
@@ -19,7 +16,7 @@ fn supplied_e74e_placed_npcs_admit_without_unneeded_generator_targets() {
             .open(path.parent().unwrap(), PackLimits::default())
             .unwrap(),
     );
-    let mut assets = VerifiedRegionAssets::open(&RegionAssetManifest {
+    let assets = VerifiedRegionAssets::open(&RegionAssetManifest {
         portal: directory.join("client_portal.dat"),
         cell: directory.join("client_cell_1.dat"),
         portal_sha256: "dc6e500ba22e6b186db7171e3f3345238b6444c85d798adc85e550973b8d12e4".into(),
@@ -27,31 +24,120 @@ fn supplied_e74e_placed_npcs_admit_without_unneeded_generator_targets() {
         store: None,
     })
     .unwrap();
-    let region = assets
-        .prepare(&RegionActivationRequest {
-            token: 1,
-            activation_epoch: 1,
-            landblock: 0xe74e,
-            generation,
-            creature_policy: Some(CreatureAdmissionPolicy {
-                corpse_template: 1,
-                think_interval: 30,
-                corpse_decay_ticks: 900,
-            }),
-            treasure_assets: None,
-            content_hash: hash,
-            aetheria_drop_rate: 0.,
+    let request = RegionActivationRequest {
+        token: 1,
+        activation_epoch: 1,
+        landblock: 0xe74e,
+        generation,
+        creature_policy: Some(CreatureAdmissionPolicy {
+            corpse_template: 1,
+            think_interval: 30,
+            corpse_decay_ticks: 900,
+        }),
+        treasure_assets: None,
+        content_hash: hash,
+        aetheria_drop_rate: 0.,
+    };
+    (assets, request)
+}
+
+#[test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+fn supplied_e74e_creatures_share_the_pinned_region_loot_template_overlay() {
+    let (mut assets, mut request) = approved_e74e_request();
+    let PackLookup::Record(controller) = request
+        .generation
+        .lookup(PackKey {
+            namespace: 1,
+            id: 71241,
         })
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("event controller template missing");
+    };
+    let mut global_controller: bace_content::WeenieV1 =
+        bace_content_tools::decode(controller.bytes()).unwrap();
+    global_controller.class_name.push_str("-global");
+    let global_controller = Arc::new(global_controller);
+    let global_only = Arc::new(bace_content::WeenieV1 {
+        weenie_id: 999_999,
+        ..global_controller.as_ref().clone()
+    });
+    request.treasure_assets = Some(Arc::new(bace_loot::TreasureAssets {
+        templates: [
+            (71241, global_controller.clone()),
+            (999_999, global_only.clone()),
+        ]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    }));
+    let region = assets.prepare(&request).unwrap();
+    let loot = |id| {
+        region.creatures[&id]
+            .as_ref()
+            .unwrap()
+            .ace_loot
+            .as_ref()
+            .unwrap()
+    };
+    let controller = loot(71241);
+    let sign = loot(25722);
+    assert_ne!(controller.profile_id, sign.profile_id);
+    assert_eq!(controller.content_generation, request.content_hash);
+    assert_eq!(sign.content_generation, request.content_hash);
+    assert!(Arc::ptr_eq(&controller.templates, &sign.templates));
+    assert!(Arc::ptr_eq(
+        &controller.templates[&71241],
+        &region.content.templates[&71241]
+    ));
+    assert!(!Arc::ptr_eq(
+        &controller.templates[&71241],
+        &global_controller
+    ));
+    assert!(Arc::ptr_eq(&controller.templates[&999_999], &global_only));
+}
+
+#[test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+fn supplied_e74e_placed_npcs_admit_without_unneeded_generator_targets() {
+    let (mut assets, request) = approved_e74e_request();
+    let hash = request.content_hash;
+    let region = assets.prepare(&request).unwrap();
     let invalid: Vec<_> = region
         .creatures
         .iter()
         .filter_map(|(id, result)| result.as_ref().err().map(|error| (*id, error.clone())))
         .collect();
-    assert_eq!(
-        invalid.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-        [23623]
+    assert!(
+        invalid.is_empty(),
+        "unprepared creature templates: {invalid:?}"
     );
+    // Patches `cowmad` targets creatures and uses the Cow DAT motion table.
+    // Pinned ACE Creature.IsNPC excludes this active creature from passive NPCs.
+    let mad_cow_source = &region.content.templates[&23623];
+    assert_eq!(mad_cow_source.class_name, "cowmad");
+    assert!(
+        mad_cow_source
+            .properties
+            .ints
+            .iter()
+            .any(|property| (property.id, property.value) == (68, 13))
+    );
+    assert!(
+        mad_cow_source
+            .properties
+            .data_ids
+            .iter()
+            .any(|property| (property.id, property.value) == (2, 0x0900_000d))
+    );
+    let mad_cow = region.creatures[&23623].as_ref().unwrap();
+    assert!(mad_cow.combat_assets.is_some());
+    assert!(mad_cow.blueprint.combat.melee_range > 0.0);
+    let motion = &mad_cow.geometry.locomotion.profile;
+    assert_eq!(motion.sidestep.velocity, bace_geometry::Vec3::ZERO);
+    assert_eq!(motion.sidestep.omega, bace_geometry::Vec3::ZERO);
+    assert_ne!(motion.turn.omega.z, 0.0);
     let controller = region.creatures.get(&71241).unwrap().as_ref().unwrap();
     assert_eq!(controller.blueprint.combat.maximum_health, 0);
     assert_eq!(controller.blueprint.capabilities.speed, 0.0);
@@ -298,33 +384,15 @@ fn supplied_e74e_placed_npcs_admit_without_unneeded_generator_targets() {
         unexpected.is_empty(),
         "held geometry or capacity roots: {unexpected:?}"
     );
-    assert!(
-        admission
-            .held
-            .iter()
-            .all(|(id, _)| ![23623, 71241].contains(id))
-    );
-    assert!(
-        !admission
-            .admission
-            .creatures
-            .iter()
-            .any(|(id, _)| *id == 23623)
-    );
-    assert!(
-        admission
-            .admission
-            .creatures
-            .iter()
-            .any(|(id, _)| *id == 25722)
-    );
-    assert!(
-        admission
-            .admission
-            .creatures
-            .iter()
-            .any(|(id, _)| *id == 71241)
-    );
+    for template in [23623, 25722, 71241] {
+        assert!(
+            admission
+                .admission
+                .creatures
+                .iter()
+                .any(|(id, _)| *id == template)
+        );
+    }
     let mut kernel = bace_simulation::Kernel::new(bace_world::World::default(), 8192).unwrap();
     let random = Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap());
     kernel.configure_native_loot(random.clone(), 1).unwrap();

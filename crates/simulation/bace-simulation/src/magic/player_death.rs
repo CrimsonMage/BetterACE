@@ -174,6 +174,7 @@ mod tests {
         };
         let after = EnchantmentRegistry::restore(8, 1, vec![vitae]).unwrap();
         magic.events.push_back(MagicEvent::ProjectileRemoved {
+            guid: bace_types::ObjectGuid(1_u64 << 63 | 1),
             tick: 0,
             actor: EntityId(2),
         });

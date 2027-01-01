@@ -342,12 +342,7 @@ impl Kernel {
                 .social
                 .directory
                 .online()
-                .filter(|id| {
-                    self.social
-                        .directory
-                        .preferences(*id)
-                        .is_some_and(|p| p.channels.contains(&4))
-                })
+                .filter(|id| self.social.directory.receives_audit(*id))
                 .take(4096)
                 .collect();
             let now = now.expect("committed gag clock preflight");

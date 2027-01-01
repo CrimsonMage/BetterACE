@@ -14,6 +14,7 @@ fn words(values: &[u32]) -> Vec<u8> {
 }
 fn calls(action: &UiAction) -> String {
     match action {
+        UiAction::TitleSet(title) => format!("title={title}"),
         UiAction::SingleOption { option, enabled } => format!("option={option}:{enabled}"),
         UiAction::AddShortcut(s) => {
             format!("shortcut={}:{}:{}:{}", s.index, s.object, s.spell, s.layer)
@@ -62,7 +63,7 @@ fn compiled_ace_handlers_establish_ui_layouts_consumption_and_signed_bits() {
         assert_eq!(calls(&result.action), columns[4], "{name}");
         // Gameplay options are an opaque suffix in ACE; any suffix length is
         // valid. Other read prefixes require their complete source field widths.
-        let minimum = if name == "options_full" {
+        let minimum = if matches!(name, "options_full" | "options_legacy") {
             consumed - 5
         } else {
             consumed
@@ -79,7 +80,7 @@ fn compiled_ace_handlers_establish_ui_layouts_consumption_and_signed_bits() {
         );
         count += 1;
     }
-    assert_eq!(count, 12);
+    assert_eq!(count, 15);
 }
 
 #[test]
@@ -120,9 +121,71 @@ fn full_options_retains_tables_that_pinned_ace_reads_then_discards() {
 }
 
 #[test]
-fn hostile_counts_and_unimplemented_sections_fail_before_state_mutation() {
+fn compiled_gdle_player_module_keeps_all_quality_tables_out_of_the_layout() {
     let op = GameActionType::SetCharacterOptions;
-    for flag in [2, 0x80, 0x100, 0x80000000, 4 | 16, 4 | 1024] {
+    let mut cases = 0;
+    for line in include_str!("fixtures/ui_layout_input.csv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let [name, prefix, payload, layout] = line.split(',').collect::<Vec<_>>()[..] else {
+            panic!("layout fixture columns");
+        };
+        let payload = bytes(payload);
+        let decoded = UiInput::decode(op, &payload, 131072).unwrap();
+        let UiAction::Options(options) = decoded.action else {
+            panic!("options");
+        };
+        assert_eq!(decoded.trailing_bytes, 0, "{name}");
+        assert_eq!(options.options1, 7, "{name}");
+        assert_eq!(options.options2, Some(17), "{name}");
+        assert_eq!(options.filters, 0x3fff, "{name}");
+        assert_eq!(options.bars, vec![Vec::<u32>::new(); 8], "{name}");
+        assert_eq!(
+            options.gameplay,
+            (!layout.is_empty()).then(|| bytes(layout)),
+            "{name}"
+        );
+        for length in 0..prefix.parse().unwrap() {
+            assert!(
+                UiInput::decode(op, &payload[..length], 131072).is_err(),
+                "{name} truncated at {length}"
+            );
+        }
+        cases += 1;
+    }
+    assert_eq!(cases, 3);
+}
+
+#[test]
+fn extended_pstring_byte_count_and_padding_end_before_layout() {
+    let mut payload = words(&[0x300, 7, 0, 8, 0x00080001, 1]);
+    payload.extend(u16::MAX.to_le_bytes());
+    payload.extend(65535_u32.to_le_bytes());
+    payload.resize(payload.len() + 65535, 0x94);
+    payload.extend([0, 0, 0]);
+    let prefix = payload.len();
+    payload.extend([0x91, 0, 0xfe, 0]);
+    let op = GameActionType::SetCharacterOptions;
+    let UiAction::Options(options) = UiInput::decode(op, &payload, 131072).unwrap().action else {
+        panic!("options");
+    };
+    assert_eq!(options.gameplay, Some(vec![0x91, 0, 0xfe, 0]));
+    assert_eq!(
+        UiInput::decode(op, &payload[..prefix - 1], 131072),
+        Err(WireError::Truncated)
+    );
+    payload[26..30].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        UiInput::decode(op, &payload, 131072),
+        Err(WireError::Truncated)
+    );
+}
+
+#[test]
+fn hostile_counts_and_unknown_sections_fail_before_state_mutation() {
+    let op = GameActionType::SetCharacterOptions;
+    for flag in [2, 0x80000000, 4 | 16, 4 | 1024] {
         assert_eq!(
             UiInput::decode(op, &words(&[flag, 0, 0]), 131072),
             Err(WireError::InvalidEncoding)
@@ -142,6 +205,24 @@ fn hostile_counts_and_unimplemented_sections_fail_before_state_mutation() {
     );
     assert_eq!(
         UiInput::decode(op, &words(&[8, 0, 0, 1]), 131072),
+        Err(WireError::Truncated)
+    );
+    for payload in [words(&[0x80, 0, 0]), words(&[0x100, 0, 0])] {
+        assert_eq!(
+            UiInput::decode(op, &payload, 131072),
+            Err(WireError::Truncated)
+        );
+    }
+    assert_eq!(
+        UiInput::decode(op, &words(&[0x300, 0, 0, 0x10]), 131072),
+        Err(WireError::InvalidEncoding)
+    );
+    assert_eq!(
+        UiInput::decode(op, &words(&[0x300, 0, 0, 1, 1]), 131072),
+        Err(WireError::InvalidEncoding)
+    );
+    assert_eq!(
+        UiInput::decode(op, &words(&[0x300, 0, 0, 8, 0x0008ffff]), 131072),
         Err(WireError::Truncated)
     );
     let mut oversized = words(&[512, 0, 0]);

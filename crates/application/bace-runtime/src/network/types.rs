@@ -124,7 +124,7 @@ pub enum NetworkEvent {
     ReliableBatchAdmission {
         key: SessionKey,
         correlation: u64,
-        accepted: bool,
+        result: ReliableBatchResult,
     },
     CommandRejected {
         key: SessionKey,
@@ -144,6 +144,12 @@ pub enum NetworkEvent {
         key: SessionKey,
         reason: NetworkStopReason,
     },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReliableBatchResult {
+    Accepted,
+    Backpressure,
+    Rejected,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkStopReason {

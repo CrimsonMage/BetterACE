@@ -27,6 +27,7 @@ pub struct CharacterLease {
 pub struct CharacterLoad {
     pub lease: CharacterLease,
     pub snapshot: StoredAggregate,
+    pub identity: bace_types::ObjectIdentity,
     pub cached_xp: u64,
 }
 /// Semantic identity survives rebasing against newer aggregate snapshots.

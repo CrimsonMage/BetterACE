@@ -23,6 +23,7 @@ impl World {
             return Err((error, Box::new(actor)));
         }
         self.damage_owners.insert(actor.id, credited);
+        self.visibility.track(actor.id, actor.cell);
         self.actors.insert(actor.id, actor);
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! Bounded mixed content publication through the durable journal and pack owner.
 use crate::PublicationResult;
 use crate::pack_io::{PackIoWorker, PackJob, PreparedPack};
-use bace_db_postgres::{PgStore, StoreError};
+use bace_db_sqlite::{SqliteStore, StoreError};
 use bace_persistence::{ContentCandidate, MappedGeneration, NativeContentCandidate};
 use bace_storage_codec::{
     PackGeneration, PackKey, PackLimits, PackLookup, PackManifest, PackRecord,
@@ -20,7 +20,7 @@ static PREPARATION: Semaphore = Semaphore::const_new(1);
 /// from one SQL transaction are validated and mapped together, including derived
 /// indexes. No partial batch is accepted.
 pub async fn publish_native_once(
-    store: &PgStore,
+    store: &SqliteStore,
     worker: &mut PackIoWorker,
     active: &mut PreparedPack,
     delivery: &mpsc::Sender<Arc<PackGeneration>>,

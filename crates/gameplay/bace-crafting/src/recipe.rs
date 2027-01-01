@@ -40,6 +40,8 @@ pub struct RecipeBranch {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedRecipe {
+    pub keyring: Option<crate::KeyringAction>,
+    pub ammunition: Vec<crate::CraftOutput>,
     pub id: u32,
     pub revision: u64,
     pub requirements: Vec<Requirement>,
@@ -53,6 +55,7 @@ impl PreparedRecipe {
     /// Reject oversized retained recipe data before quoting or worker admission.
     pub fn validate_bounds(&self) -> Result<(), CraftError> {
         if self.requirements.len() > 256
+            || self.ammunition.len() > 4
             || self.success.mutations.len() > 256
             || self.failure.mutations.len() > 256
         {
@@ -123,6 +126,7 @@ pub struct CraftPropertyUpdate {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct CraftProposal {
+    pub ammunition: Vec<crate::CraftOutput>,
     /// Source-ordered explicit Modify* messages; script effects send UpdateObject.
     pub property_updates: Vec<CraftPropertyUpdate>,
     pub operation_id: [u8; 16],
@@ -175,7 +179,7 @@ pub fn quote_craft(
         source: source.clone(),
         target: target.clone(),
         recipe: recipe.clone(),
-        chance: tinker_chance(context.chance)?,
+        chance: recipe.chance(context.chance)?,
         expires_at,
     })
 }
@@ -203,7 +207,7 @@ pub fn propose_craft(
     let stream = root
         .crafting_stream(context.character_random_id, context.operation_id)
         .map_err(|_| CraftError::Random)?;
-    let chance = tinker_chance(context.chance)?;
+    let chance = recipe.chance(context.chance)?;
     let success = draw(&stream, b"success", chance.probability)?;
     let branch = if success {
         &recipe.success
@@ -366,6 +370,11 @@ pub fn propose_craft(
         context.actor_revision
     };
     Ok(CraftProposal {
+        ammunition: if success {
+            recipe.ammunition.clone()
+        } else {
+            vec![]
+        },
         property_updates,
         operation_id: context.operation_id,
         random_key_version: root.key_version(),
@@ -477,6 +486,13 @@ fn validate(
         }
     }
     recipe.validate_bounds()?;
+    if recipe
+        .ammunition
+        .iter()
+        .any(|output| [context.actor, source.id, target.id].contains(&output.id))
+    {
+        return Err(CraftError::Duplicate);
+    }
     if recipe
         .success
         .mutations
