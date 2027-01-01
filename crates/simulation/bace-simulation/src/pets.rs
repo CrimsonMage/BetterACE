@@ -25,8 +25,19 @@ pub struct PreparedCombatPet {
 pub struct PreparedPassivePetSpell {
     pub(crate) template: u32,
     pub(crate) spell: Arc<crate::PreparedMagicDefinition>,
-    pub(crate) quest: String,
-    pub(crate) heartbeat: u64,
+    pub(crate) trigger: PassiveTrigger,
+}
+#[derive(Clone, Debug)]
+pub(crate) enum PassiveTrigger {
+    Ready {
+        quest: String,
+        heartbeat: u64,
+    },
+    Give {
+        item: u32,
+        message: String,
+        radius: f32,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct PreparedPassivePet {
@@ -92,7 +103,7 @@ pub(crate) struct ActivePet {
 pub(crate) struct PassiveSpell {
     pub owner: bace_gameplay_api::CharacterBinding,
     pub prepared: Arc<PreparedPassivePetSpell>,
-    pub timer: bace_quests::QuestDefinition,
+    pub timer: Option<bace_quests::QuestDefinition>,
     pub stamp: Option<bace_quests::QuestProgress>,
     pub due: u64,
 }

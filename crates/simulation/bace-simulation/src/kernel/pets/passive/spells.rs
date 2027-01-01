@@ -2,11 +2,75 @@
 //! and StampMyQuest. Passive pets live only for the current summons. The
 //! source's timer therefore belongs to its active body, never the player.
 use super::*;
-use crate::pets::{PassiveSpell, PreparedPassivePetSpell};
+use crate::pets::{PassiveSpell, PassiveTrigger, PreparedPassivePetSpell};
 use bace_magic::{EnchantmentEntry, SpellEffect};
 use bace_quests::{QuestEligibility, QuestProgress, next_solve};
 
+fn valid_cast(cast: &bace_content::EmoteAction, spell: &crate::PreparedMagicDefinition) -> bool {
+    cast.r#type == 73
+        && cast.delay == 0.
+        && cast.spell_id.and_then(|id| u32::try_from(id).ok()) == Some(spell.spell.spell.id)
+        && spell.spell.spell.id != 0
+        && spell.metadata.is_some()
+        && matches!(&spell.spell.spell.effect, SpellEffect::Enchantment(s)
+            if s.beneficial && s.duration > 0. && s.duration.is_finite() && s.set_id.is_none())
+}
+
 impl PreparedPassivePetSpell {
+    /// Only Mouf's immediate Give -> DirectBroadcast -> PetCastSpellOnOwner
+    /// shape is supported. Conflicting choices or additional gates fail closed.
+    pub fn prepare_give(
+        template: u32,
+        emotes: &[bace_content::Emote],
+        radius: f32,
+        spell: Arc<crate::PreparedMagicDefinition>,
+    ) -> Result<Self, PetError> {
+        let invalid = PetError::InvalidProfile;
+        let mut sets = emotes.iter().filter(|set| set.category == 6);
+        let set = sets.next().ok_or(invalid)?;
+        let [announce, cast] = set.actions.as_slice() else {
+            return Err(invalid);
+        };
+        let item = set.weenie_class_id.filter(|id| *id != 0).ok_or(invalid)?;
+        let message = announce
+            .message
+            .as_deref()
+            .filter(|m| !m.is_empty() && m.len() <= 1024 && !m.contains('\0'))
+            .ok_or(invalid)?;
+        if template == 0
+            || !radius.is_finite()
+            || radius < 0.
+            || sets.next().is_some()
+            || set.probability != 1.
+            || set.quest.is_some()
+            || set.style.is_some()
+            || set.substyle.is_some()
+            || set.min_health.is_some()
+            || set.max_health.is_some()
+            || set.vendor_type.is_some()
+            || announce.r#type != 18
+            || announce.delay != 0.
+            || !valid_cast(cast, &spell)
+        {
+            return Err(invalid);
+        }
+        Ok(Self {
+            template,
+            spell,
+            trigger: PassiveTrigger::Give {
+                item,
+                message: message.to_owned(),
+                radius,
+            },
+        })
+    }
+    pub fn give_message(&self) -> Option<&str> {
+        match &self.trigger {
+            PassiveTrigger::Give { message, .. } => Some(message),
+            PassiveTrigger::Ready { .. } => None,
+        }
+    }
+
     /// Recognize the complete deterministic Ready -> MyQuest failure -> cast
     /// and stamp chain. Do not turn a conditional or delayed row into a free cast.
     pub fn prepare(
@@ -27,16 +91,10 @@ impl PreparedPassivePetSpell {
         if template == 0
             || sets.next().is_some()
             || branch.probability != 1.
-            || cast.r#type != 73
-            || cast.delay != 0.
+            || !valid_cast(cast, &spell)
             || stamp.r#type != 81
             || stamp.delay != 0.
             || stamp.message.as_deref() != Some(quest)
-            || cast.spell_id.and_then(|id| u32::try_from(id).ok()) != Some(spell.spell.spell.id)
-            || spell.spell.spell.id == 0
-            || spell.metadata.is_none()
-            || !matches!(&spell.spell.spell.effect, SpellEffect::Enchantment(s)
-                if s.beneficial && s.duration > 0. && s.duration.is_finite() && s.set_id.is_none())
             || !interval.is_finite()
             || interval <= 0.
             || interval > 86400.
@@ -56,8 +114,10 @@ impl PreparedPassivePetSpell {
         Ok(Self {
             template,
             spell,
-            quest: bace_quests::quest_key(quest).map_err(|_| invalid)?,
-            heartbeat: (interval * 30.).ceil().max(1.) as u64,
+            trigger: PassiveTrigger::Ready {
+                quest: bace_quests::quest_key(quest).map_err(|_| invalid)?,
+                heartbeat: (interval * 30.).ceil().max(1.) as u64,
+            },
         })
     }
     pub fn spell_id(&self) -> u32 {
@@ -77,10 +137,12 @@ impl Kernel {
         if prepared.template != profile.template {
             return Err(PetError::InvalidProfile);
         }
-        let timer = self
-            .npcs
-            .pet_quest(&prepared.quest)
-            .ok_or(PetError::InvalidProfile)?;
+        let timer = match &prepared.trigger {
+            PassiveTrigger::Ready { quest, .. } => {
+                Some(self.npcs.pet_quest(quest).ok_or(PetError::InvalidProfile)?)
+            }
+            PassiveTrigger::Give { .. } => None,
+        };
         Ok(Some(PassiveSpell {
             owner: self
                 .characters
@@ -105,11 +167,14 @@ impl Kernel {
         }
         let owner = active.owner;
         let prepared = &spell.prepared;
-        spell.due = self.tick.saturating_add(prepared.heartbeat);
+        let PassiveTrigger::Ready { heartbeat, .. } = prepared.trigger else {
+            return;
+        };
+        spell.due = self.tick.saturating_add(heartbeat);
         let Ok(now) = u32::try_from(self.tick / 30) else {
             return;
         };
-        if next_solve(Some(&spell.timer), spell.stamp.as_ref(), now, 1.)
+        if next_solve(spell.timer.as_ref(), spell.stamp.as_ref(), now, 1.)
             != Ok(QuestEligibility::Ready)
             || self.pets.provenance.get(&id) != Some(&owner)
             || self.characters.entered_binding(owner) != Some(spell.owner)

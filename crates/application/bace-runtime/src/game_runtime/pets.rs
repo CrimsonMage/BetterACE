@@ -20,10 +20,13 @@ pub(super) struct PetRuntime {
     completions: VecDeque<PetCompletion>,
     unexpected: Option<PetOutcome>,
     use_pending: Option<use_action::PendingPetUse>,
-    visible: std::collections::BTreeSet<EntityId>,
+    visible: std::collections::BTreeMap<EntityId, Option<Arc<str>>>,
 }
 
 impl PetRuntime {
+    pub(super) fn give_message(&self, pet: EntityId) -> Option<Arc<str>> {
+        self.visible.get(&pet)?.clone()
+    }
     pub(super) fn new() -> Self {
         Self {
             service: PetService::new(),

@@ -11,6 +11,7 @@ use bace_world::{VitalReservationDomain, VitalReservationToken};
 use std::sync::Arc;
 
 mod effects;
+mod feed_pet;
 mod food_damage;
 mod food_magic;
 mod keys;
@@ -47,10 +48,22 @@ impl Kernel {
     pub(super) fn apply_healing_kit_command(&mut self, command: C) -> HealingKitOutcome {
         let correlation = command.correlation();
         let context = match &command {
-            C::Use { context, .. } | C::UseKey { context, .. } => Some(*context),
+            C::FeedPet { context, .. } | C::Use { context, .. } | C::UseKey { context, .. } => {
+                Some(*context)
+            }
             _ => None,
         };
         let result = match command {
+            C::FeedPet {
+                context,
+                item,
+                item_revision,
+                pet,
+                amount,
+                ..
+            } => self
+                .propose_pet_give(context, item, item_revision, pet, amount)
+                .map(D::Proposed),
             C::UseKey {
                 context,
                 item,

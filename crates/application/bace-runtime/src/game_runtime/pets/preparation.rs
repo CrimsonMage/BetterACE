@@ -180,16 +180,23 @@ fn owner_spell(
     generation: &Arc<PackGeneration>,
     actor: EntityId,
 ) -> Result<Option<Arc<bace_simulation::PreparedPassivePetSpell>>, String> {
-    let Some(action) = source
+    let mut actions = source
         .properties
         .emotes
         .iter()
-        .filter(|set| set.category == 13)
-        .flat_map(|set| &set.actions)
-        .find(|a| a.r#type == 73)
-    else {
+        .filter(|set| matches!(set.category, 6 | 13))
+        .flat_map(|set| {
+            set.actions
+                .iter()
+                .filter(|a| a.r#type == 73)
+                .map(|a| (set.category, a))
+        });
+    let Some((category, action)) = actions.next() else {
         return Ok(None);
     };
+    if actions.next().is_some() {
+        return Err("ambiguous passive pet owner spells".into());
+    }
     let spell = action
         .spell_id
         .and_then(|id| u32::try_from(id).ok())
@@ -205,18 +212,40 @@ fn owner_spell(
         instant: true,
         motion: None,
     })?;
-    let interval = source
-        .properties
-        .floats
-        .iter()
-        .find(|p| p.id == 1)
-        .map_or(5., |p| p.value);
-    let profile = bace_simulation::PreparedPassivePetSpell::prepare(
-        source.weenie_id,
-        &source.properties.emotes,
-        interval,
-        Arc::new(magic.spell.definition),
-    )
+    let float = |id, default| {
+        source
+            .properties
+            .floats
+            .iter()
+            .find(|p| p.id == id)
+            .map_or(default, |p| p.value)
+    };
+    let definition = Arc::new(magic.spell.definition);
+    let profile = if category == 6 {
+        let flag = |id| {
+            source
+                .properties
+                .bools
+                .iter()
+                .any(|b| b.id == id && b.value)
+        };
+        if !flag(8) || flag(79) {
+            return Err("invalid passive Give permissions".into());
+        }
+        bace_simulation::PreparedPassivePetSpell::prepare_give(
+            source.weenie_id,
+            &source.properties.emotes,
+            float(54, 0.6) as f32,
+            definition,
+        )
+    } else {
+        bace_simulation::PreparedPassivePetSpell::prepare(
+            source.weenie_id,
+            &source.properties.emotes,
+            float(1, 5.),
+            definition,
+        )
+    }
     .map_err(|e| format!("invalid passive pet owner spell {spell}: {e:?}"))?;
     Ok(Some(Arc::new(profile)))
 }

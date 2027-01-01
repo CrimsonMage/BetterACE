@@ -176,7 +176,10 @@ impl GameRuntime {
             }
             _ => return Ok(I::Unsupported),
         };
-        if self.npc.coordinator.binding(source).is_none() {
+        let pet_give = matches!(decoded.action, InventoryAction::Give { .. })
+            .then(|| self.pets.give_message(source))
+            .flatten();
+        if pet_give.is_none() && self.npc.coordinator.binding(source).is_none() {
             return Ok(I::Unsupported);
         }
         let Some(session) = self.sessions.get(&key) else {
@@ -215,6 +218,9 @@ impl GameRuntime {
             return Ok(I::Blocked);
         }
         let context = player_context(binding, message);
+        if let (Some((item, amount)), Some(message)) = (hand_in, pet_give) {
+            return self.handle_pet_give(key, context, source, item, amount, message);
+        }
         let mut event = [0; 16];
         OsRng.fill_bytes(&mut event);
         let operation = self.token()?;

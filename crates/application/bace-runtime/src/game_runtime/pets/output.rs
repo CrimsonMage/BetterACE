@@ -66,7 +66,15 @@ impl GameRuntime {
                         .visibility
                         .register(&mut self.visibility.service, tick)
                         .map_err(|error| format!("pet visibility retained: {error:?}"))?;
-                    self.pets.visible.insert(*pet);
+                    let message = match &prepared.profile {
+                        preparation::PreparedPetProfile::Passive(profile) => profile
+                            .owner_spell
+                            .as_ref()
+                            .and_then(|spell| spell.give_message())
+                            .map(Arc::from),
+                        preparation::PreparedPetProfile::Combat(_) => None,
+                    };
+                    self.pets.visible.insert(*pet, message);
                     use_pending.phase = use_action::Phase::Published;
                     let completed = use_pending.item_output;
                     self.pets.publications.pop_front();
@@ -75,7 +83,7 @@ impl GameRuntime {
                     }
                 }
                 PetEvent::Despawned { pet, owner } => {
-                    if self.pets.visible.contains(pet) {
+                    if self.pets.visible.contains_key(pet) {
                         let tick = u64::try_from(
                             self.last_elapsed.as_nanos().saturating_mul(30) / 1_000_000_000,
                         )

@@ -1,5 +1,6 @@
 //! ACE Healer UseWithTarget route. One retained action survives cold content,
 //! simulation output, exact durable receipt and canonical client publication.
+mod feed_pet;
 pub(super) mod food_magic;
 mod keys;
 mod output;
@@ -56,6 +57,7 @@ struct Pending {
     lock_incarnation: Option<u64>,
     weenie_type: u32,
     vital: Option<bace_entity::EntityVital>,
+    pet_give: Option<Arc<str>>,
     food: Option<(u32, i32)>,
     scroll: Option<Arc<bace_simulation::PreparedScroll>>,
     revision: u64,
@@ -70,7 +72,7 @@ struct Pending {
 impl Pending {
     fn delays_combat_mode(&self) -> bool {
         // Healer or scroll, including while cold preparation is still in flight.
-        matches!(self.weenie_type, 28 | 34)
+        self.pet_give.is_none() && matches!(self.weenie_type, 28 | 34)
     }
 }
 pub(super) struct HealingKitRuntime {
@@ -333,6 +335,7 @@ impl GameRuntime {
             lock_incarnation,
             weenie_type,
             vital: None,
+            pet_give: None,
             food: None,
             scroll: None,
             revision,
@@ -635,9 +638,11 @@ impl GameRuntime {
         }
         if let Some(p) = self.healing_kits.pending.as_mut()
             && matches!(p.phase, Phase::Ready(_))
-            && p.lock_incarnation.is_some()
-            && (self.visibility.service.lock_incarnation(p.target) != p.lock_incarnation
-                || !self.visibility.service.knows(p.key, p.target))
+            && (p.lock_incarnation.is_some() || p.pet_give.is_some())
+            && (!self.visibility.service.knows(p.key, p.target)
+                || (p.lock_incarnation.is_some()
+                    && self.visibility.service.lock_incarnation(p.target) != p.lock_incarnation)
+                || (p.pet_give.is_some() && self.pets.give_message(p.target) != p.pet_give))
         {
             p.phase = Phase::Rejected(bace_simulation::HealingKitError::UnsupportedTarget);
         }

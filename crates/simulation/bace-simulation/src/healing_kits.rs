@@ -73,6 +73,15 @@ pub struct PreparedKey {
 
 #[derive(Clone, Debug)]
 pub enum HealingKitCommand {
+    /// Give one item for a pet's authored owner buff using one durable receipt.
+    FeedPet {
+        correlation: u64,
+        context: ActionContext,
+        item: EntityId,
+        item_revision: u64,
+        pet: EntityId,
+        amount: u32,
+    },
     UseKey {
         correlation: u64,
         context: ActionContext,
@@ -104,6 +113,21 @@ pub enum HealingKitCommand {
 impl HealingKitCommand {
     pub fn valid_bounds(&self) -> bool {
         match self {
+            Self::FeedPet {
+                correlation,
+                context,
+                item,
+                item_revision,
+                pet,
+                amount,
+            } => {
+                *correlation != 0
+                    && context.actor.0 != 0
+                    && item.0 != 0
+                    && *item_revision != 0
+                    && pet.0 != 0
+                    && *amount > 0
+            }
             Self::UseKey {
                 correlation,
                 context,
@@ -166,6 +190,7 @@ impl HealingKitCommand {
         match self {
             Self::Use { correlation, .. }
             | Self::UseKey { correlation, .. }
+            | Self::FeedPet { correlation, .. }
             | Self::Commit { correlation, .. }
             | Self::Reject { correlation, .. } => *correlation,
         }

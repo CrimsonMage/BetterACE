@@ -87,6 +87,8 @@ fn setup() -> (Kernel, Arc<PreparedPassivePet>, PetUser) {
                 0.0,
                 0.1,
             )
+            .unwrap()
+            .with_nominal_dimensions(0.2, 0.4)
             .unwrap(),
         ),
         capabilities: Capabilities {
@@ -276,12 +278,7 @@ fn a_missing_or_different_stamp_cannot_bypass_the_source_timer() {
     assert!(P::prepare(900, &sets, 5., inspiration()).is_err());
 }
 
-#[test]
-fn golem_buffs_its_owner_only_after_commit_and_refreshes_on_its_own_quest_timer() {
-    let (mut kernel, mut profile, _) = setup();
-    let pet = EntityId(0x8000_0050);
-    let owner = EntityId(1);
-    let device = EntityId(10);
+fn enter(kernel: &mut Kernel, owner: EntityId) {
     kernel
         .register_character_ui(
             CharacterBinding {
@@ -297,6 +294,15 @@ fn golem_buffs_its_owner_only_after_commit_and_refreshes_on_its_own_quest_timer(
             },
         )
         .unwrap();
+}
+
+#[test]
+fn golem_buffs_its_owner_only_after_commit_and_refreshes_on_its_own_quest_timer() {
+    let (mut kernel, mut profile, _) = setup();
+    let pet = EntityId(0x8000_0050);
+    let owner = EntityId(1);
+    let device = EntityId(10);
+    enter(&mut kernel, owner);
     Arc::make_mut(&mut profile).owner_spell = Some(Arc::new(
         bace_simulation::PreparedPassivePetSpell::prepare(900, &golem_actions(), 5., inspiration())
             .unwrap(),
@@ -376,4 +382,189 @@ fn golem_buffs_its_owner_only_after_commit_and_refreshes_on_its_own_quest_timer(
         assert!(!pulse(&mut kernel));
     }
     assert!(kernel.magic_registry(owner).unwrap().entries().is_empty());
+}
+
+use bace_simulation::{HealingKitCommand as C, HealingKitDecision as D, HealingKitError as E};
+
+fn mouf(radius: f32) -> Kernel {
+    use bace_content::{Emote, EmoteAction};
+    use bace_simulation::PreparedPassivePetSpell;
+    let (mut kernel, mut profile, _) = setup();
+    let owner = EntityId(1);
+    enter(&mut kernel, owner);
+    let cookie = InventoryItem {
+        id: EntityId(11),
+        template: 4721,
+        stack_key: 2,
+        place: ItemPlace::Contained {
+            container: owner,
+            slot: 1,
+            equipped: 0,
+        },
+        structure: None,
+        stack: 3,
+        maximum_stack: 100,
+        ..kernel.inventory_item(EntityId(10)).unwrap().clone()
+    };
+    kernel.register_inventory_item(cookie).unwrap();
+    let mut spell = spell(
+        5973,
+        SpellEffect::Enchantment(bace_magic::EnchantmentSpec {
+            category: 289,
+            power: 15,
+            duration: 5400.,
+            layer: 1,
+            stat_type: 0x5008,
+            stat_key: 68,
+            value: 0.85,
+            beneficial: true,
+            set_id: None,
+        }),
+    );
+    spell.spell.school = MagicSchool::Life;
+    let protection = Arc::new(bace_simulation::PreparedMagicDefinition {
+        spell,
+        category: 289,
+        ..(*inspiration()).clone()
+    });
+    let give = Emote {
+        category: 6,
+        probability: 1.,
+        weenie_class_id: Some(4721),
+        actions: vec![
+            EmoteAction {
+                r#type: 18,
+                message: Some("Mouf takes the cookie and chomps it down!".into()),
+                ..Default::default()
+            },
+            EmoteAction {
+                r#type: 73,
+                spell_id: Some(5973),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let profile_mut = Arc::make_mut(&mut profile);
+    profile_mut.template = 46024;
+    profile_mut.owner_spell = Some(Arc::new(
+        PreparedPassivePetSpell::prepare_give(46024, &[give], radius, protection).unwrap(),
+    ));
+    kernel
+        .propose_passive_pet(owner, EntityId(10), EntityId(0x8000_0050), profile)
+        .unwrap();
+    let ticket = kernel.take_inventory_proposal().unwrap();
+    kernel
+        .confirm_inventory_committed(&receipt(&ticket))
+        .unwrap();
+    step(&mut kernel);
+    assert!(matches!(
+        kernel.take_pet_event(),
+        Some(PetEvent::Spawned { .. })
+    ));
+    kernel
+}
+
+fn give(sequence: u32, actor: u32, item: u32, amount: u32) -> C {
+    let context = ActionContext {
+        actor: EntityId(actor),
+        ..context(sequence)
+    };
+    C::FeedPet {
+        correlation: u64::from(sequence),
+        context,
+        item: EntityId(item),
+        item_revision: 1,
+        pet: EntityId(0x8000_0050),
+        amount,
+    }
+}
+fn respond(kernel: &mut Kernel, command: C) -> Result<D, E> {
+    kernel.enqueue(Command::HealingKit(command)).unwrap();
+    step(kernel);
+    kernel.take_healing_kit_outcome().unwrap().result
+}
+
+#[test]
+fn mouf_requires_a_nearby_owner_and_a_valid_cookie_stack() {
+    let mut kernel = mouf(0.6);
+    assert!(matches!(
+        respond(&mut kernel, give(1, 1, 11, 1)),
+        Err(E::Ownership)
+    ));
+    let mut kernel = mouf(3.);
+    for _ in 0..155 {
+        step(&mut kernel);
+    }
+    assert!(
+        kernel
+            .magic_registry(EntityId(1))
+            .unwrap()
+            .entries()
+            .is_empty()
+    );
+    assert!(matches!(
+        respond(&mut kernel, give(1, 2, 11, 1)),
+        Err(E::Ownership)
+    ));
+    assert!(matches!(
+        respond(&mut kernel, give(2, 1, 10, 1)),
+        Err(E::Ownership)
+    ));
+    assert!(matches!(
+        respond(&mut kernel, give(3, 1, 11, 4)),
+        Err(E::Stale)
+    ));
+    kernel.request_pet_stow(EntityId(1)).unwrap();
+    assert!(respond(&mut kernel, give(4, 1, 11, 1)).is_err());
+    assert_eq!(kernel.inventory_item(EntityId(11)).unwrap().stack, 3);
+    assert!(
+        kernel
+            .magic_registry(EntityId(1))
+            .unwrap()
+            .entries()
+            .is_empty()
+    );
+}
+
+#[test]
+fn mouf_consumes_one_cookie_and_casts_on_the_owner_only_after_a_matching_receipt() {
+    let mut kernel = mouf(3.);
+    let owner = EntityId(1);
+    let cookie = EntityId(11);
+    let D::Proposed(ticket) = respond(&mut kernel, give(1, 1, 11, 3)).unwrap() else {
+        panic!()
+    };
+    assert!(kernel.magic_registry(owner).unwrap().entries().is_empty());
+    assert_eq!(kernel.inventory_item(cookie).unwrap().stack, 3);
+    assert!(respond(&mut kernel, give(2, 1, 11, 2)).is_err());
+    respond(
+        &mut kernel,
+        C::Reject {
+            correlation: 3,
+            operation: ticket.operation,
+        },
+    )
+    .unwrap();
+    assert!(kernel.magic_registry(owner).unwrap().entries().is_empty());
+    assert_eq!(kernel.inventory_item(cookie).unwrap().stack, 3);
+    let D::Proposed(ticket) = respond(&mut kernel, give(4, 1, 11, 3)).unwrap() else {
+        panic!()
+    };
+    let commit = C::Commit {
+        correlation: 5,
+        operation: ticket.operation,
+        receipt: Some(receipt(ticket.inventory.as_ref().unwrap())),
+    };
+    assert!(matches!(
+        respond(&mut kernel, commit.clone()),
+        Ok(D::Committed(_))
+    ));
+    assert!(matches!(respond(&mut kernel, commit), Err(E::Receipt)));
+    assert_eq!(kernel.inventory_item(cookie).unwrap().stack, 2);
+    let [entry] = kernel.magic_registry(owner).unwrap().entries() else {
+        panic!()
+    };
+    assert_eq!((entry.spell, entry.caster), (5973, 0x8000_0050));
+    assert_eq!((entry.spec.duration, entry.spec.value), (5400., 0.85));
 }

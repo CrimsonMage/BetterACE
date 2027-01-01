@@ -42,10 +42,30 @@ the existing timed spell to expire.
 The `passive_pets` integration tests check malformed scripts, receipt
 ordering, the skill modifier, owner selection, reapplication and stowing.
 Run the ignored runtime test
-`approved_golem_devices_resolve_their_actual_owner_enchantments` with
-`BACE_WORLD_MANIFEST` and `BACE_DAT_DIRECTORY` to check the twelve device
+`approved_passive_devices_resolve_their_actual_owner_enchantments` with
+`BACE_WORLD_MANIFEST` and `BACE_DAT_DIRECTORY` to check the thirteen device
 links and the quest timer against approved data. This does not cover custom
 pet scripts, visual effects or retail-client playback.
 
-The thirteenth row is a Give response on Mouf. It needs a separate item
-receipt and is outside the heartbeat path.
+## Mouf
+
+Igloo (46023) summons Mouf (46024). Its only owner cast follows Give
+of item 4721 and DirectBroadcast. The approved Protection of Mouf spell
+(5973) applies a 0.85 cold damage multiplier for 5,400 seconds.
+
+ACE 47edade3 `WorldObjects/Player_Inventory.cs` lines 3190–3259 and
+3380–3441 check the requested stack amount, then take just one unit for
+a matching Give with AllowGive and without AiAcceptEverything. The
+server authenticates the pet, giver, inventory revision and quantity,
+and checks the accepted body cylinders with the use radius from
+`WorldObjects/WorldObject_Use.cs` lines 47–50. The item change and
+enchantment use the existing item and player receipt together. A rejected
+proposal consumes nothing. Success sends the stack or removal, burden,
+Give message, ReceiveItem sound, authored broadcast and registry update.
+
+The giver must currently own the pet and be in range. BetterACE does
+not yet auto-approach a passive pet or accept a cookie from another
+player. Third-party gifts would require reserving both characters and
+publishing the enchantment to the owner independently of the giver.
+The Mouf integration cases cover proximity, ownership, dismissal, invalid
+stacks, concurrent requests, rollback, duplicate receipt and buff duration.

@@ -118,6 +118,33 @@ impl GameRuntime {
         let scroll_text;
         let mut steps = Vec::new();
         match p.phase {
+            Phase::Finished | Phase::Rejected(_) if p.pet_give.is_some() => {
+                if let Some(completion) = p.completion.as_ref().filter(|c| c.committed) {
+                    let ticket = &completion.ticket;
+                    append_stack_change(&mut steps, ticket, p.item)?;
+                    text = format!("You give {} {}.", p.target_name, p.name);
+                    steps.push(P::System {
+                        text: &text,
+                        chat_type: 0,
+                    });
+                    effect_index = Some(steps.len());
+                    steps.push(P::Effect(bace_wire::CombatEffect::Sound {
+                        object_id: p.target.0,
+                        sound_id: 0x8e,
+                        volume: 1.,
+                    }));
+                    steps.push(P::System {
+                        text: p.pet_give.as_deref().ok_or("pet Give message missing")?,
+                        chat_type: 0,
+                    });
+                    food_output.append(ticket, &mut steps)?;
+                } else {
+                    steps.push(P::Event(bace_wire::InventoryEvent::SaveFailed {
+                        item_id: p.item.0,
+                        error: 0,
+                    }));
+                }
+            }
             Phase::Rejected(error) => {
                 let code = match error {
                     bace_simulation::HealingKitError::Key(code) => code as u32,
@@ -210,32 +237,7 @@ impl GameRuntime {
                                 volume: 1.,
                             }));
                         }
-                        if let Some(inventory) = &ticket.inventory {
-                            let item = &inventory
-                                .proposal
-                                .changes
-                                .iter()
-                                .find(|c| c.after.id == p.item)
-                                .ok_or("consumable stack missing")?
-                                .after;
-                            let change = if matches!(item.place, ItemPlace::Removed) {
-                                P::Remove(p.item)
-                            } else {
-                                P::Stack {
-                                    item: p.item,
-                                    quantity: item.stack,
-                                    value: item
-                                        .unit_value
-                                        .checked_mul(item.stack)
-                                        .ok_or("food value overflow")?,
-                                }
-                            };
-                            append_consumption(
-                                &mut steps,
-                                change,
-                                inventory.proposal.actor_burden,
-                            )?;
-                        }
+                        append_stack_change(&mut steps, ticket, p.item)?;
                         if let Some(scroll) = &p.scroll {
                             if ticket.learned_spell != Some(scroll.spell) {
                                 return Err("committed scroll spell mismatch".into());
@@ -457,6 +459,36 @@ fn vital_name(vital: bace_entity::EntityVital) -> &'static str {
 }
 // Pinned ACE Player_Inventory.TryConsumeFromInventoryWithNetworking
 // reports the new carried burden after the stack change or final removal.
+fn append_stack_change(
+    steps: &mut Vec<P<'_>>,
+    ticket: &HealingKitTicket,
+    item_id: EntityId,
+) -> Result<(), String> {
+    if let Some(inventory) = &ticket.inventory {
+        let item = &inventory
+            .proposal
+            .changes
+            .iter()
+            .find(|c| c.after.id == item_id)
+            .ok_or("consumable stack missing")?
+            .after;
+        let change = if matches!(item.place, ItemPlace::Removed) {
+            P::Remove(item_id)
+        } else {
+            P::Stack {
+                item: item_id,
+                quantity: item.stack,
+                value: item
+                    .unit_value
+                    .checked_mul(item.stack)
+                    .ok_or("food value overflow")?,
+            }
+        };
+        append_consumption(steps, change, inventory.proposal.actor_burden)?;
+    }
+    Ok(())
+}
+
 fn append_consumption<'a>(
     steps: &mut Vec<P<'a>>,
     change: P<'a>,

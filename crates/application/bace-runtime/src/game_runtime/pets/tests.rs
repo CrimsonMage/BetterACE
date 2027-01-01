@@ -343,7 +343,7 @@ async fn no_charges_uses_source_chat_then_use_done() {
 
 #[test]
 #[ignore = "requires approved DATs and the complete ACE-World 0.9.295 pack"]
-fn approved_golem_devices_resolve_their_actual_owner_enchantments() {
+fn approved_passive_devices_resolve_their_actual_owner_enchantments() {
     use bace_storage_codec::{PackKey, PackLookup};
     use std::path::PathBuf;
     let path = PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
@@ -401,6 +401,7 @@ fn approved_golem_devices_resolve_their_actual_owner_enchantments() {
         (87715, 87716, 4056),
         (34923, 87714, 4057),
         (87720, 34906, 4058),
+        (46023, 46024, 5973),
     ] {
         let PackLookup::Record(row) = generation
             .lookup(PackKey {
@@ -421,9 +422,14 @@ fn approved_golem_devices_resolve_their_actual_owner_enchantments() {
         )
         .unwrap_or_else(|e| panic!("device {device} {e}"));
         let preparation::PreparedPetProfile::Passive(profile) = prepared.profile else {
-            panic!("expected passive golem")
+            panic!("expected passive pet")
         };
         assert_eq!(profile.template, template);
-        assert_eq!(profile.owner_spell.as_ref().unwrap().spell_id(), spell);
+        let owner_spell = profile.owner_spell.as_ref().unwrap();
+        assert_eq!(owner_spell.spell_id(), spell);
+        assert_eq!(
+            owner_spell.give_message(),
+            (template == 46024).then_some("Mouf takes the cookie and chomps it down!")
+        );
     }
 }
