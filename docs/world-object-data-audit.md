@@ -126,8 +126,26 @@ moving body limits. `tests/c6a9_geometry.rs` checks placement, clearance
 and swept collisions against both original 48 m cylinders across cells
 C6A90027 and C6A9002F. No static placements changed.
 
-The remaining physical errors in the dependency scan were three
-imprisoned Monougas, 35748, 87348 and 87352, in 1A73.
+The three imprisoned Monougas in 1A73 use collision setup 0x020016FE
+at scale 10. ACE `Physics/PartArray.cs` lines 236–247 scales the original
+step height. `Physics/Transition.cs` lines 458–490 and 847–885 divide a
+descent longer than the primary sphere diameter into two half-steps on
+multi-sphere bodies. The 13.825 m descent becomes two 6.9125 m probes.
+Both reuse the same cell, dynamic colliders and sweep budget. Any contact
+on the first sweep stops the second. The bounds for single probes,
+players and airborne movement remain unchanged.
+
+| Event generator | Creature | Original cell |
+| --- | --- | --- |
+| 87344 | Giant Imprisoned Monouga 35748 | 1A730124 |
+| 87347 | Large Imprisoned Monouga 87348 | 1A73019D |
+| 87351 | Huge Imprisoned Monouga 87352 | 1A7301B7 |
+
+`region_geometry/generators.rs` checks the original generator rows and
+validates each placement against the DAT with no other actors present.
+`geometry_movement.rs` covers first and second half contacts, an intervening
+actor, a gap beyond reach and airborne and player restrictions. Live event
+activation and retail playback remain unverified.
 
 ### Creature animation links
 

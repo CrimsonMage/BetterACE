@@ -813,11 +813,11 @@ impl GeometryRegion {
         let down = Vec3::new(0.0, 0.0, -shape.step_down.max(0.04));
         let resting = was_grounded && velocity == Vec3::ZERO;
         if resting
-            && let Some(hit) = self.sweep(
+            && let Some(hit) = self.ground_sweep(
                 cell,
                 current,
                 down,
-                shape.spheres(),
+                shape,
                 dynamics,
                 ignore,
                 &mut budget,
@@ -894,11 +894,11 @@ impl GeometryRegion {
                         .is_none()
                 {
                     let down = Vec3::new(0.0, 0.0, -(shape.step_up + shape.step_down));
-                    if let Some(landing) = self.sweep(
+                    if let Some(landing) = self.ground_sweep(
                         cell,
                         current + up + horizontal,
                         down,
-                        shape.spheres(),
+                        shape,
                         dynamics,
                         ignore,
                         &mut budget,
@@ -924,11 +924,11 @@ impl GeometryRegion {
         if was_grounded
             && !resting
             && velocity.z <= 0.0
-            && let Some(hit) = self.sweep(
+            && let Some(hit) = self.ground_sweep(
                 cell,
                 current,
                 down,
-                shape.spheres(),
+                shape,
                 dynamics,
                 ignore,
                 &mut budget,
@@ -966,6 +966,7 @@ impl GeometryRegion {
     }
 }
 
+mod descent;
 mod unload;
 
 mod placement;

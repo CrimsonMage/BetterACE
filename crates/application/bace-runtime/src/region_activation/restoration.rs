@@ -8,7 +8,27 @@ pub(super) fn object_shape(
     scale: f32,
     source: &bace_content::WeenieV1,
 ) -> Result<Arc<CollisionShape>, String> {
-    let mut shape = crate::world_admission::prepare_collision_shape(setup, scale)?;
+    // ACE PartArray.GetStepDownHeight and Transition.ValidatePlacementTransition.
+    // Only the three reviewed 10x imprisoned Monougas use this large-body path.
+    let mut shape = if source.weenie_type == 10
+        && matches!(source.weenie_id, 35748 | 87348 | 87352)
+        && setup.id == 0x020016fe
+        && scale == 10.
+        && setup.step_down_height * scale > 10.
+    {
+        Arc::new(
+            crate::world_admission::collision_shape(
+                setup,
+                scale,
+                setup.step_up_height * scale,
+                setup.step_down_height * scale * 0.5,
+            )?
+            .with_second_ground_probe()
+            .map_err(|e| e.to_string())?,
+        )
+    } else {
+        crate::world_admission::prepare_collision_shape(setup, scale)?
+    };
     if source.weenie_type != 19
         && crate::player_entry::initial_physics_state(source, 0, false) & 4 != 0
     {

@@ -393,3 +393,62 @@ fn npk_passes_players_but_pk_pk_lite_and_free_remain_physical() {
         .unwrap();
     assert!(next.position.x > 4.9);
 }
+
+#[test]
+fn large_creature_ground_search_checks_both_halves_and_stops_at_first_contact() {
+    // ACE Transition.cs:458–490, 847–885. The scaled Monouga's first
+    // sphere sits 5 cm above the placement origin at its lowest point.
+    let spheres = [3.55, 10.325].map(|z| CollisionSphere {
+        center: Vec3::new(0., 0., z),
+        radius: 3.5,
+    });
+    assert!(CollisionShape::prepare(spheres.to_vec(), 5.61, 13.825).is_err());
+    assert!(
+        CollisionShape::prepare(vec![spheres[0]], 5.61, 6.9125)
+            .unwrap()
+            .with_second_ground_probe()
+            .is_err()
+    );
+    let giant = CollisionShape::prepare(spheres.to_vec(), 5.61, 6.9125)
+        .unwrap()
+        .with_second_ground_probe()
+        .unwrap();
+    let ground = region(false);
+    let step = |z, was_grounded, player_status, dynamics| {
+        ground.move_body(GeometryStep {
+            cell: 1,
+            position: Vec3::new(5., 5., z),
+            velocity: Vec3::ZERO,
+            seconds: 1. / 30.,
+            shape: &giant,
+            dynamics,
+            ignore: 7,
+            allowed_restrictions: &[],
+            was_grounded,
+            player_status,
+        })
+    };
+    for z in [4., 10.] {
+        let landed = step(z, true, None, &[]).unwrap();
+        assert!(landed.grounded);
+        assert!((landed.position.z + 0.05).abs() < 0.001);
+    }
+    let obstacle = [DynamicSphere {
+        object: 9,
+        cell: 1,
+        sphere: CollisionSphere {
+            center: Vec3::new(5., 5., 6.),
+            radius: 1.,
+        },
+        cylinder_height: None,
+        player_status: None,
+    }];
+    let blocked = step(10., true, None, &obstacle).unwrap();
+    assert!((blocked.position.z - 6.95).abs() < 0.001);
+    for (z, was_grounded) in [(10., false), (14., true)] {
+        let untouched = step(z, was_grounded, None, &[]).unwrap();
+        assert!(!untouched.grounded);
+        assert_eq!(untouched.position.z, z);
+    }
+    assert!(step(10., true, Some(2), &[]).is_err());
+}

@@ -526,7 +526,7 @@ pub(crate) fn prepare_static_collision_shape(
     collision_shape(setup, 1.0, 0.0, 0.0)
 }
 
-fn collision_shape(
+pub(super) fn collision_shape(
     setup: &bace_dat::CollisionSetup,
     scale: f32,
     step_up: f32,
