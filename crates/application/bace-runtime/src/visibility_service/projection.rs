@@ -277,7 +277,7 @@ impl VisibilityService {
                 continue;
             }
             let create = delta.creates.binary_search(id).is_ok();
-            if create {
+            if create && object.dropper != Some(key) {
                 messages.push(ReplicationMessage {
                     queue: 10,
                     bytes: if let Some(door) = &object.door {
@@ -398,7 +398,19 @@ impl VisibilityService {
                 });
                 Ok(())
             }
-            other => other,
+            Ok(()) => {
+                // Only the initial transition reuses the inventory object.
+                // Later re-entry must get a normal ObjectCreate.
+                for id in delta.creates {
+                    if let Some(object) = self.objects.get_mut(&id)
+                        && object.dropper == Some(key)
+                    {
+                        object.dropper = None;
+                    }
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
         }
     }
     fn discard(&mut self, key: SessionKey, ticket: u64) -> Result<(), VisibilityServiceError> {

@@ -324,3 +324,6 @@ async fn native_blank_book_and_inscription() {
     assert!(saved.entity.state.properties.book_pages.is_empty());
     f.shutdown().await;
 }
+
+#[path = "exchange/ground.rs"]
+mod ground;

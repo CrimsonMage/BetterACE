@@ -133,6 +133,10 @@ impl PreparedRegionSources {
     }
 }
 impl RegionService {
+    pub(crate) fn source_epoch(&self, block: u16) -> Option<u64> {
+        Some(self.active.get(&block)?.fence.activation_epoch)
+    }
+
     /// Admit committed NoCorpse world roots and their retained descendants as
     /// one cache update after the exact placement receipt.
     pub fn record_committed_world_item_sources(

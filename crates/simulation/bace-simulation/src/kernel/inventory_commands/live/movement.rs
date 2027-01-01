@@ -152,10 +152,18 @@ impl Kernel {
         let geometry = self.world.geometry().ok_or(E::MissingGeometry)?;
         let (sin, cos) = accepted.heading_radians().sin_cos();
         let delta = Vec3::new(-sin * 1.1, cos * 1.1, 0.);
+        // ACE TryDropItem starts the object's own physics at the player.
+        // A centered setup sphere (e.g. Pyreal) extends below the player's
+        // foot origin. Start tangent to the floor, then sweep the full shape.
+        let lift = shape
+            .spheres()
+            .iter()
+            .map(|s| s.radius - s.center.z)
+            .fold(0.0_f32, f32::max);
         let moved = geometry
             .move_body(bace_physics::GeometryStep {
                 cell: cell.0,
-                position: accepted.position(),
+                position: accepted.position() + Vec3::new(0., 0., lift),
                 velocity: delta * 10.,
                 seconds: 0.1,
                 shape: &shape,

@@ -246,7 +246,7 @@ impl VisibilityService {
         let oldest = self
             .observers
             .values()
-            .filter_map(|o| o.retirements.front().map(|r| r.2))
+            .filter_map(|o| o.retirements.front().map(|r| r.barrier))
             .min();
         let mut ready = Vec::new();
         let mut retries = pool.blocked.len().min(RECHECK_LIMIT / 2);

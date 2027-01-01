@@ -96,8 +96,69 @@ impl GameRuntime {
                 },
                 corpse: corpse.clone(),
             };
+            // Region metadata alone does not supply a model to visibility.
+            // Only a world root has an independent simulation body.
+            let ground = if matches!(saved.placement, ItemPlacementV2::World(_)) {
+                let appearance = pending
+                    .prepared
+                    .as_ref()
+                    .and_then(|p| p.appearance.as_ref())
+                    .ok_or("ground appearance missing")?;
+                let character = self
+                    .character_assets
+                    .as_ref()
+                    .ok_or("ground character assets missing")?;
+                let model = crate::visibility_assets::prepare_visibility_object(
+                    crate::visibility_assets::VisibilitySource {
+                        entity: EntityId(id),
+                        incarnation: world
+                            .regions
+                            .source_epoch(block)
+                            .ok_or("inactive drop region")?,
+                        revision: u64::try_from((*version).max(1))
+                            .map_err(|_| "ground revision")?,
+                        source: &saved.entity.state,
+                        equipment: vec![],
+                        missile_combat: false,
+                    },
+                    &appearance.borrowed(character.char_gen()),
+                )?;
+                Some(model)
+            } else {
+                None
+            };
             if world.regions.record_source(block, source).is_err() {
                 return Ok(false);
+            }
+            if let Some(model) = ground {
+                if completion
+                    .work
+                    .operation
+                    .world_placement
+                    .is_some_and(|p| p.item == EntityId(id))
+                {
+                    self.visibility.service.register_drop(
+                        &model,
+                        pending.binding.actor,
+                        pending.key,
+                    )
+                } else {
+                    model.register(&mut self.visibility.service, 0)
+                }
+                .map_err(|e| format!("ground visibility: {e:?}"))?;
+            }
+        }
+        for change in &completion.work.operation.ticket.proposal.changes {
+            if change
+                .before
+                .as_ref()
+                .is_some_and(|b| b.place == ItemPlace::World)
+                && change.after.place != ItemPlace::World
+            {
+                self.visibility
+                    .service
+                    .retire_for_pickup(change.after.id, pending.key)
+                    .map_err(|e| format!("ground pickup retirement: {e:?}"))?;
             }
         }
         world.regions.forget_inventory_sources(&acquired)?;

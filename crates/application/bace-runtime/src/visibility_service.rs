@@ -54,6 +54,8 @@ struct Blueprint {
     children: Vec<Arc<ObjectDescription>>,
 }
 struct Object {
+    // Dropper already holds the client object until the first PVS admission.
+    dropper: Option<SessionKey>,
     door: Option<Box<doors::DoorUpdates>>,
     hook_visible: Option<bool>,
     ammunition_receipt: Option<Box<ammunition::AmmunitionReceipt>>,
@@ -87,6 +89,14 @@ struct Publication {
     removes: Vec<EntityId>,
     bytes: usize,
 }
+#[derive(Clone, Copy)]
+struct Retirement {
+    entity: EntityId,
+    tick: u64,
+    barrier: u64,
+    keep_in_bag: bool,
+}
+
 struct Observer {
     launches: std::collections::BTreeSet<EntityId>,
     self_sent: Option<SelfSent>,
@@ -99,7 +109,7 @@ struct Observer {
     view_request: Option<ObjectViewRequest>,
     publication: Option<Publication>,
     sent: BTreeMap<EntityId, Sent>,
-    retirements: VecDeque<(EntityId, u64, u64)>,
+    retirements: VecDeque<Retirement>,
     failed: Option<VisibilityServiceError>,
     reset_requested: Option<u64>,
     reset_started: Option<u64>,
@@ -270,6 +280,7 @@ impl VisibilityService {
         self.objects.insert(
             id,
             Object {
+                dropper: None,
                 door: None,
                 hook_visible: None,
                 ammunition_receipt: None,
@@ -290,21 +301,60 @@ impl VisibilityService {
         entity: EntityId,
         tick: u64,
     ) -> Result<(), VisibilityServiceError> {
+        self.retire_for_observers(entity, tick, None)
+    }
+    pub(crate) fn register_drop(
+        &mut self,
+        model: &crate::visibility_assets::PreparedVisibilityObject,
+        actor: EntityId,
+        key: SessionKey,
+    ) -> Result<(), VisibilityServiceError> {
+        // No saved position is authoritative. Use the last accepted actor
+        // tick as a lower bound and wait for a fresh item view.
+        let tick = self.objects.get(&actor).map_or(0, |object| object.tick);
+        model.register(self, tick)?;
+        self.objects
+            .get_mut(&EntityId(model.description.object_id))
+            .ok_or(VisibilityServiceError::Stale)?
+            .dropper = Some(key);
+        Ok(())
+    }
+    pub(crate) fn retire_for_pickup(
+        &mut self,
+        entity: EntityId,
+        picker: SessionKey,
+    ) -> Result<(), VisibilityServiceError> {
+        let Some(object) = self.objects.get(&entity) else {
+            return Ok(());
+        };
+        self.retire_for_observers(entity, object.tick, Some(picker))
+    }
+    fn retire_for_observers(
+        &mut self,
+        entity: EntityId,
+        tick: u64,
+        picker: Option<SessionKey>,
+    ) -> Result<(), VisibilityServiceError> {
         if self.launches.contains_key(&entity) {
             return Err(VisibilityServiceError::Busy);
         }
         for observer in self.observers.values() {
             if observer.retirements.len() == self.limits.objects
-                && !observer.retirements.iter().any(|(id, _, _)| *id == entity)
+                && !observer.retirements.iter().any(|r| r.entity == entity)
             {
                 return Err(VisibilityServiceError::Capacity);
             }
         }
         let barrier = self.next()?;
         self.objects.remove(&entity);
-        for observer in self.observers.values_mut() {
-            if !observer.retirements.iter().any(|(id, _, _)| *id == entity) {
-                observer.retirements.push_back((entity, tick, barrier));
+        for (key, observer) in &mut self.observers {
+            if !observer.retirements.iter().any(|r| r.entity == entity) {
+                observer.retirements.push_back(Retirement {
+                    entity,
+                    tick,
+                    barrier,
+                    keep_in_bag: picker == Some(*key),
+                });
             }
         }
         Ok(())

@@ -306,7 +306,12 @@ impl VisibilityService {
             .observers
             .get_mut(&key)
             .ok_or(VisibilityServiceError::Stale)?;
-        let (id, tick, _) = o
+        let Retirement {
+            entity: id,
+            tick,
+            keep_in_bag,
+            ..
+        } = o
             .retirements
             .front()
             .copied()
@@ -317,7 +322,8 @@ impl VisibilityService {
             .map_err(|_| VisibilityServiceError::Stale)?
             .clone();
         let mut messages = Vec::new();
-        if let Some(sent) = o.sent.get(&id) {
+        // The picker keeps the same client object under the new parent.
+        if !keep_in_bag && let Some(sent) = o.sent.get(&id) {
             append_deletes(&mut messages, &sent.blueprint);
         }
         match self.publish(key, delta.ticket, messages, BTreeMap::new(), delta.removes) {
