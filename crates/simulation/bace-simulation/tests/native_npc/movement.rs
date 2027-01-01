@@ -353,6 +353,11 @@ fn animation_completion_comes_from_the_exact_world_callback() {
     assert_eq!(event.token, token);
     k.adopt_npc_motion_completion(&proposal, event).unwrap();
     assert!(k.adopt_npc_motion_completion(&proposal, event).is_err());
+    for _ in 0..5 {
+        k.step().unwrap();
+    }
+    assert_eq!(k.world().pending_actor_motion_event(event.actor), None);
+    assert!(k.world().can_retire_actor_motion(event.actor));
 }
 
 #[test]

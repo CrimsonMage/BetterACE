@@ -249,6 +249,7 @@ pub(crate) struct Npcs {
     pub(crate) motion_services:
         BTreeMap<u64, (NpcProposal, EntityId, u16, bace_motion::MotionToken)>,
     pub(crate) motion_completions: BTreeMap<u64, bace_world::WorldMotionEvent>,
+    pub(crate) motion_returns: BTreeMap<EntityId, bace_motion::MotionToken>,
     pub(crate) shared_experience: bool,
     pub(crate) listeners: std::collections::BTreeSet<EntityId>,
     pub(crate) prompts: prompts::Prompts,
@@ -333,6 +334,7 @@ impl Npcs {
             cast_completions: BTreeMap::new(),
             motion_services: BTreeMap::new(),
             motion_completions: BTreeMap::new(),
+            motion_returns: BTreeMap::new(),
             shared_experience: false,
             listeners: Default::default(),
             prompts: Default::default(),
@@ -455,10 +457,13 @@ impl Npcs {
         self.quests.remove(&actor);
     }
     pub(crate) fn has_active(&self) -> bool {
-        self.sources.values().any(|s| s.manager.busy()) || !self.pending.is_empty()
+        !self.motion_returns.is_empty()
+            || self.sources.values().any(|s| s.manager.busy())
+            || !self.pending.is_empty()
     }
     pub(crate) fn has_state(&self) -> bool {
         !self.sources.is_empty()
+            || !self.motion_returns.is_empty()
             || !self.pending.is_empty()
             || !self.notifications.is_empty()
             || !self.proposals.is_empty()
@@ -483,7 +488,7 @@ impl Npcs {
     /// Queued source work does not lock ordinary owner mutations, but its
     /// participants must remain loaded until the durable obligation completes.
     pub(crate) fn pending_participant(&self, actor: EntityId) -> bool {
-        if self.durable_dirty.contains(&actor) {
+        if self.durable_dirty.contains(&actor) || self.motion_returns.contains_key(&actor) {
             return true;
         }
         if self.source_inventory.contains_key(&actor)

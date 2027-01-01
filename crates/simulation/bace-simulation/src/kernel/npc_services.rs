@@ -122,6 +122,7 @@ impl crate::npc::NpcServiceView for NativeReadServices<'_> {
 }
 impl Kernel {
     pub fn step_native_npcs(&mut self) -> Vec<(EntityId, bace_emotes::NativeError)> {
+        self.drain_npc_motion_returns();
         let services = NativeReadServices {
             inventory: &self.inventory,
             combat: &self.combat,

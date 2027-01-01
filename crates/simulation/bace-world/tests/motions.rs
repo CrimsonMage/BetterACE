@@ -53,6 +53,9 @@ fn program(root: f32) -> Arc<PreparedMotionChain> {
     )
 }
 fn world() -> World {
+    world_with_role(true)
+}
+fn world_with_role(player: bool) -> World {
     let scene = SyntheticScene::new(
         0.0,
         Aabb::new(Vec3::new(-10.0, -10.0, -1.0), Vec3::new(10.0, 10.0, 10.0)).unwrap(),
@@ -87,7 +90,7 @@ fn world() -> World {
                 melee_range: 1.0,
                 attack_duration: 1.0,
                 strike_offsets: vec![0.5],
-                player: true,
+                player,
             })
             .unwrap(),
         )
@@ -99,6 +102,35 @@ fn token(sequence: u64) -> MotionToken {
         domain: MotionDomain::Casting,
         owner: 1,
         sequence,
+    }
+}
+#[test]
+fn dormant_npc_interaction_cancels_without_moving_but_player_interaction_stays_owned() {
+    let actor = EntityId(1);
+    let interaction = MotionToken {
+        domain: MotionDomain::Interaction,
+        ..token(1)
+    };
+    for player in [true, false] {
+        let mut world = world_with_role(player);
+        world
+            .begin_motion(actor, interaction, program(0.1))
+            .unwrap();
+        let accepted = world.body(actor).unwrap().accepted();
+        world.set_region_dormant(0, true).unwrap();
+        world.tick().unwrap();
+        assert_eq!(world.body(actor).unwrap().accepted(), accepted);
+        assert!(!world.can_retire_actor_motion(actor));
+        if player {
+            assert_eq!(world.source_motion_token(actor), Some(interaction));
+        } else {
+            let event = world
+                .take_motion_event_matching(actor, interaction)
+                .unwrap();
+            assert_eq!(event.event, MotionExecutionEvent::Cancelled);
+            assert!(world.can_retire_actor_motion(actor));
+        }
+        assert!(world.take_motion_event().is_none());
     }
 }
 #[test]

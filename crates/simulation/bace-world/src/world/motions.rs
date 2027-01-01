@@ -597,7 +597,15 @@ impl World {
                 self.dormant_landblocks
                     .contains(&((actor.cell.0 >> 16) as u16))
             });
-            if dormant && !matches!(domain, MotionDomain::Death | MotionDomain::Physical) {
+            // Frozen actions cannot reach the callback required by their owner
+            // for region retirement. Keep player interactions (including kits)
+            // paused and never cancel a second time after a terminal callback.
+            let cancel_dormant = dormant
+                && (domain == MotionDomain::Physical
+                    || domain == MotionDomain::Interaction
+                        && !owned.playback.cursor().completed
+                        && !self.combatants.get(id).is_some_and(|c| c.profile().player));
+            if dormant && !cancel_dormant && domain != MotionDomain::Death {
                 continue;
             }
             let player_cast = domain == MotionDomain::Casting
@@ -611,10 +619,7 @@ impl World {
                 && self.actors.get(id).is_some_and(|a| {
                     a.body.accepted().grounded() && a.body.has_locomotion_intent()
                 });
-            // A dormant physical action cannot advance, and its actor cannot
-            // retire until the combat owner consumes the pending callbacks.
-            let dormant_attack = dormant && domain == MotionDomain::Physical;
-            let invalid = dormant_attack
+            let invalid = cancel_dormant
                 || unsupported_slide
                 || self
                     .actors
@@ -624,7 +629,7 @@ impl World {
                 || self.combatants.get(id).is_some_and(|c| c.health() == 0)
                     && domain != MotionDomain::Death;
             if invalid {
-                if dormant_attack && let Some(actor) = self.actors.get_mut(id) {
+                if cancel_dormant && let Some(actor) = self.actors.get_mut(id) {
                     actor.body.clear_motion_root();
                 }
                 if queue_cancellation(&mut self.motion_events, *id, owned) {

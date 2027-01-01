@@ -92,6 +92,9 @@ impl Kernel {
         if chain.stop_chain().is_none() {
             return Err(E::MissingContent);
         }
+        if self.npcs.motion_returns.contains_key(&actor) {
+            return Ok(None);
+        }
         if self.npcs.reserved_except(actor, expected.ticket) {
             return Err(E::DurabilityPending);
         }
@@ -210,11 +213,41 @@ impl Kernel {
             self.world
                 .end_interaction_motion(event.actor, expected.ticket)
                 .map_err(|_| E::Conflict)?;
+            self.npcs.motion_returns.insert(event.actor, event.token);
         }
         self.npcs
             .mark_service_adopted(expected, NpcCompletion::Applied { post_delay: 0.0 })?;
         self.npcs.motion_services.remove(&expected.ticket);
         self.npcs.motion_completions.remove(&expected.ticket);
         self.confirm_npc_committed(expected)
+    }
+
+    /// A Motion row ends on its action callback. The following Ready chain
+    /// has its own token, with no more runtime polls for the finished ticket.
+    pub(crate) fn drain_npc_motion_returns(&mut self) {
+        self.npcs.motion_returns.retain(|&actor, action| {
+            let ready = MotionToken {
+                sequence: action.sequence + 1,
+                ..*action
+            };
+            // Only consume this service's late visual hooks and return events.
+            // Other interactions such as kits have their own callback owners.
+            for token in [*action, ready] {
+                for _ in 0..128 {
+                    if self
+                        .world
+                        .take_motion_event_matching(actor, token)
+                        .is_none()
+                    {
+                        break;
+                    }
+                }
+                if self.world.has_pending_motion_token(actor, token) {
+                    return true;
+                }
+            }
+            self.world.source_motion_token(actor) == Some(ready)
+                && self.world.retire_actor_motion(actor).is_err()
+        });
     }
 }

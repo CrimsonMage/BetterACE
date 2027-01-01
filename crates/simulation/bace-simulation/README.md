@@ -782,6 +782,12 @@ outward NPC evidence drain. Detached DeleteSelf archives remain owned separately
 New Use/hand-in/signal admissions respect a source inventory hold, so a pending
 unload cannot acquire a new script obligation after freezing its item forest.
 
+NPC Motion completes the authored row once. The following Ready transition
+has its own callback. The simulation keeps the actor and exact motion tokens
+until late visual hooks and the return finish, including cancellation if the
+region goes dormant. This leaves other interactions under their own owners.
+The native NPC movement test checks retirement after the return callback.
+
 ### Kill and NPC reward ownership
 
 Pinned ACE `Creature_Death.OnDeath_GrantXP` applies the same damage fraction to

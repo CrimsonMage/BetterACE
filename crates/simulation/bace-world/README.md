@@ -62,8 +62,10 @@ vital mutation, allowing projectile launch to validate resource debits first.
 World now owns generation-correlated server motion controllers and bounded hook/
 completion output. Completed cyclic playback remains owned until replacement or
 explicit safe retirement. Pending events prevent retirement. When a region goes
-dormant, admitted attacks release their cursor through the bounded cancellation
-queue so region retirement can proceed after combat consumes those events.
+dormant, attacks and unfinished nonplayer interactions release their cursors
+through the bounded cancellation queue. Retirement waits for the respective
+owner to consume those events. Player interactions remain paused. The
+`motions` integration tests check both roles and preservation of accepted hooks.
 Rootless player cast chains preserve authorized locomotion. World rejects
 grounded cast sliding that would combine nonzero root motion with manual input.
 
