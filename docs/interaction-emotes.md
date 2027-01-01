@@ -127,3 +127,23 @@ including the 3% and 10% thresholds on four fishing rods. It applies
 the Tusker Mask scripts to an isolated wand, then verifies SQLite on
 wield, unwield and immediate re-wield. [Equipment motions](equipment-force-motion.md)
 and [test sword chains](item-speech.md) have separate admission checks.
+
+## Picking up directly into an equipment slot
+
+Ordinary pickup followed by a separate wield is covered above. The
+combined GetAndWield action on a world item remains unsupported.
+ACE `Player_Inventory.cs` lines 1620–1630 and 1854 and
+`Creature_Equipment.cs` line 334 run Wield, update encumbrance and
+play the pickup sound, then run PickUp and generator notification.
+A successful quest check can also trigger OnQuest.
+
+The accepted pack has nine items with both PickUp and Wield rows.
+They are 6385, 21373, 27435 and 51854–51859. Three other wearable
+items (13239–13241) use delayed Academy pickup popups.
+
+In BetterACE `game_runtime/inventory/equipment/preparation.rs` requires
+an owned snapshot and `kernel/inventory_commands/live.rs` does not
+admit Equip. The combined route needs the external root, source view,
+accepted approach and equipment proposal under one reservation. Both
+categories must run in ACE order against the same committed transition.
+A failed equip must leave the world root and other players' views intact.

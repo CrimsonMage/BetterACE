@@ -31,7 +31,7 @@ in the selected set can finish. “Partial” identifies a narrower path.
 | 7 | Use | 3,358 | Partial. NPC approach, door prompts, [item use](item-use-triggers.md), [gem signals](signal-gems.md) and hidden hooks follow object-specific paths. |
 | 8 | Activation | 187 | Partial. [Compound responses](compound-emotes.md) require admitted targets and supported response flags. |
 | 9 | Generation | 754 | Partial for newly generated creatures through both `kernel/generator_npc_staging.rs` and `kernel/generator_scripts.rs`. Type 10 accounts for 532 sets. Other types account for 222. |
-| 10 | PickUp | 50 | [Committed acquisition](interaction-emotes.md) covers private broadcasts, flag edits, seven Academy popups and the eight Color Puzzle choices. PickUp on external auto-wield needs separate evidence. |
+| 10 | PickUp | 50 | [Committed acquisition](interaction-emotes.md) covers private broadcasts, flag edits, seven Academy popups and the eight Color Puzzle choices. External GetAndWield remains unsupported. |
 | 11 | Drop | 5 | [Ground, storage and hooks](interaction-emotes.md) include the four Memory Game scripts. See [item speech](item-speech.md) for the test sword. ACE Player_Inventory.cs 1076 and 1447, EM 1953–1956. |
 | 12 | QuestSuccess | 8,161 | Branch via `native_queries.rs` and quest updates in `npc/host.rs` |
 | 13 | QuestFailure | 8,128 | Branch via the same query and update paths |

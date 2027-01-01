@@ -56,6 +56,8 @@ receipts and replay. With `BACE_WORLD_MANIFEST` and `BACE_DAT_DIRECTORY`,
 the ignored `approved_redeem_templates` test checks all 52 authored
 outcomes and `authenticated_silveran_redeem_commits_once` exercises the
 authenticated Use route and SQLite result using a private starter slot.
+Run the catalog test in a separate process from the UDP test. Both
+install the startup index used to resolve visible clothing setups.
 
 ## Activation-only contract items
 
@@ -82,7 +84,7 @@ fixtures in separate processes for the process-wide startup catalogs.
 ## Remaining Use programs
 
 The 16 player-origin signals are documented in [Signal gems](signal-gems.md).
-The Facility Hub portal gem (49563) has unlimited uses. It needs a level
+The [Facility Hub portal gem](facility-hub-gem.md) (49563) has unlimited uses. It needs a level
 check, cooldown 221, an inquiry and conditional stamp for
 `FaciltyHubFound_1111` and spell 5175 through the authoritative portal
 transition. That program remains unsupported here. This audit does not

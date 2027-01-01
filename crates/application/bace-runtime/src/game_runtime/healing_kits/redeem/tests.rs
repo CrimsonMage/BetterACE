@@ -23,6 +23,10 @@ fn approved_redeem_templates() {
         store: None,
     };
     let mut assets = VerifiedRegionAssets::open(&manifest).unwrap();
+    // Install the accepted property mappings before preparing visible rewards.
+    // As with other startup fixtures, run this test in a separate process.
+    let _world =
+        crate::region_activation::startup::load_startup_world_index(&generation, 1).unwrap();
     let mut check = |template: u32, targets: &[u32]| {
         let PackLookup::Record(row) = generation
             .lookup(PackKey {
