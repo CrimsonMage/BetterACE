@@ -20,7 +20,10 @@ fn preview_preserves_hidden_capacity_and_orders_repeated_keys() {
     assert_eq!(restamp.before, None);
     assert_eq!(restamp.before_revision, 3);
     assert_eq!(live.get("red").unwrap().last_completed_seconds, 100);
-    assert_eq!(live.adopt(restamp.clone()), Err(QuestRegistryError::Conflict));
+    assert_eq!(
+        live.adopt(restamp.clone()),
+        Err(QuestRegistryError::Conflict)
+    );
     live.adopt(clear).unwrap();
     live.adopt(restamp).unwrap();
     assert_eq!(live.get("red").unwrap().last_completed_seconds, 111);
