@@ -46,7 +46,19 @@ pub fn prepare_loaded_avatar(
             assets.spell_rows,
         )?);
     }
-    let set_values = equipment_sets(loaded, &item_xp)?;
+    let equipped = loaded
+        .inventory
+        .iter()
+        .filter_map(|item| match item.placement {
+            bace_storage_codec::ItemPlacementV2::Contained {
+                container,
+                equipped,
+                ..
+            } if container == actor.0 && equipped != 0 => Some(EntityId(item.entity.object_id)),
+            _ => None,
+        })
+        .collect();
+    let set_values = equipment_sets(&equipped, &item_xp)?;
     let sets: Vec<_> = set_values
         .iter()
         .map(|(id, (possible, active))| bace_magic::EquippedSpellSet {
@@ -456,20 +468,15 @@ fn floating(w: &bace_content::WeenieV1, id: u32, default: f64) -> f64 {
 }
 type EquipmentSetSpells = BTreeMap<u32, (Vec<u32>, Vec<u32>)>;
 fn equipment_sets(
-    loaded: &crate::game_login::LoadedPlayer,
+    equipped: &std::collections::BTreeSet<EntityId>,
     prepared: &[bace_simulation::PreparedItemExperience],
 ) -> Result<EquipmentSetSpells, String> {
     let mut groups = BTreeMap::<u32, Vec<&bace_simulation::PreparedItemExperience>>::new();
-    for item in &loaded.inventory {
-        if matches!(item.placement,bace_storage_codec::ItemPlacementV2::Contained{container,equipped,..}if container==loaded.binding.actor.0 && equipped!=0)
+    for p in prepared {
+        if let Some(set) = &p.set
+            && equipped.contains(&p.item)
         {
-            let p = prepared
-                .iter()
-                .find(|p| p.item.0 == item.entity.object_id)
-                .ok_or("set item metadata")?;
-            if let Some(set) = &p.set {
-                groups.entry(set.id).or_default().push(p);
-            }
+            groups.entry(set.id).or_default().push(p);
         }
     }
     let mut result = BTreeMap::new();
@@ -504,5 +511,102 @@ fn equipment_sets(
             });
         result.insert(id, (possible, active));
     }
+    // ACE Player_Spells.AuditItemSpells:549–584 uses all possessions to
+    // find the caster, but only worn pieces contribute active spells.
+    // No worn members means an empty active list even for a tier at zero.
+    for set in prepared.iter().filter_map(|p| p.set.as_ref()) {
+        result.entry(set.id).or_insert_with(|| {
+            (
+                set.tiers
+                    .values()
+                    .flatten()
+                    .map(|e| e.entry.spell)
+                    .collect(),
+                Vec::new(),
+            )
+        });
+    }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bace_magic::{EnchantmentEntry, EnchantmentSpec, MagicSchool};
+    use bace_simulation::{PreparedGeneratorEnchantment, PreparedItemExperience, PreparedItemSet};
+    #[test]
+    fn ace_login_audits_carried_set_spells_without_counting_carried_pieces() {
+        let item = EntityId(42);
+        let actor = EntityId(1);
+        let effect = PreparedGeneratorEnchantment {
+            target: actor,
+            entry: EnchantmentEntry {
+                spell: 2575,
+                caster: item.0,
+                school: MagicSchool::Creature,
+                spec: EnchantmentSpec {
+                    category: 1,
+                    power: 1,
+                    duration: 60.,
+                    layer: 1,
+                    stat_type: 0,
+                    stat_key: 0,
+                    value: 1.,
+                    beneficial: true,
+                    set_id: Some(5),
+                },
+                start_time: 0.,
+                is_set_spell: true,
+                is_level8_aura: false,
+                metadata: Default::default(),
+            },
+        };
+        let mut saved = effect.entry.clone();
+        saved.spec.duration = -1.;
+        saved.metadata.has_spell_set_id = true;
+        saved.metadata.spell_set_id = 5;
+        let member = PreparedItemExperience {
+            item,
+            actor,
+            name: "Member".into(),
+            experience: None,
+            set: Some(PreparedItemSet {
+                id: 5,
+                tiers: BTreeMap::from([(2, vec![effect])]),
+            }),
+            set_uses_item_levels: false,
+            equipment_order: 1,
+        };
+        let other = PreparedItemExperience {
+            item: EntityId(43),
+            equipment_order: 2,
+            ..member.clone()
+        };
+        let prepared = [member, other];
+        for (equipped, active) in [
+            (vec![], vec![]),
+            (vec![item], vec![]),
+            (vec![item, EntityId(43)], vec![2575]),
+        ] {
+            let equipped = equipped.into_iter().collect();
+            let sets = equipment_sets(&equipped, &prepared).unwrap();
+            let (possible, current) = &sets[&5];
+            assert_eq!(possible, &[2575]);
+            assert_eq!(current, &active);
+            let owner = bace_magic::EquippedSpellOwner {
+                id: item.0,
+                equipped: equipped.contains(&item),
+                set: Some(bace_magic::EquippedSpellSet {
+                    id: 5,
+                    possible,
+                    active: current,
+                }),
+            };
+            let mut registry =
+                bace_magic::EnchantmentRegistry::restore(4, 1, vec![saved.clone()]).unwrap();
+            let changed = bace_magic::audit_equipped_spells(&mut registry, &[owner]).unwrap();
+            assert_eq!(changed, active.is_empty());
+            assert_eq!(registry.entries().len(), active.len());
+        }
+    }
 }

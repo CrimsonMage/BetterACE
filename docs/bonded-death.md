@@ -98,3 +98,13 @@ survived the initial purge and were removed by dequip.
 a stale second receipt, spell retention on death, private dispel order,
 observer indices, retained attachments and the pinned world-drop trace.
 Live multi-item rendering and a second queued death remain unverified.
+
+### Login with an old set caster in the pack
+
+ACE `Player_Spells.cs` lines 540–584 look for a set caster in all
+possessions and calculate active tiers from worn pieces. Login now
+provides the possible spells even for a set stored entirely in a pack.
+That permits the audit to remove an obsolete effect without failing login.
+The restore test covers set 5 spell 2575 with zero, one and two pieces
+worn. The progression save tests retain the error for missing assets on
+a permanent spell that needs them.
