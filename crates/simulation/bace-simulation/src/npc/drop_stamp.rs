@@ -7,21 +7,29 @@ use bace_quests::{QuestChange, QuestMutation, quest_key};
 use bace_types::EntityId;
 
 impl Npcs {
-    pub(crate) fn propose_item_quests(
+    pub(crate) fn propose_item_quests<'a>(
         &self,
         actor: EntityId,
-        script: &ItemQuestProgram,
+        scripts: impl IntoIterator<Item = &'a ItemQuestProgram>,
         tick: u64,
     ) -> Result<Vec<QuestChange>, E> {
+        let actions = scripts
+            .into_iter()
+            .flat_map(ItemQuestProgram::actions)
+            .take(33)
+            .collect::<Vec<_>>();
+        if actions.is_empty() || actions.len() > 32 {
+            return Err(E::Capacity);
+        }
         let now = self.unix_seconds_at(tick).map_err(|_| E::InvalidState)?;
         let mut preview = self
             .quests
             .get(&actor)
             .ok_or(E::NotBound)?
-            .preview_keys(script.actions().iter().map(ItemQuestAction::name))
+            .preview_keys(actions.iter().map(|action| action.name()))
             .map_err(|_| E::InvalidState)?;
-        let mut changes = Vec::with_capacity(script.actions().len());
-        for action in script.actions() {
+        let mut changes = Vec::with_capacity(actions.len());
+        for action in actions {
             let key = quest_key(action.name()).map_err(|_| E::InvalidState)?;
             let mutation = match action {
                 ItemQuestAction::Stamp(_) => QuestMutation::Stamp,

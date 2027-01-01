@@ -18,6 +18,31 @@ fn category(before: Option<ItemPlace>, after: ItemPlace, external: bool) -> Opti
 }
 
 impl GameRuntime {
+    pub(in crate::game_runtime::inventory) fn item_transition_draw(
+        &self,
+        operation: u64,
+        item: EntityId,
+        category: u32,
+    ) -> Result<f64, String> {
+        let mut identity = [0u8; 16];
+        identity[..8].copy_from_slice(&self.bootstrap.world_owner.epoch().to_le_bytes());
+        identity[8..].copy_from_slice(&operation.to_le_bytes());
+        let draw = self
+            .bootstrap
+            .random
+            .root()
+            .event_stream(identity, bace_random::Domain::Npc)
+            .and_then(|r| {
+                r.fork(
+                    b"item-transition",
+                    u64::from(item.0) << 32 | u64::from(category),
+                )
+            })
+            .and_then(|mut r| r.next_u64())
+            .map_err(|e| format!("item emote stream: {e:?}"))?;
+        Ok((draw >> 11) as f64 / (1_u64 << 53) as f64)
+    }
+
     pub(in crate::game_runtime::inventory) fn committed_item_broadcasts(
         &self,
         completion: &InventoryCompletion,
@@ -67,23 +92,7 @@ impl GameRuntime {
         let Some(category) = category(before, change.after.place, external) else {
             return Ok(Vec::new());
         };
-        let mut identity = [0u8; 16];
-        identity[..8].copy_from_slice(&self.bootstrap.world_owner.epoch().to_le_bytes());
-        identity[8..].copy_from_slice(&operation.ticket.operation.to_le_bytes());
-        let draw = self
-            .bootstrap
-            .random
-            .root()
-            .event_stream(identity, bace_random::Domain::Npc)
-            .and_then(|r| {
-                r.fork(
-                    b"item-transition",
-                    u64::from(item.0) << 32 | u64::from(category),
-                )
-            })
-            .and_then(|mut r| r.next_u64())
-            .map_err(|e| format!("item emote stream: {e:?}"))?;
-        let draw = (draw >> 11) as f64 / (1_u64 << 53) as f64;
+        let draw = self.item_transition_draw(operation.ticket.operation, item, category)?;
         let mut result = Vec::new();
         for action in bace_emotes::NativeProgram::immediate_broadcasts(source, category, draw) {
             let bytes = ChatMessage::System {

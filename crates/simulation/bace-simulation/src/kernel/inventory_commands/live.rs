@@ -458,7 +458,7 @@ impl Kernel {
                 // ACE Player_Inventory runs the trigger only on a successful
                 // ownership change. Stage every quest edit in the same receipt.
                 let quest_batch = if let Some(script) = &live.prepared.item_quests {
-                    let changes = self.npcs.propose_item_quests(actor, script, self.tick)?;
+                    let changes = self.npcs.propose_item_quests(actor, [script], self.tick)?;
                     let before_revision = self.characters.get(actor).ok_or(E::NotBound)?.revision();
                     let after_revision = before_revision
                         .checked_add(u64::from(changes.iter().any(|c| c.before != c.after)))

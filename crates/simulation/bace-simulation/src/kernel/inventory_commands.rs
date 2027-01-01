@@ -233,9 +233,12 @@ impl Kernel {
                 };
                 if let Some((fence, change)) = operation.item_quests {
                     self.npcs.adopt_item_quests(ticket.actor, change);
-                    self.characters
-                        .adopt_npc_aggregate(ticket.actor, fence)
-                        .expect("checked inventory quest aggregate");
+                    // Equipment already advances the same aggregate once.
+                    if operation.equipment.is_none() {
+                        self.characters
+                            .adopt_npc_aggregate(ticket.actor, fence)
+                            .expect("checked inventory quest aggregate");
+                    }
                 }
                 self.adopt_inventory_corpse_decay(&operation.corpse_decay);
                 if !constructed && !transient.is_empty() {
@@ -479,6 +482,7 @@ impl Kernel {
             None
         };
         Ok(InventoryOperation {
+            equipment_scripts: Vec::new(),
             item_quests: None,
             storage_fence,
             corpse_decay,

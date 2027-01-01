@@ -1,4 +1,6 @@
 use super::*;
+#[path = "inventory/equipment_quests.rs"]
+mod equipment_quests;
 #[path = "inventory/stack_overlap.rs"]
 pub(super) mod stack_overlap;
 use bace_wire::opcode::{GameActionType, GameEventType};
@@ -185,7 +187,10 @@ async fn immediate_wand_requip_after_dequip_keeps_exact_inventory_owner() {
     // Pinned ACE Player_Inventory.HandleActionGetAndWieldItem (1524) and
     // HandleActionPutItemInContainer (976) permit this ordered sequence without
     // asking the client to replay a valid final wield after a server-side save.
-    let mut fixture = Box::pin(fixture()).await;
+    replay_wand_changes(Box::pin(fixture()).await, None).await;
+}
+
+async fn replay_wand_changes(mut fixture: EnteredFixture, quest: Option<&str>) {
     let key = fixture.key;
     let actor = fixture.binding.actor.0;
     let wand = fixture.runtime.sessions[&key]
@@ -264,6 +269,26 @@ async fn immediate_wand_requip_after_dequip_keeps_exact_inventory_owner() {
                 ..
             } if container == actor && equipped == expected_slot
         ));
+        if let Some(name) = quest {
+            let row = fixture
+                .runtime
+                .bootstrap
+                .store
+                .load(actor)
+                .await
+                .unwrap()
+                .unwrap();
+            let saved = bace_storage_codec::PlayerSaveV6::decode_or_migrate(&row.bytes).unwrap();
+            let flag = saved
+                .player
+                .quests
+                .iter()
+                .find(|q| q.name.eq_ignore_ascii_case(name));
+            assert_eq!(
+                flag.map(|q| q.completions),
+                (expected_slot != 0).then_some(1)
+            );
+        }
         let avatar = fixture
             .runtime
             .inventory

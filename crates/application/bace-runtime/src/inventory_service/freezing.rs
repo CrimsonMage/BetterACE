@@ -138,65 +138,81 @@ pub(super) fn freeze(
         use bace_emotes::{ItemQuestAction, ItemQuestProgram, ItemTrigger};
         use bace_gameplay_api::InventoryRequest;
         use bace_inventory::ItemPlace;
-        let item = match p.request {
-            InventoryRequest::Move { item, .. } | InventoryRequest::Drop { item } => item,
-            _ => return Err("invalid inventory quest request".into()),
-        };
-        let external = work.external.iter().any(|i| i.entity.object_id == item.0);
-        let row = p
-            .ticket
-            .proposal
-            .changes
-            .iter()
-            .find(|c| c.after.id == item)
-            .ok_or("missing item trigger placement")?;
-        let trigger = match (p.request, row.after.place) {
-            (InventoryRequest::Drop { .. }, ItemPlace::World)
-                if !external && p.world_placement.is_some_and(|pose| pose.item == item) =>
-            {
-                ItemTrigger::Drop
-            }
-            (
-                InventoryRequest::Move { container, .. },
-                ItemPlace::Contained {
-                    container: to,
-                    equipped: 0,
-                    ..
-                },
-            ) if container == to && external => ItemTrigger::Pickup,
-            (
-                InventoryRequest::Move { container, .. },
-                ItemPlace::Contained {
-                    container: to,
-                    equipped: 0,
-                    ..
-                },
-            ) if container == to
-                && (p.storage_fence.is_some()
-                    || work
-                        .external
+        let mut actions = Vec::new();
+        if p.equipment.is_some() {
+            let mut transitions = p.equipment_triggers();
+            for (id, script) in &p.equipment_scripts {
+                if !transitions
+                    .any(|transition| transition == (*id, script.template(), script.trigger()))
+                    || items
                         .iter()
-                        .any(|e| e.entity.object_id == container.0)) =>
-            {
-                ItemTrigger::Drop
+                        .find(|i| i.entity.object_id == id.0)
+                        .and_then(|i| ItemQuestProgram::prepare(&i.entity.state, script.trigger()))
+                        .as_ref()
+                        != Some(script)
+                {
+                    return Err("equipment quest source or transition mismatch".into());
+                }
+                actions.extend_from_slice(script.actions());
             }
-            _ => return Err("item quest placement mismatch".into()),
-        };
-        let script = items
-            .iter()
-            .find(|i| i.entity.object_id == item.0)
-            .and_then(|i| ItemQuestProgram::prepare(&i.entity.state, trigger))
-            .ok_or("missing inventory quest source")?;
-        if p.equipment.is_some()
-            || script.actions().len() != changes.len()
-            || script
-                .actions()
+        } else {
+            let item = match p.request {
+                InventoryRequest::Move { item, .. } | InventoryRequest::Drop { item } => item,
+                _ => return Err("invalid inventory quest request".into()),
+            };
+            let external = work.external.iter().any(|i| i.entity.object_id == item.0);
+            let row = p
+                .ticket
+                .proposal
+                .changes
                 .iter()
-                .zip(changes)
-                .any(|(action, change)| {
-                    bace_quests::quest_key(action.name()).as_ref() != Ok(&change.name)
-                        || matches!(action, ItemQuestAction::Erase(_)) != change.after.is_none()
-                })
+                .find(|c| c.after.id == item)
+                .ok_or("missing item trigger placement")?;
+            let trigger = match (p.request, row.after.place) {
+                (InventoryRequest::Drop { .. }, ItemPlace::World)
+                    if !external && p.world_placement.is_some_and(|pose| pose.item == item) =>
+                {
+                    ItemTrigger::Drop
+                }
+                (
+                    InventoryRequest::Move { container, .. },
+                    ItemPlace::Contained {
+                        container: to,
+                        equipped: 0,
+                        ..
+                    },
+                ) if container == to && external => ItemTrigger::Pickup,
+                (
+                    InventoryRequest::Move { container, .. },
+                    ItemPlace::Contained {
+                        container: to,
+                        equipped: 0,
+                        ..
+                    },
+                ) if container == to
+                    && (p.storage_fence.is_some()
+                        || work
+                            .external
+                            .iter()
+                            .any(|e| e.entity.object_id == container.0)) =>
+                {
+                    ItemTrigger::Drop
+                }
+                _ => return Err("item quest placement mismatch".into()),
+            };
+            let script = items
+                .iter()
+                .find(|i| i.entity.object_id == item.0)
+                .and_then(|i| ItemQuestProgram::prepare(&i.entity.state, trigger))
+                .ok_or("missing inventory quest source")?;
+
+            actions.extend_from_slice(script.actions());
+        }
+        if actions.len() != changes.len()
+            || actions.iter().zip(changes).any(|(action, change)| {
+                bace_quests::quest_key(action.name()).as_ref() != Ok(&change.name)
+                    || matches!(action, ItemQuestAction::Erase(_)) != change.after.is_none()
+            })
         {
             return Err("item quest script mismatch".into());
         }

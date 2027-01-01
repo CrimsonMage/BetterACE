@@ -473,6 +473,33 @@ impl Kernel {
             return Err(E::InvalidState);
         }
         let (_, vitals) = self.validate_equipment_candidate(&value, &prepared)?;
+        if !prepared.item_scripts.is_empty() {
+            if prepared.item_scripts.len() > 32 || self.npcs.reserved(value.binding.actor) {
+                return Err(E::Busy);
+            }
+            let mut remaining = value.equipment_triggers();
+            for (id, script) in &prepared.item_scripts {
+                if !remaining
+                    .any(|transition| transition == (*id, script.template(), script.trigger()))
+                {
+                    return Err(E::InvalidState);
+                }
+            }
+            drop(remaining);
+            let changes = self.npcs.propose_item_quests(
+                value.binding.actor,
+                prepared.item_scripts.iter().map(|(_, script)| script),
+                self.tick,
+            )?;
+            value.item_quests = Some((
+                crate::NpcAggregateFence {
+                    before_revision: value.actor_revision,
+                    after_revision: vitals.after_revision,
+                },
+                changes,
+            ));
+            value.equipment_scripts.clone_from(&prepared.item_scripts);
+        }
         // Cache immutable semantics before the database write. This does not
         // activate equipment and removes a post-commit shared-cache capacity race.
         self.magic

@@ -96,3 +96,21 @@ branch handling.
 
 These tests do not establish live retail-client playback or coverage of
 all world placements.
+
+## Equipment quest flags
+
+ACE `WorldObject_Equipment.cs` lines 185–192 invokes Wield and UnWield.
+BetterACE collects those transitions from the full equipment proposal,
+including items displaced to make room. Unwield runs before Wield. A
+change between slots with the same equipped state is ignored. For a
+single immediate StampQuest or EraseQuest the cold candidate records
+the outcome of the operation-scoped probability draw. Simulation checks
+the ID, template, direction and ordering. The placement save checks the
+instance script again. The equipment change owns the character revision
+for every accepted flag edit.
+
+`wield_and_unwield_commit_exact_quest_with_equipment` checks 22 pairs
+including the 3% and 10% thresholds on four fishing rods. It applies
+the Tusker Mask scripts to an isolated wand, then verifies SQLite on
+wield, unwield and immediate re-wield. Motion and test sword chains
+remain separate from quest-only programs.

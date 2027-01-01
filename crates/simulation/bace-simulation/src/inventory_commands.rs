@@ -50,6 +50,7 @@ pub enum InventoryCommandKind {
 #[derive(Clone, Debug)]
 pub struct InventoryOperation {
     /// Adopt with the world placement receipt, never at movement admission.
+    pub equipment_scripts: Vec<(EntityId, bace_emotes::ItemQuestProgram)>,
     pub item_quests: Option<(crate::NpcAggregateFence, Vec<bace_quests::QuestChange>)>,
     pub storage_fence: Option<crate::HouseContainerView>,
     pub corpse_decay: Vec<crate::CorpseDecayChange>,
@@ -188,4 +189,35 @@ pub struct InventoryMotion {
     pub actor: EntityId,
     pub style: u32,
     pub command: Option<u32>,
+}
+
+impl InventoryOperation {
+    /// Equipment swaps remove old effects before installing the new item.
+    /// Reordering an already-equipped item must not refresh a quest.
+    pub fn equipment_triggers(
+        &self,
+    ) -> impl Iterator<Item = (EntityId, u32, bace_emotes::ItemTrigger)> + '_ {
+        use bace_emotes::ItemTrigger;
+        use bace_inventory::ItemPlace;
+        [ItemTrigger::Unwield, ItemTrigger::Wield]
+            .into_iter()
+            .flat_map(move |trigger| {
+                self.ticket
+                    .proposal
+                    .changes
+                    .iter()
+                    .filter_map(move |change| {
+                        let was = match change.before.as_ref().map(|b| b.place) {
+                            Some(ItemPlace::Contained { equipped, .. }) => equipped != 0,
+                            None => false,
+                            _ => return None,
+                        };
+                        let ItemPlace::Contained { equipped, .. } = change.after.place else {
+                            return None;
+                        };
+                        (was != (equipped != 0) && was == (trigger == ItemTrigger::Unwield))
+                            .then_some((change.after.id, change.after.template, trigger))
+                    })
+            })
+    }
 }

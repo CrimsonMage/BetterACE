@@ -5,6 +5,7 @@ use bace_types::EntityId;
 use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub struct PreparedEquipmentPhysical {
+    pub item_scripts: Vec<(EntityId, bace_emotes::ItemQuestProgram)>,
     pub actor: EntityId,
     pub before_revision: u64,
     pub source: Arc<bace_combat::preparation::PreparedPhysicalRefreshSource>,

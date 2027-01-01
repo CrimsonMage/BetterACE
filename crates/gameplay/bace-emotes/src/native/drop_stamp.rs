@@ -27,6 +27,7 @@ impl ItemQuestAction {
 pub struct ItemQuestProgram {
     template: u32,
     trigger: ItemTrigger,
+    threshold: u64,
     actions: Vec<ItemQuestAction>,
 }
 impl ItemQuestProgram {
@@ -38,7 +39,10 @@ impl ItemQuestProgram {
             .filter(|row| row.category == trigger as i32);
         let row = candidates.next()?;
         if candidates.next().is_some()
+            || !row.probability.is_finite()
+            || row.probability <= 0.0
             || row.probability != 1.0
+                && !matches!(trigger, ItemTrigger::Wield | ItemTrigger::Unwield)
             || row.quest.is_some()
             || row.vendor_type.is_some()
             || row.weenie_class_id.is_some()
@@ -69,8 +73,12 @@ impl ItemQuestProgram {
         Some(Self {
             template: source.weenie_id,
             trigger,
+            threshold: f64::from(row.probability).to_bits(),
             actions,
         })
+    }
+    pub fn selected(&self, draw: f64) -> bool {
+        (0.0..1.0).contains(&draw) && f64::from_bits(self.threshold) > draw
     }
     pub fn template(&self) -> u32 {
         self.template
