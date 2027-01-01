@@ -125,7 +125,7 @@ fn npc_credit_debit_uses_canonical_owner_and_joint_receipt() {
 
 fn skill_kernel(pp: u32) -> Kernel {
     use bace_gameplay_api::{ProgressionTarget, SkillAdvancement, TraitDetails};
-    let mut k = kernel(16);
+    let mut k = kernel_with_pools(16, false, 0., 2., [3, 4, 5]);
     k.take_character(binding()).unwrap();
     let ranks = RankTable::new(&[0, 10, 50, 100]).unwrap();
     let character = CharacterProgression::with_state(
@@ -165,6 +165,33 @@ fn skill_kernel(pp: u32) -> Kernel {
     )
     .unwrap();
     k.register_character(binding(), character).unwrap();
+    k.register_character_skill_inputs(
+        EntityId(1),
+        bace_simulation::PreparedCharacterSkillInputs {
+            attack_skill: 6,
+            inputs: vec![(
+                6,
+                bace_character::SkillValueInputs {
+                    formula: bace_character::VitalFormula {
+                        enabled: true,
+                        divisor: 1,
+                        attribute1: 1,
+                        attribute2: 0,
+                    },
+                    usable_untrained: false,
+                    base_attributes: [100; 6],
+                    current_attributes: [100; 6],
+                    bonuses: Default::default(),
+                    multiplier: 1.,
+                    vitae: 1.,
+                    additive: 0,
+                },
+            )],
+            shield: None,
+            attribute_modifiers: [Default::default(); 6],
+        },
+    )
+    .unwrap();
     k
 }
 #[test]
@@ -284,6 +311,19 @@ fn npc_skill_emotes_credit_only_the_target_and_adopt_one_exact_revision() {
         );
         let p = k.take_npc_proposal().unwrap();
         let ticket = k.prepare_npc_skill_reset(&p).unwrap();
+        assert_eq!(
+            ticket
+                .vitals
+                .iter()
+                .map(|v| (v.before, v.after))
+                .collect::<Vec<_>>(),
+            [(3, 10), (4, 10), (5, 10)]
+        );
+        assert!(k.world().has_reserved_vitals(EntityId(1)));
+        assert_eq!(
+            ticket.rank_effect.map(|r| r.base),
+            (expected >= 35).then_some(102)
+        );
         let earned = ticket.earned.as_ref().unwrap();
         assert_eq!(earned.credited, u64::from(expected));
         let actor = EntityId(1);
@@ -295,11 +335,21 @@ fn npc_skill_emotes_credit_only_the_target_and_adopt_one_exact_revision() {
         let mut wrong = ticket.clone();
         wrong.earned.as_mut().unwrap().credited += 1;
         assert!(k.confirm_npc_skill_reset_committed(&wrong).is_err());
+        wrong = ticket.clone();
+        wrong.vitals[1].after -= 1;
+        assert!(k.confirm_npc_skill_reset_committed(&wrong).is_err());
+        assert!(k.reject_npc_skill_reset(&wrong).is_err());
         k.reject_npc_skill_reset(&ticket).unwrap();
+        assert!(!k.world().has_reserved_vitals(actor));
+        assert_eq!(k.world().combatant(actor).unwrap().health(), 3);
         let retry = k.prepare_npc_skill_reset(&p).unwrap();
         assert_eq!(retry, ticket);
         k.confirm_npc_skill_reset_committed(&ticket).unwrap();
         assert!(k.confirm_npc_skill_reset_committed(&ticket).is_err());
+        assert!(!k.world().has_reserved_vitals(actor));
+        for vital in &ticket.vitals {
+            assert_eq!(k.world().vital(actor, vital.vital).unwrap().current, 10);
+        }
         let state = k.npc_character_services(actor).unwrap();
         assert_eq!(state.total_experience, 90 + u64::from(expected));
         assert_eq!(state.total_skill_credits, Some(31));
@@ -333,10 +383,73 @@ fn npc_skill_caps_never_consume_preexisting_character_xp() {
         let ticket = k.prepare_npc_skill_reset(&p).unwrap();
         assert_eq!(ticket.earned.as_ref().unwrap().credited, u64::from(grant));
         assert_eq!(ticket.change.after.experience_spent, pp + grant);
+        assert_eq!(
+            ticket.rank_effect.is_some_and(|r| r.reached_maximum),
+            pp == 90
+        );
+        assert_eq!(!ticket.vitals.is_empty(), total == 297);
         k.confirm_npc_skill_reset_committed(&ticket).unwrap();
         assert_eq!(
             k.character(EntityId(1)).unwrap().available_experience(),
             100
         );
+    }
+}
+
+#[test]
+fn npc_skill_vitae_matches_death_level_threshold_and_never_advances_on_rejection() {
+    let actor = EntityId(1);
+    // Pinned Player_Xp.VitaeCPPoolThreshold at death level 1 and 95% is 17.
+    for (amount, pool, value) in [(16, 16, 0.95), (17, 0, 0.96)] {
+        let mut k = award_kernel(
+            15,
+            22,
+            EmoteAction {
+                r#type: 28,
+                stat: Some(6),
+                amount: Some(amount),
+                ..Default::default()
+            },
+        );
+        k.register_player_death_state(
+            actor,
+            bace_simulation::PlayerDeathState {
+                death_level: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut registry = bace_magic::EnchantmentRegistry::new(16).unwrap();
+        let init = registry
+            .propose_vitae(1, Some(&vitae::template()), Some(0.95), None)
+            .unwrap();
+        registry.adopt_vitae(init).unwrap();
+        k.register_magic_registry(actor, registry, true).unwrap();
+        let p = k.take_npc_proposal().unwrap();
+        let t = k.prepare_npc_skill_reset(&p).unwrap();
+        assert!(t.vitals.is_empty());
+        assert!(!k.world().has_reserved_vitals(actor));
+        let mut stale = t.clone();
+        stale.vitae.as_mut().unwrap().after.vitae_pool += 1;
+        assert!(k.confirm_npc_skill_reset_committed(&stale).is_err());
+        k.reject_npc_skill_reset(&t).unwrap();
+        assert_eq!(k.player_death_state(actor).unwrap().vitae_pool, 0);
+        assert_eq!(
+            k.magic_registry(actor).unwrap().entries()[0].spec.value,
+            0.95
+        );
+        let retry = k.prepare_npc_skill_reset(&p).unwrap();
+        k.confirm_npc_skill_reset_committed(&retry).unwrap();
+        assert!(k.confirm_npc_skill_reset_committed(&retry).is_err());
+        assert_eq!(k.player_death_state(actor).unwrap().vitae_pool, pool);
+        assert_eq!(
+            k.magic_registry(actor).unwrap().entries()[0].spec.value,
+            value
+        );
+        assert_eq!(
+            k.magic_registry(actor).unwrap().revision(),
+            if amount == 16 { 1 } else { 2 }
+        );
+        assert_eq!(k.world().combatant(actor).unwrap().health(), 3);
     }
 }

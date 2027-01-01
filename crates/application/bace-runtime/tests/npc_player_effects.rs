@@ -698,6 +698,16 @@ fn npc_skill_experience_freezes_ranks_credits_and_level_without_debiting_availab
             ..Default::default()
         },
     });
+    props.secondary_attributes = [1, 3, 5]
+        .map(|id| Property {
+            id,
+            value: bace_content::SecondaryAttribute {
+                init_level: 100,
+                current_level: id,
+                ..Default::default()
+            },
+        })
+        .to_vec();
     let reward = NpcOperation::Reward {
         kind: NpcRewardKind::SkillExperience,
         amount: 50,
@@ -756,7 +766,43 @@ fn npc_skill_experience_freezes_ranks_credits_and_level_without_debiting_availab
     let state = bace_runtime::native_player::restore_services(&player).unwrap();
     let levels = CharacterLevelTable::prepare(vec![0, 0, 140, 300], vec![0, 0, 1, 0]).unwrap();
     let (proposal, earned) = c.propose_emote_skill(&state, &levels, &reward).unwrap();
+    let mut registry = bace_magic::EnchantmentRegistry::new(8).unwrap();
+    let init = registry
+        .propose_vitae(actor.0, Some(&vitae::template()), Some(0.95), None)
+        .unwrap();
+    registry.adopt_vitae(init).unwrap();
+    player
+        .enchantments
+        .push(bace_runtime::enchantment_saves::freeze_enchantment(&registry.entries()[0]).unwrap());
+    let before = bace_runtime::player_death_state::restore_player_death_state(&player).unwrap();
+    // XP thresholds at death level 1 are 17, 18 and 19. 50 covers the first two.
+    let mut after = before.clone();
+    after.vitae_pool = 15;
+    use bace_entity::EntityVital::{Health, Mana, Stamina};
     let mut ticket = bace_simulation::NpcSkillResetTicket {
+        vitals: [(Health, 1), (Stamina, 3), (Mana, 5)]
+            .map(|(vital, before)| bace_entity::VitalMutation {
+                actor,
+                vital,
+                before,
+                after: 100,
+            })
+            .to_vec(),
+        vitae: Some(Box::new(bace_simulation::PlayerVitaeRecovery {
+            actor,
+            before,
+            after,
+            before_enchantments: registry.entries().to_vec(),
+            registry: registry
+                .propose_vitae(actor.0, None, Some(0.95_f32 + 0.01 + 0.01), None)
+                .unwrap(),
+        })),
+        rank_effect: Some(bace_gameplay_api::RankEffect {
+            base: 102,
+            reached_maximum: false,
+        }),
+        maximum_level: 3,
+        next_credit_level: None,
         earned: Some(Box::new(earned)),
         npc: npc.clone(),
         actor,
@@ -798,6 +844,24 @@ fn npc_skill_experience_freezes_ranks_credits_and_level_without_debiting_availab
         (50, 2)
     );
     assert_eq!(after.player.entity.mutation_revision, 5);
+    assert!(
+        p.secondary_attributes
+            .iter()
+            .all(|v| v.value.current_level == 100)
+    );
+    assert_eq!(value(129), 15);
+    assert_eq!(after.enchantments[0].stat_mod_value, 0.95_f32 + 0.01 + 0.01);
+    let mut wrong = ticket.clone();
+    wrong.vitals[1].before += 1;
+    assert!(freeze(&wrong).is_err());
+    wrong = ticket.clone();
+    wrong.vitals.pop();
+    assert!(freeze(&wrong).is_err());
+    wrong = ticket.clone();
+    wrong.vitae.as_mut().unwrap().after.vitae_pool += 1;
+    assert!(freeze(&wrong).is_err());
+    wrong.vitae = None;
+    assert!(freeze(&wrong).is_err());
     ticket.change.after.experience_spent += 1;
     assert!(freeze(&ticket).is_err());
 }

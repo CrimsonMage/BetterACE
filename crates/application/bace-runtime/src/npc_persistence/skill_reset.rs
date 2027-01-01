@@ -34,6 +34,7 @@ pub fn freeze_skill_reset_stage(
         || input.lease.epoch <= 0
         || input.lease.state != OwnershipState::Online
         || input.player.player.entity.object_id != ticket.actor.0
+        || ticket.npc.context.target != Some(ticket.actor)
         || !matches!(ticket.npc.effect,NpcEffect::Service(NpcOperation::Reward{kind,stat:Some(skill),..})
             if ticket.change.before.target==ProgressionTarget::Skill(skill)
             && matches!((kind,ticket.earned.is_some()),(NpcRewardKind::UntrainSkill,false)|(NpcRewardKind::SkillExperience|NpcRewardKind::SkillPoints|NpcRewardKind::LevelSkillExperience,true)))
@@ -96,6 +97,7 @@ pub fn freeze_skill_reset_stage(
         let contracts = crate::native_player::restore_contracts(input.player)?;
         crate::native_player::freeze_services(&mut player, &e.services.after, &contracts)?;
     }
+    freeze_skill_effects(input.player, &mut player, ticket)?;
     let checkpoint = freeze_checkpoint(
         input.binding,
         input.workflow_version as u64,
@@ -129,4 +131,80 @@ pub fn freeze_skill_reset_stage(
         ticket.npc.clone(),
         completion,
     ))
+}
+
+fn freeze_skill_effects(
+    before: &PlayerSaveV6,
+    player: &mut PlayerSaveV6,
+    ticket: &NpcSkillResetTicket,
+) -> Result<(), SaveCodecError> {
+    use bace_entity::EntityVital::{Health, Mana, Stamina};
+    let invalid = || SaveCodecError::Invalid("NPC skill reward effects");
+    let award = ticket.earned.as_ref().filter(|e| e.credited > 0);
+    if award.is_some_and(|e| e.services.after.level > e.services.before.level) {
+        if ticket
+            .vitals
+            .iter()
+            .map(|v| v.vital)
+            .ne([Health, Stamina, Mana])
+        {
+            return Err(invalid());
+        }
+        for &vital in &ticket.vitals {
+            if vital.before > vital.after || vital.after == 0 {
+                return Err(invalid());
+            }
+            crate::portal_saves::apply_vital(player, vital)?;
+        }
+    } else if !ticket.vitals.is_empty() {
+        return Err(invalid());
+    }
+    let Some(patch) = &ticket.vitae else {
+        if award.is_some()
+            && before
+                .enchantments
+                .iter()
+                .any(|e| e.spell_id == 666 && e.stat_mod_value < 1.)
+        {
+            return Err(invalid());
+        }
+        return Ok(());
+    };
+    let earned = award.ok_or_else(invalid)?;
+    let death = crate::player_death_state::restore_player_death_state(before)?;
+    let mut expected = patch.before_enchantments.clone();
+    let entry = expected
+        .iter_mut()
+        .find(|e| e.spell == 666 && e.spec.value < 1.)
+        .ok_or_else(invalid)?;
+    // Revalidate the immutable supplement against the exact credited amount.
+    let delta = bace_character::vitae_experience(
+        entry.spec.value,
+        death.vitae_pool,
+        death.death_level,
+        earned.credited,
+    )
+    .map_err(|_| invalid())?;
+    entry.spec.value = delta.after_value;
+    let freeze = |entries: &[bace_magic::EnchantmentEntry]| {
+        entries
+            .iter()
+            .map(crate::enchantment_saves::freeze_enchantment)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid())
+    };
+    let mut after = death.clone();
+    after.vitae_pool = delta.after_pool;
+    if patch.actor != ticket.actor
+        || patch.before != death
+        || patch.after != after
+        || before.enchantments != freeze(&patch.before_enchantments)?
+        || patch.registry.entries() != expected
+        || patch.registry.remove_after_seconds() != delta.remove_after_seconds
+    {
+        return Err(invalid());
+    }
+    crate::player_death_state::freeze_player_death_state(player, &after)?;
+    player.enchantments = freeze(&expected)?;
+    Ok(())
 }

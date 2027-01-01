@@ -159,6 +159,12 @@ pub struct NpcTrainingCreditTicket {
 pub struct NpcSkillResetTicket {
     /// Emote XP earned and applied to the skill in this same actor revision.
     pub earned: Option<Box<bace_character::EarnedExperienceChange>>,
+    /// ACE SetMaxVitals precedes UpdateXpVitae. Both use this same revision.
+    pub vitals: Vec<bace_entity::VitalMutation>,
+    pub vitae: Option<Box<crate::PlayerVitaeRecovery>>,
+    pub rank_effect: Option<bace_gameplay_api::RankEffect>,
+    pub maximum_level: u32,
+    pub next_credit_level: Option<u32>,
     pub npc: NpcProposal,
     pub actor: EntityId,
     pub change: bace_character::SkillTransitionChange,

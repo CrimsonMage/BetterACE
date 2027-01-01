@@ -188,6 +188,8 @@ impl GameRuntime {
             return Ok(true);
         };
         let binding = delivery.binding;
+        // Level-up, character cap and skill cap can each emit one public script.
+        let observer_room = self.observer_room(1, 3 * 16);
         let replica = self
             .players
             .replication(binding.actor)
@@ -208,6 +210,8 @@ impl GameRuntime {
         let mut text = String::new();
         let mut steps = Vec::with_capacity(2);
         let vitae_wire;
+        let mut skill_batch = None;
+        let limits = super::super::entry::entry_limits(self.limits.message_bytes);
         match &delivery.reward {
             Reward::Contract(update) => {
                 let (saved, _, _) = self
@@ -229,23 +233,33 @@ impl GameRuntime {
                 vitae_wire = vitae::project(self.sessions.get(&replica.key), &self.assets, ticket)?;
                 vitae::append(ticket, vitae_wire.as_ref(), &mut steps)?;
             }
-            Reward::Skill(ticket) => skills::append(ticket, &mut text, &mut steps)?,
+            Reward::Skill(ticket) => {
+                if !observer_room && skills::has_observers(ticket) {
+                    return Ok(false);
+                }
+                skill_batch = Some(skills::project(ticket, replica, limits)?);
+            }
             Reward::Spell(spell) => append_spell(*spell, &mut steps),
             Reward::Title(title) => append_title(*title, &mut steps),
             Reward::Credit(effect) => rewards::append_reward(effect, &mut text, &mut steps)?,
         }
-        let limits = super::super::entry::entry_limits(self.limits.message_bytes);
-        let batch = replica
-            .events
-            .project_inventory_with_actor(
-                binding,
-                &steps,
-                &mut replica.item_properties,
-                Some(&mut replica.properties),
-                limits.objects,
-                limits.batch,
-            )
-            .map_err(|e| format!("NPC reward projection: {e:?}"))?;
+        let mut observers = Vec::new();
+        let batch = if let Some(skill) = skill_batch {
+            observers = skill.observers;
+            skill.owner
+        } else {
+            replica
+                .events
+                .project_inventory_with_actor(
+                    binding,
+                    &steps,
+                    &mut replica.item_properties,
+                    Some(&mut replica.properties),
+                    limits.objects,
+                    limits.batch,
+                )
+                .map_err(|e| format!("NPC reward projection: {e:?}"))?
+        };
         self.network_output
             .push_back(NetworkCommand::SendOrderedBatch {
                 key: replica.key,
@@ -255,6 +269,9 @@ impl GameRuntime {
                     .map(|m| (m.queue, m.bytes))
                     .collect(),
             });
+        if !observers.is_empty() {
+            self.retain_observer_messages(vec![(binding.actor, observers)])?;
+        }
         self.npc.reward_output = None;
         Ok(true)
     }

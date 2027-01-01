@@ -58,6 +58,15 @@ fn kernel_with_turn_rate(capacity: usize, training: bool, turn_rate: f32) -> Ker
     kernel_with_npc_x(capacity, training, turn_rate, 2.0)
 }
 fn kernel_with_npc_x(capacity: usize, training: bool, turn_rate: f32, npc_x: f32) -> Kernel {
+    kernel_with_pools(capacity, training, turn_rate, npc_x, [10; 3])
+}
+fn kernel_with_pools(
+    capacity: usize,
+    training: bool,
+    turn_rate: f32,
+    npc_x: f32,
+    currents: [u32; 3],
+) -> Kernel {
     let mut world = World::default();
     let cell = CellId(1);
     world
@@ -134,6 +143,20 @@ fn kernel_with_npc_x(capacity: usize, training: bool, turn_rate: f32, npc_x: f32
             props.adopt(change).unwrap();
         }
         world.register_properties(EntityId(id), props).unwrap();
+    }
+    if currents != [10; 3] {
+        use bace_entity::{EntityVital, VitalMutation};
+        let changes = [EntityVital::Health, EntityVital::Stamina, EntityVital::Mana]
+            .into_iter()
+            .zip(currents)
+            .map(|(vital, after)| VitalMutation {
+                actor: EntityId(1),
+                vital,
+                before: 10,
+                after,
+            })
+            .collect::<Vec<_>>();
+        world.apply_vital_batch(&changes, None).unwrap();
     }
     let table = RankTable::new(&[0, 10, 100]).unwrap();
     let character = CharacterProgression::new(

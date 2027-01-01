@@ -1,7 +1,7 @@
 use super::*;
 use bace_magic::{EnchantmentEntry, EnchantmentMetadata};
 use bace_simulation::PlayerDeathState;
-fn template() -> EnchantmentEntry {
+pub(super) fn template() -> EnchantmentEntry {
     EnchantmentEntry {
         spell: 666,
         caster: 1,

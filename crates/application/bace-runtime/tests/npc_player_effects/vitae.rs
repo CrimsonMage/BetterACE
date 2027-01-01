@@ -3,7 +3,7 @@ use bace_gameplay_api::{NpcOperation, NpcRewardKind};
 use bace_magic::{EnchantmentEntry, EnchantmentMetadata, EnchantmentRegistry};
 use bace_runtime::npc_persistence::{NpcCheckpointBinding, NpcVitaeStageInput, freeze_vitae_stage};
 use bace_simulation::{NpcProposal, NpcVitaeTicket};
-fn template() -> EnchantmentEntry {
+pub(super) fn template() -> EnchantmentEntry {
     EnchantmentEntry {
         spell: 666,
         caster: 1,
