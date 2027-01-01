@@ -427,12 +427,23 @@ mod tests {
         assert_eq!(purged.steps.len(), batch.steps.len());
         ticket.purge_bad = true;
         let retained = prepare(&ticket, &transcript, Some(&update), &[]).unwrap();
+        let dispel = retained
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    step,
+                    P::Magic(bace_wire::MagicEvent::Dispel {
+                        spell: 432,
+                        layer: 2
+                    })
+                )
+            })
+            .unwrap();
+        assert!(matches!(retained.steps[dispel - 1], P::Appearance { .. }));
         assert!(matches!(
-            retained.steps.last(),
-            Some(P::Magic(bace_wire::MagicEvent::Remove {
-                spell: 432,
-                layer: 2
-            }))
+            retained.steps[dispel + 1],
+            P::Property { property: 3, .. }
         ));
         assert_eq!(retained.public, batch.public);
         rows[1].expected_version = 0;

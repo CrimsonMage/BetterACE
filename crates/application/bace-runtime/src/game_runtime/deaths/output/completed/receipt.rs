@@ -143,33 +143,13 @@ pub(super) fn append_dequip<'a>(
     );
     public.extend(broadcasts.into_iter().map(|index| steps.len() + index));
     for message in messages {
+        if matches!(message, P::Property { property: 3, .. }) {
+            sets::append_dispels(steps, ticket, item)?;
+        }
         if matches!(message, P::Delete(_)) {
             sets::append(steps, item, set_messages);
         }
         steps.push(message);
-    }
-    // Remove only icons that survive the initial death purge, including
-    // beneficial timed spells retained by the death augmentation.
-    for entry in ticket.before_enchantments.iter().filter(|entry| {
-        entry.spec.set_id.unwrap_or(0) == 0
-            && entry.caster == item.0
-            && bace_interactions::keep_death_enchantment(
-                entry.spec.duration,
-                entry.spell,
-                entry.spec.beneficial,
-                ticket.kind,
-                ticket.purge_bad,
-            )
-            && entry.spell != 666
-            && !ticket
-                .enchantments
-                .iter()
-                .any(|e| (e.spell, e.spec.layer) == (entry.spell, entry.spec.layer))
-    }) {
-        steps.push(P::Magic(bace_wire::MagicEvent::Remove {
-            spell: u16::try_from(entry.spell).map_err(|_| "death removed spell overflow")?,
-            layer: entry.spec.layer,
-        }));
     }
     Ok(())
 }

@@ -73,3 +73,37 @@ impl GameRuntime {
         Ok(messages)
     }
 }
+
+// Creature_Equipment.cs:435–448 removes ordinary item spells after the
+// public ObjDesc and before the Wielder update. Creature_Magic.cs:161–164
+// uses Dispel for the dequip path. Do not broadcast private spell layers.
+pub(super) fn append_dispels(
+    steps: &mut Vec<P<'_>>,
+    ticket: &PlayerDeathTicket,
+    item: EntityId,
+) -> Result<(), String> {
+    // Remove only icons that survive the initial death purge, including
+    // beneficial timed spells retained by the death augmentation.
+    for entry in ticket.before_enchantments.iter().filter(|entry| {
+        entry.spec.set_id.unwrap_or(0) == 0
+            && entry.caster == item.0
+            && bace_interactions::keep_death_enchantment(
+                entry.spec.duration,
+                entry.spell,
+                entry.spec.beneficial,
+                ticket.kind,
+                ticket.purge_bad,
+            )
+            && entry.spell != 666
+            && !ticket
+                .enchantments
+                .iter()
+                .any(|e| (e.spell, e.spec.layer) == (entry.spell, entry.spec.layer))
+    }) {
+        steps.push(P::Magic(bace_wire::MagicEvent::Dispel {
+            spell: u16::try_from(entry.spell).map_err(|_| "death removed spell overflow")?,
+            layer: entry.spec.layer,
+        }));
+    }
+    Ok(())
+}

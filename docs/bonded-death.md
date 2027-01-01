@@ -79,3 +79,22 @@ ACE Player_Spells.cs lines 142–185 compares tiers, and lines 535–589 audit
 permanent effects at login. BetterACE preserves a shared spell's layer and
 timing and updates the caster when that item is unequipped. The simulation
 registry tests check the 28 ACE cases separately from these extra updates.
+
+### Multiple equipped losses and private spell removal
+
+ACE `47edade3` iterates every qualifying item in `Creature_Death.cs`
+lines 665–685. The corpse-free delivery now checks each selected world
+root against the receipt and accepted position before updating appearance.
+It follows the selected order, retains other equipped children and sends
+one final burden. A spellbook or bonus health on the item no longer
+prevents its delivery. As with ordinary losses, the final model is reused.
+
+`Creature_Equipment.cs` lines 430–453 and `Creature_Magic.cs` lines
+154–164 put silent item spell dispels after the appearance broadcast
+and before clearing the wielder. The owner sees only the layers that
+survived the initial purge and were removed by dequip.
+
+`cargo test -p bace-runtime --lib deaths::output` covers multiple roots,
+a stale second receipt, spell retention on death, private dispel order,
+observer indices, retained attachments and the pinned world-drop trace.
+Live multi-item rendering and a second queued death remain unverified.

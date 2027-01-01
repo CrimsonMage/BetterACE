@@ -1,7 +1,6 @@
 //! The pinned ACE corpse-null branch dequips a selected wielded treasure item
-//! before Landblock.AddObject publishes its world root. This narrow projector
-//! admits one selected equipped root without item spellbooks or gear-health
-//! effects, and preserves the other committed equipment in the visibility handoff.
+//! before Landblock.AddObject publishes its world root. Validate each selected
+//! root and preserve the rest of the equipment in the visibility handoff.
 use super::*;
 use bace_inventory::{ItemChange, ItemPlace};
 use bace_replication::InventoryProjection as P;
@@ -58,91 +57,90 @@ fn selected_equipped(
     changes: &[ItemChange],
     committed: &[bace_persistence::SaveSnapshot],
     drop_plain_wield: bool,
-) -> Result<Option<SelectedEquipped>, String> {
-    let selected = changes
-        .iter()
-        .filter(|change| {
-            change.before.as_ref().is_some_and(|before| {
-                matches!(before.place, ItemPlace::Contained { container, equipped, .. } if container == actor && equipped != 0)
-            }) && change.after.place == ItemPlace::World
-        })
-        .collect::<Vec<_>>();
-    let [change] = selected.as_slice() else {
-        return Ok(None);
-    };
-    let before = change.before.as_ref().expect("selected equipped before");
-    let ItemPlace::Contained {
-        equipped: wielded_location,
-        ..
-    } = before.place
-    else {
-        unreachable!();
-    };
-    if before.is_container
-        || before.stack != 1
-        || plan.descendants.iter().any(|d| d.parent == before.id)
-    {
-        return Ok(None);
-    }
-    if before.revision.checked_add(1) != Some(change.after.revision)
-        || !plan.world_roots.contains(&before.id)
-    {
-        return Err("NoCorpse equipped selection revision/root mismatch".into());
-    }
-    let mut pack_plan = plan.clone();
-    pack_plan.world_roots.retain(|id| *id != before.id);
-    let pack_changes = changes
-        .iter()
-        .filter(|candidate| candidate.after.id != before.id)
-        .cloned()
-        .collect::<Vec<_>>();
-    if !super::completed::supported_no_corpse_pack_completion(
-        actor,
-        &pack_plan,
-        &pack_changes,
-        committed,
-    )? {
-        return Ok(None);
-    }
+) -> Result<Vec<SelectedEquipped>, String> {
     let roots = plan.world_roots.iter().copied().collect::<BTreeSet<_>>();
     if roots.len() != plan.world_roots.len() || changes.len() > 1024 {
         return Err("NoCorpse equipped root identity/capacity".into());
     }
-    let row = committed
-        .iter()
-        .find(|row| row.object_id == before.id.0)
-        .ok_or("NoCorpse equipped durable row absent")?;
-    let saved = ItemSaveV5::decode(&row.bytes).map_err(|e| e.to_string())?;
+    let mut selected = BTreeMap::new();
+    let mut pack_changes = Vec::new();
     let flag = if drop_plain_wield { 10 } else { 8 };
-    if row.expected_version <= 0
-        || row.mutation_revision != change.after.revision
-        || saved.entity.object_id != before.id.0
-        || saved.entity.mutation_revision != change.after.revision
-        || saved.entity.state.weenie_id != before.template
-        || saved.placement != ItemPlacementV2::World(plan.accepted_position.clone())
-        || saved
-            .source_destination
-            .is_some_and(|value| value & flag == 0)
-    {
-        return Err("NoCorpse equipped committed origin/pose/revision mismatch".into());
-    }
-    if saved.source_destination.is_none()
-        || !saved.entity.state.properties.spell_book.is_empty()
-        || !saved.enchantments.is_empty()
-        || saved
-            .entity
-            .state
-            .properties
-            .ints
+    for change in changes {
+        let Some(before) = change.before.as_ref().filter(|before| {
+            matches!(before.place, ItemPlace::Contained { container, equipped, .. } if container == actor && equipped != 0)
+        }) else {
+            pack_changes.push(change.clone());
+            continue;
+        };
+        let ItemPlace::Contained { equipped, .. } = before.place else {
+            unreachable!()
+        };
+        if before.id != change.after.id
+            || before.template != change.after.template
+            || change.after.place != ItemPlace::World
+            || before.stack != change.after.stack
+            || before.stack == 0
+            || before.revision.checked_add(1) != Some(change.after.revision)
+            || !roots.contains(&before.id)
+            || selected.insert(before.id, equipped).is_some()
+        {
+            return Err("NoCorpse equipped selection revision/root mismatch".into());
+        }
+        let row = committed
             .iter()
-            .any(|p| p.id == 379 && p.value != 0 || p.id == 33 && p.value == -2)
-    {
-        return Ok(None);
+            .find(|r| r.object_id == before.id.0)
+            .ok_or("NoCorpse equipped durable row absent")?;
+        let saved = ItemSaveV5::decode(&row.bytes).map_err(|e| e.to_string())?;
+        let int = |id| {
+            saved
+                .entity
+                .state
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.value)
+        };
+        if row.expected_version <= 0
+            || row.mutation_revision != change.after.revision
+            || saved.entity.object_id != before.id.0
+            || saved.entity.mutation_revision != change.after.revision
+            || saved.entity.state.weenie_id != before.template
+            || saved.placement != ItemPlacementV2::World(plan.accepted_position.clone())
+            || saved
+                .source_destination
+                .is_none_or(|value| value & flag == 0)
+            || int(33) == Some(-2)
+            || u32::try_from(int(12).unwrap_or(1)) != Ok(before.stack)
+        {
+            return Err("NoCorpse equipped committed origin/pose/revision mismatch".into());
+        }
     }
-    Ok(Some(SelectedEquipped {
-        item: before.id,
-        wielded_location,
-    }))
+    if selected.is_empty() {
+        return Err("NoCorpse missing equipped loss".into());
+    }
+    // Keep every root in the plan so the ancestry check also covers
+    // descendants of selected equipment. Only check the pack rows here.
+    if !super::completed::supported_no_corpse_pack_completion(
+        actor,
+        plan,
+        &pack_changes,
+        committed,
+    )? {
+        return Err("NoCorpse invalid accompanying pack changes".into());
+    }
+    Ok(plan
+        .world_roots
+        .iter()
+        .filter_map(|item| {
+            selected
+                .get(item)
+                .map(|&wielded_location| SelectedEquipped {
+                    item: *item,
+                    wielded_location,
+                })
+        })
+        .collect())
 }
 
 fn source_steps<'a>(
@@ -189,7 +187,6 @@ impl GameRuntime {
             work:
                 DeathDeliveryWork::Completed {
                     completion,
-                    before,
                     world_visibility,
                     ..
                 },
@@ -205,7 +202,7 @@ impl GameRuntime {
         if ticket.operation != operation || ticket.actor != completion.work.binding.actor {
             return Err("NoCorpse equipped completion identity".into());
         }
-        let Some(selected) = selected_equipped(
+        let selected = selected_equipped(
             ticket.actor,
             plan,
             &ticket.inventory.proposal.changes,
@@ -215,27 +212,14 @@ impl GameRuntime {
                 .world
                 .death
                 .creatures_drop_createlist_wield,
-        )?
-        else {
-            return Ok(false);
-        };
-        if ticket
-            .inventory
-            .proposal
-            .changes
-            .iter()
-            .find(|change| change.after.id == selected.item)
-            .and_then(|change| change.before.as_ref())
-            != before.items().iter().find(|item| item.id == selected.item)
-            || ticket
-                .before_enchantments
+        )?;
+        let lost: Vec<_> = selected.iter().map(|s| s.item).collect();
+        if lost.iter().any(|id| {
+            !world_visibility
                 .iter()
-                .any(|entry| entry.caster == selected.item.0 && entry.spec.set_id.unwrap_or(0) == 0)
-            || !world_visibility
-                .iter()
-                .any(|root| root.description.object_id == selected.item.0)
-        {
-            return Ok(false);
+                .any(|root| root.description.object_id == id.0)
+        }) {
+            return Err("NoCorpse equipped world visibility missing".into());
         }
         let actor = ticket.actor;
         let binding = completion.work.binding;
@@ -250,22 +234,52 @@ impl GameRuntime {
         let key = replica.key;
         if replica.binding != binding
             || self.sessions.get(&key).is_none_or(|s| s.disconnected)
-            || !replica.item_properties.contains_key(&selected.item)
+            || lost
+                .iter()
+                .any(|id| !replica.item_properties.contains_key(id))
         {
             return Ok(false);
         }
         let set_messages = self.death_set_messages(key, ticket)?;
-        let Some(update) = self.prepare_death_equipment(operation, &[selected.item])? else {
+        let Some(update) = self.prepare_death_equipment(operation, &lost)? else {
             return Ok(false);
         };
-        let (mut steps, public) = source_steps(
-            actor,
-            selected.item,
-            selected.wielded_location,
-            &update.model,
-            burden,
-        );
-        sets::append(&mut steps, selected.item, &set_messages);
+        let Some(DeathDelivery {
+            work: DeathDeliveryWork::Completed { completion, .. },
+            ..
+        }) = self.deaths.deliveries.front()
+        else {
+            return Err("NoCorpse equipment completion missing after preparation".into());
+        };
+        let ticket = &completion.work.ticket;
+        let mut steps = Vec::new();
+        let mut public = Vec::new();
+        for loss in &selected {
+            let (messages, broadcasts) = source_steps(
+                actor,
+                loss.item,
+                loss.wielded_location,
+                &update.model,
+                burden,
+            );
+            for (index, message) in messages.into_iter().enumerate() {
+                if matches!(message, P::Property { property: 3, .. }) {
+                    sets::append_dispels(&mut steps, ticket, loss.item)?;
+                }
+                if matches!(message, P::PrivateProperty { property: 5, .. }) {
+                    continue;
+                }
+                if broadcasts.contains(&index) {
+                    public.push(steps.len());
+                }
+                steps.push(message);
+            }
+            sets::append(&mut steps, loss.item, &set_messages);
+        }
+        steps.push(P::PrivateProperty {
+            property: 5,
+            value: PropertyValue::Int(burden),
+        });
         self.publish_death_inventory(binding, &steps, public, &[], Some(&update))
     }
 }
@@ -372,10 +386,7 @@ mod tests {
         let actor = EntityId(0x5000_0001);
         let (plan, mut changes, mut committed) = equipped_fixture();
         assert_eq!(
-            selected_equipped(actor, &plan, &changes, &committed, false)
-                .unwrap()
-                .unwrap()
-                .item,
+            selected_equipped(actor, &plan, &changes, &committed, false).unwrap()[0].item,
             EntityId(0x8000_0021)
         );
         changes[0].after.revision = 3;
@@ -400,11 +411,51 @@ mod tests {
             .spell_book
             .push(bace_content::Property { id: 123, value: 0. });
         committed[0].bytes = saved.encode().unwrap();
-        assert!(
-            selected_equipped(actor, &plan, &changes, &committed, false)
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            selected_equipped(actor, &plan, &changes, &committed, false).unwrap()[0].item,
+            changes[0].after.id
         );
+    }
+
+    #[test]
+    fn multiple_equipped_roots_follow_the_ace_loot_order_and_check_each_receipt() {
+        let actor = EntityId(0x5000_0001);
+        let (mut plan, mut changes, mut committed) = equipped_fixture();
+        let second = EntityId(0x8000_0022);
+        let mut other = changes[0].clone();
+        let before = other.before.as_mut().unwrap();
+        before.id = second;
+        before.place = ItemPlace::Contained {
+            container: actor,
+            slot: 0,
+            equipped: 0x0020_0000,
+        };
+        other.after.id = second;
+        let mut row = committed[0].clone();
+        let mut saved = ItemSaveV5::decode(&row.bytes).unwrap();
+        saved.previous.previous.previous.entity.object_id = second.0;
+        saved
+            .previous
+            .previous
+            .previous
+            .entity
+            .state
+            .properties
+            .ints
+            .push(bace_content::Property { id: 379, value: 20 });
+        row.object_id = second.0;
+        row.bytes = saved.encode().unwrap();
+        plan.world_roots.insert(0, second);
+        committed.push(row);
+        changes.push(other);
+        let selected = selected_equipped(actor, &plan, &changes, &committed, false).unwrap();
+        assert_eq!(
+            selected.iter().map(|s| s.item).collect::<Vec<_>>(),
+            plan.world_roots
+        );
+        assert_eq!(selected[0].wielded_location, 0x0020_0000);
+        committed[1].mutation_revision += 1;
+        assert!(selected_equipped(actor, &plan, &changes, &committed, false).is_err());
     }
 
     #[test]
