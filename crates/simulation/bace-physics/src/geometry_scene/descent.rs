@@ -34,7 +34,7 @@ impl GeometryRegion {
         player_status: Option<u32>,
     ) -> Result<Option<Hit>, GeometryError> {
         let cast = |from, delta, budget: &mut Budget| {
-            self.sweep(
+            self.sweep::<true>(
                 cell,
                 from,
                 delta,

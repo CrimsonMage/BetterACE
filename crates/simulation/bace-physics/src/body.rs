@@ -1,5 +1,7 @@
 mod geometry_colliders;
 mod jump;
+mod kinematics;
+mod material;
 mod rest;
 mod server_move;
 use crate::SyntheticScene;
@@ -66,6 +68,9 @@ pub struct Body {
     locomotion_run_rate: Option<f32>,
     locomotion_controls: Option<bace_motion::LocomotionAxes>,
     authorized_jump: Option<Vec3>,
+    momentum: Vec3,
+    friction: f32,
+    support_normal: Option<Vec3>,
     jump_takeoff_speed: f32,
     capabilities: Capabilities,
     radius: f32,
@@ -185,6 +190,9 @@ impl Body {
         {
             return Err(PhysicsError::InvalidState);
         }
+        if placement_mode == PlacementMode::Mobile {
+            region.validate_movement_terrain(cell, &shape)?;
+        }
         if placement_mode == PlacementMode::AuthoredTerrainEmbedded {
             region.validate_authored_static_placement(cell, position, &shape)?;
         } else {
@@ -199,6 +207,9 @@ impl Body {
                 epoch: 0,
                 heading: heading.rem_euclid(std::f32::consts::TAU),
             },
+            momentum: Vec3::ZERO,
+            support_normal: None,
+            friction: shape.friction,
             geometry_shape: Some(shape),
             placement_mode,
             animated: None,
@@ -325,14 +336,8 @@ impl Body {
         if let Some(impulse) = jumping {
             velocity = impulse;
         }
-        let gravity = if !self.accepted.grounded || jumping.is_some() {
-            -GRAVITY
-        } else {
-            0.0
-        };
-        // ACE PhysicsObj integrates displacement with half acceleration, then
-        // updates velocity. Ground contact must not inject downhill idle drift.
-        velocity.z += gravity * STEP_SECONDS * 0.5;
+        let frame = self.integrate_motion(velocity, jumping.is_some());
+        let velocity = frame.sweep;
         let step = crate::GeometryStep {
             cell,
             position: self.accepted.position,
@@ -346,10 +351,8 @@ impl Body {
             player_status: player_status_override.or_else(|| dynamics.player_status(actor)),
         };
         let (next, landing_speed) = region.move_body_with_landing(step, dynamics)?;
-        let mut final_velocity = next.velocity;
-        if !next.grounded && final_velocity.z == velocity.z {
-            final_velocity.z += gravity * STEP_SECONDS * 0.5;
-        }
+        let final_velocity = frame.finish(self, next.velocity, next.grounded);
+        self.support_normal = next.support_normal;
         let jump_takeoff_speed = jumping.map_or(self.jump_takeoff_speed, |v| v.z);
         let landing = landing_speed.map(|downward_speed| LandingImpact {
             downward_speed,
@@ -411,7 +414,12 @@ impl Body {
         } else {
             dynamics
         };
+        if !self.is_authored_stationary() {
+            region.validate_movement_terrain(cell, shape)?;
+        }
         region.validate_placement_with_colliders(cell, position, shape, dynamics, actor)?;
+        self.momentum = Vec3::ZERO;
+        self.support_normal = None;
         self.jump_takeoff_speed = 0.0;
         self.accepted = AcceptedState {
             position,
@@ -458,6 +466,9 @@ impl Body {
         let capabilities = capabilities.validate()?;
         let (position, velocity, grounded) = scene.move_body(position, Vec3::ZERO, radius, 0.0);
         Ok(Self {
+            momentum: Vec3::ZERO,
+            support_normal: None,
+            friction: 0.95,
             geometry_shape: None,
             placement_mode: PlacementMode::Mobile,
             animated: None,
@@ -655,6 +666,9 @@ impl Body {
     /// Reject an unsafe sweep while keeping a valid Ready drive for the next
     /// authenticated input. A previously stopped actor stays stopped.
     pub fn halt_at_geometry_boundary(&mut self) {
+        self.momentum = Vec3::ZERO;
+        self.accepted.velocity.x = 0.;
+        self.accepted.velocity.y = 0.;
         self.stop_motion_to_ready();
     }
     /// Clear manual movement while keeping the prepared style available

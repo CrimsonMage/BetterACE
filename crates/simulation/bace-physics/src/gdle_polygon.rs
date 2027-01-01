@@ -39,9 +39,20 @@ impl CollisionPlane {
         Ok(())
     }
 }
+// Retained alongside immutable terrain vertices so cloning, regional
+// admission and eviction cannot separate a water tag from its triangle.
+// The boxed vertex slice needs no growable capacity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TerrainWater {
+    Dry,
+    Mixed([bool; 3]),
+    FullCell,
+    FullBlock,
+}
 #[derive(Clone, Debug)]
 pub struct GdlePolygon {
-    pub(crate) vertices: Vec<Vec3>,
+    pub(crate) vertices: Box<[Vec3]>,
+    pub(crate) water: TerrainWater,
     pub(crate) plane: CollisionPlane,
 }
 impl GdlePolygon {
@@ -88,7 +99,11 @@ impl GdlePolygon {
                 return Err(BspQueryError::InvalidGeometry);
             }
         }
-        Ok(Self { vertices, plane })
+        Ok(Self {
+            vertices: vertices.into_boxed_slice(),
+            plane,
+            water: TerrainWater::Dry,
+        })
     }
     pub fn plane(&self) -> CollisionPlane {
         self.plane

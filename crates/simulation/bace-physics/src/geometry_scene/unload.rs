@@ -45,6 +45,11 @@ impl GeometryRegion {
         let mut result = self.clone();
         result.landblock_metric = self.landblock_metric.or(replacement.landblock_metric);
         Arc::make_mut(&mut result.landblocks).insert(landblock, cells.clone());
+        if replacement.ocean_blocks.contains(&landblock) {
+            Arc::make_mut(&mut result.ocean_blocks).insert(landblock);
+        } else if self.ocean_blocks.contains(&landblock) {
+            Arc::make_mut(&mut result.ocean_blocks).remove(&landblock);
+        }
         result
             .building_cells
             .retain(|id| (id >> 16) as u16 != landblock);
@@ -57,6 +62,9 @@ impl GeometryRegion {
     pub fn without_landblock(&self, landblock: u16) -> Option<Self> {
         let mut result = self.clone();
         Arc::make_mut(&mut result.landblocks).remove(&landblock);
+        if self.ocean_blocks.contains(&landblock) {
+            Arc::make_mut(&mut result.ocean_blocks).remove(&landblock);
+        }
         if result.landblocks.is_empty() {
             return None;
         }

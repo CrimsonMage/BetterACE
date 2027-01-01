@@ -131,6 +131,37 @@ fn academy_run_and_turn_crosses_the_south_arch() {
     let mut portal = bace_dat::DatArchive::open(&manifest.portal).unwrap();
     let setup = bace_dat::CollisionSetup::decode(&portal.read(0x0200_0001).unwrap()).unwrap();
     let shape = bace_runtime::world_admission::prepare_collision_shape(&setup, 1.0).unwrap();
+    // All 81 DAT vertices above the Academy are ocean. Only the outdoor
+    // terrain is closed. The hall, its south arch and the exit cell are live.
+    let mut cells = bace_dat::DatArchive::open(&manifest.cell).unwrap();
+    let block = bace_dat::Landblock::decode(&cells.read(0x8602_ffff).unwrap()).unwrap();
+    assert!(
+        block
+            .terrain
+            .iter()
+            .all(|word| (16..=20).contains(&((word >> 2) & 31)))
+    );
+    let sea = 0x8602_0001;
+    let mut surface = Vec3::new(8., 10., 0.);
+    surface.z = geometry.ground_at(sea, surface).unwrap().0 + 0.005;
+    geometry
+        .validate_placement(sea, surface, &shape, &[], 7)
+        .unwrap();
+    assert_eq!(
+        geometry.move_body(bace_physics::GeometryStep {
+            cell: sea,
+            position: surface,
+            velocity: Vec3::new(0., 4., 0.),
+            seconds: bace_physics::STEP_SECONDS,
+            shape: &shape,
+            dynamics: &[],
+            ignore: 7,
+            was_grounded: true,
+            player_status: Some(2),
+            allowed_restrictions: &[],
+        }),
+        Err(bace_physics::GeometryError::Invalid)
+    );
     let mut cell = 0x8602_01b0;
     let heading = std::f32::consts::PI;
     let mut body = Body::spawn_geometry(
@@ -183,6 +214,20 @@ fn academy_run_and_turn_crosses_the_south_arch() {
     assert_eq!(outside.heading_radians(), released_heading);
     assert!(outside.grounded());
     assert_eq!(outside.epoch(), 0);
+    assert!(
+        body.teleport_geometry(&geometry, sea, surface, 7, &[])
+            .is_err()
+    );
+    assert_eq!(body.accepted(), outside);
+    body.teleport_geometry(
+        &geometry,
+        0x8602_01b0,
+        Vec3::new(21.7, -22.0, 0.005),
+        7,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(body.accepted().epoch(), 1);
 }
 
 // The human RunForward cycle has 24 frames. At rate 1.5 a 30 Hz

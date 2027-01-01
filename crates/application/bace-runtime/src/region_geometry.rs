@@ -257,6 +257,12 @@ pub fn terrain_cells(block: &Landblock, land: &RegionLand) -> Result<Vec<Geometr
     let base = block.id & 0xffff0000;
     let gx = (base >> 24) * 8;
     let gy = ((base >> 16) & 255) * 8;
+    // Vitaeum a8b6e6cf2 terrain_surface.rs:255–302. Classification
+    // uses all 81 vertices, including the far edges, independent of height.
+    let water = block
+        .terrain
+        .map(|word| (16..=20).contains(&((word >> 2) & 31)));
+    let full_block = water.iter().all(|&wet| wet);
     let mut cells = Vec::with_capacity(64);
     for x in 0..8u32 {
         for y in 0..8u32 {
@@ -277,21 +283,30 @@ pub fn terrain_cells(block: &Landblock, land: &RegionLand) -> Result<Vec<Geometr
                 .wrapping_mul(magic_a)
                 .wrapping_sub(magic_b)
                 .wrapping_sub(1369149221);
+            let i = (x * 9 + y) as usize;
+            let wet = [water[i], water[i + 9], water[i + 1], water[i + 10]];
+            let corners = [a, b, c, d];
+            // The last index is the fourth corner used to classify the cell.
             let triangles = if f64::from(split) * 2.3283064e-10 < 0.5 {
-                [vec![a, b, c], vec![d, c, b]]
+                [[0, 1, 2, 3], [3, 2, 1, 0]]
             } else {
-                [vec![a, b, d], vec![a, d, c]]
+                [[0, 1, 3, 2], [0, 3, 2, 1]]
             };
             let faces = triangles
                 .into_iter()
-                .map(|v| {
-                    GdlePolygon::prepare(v)
-                        .map(|polygon| CollisionFace {
-                            polygon,
-                            two_sided: false,
-                            object: None,
-                        })
-                        .map_err(|e| e.to_string())
+                .map(|[i, j, k, opposite]| {
+                    GdlePolygon::prepare_terrain(
+                        [i, j, k].map(|n| corners[n]),
+                        [i, j, k].map(|n| wet[n]),
+                        wet[opposite],
+                        full_block,
+                    )
+                    .map(|polygon| CollisionFace {
+                        polygon,
+                        two_sided: false,
+                        object: None,
+                    })
+                    .map_err(|e| e.to_string())
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let xmin = x as f32 * 24.0;
@@ -316,7 +331,7 @@ pub fn terrain_cells(block: &Landblock, land: &RegionLand) -> Result<Vec<Geometr
             ];
             let id = base + x * 8 + y + 1;
             let mut portals = Vec::new();
-            for (dx, dy, points) in [
+            for (dx, dy, mut points) in [
                 (
                     1,
                     0,
@@ -375,6 +390,12 @@ pub fn terrain_cells(block: &Landblock, land: &RegionLand) -> Result<Vec<Geometr
                     (((base >> 16) & 255) as i32 - block_y as i32) as f32 * 192.0,
                     0.0,
                 );
+                // Keep the shared edge passable when a wading body's
+                // primary sphere is below the raw terrain surface.
+                if wet.contains(&true) {
+                    points[0].z -= 0.9;
+                    points[1].z -= 0.9;
+                }
                 portals.push(CellPortalGeometry {
                     destination,
                     polygon: GdlePolygon::prepare(points).map_err(|e| e.to_string())?,

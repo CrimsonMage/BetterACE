@@ -36,3 +36,39 @@ from 4 to 8 m/s. The reference and all corrected samples give 6 m/s.
 Use `cargo test -p bace-runtime --test indoors_settle -- --include-ignored`
 with the approved DAT directory. This is a server trace comparison.
 Live retail playback remains unverified.
+
+## Water and ground contact
+
+During region preparation the server classifies all 81 terrain vertices
+once. Types 16 through 20 count as water. When every vertex is wet, the
+server records the landblock in the resident ocean index. Ordinary mobile
+bodies cannot spawn, teleport or finish a move on its outdoor cells.
+Region replacement and unload update the index. There is no full-world
+DAT scan at startup. A crossing checks its destination after the sweep
+resolves the actual cell, before committing the position. Indoor cells,
+ethereal bodies and projectile traces keep their own collision rules.
+
+Vitaeum `terrain_surface.rs:145–316` and
+`transition_insert/transition_terrain.rs:51–99` supply the reference
+depths. A fully wet square inside a coastal block has 0.9 m of support
+depth. A mixed square uses 0.45 or 0.1 m according to the dominant
+corner under the primary sphere. Leaving deeper water requires step
+clearance. The underlying map surface stays unchanged.
+See `bace-runtime/tests/region_geometry/water.rs` for DAT bit patterns
+and block seam transitions and `bace-physics/tests/water.rs` for
+admission, clearance and exception cases. The approved-DAT Academy test
+in `indoors_settle.rs` checks all 81 vertices at 0x8602, rejects outdoor
+travel and verifies movement and teleportation in the dungeon below.
+
+## Landing and falls
+
+Vitaeum `transition_kinematics.rs:63–126` and
+`sphere_path_kinematics.rs:34–44` distinguish physical momentum from
+animation displacement. Both pass through the same swept collision
+checks. Ground friction uses property 78 when valid, with a 0.95
+default. A released 4 m/s jump slides 1.192 m on an unobstructed level
+floor at 30 Hz. A teleport clears that momentum. Incoming physical speed
+is capped at 50 m/s before gravity, allowing 50.327 m/s after a full
+downward tick. A stationary unsupported body first gains velocity without
+translating. A short probe resolves the existing placement clearance.
+See `bace-physics/tests/landing.rs` and the Academy DAT stair regression.

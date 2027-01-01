@@ -34,7 +34,20 @@ pub(super) fn object_shape(
     {
         Arc::make_mut(&mut shape).set_ethereal(true);
     }
+    apply_ground_friction(&mut shape, source);
     Ok(shape)
+}
+
+/// ACE 47edade3 PhysicsObj.cs:3624 and Vitaeum a8b6e6cf2
+/// physics_profile/kinematics.rs:41. An invalid material leaves the
+/// previous coefficient intact. This is per actor, never a setup default.
+pub(super) fn apply_ground_friction(
+    shape: &mut Arc<CollisionShape>,
+    source: &bace_content::WeenieV1,
+) {
+    if let Some(value) = source.properties.floats.iter().find(|f| f.id == 78) {
+        Arc::make_mut(shape).set_friction(value.value);
+    }
 }
 
 impl VerifiedRegionAssets {

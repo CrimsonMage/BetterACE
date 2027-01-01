@@ -933,3 +933,5 @@ fn supplied_holtburg_indoor_outdoor_region_and_authoritative_body() {
 
 #[path = "region_geometry/generators.rs"]
 mod generators;
+#[path = "region_geometry/water.rs"]
+mod water;
