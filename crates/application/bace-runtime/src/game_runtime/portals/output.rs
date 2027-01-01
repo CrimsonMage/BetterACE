@@ -176,6 +176,15 @@ impl GameRuntime {
                         if !self.project_traversal_result(*binding, result, explicit_use)? {
                             break;
                         }
+                    } else if let bace_simulation::PortalServiceOrigin::HouseBoot(issuer) =
+                        completion.work.ticket.origin
+                    {
+                        let [guest] = completion.work.bindings.as_slice() else {
+                            return Err("house boot participant count".into());
+                        };
+                        if !self.publish_house_boot(issuer, *guest, committed && !aborted)? {
+                            break;
+                        }
                     }
                     if !committed || aborted {
                         self.record_binding_portal_completion(operation, false)?;

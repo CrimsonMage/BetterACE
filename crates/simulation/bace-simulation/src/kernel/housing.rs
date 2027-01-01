@@ -1,6 +1,8 @@
 //! Single-owner kernel housing operations.
 use super::*;
+mod boot;
 mod containers;
+mod hidden_hook;
 mod live;
 pub use containers::{HouseContainer, HouseContainerKind, HouseContainerView};
 impl Kernel {

@@ -337,6 +337,8 @@ async fn verify_permissions(
         (Op::ChangeStoragePermission, true, Some(1), 3, true),
         (Op::SetOpenHouseStatus, false, Some(1), 3, true),
         (Op::SetHooksVisibility, false, Some(0), 3, true),
+        (Op::BootSpecificHouseGuest, true, None, 3, false),
+        (Op::BootEveryone, false, None, 3, false),
     ]
     .into_iter()
     .enumerate()
@@ -372,6 +374,17 @@ async fn verify_permissions(
             .find(|m| event(&m.bytes, GameEventType::UpdateHAR))
             .unwrap_or_else(|| panic!("missing UpdateHAR after {op:?}"))
             .bytes;
+        if let Some(feedback) = match op {
+            Op::BootSpecificHouseGuest => Some("is not online."),
+            Op::BootEveryone => Some("There is no one else on your property."),
+            _ => None,
+        } {
+            assert!(f.client.messages[start..].iter().any(|msg| {
+                msg.bytes
+                    .windows(feedback.len())
+                    .any(|t| t == feedback.as_bytes())
+            }));
+        }
         // ACE HouseAccessExtensions.Write and GuestInfoExtensions.Write.
         assert_eq!(&har[16..20], &0x1000_0002u32.to_le_bytes());
         assert_eq!(&har[20..24], &u32::from(index >= 12).to_le_bytes());
@@ -399,6 +412,7 @@ async fn verify_permissions(
             );
         }
     }
+    let count = available_apartments(f).await;
     let occupied = read().await;
     assert!(occupied.open_to_all && !occupied.hooks_visible);
     let start = f.client.messages.len();
@@ -410,6 +424,7 @@ async fn verify_permissions(
                 .any(|m| event(&m.bytes, GameEventType::HouseStatus))
     })
     .await;
+    assert_eq!(available_apartments(f).await, count + 1);
     let vacant = read().await;
     assert!(vacant.owner_id.is_none() && vacant.access.is_empty());
     assert!(!vacant.open_to_all && !vacant.storage_open && vacant.hooks_visible);
@@ -433,4 +448,32 @@ async fn verify_permissions(
     })
     .await;
     assert_eq!(read().await, vacant);
+}
+
+async fn available_apartments(f: &mut crate::game_runtime::tests::entered::EnteredFixture) -> u32 {
+    let start = f.client.messages.len();
+    request(f, GameActionType::ListAvailableHouses, &[4]);
+    poll_until(&mut f.runtime, &mut f.client, |_, c| {
+        c.messages[start..]
+            .iter()
+            .any(|m| event(&m.bytes, GameEventType::AvailableHouses))
+    })
+    .await;
+    let bytes = &f.client.messages[start..]
+        .iter()
+        .find(|m| event(&m.bytes, GameEventType::AvailableHouses))
+        .unwrap()
+        .bytes;
+    let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    assert_eq!(word(16), 4);
+    let count = word(20) as usize;
+    assert_eq!(bytes.len(), 28 + 4 * count);
+    assert_eq!(
+        (0..count)
+            .map(|i| word(24 + 4 * i))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        count
+    );
+    word(bytes.len() - 4)
 }

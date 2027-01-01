@@ -57,6 +57,14 @@ impl Kernel {
         } = entry;
         let house = registration.state.house;
         let slumlord = registration.slumlord;
+        if matches!(interaction, HousingInteraction::HiddenHook { .. }) {
+            return self.activate_hidden_hook(
+                context,
+                &registration,
+                source_revision,
+                &interaction,
+            );
+        }
         if let HousingInteraction::Container(container, close_only) = &interaction {
             return self
                 .use_house_container(
@@ -91,6 +99,14 @@ impl Kernel {
             self.characters
                 .authorize(context, self.world.body(context.actor).is_ok())
                 .map_err(|_| E::NotBound)?;
+        }
+        if let HousingInteraction::Boot {
+            guest,
+            home,
+            destination,
+        } = interaction
+        {
+            return self.boot_house_guests(context, &registration, guest, home, destination);
         }
         let owns_this = registration.state.owner == Some(context.actor);
         let rules = &registration.rules;

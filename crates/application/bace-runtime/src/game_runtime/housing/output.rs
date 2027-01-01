@@ -451,3 +451,63 @@ fn payment_rows<'a>(
         })
         .collect()
 }
+
+impl GameRuntime {
+    pub(in crate::game_runtime) fn publish_house_boot(
+        &mut self,
+        issuer: ActionContext,
+        guest: CharacterBinding,
+        committed: bool,
+    ) -> Result<bool, String> {
+        let owner = CharacterBinding {
+            account: issuer.account,
+            session: issuer.session,
+            actor: issuer.actor,
+        };
+        let online = |binding| {
+            self.sessions.iter().find_map(|(key, s)| {
+                let l = s.loading.as_ref()?;
+                (!s.disconnected && !s.terminated && l.loaded.binding == binding)
+                    .then_some((*key, l.loaded.player.player.name.clone()))
+            })
+        };
+        let owner = online(owner);
+        let visitor = online(guest);
+        let mut notices = Vec::new();
+        if let Some((key, _)) = &owner {
+            let guest = visitor.as_ref().map_or("a visitor", |(_, n)| n.as_str());
+            notices.push((
+                *key,
+                if committed {
+                    format!("Booted {guest} from your house.")
+                } else {
+                    format!("Unable to boot {guest} from your house.")
+                },
+            ));
+        }
+        if committed && let Some((key, _)) = visitor {
+            let name = owner.as_ref().map_or("The owner", |(_, n)| n.as_str());
+            notices.push((key, format!("{name} has booted you from their house.")));
+        }
+        if self.network_output.len() + notices.len() > self.limits.messages {
+            return Ok(false);
+        }
+        let packets = notices
+            .into_iter()
+            .map(|(key, text)| {
+                let bytes = bace_wire::ChatMessage::System {
+                    text: &text,
+                    chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+                }
+                .encode()
+                .map_err(|e| e.to_string())?;
+                Ok(NetworkCommand::SendOrderedBatch {
+                    key,
+                    messages: vec![(9, bytes)],
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.network_output.extend(packets);
+        Ok(true)
+    }
+}

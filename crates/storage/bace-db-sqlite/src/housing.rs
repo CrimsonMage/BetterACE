@@ -5,6 +5,18 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 
 impl SqliteStore {
+    /// One read snapshot of occupied dwelling roots for the available-house
+    /// list. Unowned rows survive abandonment and eviction and remain findable.
+    pub async fn occupied_house_ids(&self) -> Result<Vec<u32>, StoreError> {
+        let ids:Vec<i64>=sqlx::query_scalar("SELECT object_id FROM house_ownership WHERE owner_id IS NOT NULL ORDER BY object_id LIMIT 65537").fetch_all(&self.pool).await?;
+        if ids.len() > 65536 {
+            return Err(StoreError::Invalid("house finder limit"));
+        }
+        ids.into_iter()
+            .map(|id| u32::try_from(id).map_err(|_| StoreError::OwnershipConflict))
+            .collect()
+    }
+
     /// Indexed account ownership lookup used by purchases and the house panel.
     pub async fn account_house(&self, account: u64) -> Result<Option<u32>, StoreError> {
         let account = i64::try_from(account).map_err(|_| StoreError::OwnershipConflict)?;

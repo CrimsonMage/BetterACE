@@ -1,6 +1,8 @@
 //! Receipt-gated retail Slumlord interaction and housing maintenance.
 mod access;
 pub(super) mod containers;
+mod finder;
+mod hidden_hook;
 mod roots;
 pub(crate) use roots::bootstrap_container_roots;
 mod maintenance;
@@ -32,6 +34,7 @@ const PUBLICATION_MASK: u64 = 0xff00_0000_0000_0000;
 
 pub(super) struct HousingRuntime {
     pending: Option<Pending>,
+    finder: finder::Finder,
     maintenance: maintenance::Maintenance,
     next_publication: u64,
 }
@@ -104,6 +107,11 @@ enum Step {
 }
 
 enum Phase {
+    Hook {
+        index: Option<usize>,
+        cursor: usize,
+        due: Option<std::time::Duration>,
+    },
     Load(Job<Result<Prepared, String>>),
     Initialize,
     Initializing(Job<Result<OperationOutcome, SaveFailure>>),
@@ -129,17 +137,20 @@ impl HousingRuntime {
     pub(super) fn new() -> Self {
         Self {
             pending: None,
+            finder: finder::Finder::default(),
             maintenance: maintenance::Maintenance::new(),
             next_publication: 0,
         }
     }
     pub(super) fn blocks(&self, key: SessionKey) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| pending.key == key)
+        self.finder.blocks(key)
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.key == key)
     }
     pub(super) fn has_pending(&self) -> bool {
-        self.pending.is_some() || self.maintenance.has_pending()
+        self.pending.is_some() || self.maintenance.has_pending() || self.finder.busy()
     }
     pub(super) fn owns_capture(&self, outcome: &PlayerSnapshotOutcome) -> bool {
         self.pending.as_ref().is_some_and(
@@ -189,8 +200,43 @@ impl Pending {
         result: Result<HousingDecision, bace_gameplay_api::HousingRejection>,
     ) -> Phase {
         match (step, result) {
+            (Step::Enter, Ok(HousingDecision::HiddenHook(index))) => Phase::Hook {
+                index,
+                cursor: 0,
+                due: None,
+            },
             (Step::Enter, Ok(HousingDecision::Container(open))) => {
                 self.container_open = Some(open);
+                Phase::Output
+            }
+            (
+                Step::Enter,
+                Ok(HousingDecision::Boot {
+                    submitted,
+                    busy,
+                    offline,
+                }),
+            ) => {
+                if let Some(panel) = self.prepared.as_mut().and_then(|p| p.access.as_mut()) {
+                    panel.feedback = if busy > 0 {
+                        Some(format!(
+                            "Unable to move {busy} visitors from your property."
+                        ))
+                    } else if submitted > 0 {
+                        None
+                    } else if let Mode::Access(bace_wire::HousingAction::BootSpecificHouseGuest(
+                        name,
+                    )) = &self.mode
+                    {
+                        Some(if offline {
+                            format!("{name} is not online.")
+                        } else {
+                            format!("{name} is not on your property.")
+                        })
+                    } else {
+                        Some("There is no one else on your property.".into())
+                    };
+                }
                 Phase::Output
             }
             (Step::Enter, Ok(HousingDecision::Read)) => Phase::Output,
@@ -261,6 +307,9 @@ impl GameRuntime {
                 GameActionType::BuyHouse
                     | GameActionType::RentHouse
                     | GameActionType::HouseQuery
+                    | GameActionType::ListAvailableHouses
+                    | GameActionType::BootEveryone
+                    | GameActionType::BootSpecificHouseGuest
                     | GameActionType::AbandonHouse
                     | GameActionType::QueryLord
                     | GameActionType::AddPermanentGuest
@@ -319,6 +368,10 @@ impl GameRuntime {
             || key.generation != binding.session.0
         {
             return Ok(I::Blocked);
+        }
+        if let Mode::Access(bace_wire::HousingAction::ListAvailableHouses(kind)) = mode {
+            self.start_house_finder(key, binding, kind);
+            return Ok(I::Accepted);
         }
         if mode.crystal().is_some() && self.world.is_none() {
             return Ok(I::Blocked);
@@ -402,7 +455,16 @@ impl GameRuntime {
         let job = async move {
             let mut prepared = job.await?;
             if let Some((panel, manifest)) = contents {
-                prepared.contents = Some(panel?.prepare(manifest).await?);
+                let panel = panel?;
+                if !prepared.entry.registration.state.hooks_visible
+                    && let HousingInteraction::Container(hook, false) = prepared.entry.interaction
+                    && matches!(hook.kind, bace_simulation::HouseContainerKind::Hook { .. })
+                {
+                    prepared.entry.interaction =
+                        hidden_hook::prepare(&prepared.source, hook, &panel, manifest).await?;
+                } else {
+                    prepared.contents = Some(panel.prepare(manifest).await?);
+                }
             }
             Ok(prepared)
         };
@@ -426,6 +488,9 @@ impl GameRuntime {
     }
 
     pub(super) fn poll_housing(&mut self, unix: u64) -> Result<(), String> {
+        if self.housing.finder.busy() {
+            return self.poll_house_finder();
+        }
         let Some(mut work) = self.housing.pending.take() else {
             return self.poll_house_maintenance(unix);
         };
@@ -443,6 +508,9 @@ impl GameRuntime {
     }
 
     fn advance_housing(&mut self, work: &mut Pending) -> Result<bool, String> {
+        if matches!(work.phase, Phase::Hook { .. }) {
+            return self.publish_hidden_hook(work);
+        }
         if matches!(work.phase, Phase::Output | Phase::Publishing(_)) {
             return self.publish_housing(work);
         }

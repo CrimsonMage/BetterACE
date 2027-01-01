@@ -17,6 +17,10 @@ async fn eviction_keeps_contents_denies_old_views_and_new_owner_inherits() {
         access: vec![],
     };
     store.save_house("house-create", a, &old, 0).await.unwrap();
+    assert_eq!(
+        store.occupied_house_ids().await.unwrap(),
+        [old.entity.object_id]
+    );
     let mut house = HouseSaveV2::migrate_v1(old).unwrap();
     let item =
         ItemSaveV2::migrate_v1(entity(0x80000001), contained(house.entity.object_id)).unwrap();
@@ -64,6 +68,7 @@ async fn eviction_keeps_contents_denies_old_views_and_new_owner_inherits() {
         },
     };
     store.housing_operation(&evict).await.unwrap();
+    assert!(store.occupied_house_ids().await.unwrap().is_empty());
     assert_eq!(
         store.item_place(item.entity.object_id).await.unwrap(),
         Some(place(house.entity.object_id))

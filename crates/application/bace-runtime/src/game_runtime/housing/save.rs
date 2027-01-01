@@ -171,7 +171,8 @@ pub(super) async fn load(
         Mode::Profile(_) => HousingInteraction::Profile,
         Mode::Query => HousingInteraction::Query,
         Mode::Access(action) => {
-            let (panel, interaction) = access::prepare(&store, context, &state, action).await?;
+            let (panel, interaction) =
+                access::prepare(&store, context, &state, &source, action).await?;
             access = Some(panel);
             interaction
         }

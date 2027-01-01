@@ -6,19 +6,19 @@ A row is verified only for the stated checks. Record untested parts separately. 
 
 | Work | Status | Owner or next check |
 |---|---|---|
-| Ordinary chest view, loot and reset | Simulation tests passed | Live view and reset pending |
+| Ordinary chest view, loot and reset | Simulation tests passed | [Generation, exclusivity and relock](chests-and-lockpicks.md). Quest gates and partial transfers remain unsupported. |
 | Lockpick skill and consumption | Focused tests passed | Charge, proficiency and failed roll rollback |
-| Player gifts | Active | Exchange agent |
-| Negotiated trade | Active | Exchange agent |
-| Cooking, Alchemy and generic result recipes | Focused tests passed | Catalog join, generated items on success and failure, Alchemy vital costs. Stage validation underway. |
+| Player gifts | Verified in UDP | Partial stack and SQLite ownership in separate sessions |
+| Negotiated trade | Verified in UDP | Offer reservation, acceptance, ownership and disconnect. See [scope](player-exchange-and-books.md). |
+| Cooking, Alchemy and generic result recipes | Focused tests passed | Catalog join, generated items on success and failure, Alchemy vital costs. Tests passed on the accepted pack. |
 | NPC action, world, admin and fellowship messages | Focused tests passed | 30 m boundary, fellowship and login filters, admin subscription, five packet layouts. Live playback pending. |
 | Vendor containers, service spells, unique resale and equipped sales | Active | Exercise both stock paths |
 | NPC fellowship locks and shared quest stamps | Focused tests passed | Two-member shared stamp, quest branches, named relocks, rejoin cutoff, delayed group refresh and packet ordering |
 | Emote dispatch audit | Active | Trace actions and triggers through host mutation, save, output and failure branches |
 | Monster targeting | Queued | Threat, tactics, pets, faction and cell visibility |
 | Assess Person and Assess Creature | Queued | Contest, cooldown, wake and public profile |
-| Books and inscriptions | Active | Page access, permissions and saves |
-| House finder, guest boots and hidden hook use | Active | Verify redirects and access changes |
+| Books and inscriptions | Verified in UDP | Owned blank book, edit permissions and SQLite saves. See [scope](player-exchange-and-books.md). |
+| House finder, guest boots and hidden hook use | Focused tests passed | [Housing coverage](house-finder-and-activation.md) includes UDP and SQLite for listing and storage. Live guest transit and mounted use unverified. |
 | Player /die | Queued | Countdown, cancellation and recall policy |
 | Finish barber | Queued | Validate selected appearance and persist |
 | Abandon contract | Queued | Player action and refreshed contract list |

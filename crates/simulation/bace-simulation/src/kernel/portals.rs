@@ -34,6 +34,7 @@ pub enum PortalServiceEffect {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PortalServiceOrigin {
+    HouseBoot(ActionContext),
     Staff(ActionContext),
     StaffMove {
         issuer: ActionContext,

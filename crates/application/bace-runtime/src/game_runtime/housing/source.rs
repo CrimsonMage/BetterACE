@@ -15,6 +15,7 @@ pub(in crate::game_runtime) struct Source {
     pub house_type: HouseType,
     pub position: WirePosition,
     pub slumlord_position: WirePosition,
+    pub boot: Option<WirePosition>,
     pub maintenance_free: bool,
     pub enabled: bool,
     pub rules: PurchaseRules,
@@ -131,6 +132,12 @@ impl Source {
                 source.angles_z,
             ],
         };
+        let boot = home
+            .links
+            .iter()
+            .filter_map(|link| by_id.get(&link.child_guid))
+            .find(|i| i.source.is_link_child && i.template.weenie_type == 58)
+            .map(|i| position(&i.source));
         let source = &home.source;
         Ok(Some(Self {
             house: EntityId(source.guid),
@@ -138,6 +145,7 @@ impl Source {
             house_id,
             house_type,
             position: position(source),
+            boot,
             slumlord_position: position(&slumlord.source),
             maintenance_free: status <= 0,
             enabled: status >= 0,

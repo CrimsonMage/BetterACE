@@ -58,6 +58,7 @@ pub(super) async fn prepare(
     store: &SqliteStore,
     context: ActionContext,
     state: &HousingState,
+    source: &source::Source,
     action: Action,
 ) -> Result<(Panel, HousingInteraction), String> {
     let owner = state.owner.ok_or(NO_DWELLING)?;
@@ -117,6 +118,38 @@ pub(super) async fn prepare(
         return Ok((panel, HousingInteraction::Query));
     }
     let (request, text) = match &action {
+        Action::BootEveryone | Action::BootSpecificHouseGuest(_) => {
+            let guest = if let Action::BootSpecificHouseGuest(name) = action {
+                let player = store
+                    .lookup_player_identity(&PlayerIdentityQuery::Name(name.trim().to_owned()))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let Some(player) = player else {
+                    panel.feedback = Some(format!("{name} is not online."));
+                    return Ok((panel, HousingInteraction::Query));
+                };
+                if player.account_id == context.account.0 {
+                    panel.feedback = Some("You cannot boot the owner of this dwelling.".into());
+                    return Ok((panel, HousingInteraction::Query));
+                }
+                Some(EntityId(player.object_id))
+            } else {
+                None
+            };
+            let position = |p: bace_wire::WirePosition| bace_interactions::PortalPosition {
+                cell: p.cell,
+                origin: p.origin,
+                rotation: p.rotation,
+            };
+            return Ok((
+                panel,
+                HousingInteraction::Boot {
+                    guest,
+                    home: position(source.position),
+                    destination: source.boot.map(position),
+                },
+            ));
+        }
         Action::RequestFullGuestList => return Ok((panel, HousingInteraction::Query)),
         Action::AddPermanentGuest(name)
         | Action::RemovePermanentGuest(name)

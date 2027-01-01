@@ -420,3 +420,16 @@ fn validate_payments(ids: &[EntityId], items: &[PaymentItem]) -> Result<(), Erro
     }
     Ok(())
 }
+
+impl Housing {
+    pub(crate) fn matches_generation(
+        &self,
+        house: EntityId,
+        generation: u64,
+        owner: Option<u64>,
+    ) -> bool {
+        self.barriers.get(&house).is_none_or(|b| {
+            b.generation < generation || (b.generation == generation && b.owner_account == owner)
+        })
+    }
+}

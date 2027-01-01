@@ -21,11 +21,27 @@ pub struct HousingEntry {
 
 #[derive(Clone)]
 pub enum HousingInteraction {
+    HiddenHook {
+        hook: crate::HouseContainer,
+        item: bace_types::EntityId,
+        revision: u64,
+        source: std::sync::Arc<bace_content::WeenieV1>,
+        requirements: std::sync::Arc<bace_inventory::ActivationRequirements>,
+        mansion: bool,
+        spells: std::sync::Arc<[crate::PreparedMagicDefinition]>,
+    },
+    Boot {
+        guest: Option<bace_types::EntityId>,
+        home: bace_interactions::PortalPosition,
+        destination: Option<bace_interactions::PortalPosition>,
+    },
     Container(crate::HouseContainer, bool),
     Profile,
     Query,
     Change(HousingRequest, Vec<bace_housing::PaymentItem>),
-    Due { enabled: bool },
+    Due {
+        enabled: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -52,6 +68,12 @@ pub enum HousingAction {
 }
 
 pub enum HousingDecision {
+    HiddenHook(Option<usize>),
+    Boot {
+        submitted: u32,
+        busy: u32,
+        offline: bool,
+    },
     Container(bool),
     Read,
     Reserved(Box<HousingTicket>, u64),
@@ -79,6 +101,18 @@ impl HousingCommand {
                         && entry.registration.state.guests.len() <= 4096
                         && entry.registration.rules.buy.len() <= 256
                         && match &entry.interaction {
+                            HousingInteraction::HiddenHook {
+                                item,
+                                revision,
+                                source,
+                                spells,
+                                ..
+                            } => {
+                                item.0 >= 0x8000_0000
+                                    && *revision != 0
+                                    && source.properties.emotes.len() <= 128
+                                    && spells.len() <= 8
+                            }
                             HousingInteraction::Change(request, payments) => {
                                 payments.len() <= 128
                                     && match request {

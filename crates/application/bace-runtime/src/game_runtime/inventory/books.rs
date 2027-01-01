@@ -196,6 +196,14 @@ impl GameRuntime {
         )));
         Ok(I::Accepted)
     }
+    pub(in crate::game_runtime) fn open_hidden_book(
+        &mut self,
+        key: SessionKey,
+        id: EntityId,
+        book: &WeenieV1,
+    ) -> Result<(), String> {
+        self.read_book(key, id, book, true)
+    }
     fn read_book(
         &mut self,
         key: SessionKey,

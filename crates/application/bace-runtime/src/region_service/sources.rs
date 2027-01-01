@@ -370,6 +370,15 @@ impl RegionService {
             .values()
             .filter(|source| source.corpse.is_some() && source.item.persisted_version > 0)
     }
+    pub(crate) fn mounted_item_current(
+        &self,
+        hook: EntityId,
+        item: EntityId,
+        revision: u64,
+    ) -> bool {
+        self.sources.get(&item.0).is_some_and(|s|s.item.entity.mutation_revision==revision &&
+            matches!(s.item.placement,Some(bace_storage_codec::ItemPlacementV2::Contained{container,..}) if container==hook.0))
+    }
     pub fn world_item_source(&self, id: EntityId) -> Option<&RegionItemSource> {
         self.sources.get(&id.0).filter(|source| {
             source.corpse.is_none()
