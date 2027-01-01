@@ -88,3 +88,81 @@ fn ordinary_equipment_publication_keeps_the_source_identity() {
     assert!(equipment_focus_item(EntityId(0x8000_0002), request, None, &changes).is_err());
     assert!(equipment_focus_item(source, request, None, &[]).is_err());
 }
+
+#[test]
+fn force_motion_has_exact_ace_forward_state_and_no_action_sequence() {
+    use bace_replication::Sequences;
+    use bace_simulation::InventoryMotion;
+    // ACE Entity.Motion.SetForwardCommand and InterpretedMotionState.Write
+    // write one ushort, forward flag 2, no speed or action sequence.
+    for (command, low) in [(0x4100_0013, 0x13), (0x4100_0003, 3), (0x1300_0090, 0x90)] {
+        let mut props = Sequences::new(8).unwrap();
+        let mut limits = output::batch_limits(1024);
+        let motion = InventoryMotion {
+            actor: EntityId(0x5000_0042),
+            style: 0x8000_003d,
+            command: Some(command),
+        };
+        let mut tiny = limits;
+        tiny.max_bytes = 27;
+        assert!(project_force_motion(motion, &mut props, &mut tiny).is_err());
+        let output = project_force_motion(motion, &mut props, &mut limits).unwrap();
+        assert_eq!(output.queue, 10);
+        assert_eq!(
+            output.bytes,
+            [
+                0x4c, 0xf7, 0, 0, 0x42, 0, 0, 0x50, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0x3d, 0, 2, 0, 0,
+                0, low, 0, 0, 0
+            ]
+        );
+        assert_eq!(props.current(SequenceKind::Motion, 0), 1);
+        assert_eq!(props.current(SequenceKind::ObjectMovement, 0), 1);
+    }
+}
+
+#[test]
+fn equipment_force_motion_rejects_partial_delayed_or_unsafe_chains() {
+    use bace_content::{Emote, EmoteAction, WeenieV1};
+    use bace_emotes::{ItemTrigger::*, NativeProgram};
+    let mut source = WeenieV1 {
+        schema_version: 1,
+        weenie_id: 22255,
+        class_name: "fixture".into(),
+        weenie_type: 1,
+        last_modified: None,
+        properties: Default::default(),
+    };
+    let sit = EmoteAction {
+        r#type: 52,
+        extent: 1.,
+        motion: Some(0x4100_0013),
+        ..Default::default()
+    };
+    source.properties.emotes.push(Emote {
+        category: 25,
+        probability: 1.,
+        actions: vec![sit.clone()],
+        ..Default::default()
+    });
+    let motion = |s: &WeenieV1| NativeProgram::equipment_motion(s, Wield);
+    assert_eq!(motion(&source), Some(0x4100_0013));
+    assert_eq!(NativeProgram::equipment_motion(&source, Unwield), None);
+    source.properties.emotes[0].actions.push(sit.clone());
+    assert_eq!(motion(&source), None);
+    source.properties.emotes[0].actions = vec![EmoteAction {
+        delay: 1.,
+        ..sit.clone()
+    }];
+    assert_eq!(motion(&source), None);
+    source.properties.emotes[0].actions = vec![EmoteAction {
+        motion: Some(0x4400_0007),
+        ..sit.clone()
+    }];
+    assert_eq!(motion(&source), None);
+    source.properties.emotes[0].actions = vec![sit];
+    source.properties.emotes[0].probability = 0.5;
+    assert_eq!(motion(&source), None);
+    source.properties.emotes[0].probability = 1.;
+    source.properties.emotes[0].style = Some(123);
+    assert_eq!(motion(&source), None);
+}

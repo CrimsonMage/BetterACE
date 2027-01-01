@@ -299,6 +299,7 @@ pub fn prepare_equipment_physical_view(
         scale,
     )?;
     Ok(PreparedEquipmentPhysical {
+        item_motion: None,
         item_scripts: Vec::new(),
         actor,
         before_revision,

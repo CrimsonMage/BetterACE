@@ -190,3 +190,53 @@ fn jump_ends_kneel_state_and_prevents_reentry_until_authoritative_contact() {
         );
     }
 }
+
+#[test]
+fn server_rest_requires_stationary_ground_contact_and_preserves_manual_sequence() {
+    let (kernel, input) = fixture();
+    let mut body = input.actor.body;
+    let profile = fixture_locomotion();
+    let sit = Some(0x4100_0013);
+    let submit = |body: &mut Body, sequence, forward| {
+        body.submit_animated_locomotion(
+            0,
+            sequence,
+            profile.clone(),
+            bace_motion::LocomotionControls {
+                forward,
+                ..Default::default()
+            },
+            1.,
+        )
+    };
+    submit(&mut body, 1, 0.).unwrap();
+    assert!(
+        body.set_stationary_rest(sit).is_err(),
+        "await ground contact"
+    );
+    body.step_geometry(kernel.world().geometry().unwrap(), 0x100, 1, &[])
+        .unwrap();
+    body.set_stationary_rest(sit).unwrap();
+    assert!(body.resting());
+    assert!(!body.locomotion_autonomous());
+    assert_eq!(
+        body.locomotion_projection().unwrap().1.forward_motion,
+        0x4100_0013
+    );
+    assert!(
+        submit(&mut body, 1, 0.).is_err(),
+        "old player input remains stale"
+    );
+    body.set_stationary_rest(None).unwrap();
+    assert_eq!(
+        body.locomotion_projection().unwrap().1.forward_motion,
+        0x4100_0003
+    );
+    body.set_stationary_rest(sit).unwrap();
+    submit(&mut body, 2, 1.).unwrap();
+    assert!(!body.resting());
+    assert!(body.set_stationary_rest(sit).is_err(), "active walk");
+    submit(&mut body, 3, 0.).unwrap();
+    body.authorize_jump_command(0, 4, 0.5).unwrap();
+    assert!(body.set_stationary_rest(sit).is_err(), "pending jump");
+}

@@ -33,6 +33,33 @@ impl Body {
         }
     }
 
+    /// Server-owned stationary pose. Preserve the last authenticated
+    /// movement sequence so the next genuine player input can interrupt it.
+    pub fn set_stationary_rest(&mut self, rest: Option<u32>) -> Result<(), PhysicsError> {
+        let profile = self.animated.as_ref().ok_or(PhysicsError::InvalidState)?;
+        if !self.accepted.grounded
+            || self.jump_pending()
+            || self.has_locomotion_intent()
+            || self.server_move.is_some()
+            || self.server_turn.is_some()
+            || self.motion_root.is_some()
+            || rest.is_some_and(|command| !profile.rest.contains_key(&command))
+        {
+            return Err(PhysicsError::InvalidState);
+        }
+        let rate = self.locomotion_run_rate.ok_or(PhysicsError::InvalidState)?;
+        let controls = bace_motion::LocomotionAxes {
+            rest,
+            ..Default::default()
+        };
+        let drive = profile.profile.interpret_axes(controls, rate)?;
+        self.locomotion_controls = Some(controls);
+        self.locomotion = Some(drive);
+        self.locomotion_autonomous = false;
+        self.root_cursor = Default::default();
+        Ok(())
+    }
+
     pub fn validate_animated_axes(
         &self,
         epoch: u16,

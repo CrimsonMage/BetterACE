@@ -638,11 +638,19 @@ impl GameRuntime {
                 );
             }
         }
+        let mut item_motion = None;
         let mut item_scripts = Vec::new();
         for (id, _, trigger) in work.operation.equipment_triggers() {
             let Some(item) = items.iter().find(|i| i.entity.object_id == id.0) else {
                 return Err("equipment trigger source missing".into());
             };
+            // Transitions arrive in Unwield then Wield order. The final
+            // stationary command determines the resulting forward state.
+            if let Some(command) =
+                bace_emotes::NativeProgram::equipment_motion(&item.entity.state, trigger)
+            {
+                item_motion = Some((id, item.entity.state.weenie_id, trigger, command));
+            }
             if let Some(program) =
                 bace_emotes::ItemQuestProgram::prepare(&item.entity.state, trigger)
                 && program.selected(self.item_transition_draw(
@@ -771,6 +779,7 @@ impl GameRuntime {
                 )?;
                 let mut assets = crate::region_activation::VerifiedRegionAssets::open(&manifest)?;
                 prepared.item_scripts = item_scripts;
+                prepared.item_motion = item_motion;
                 prepared.server_magic = assets
                     .prepare_proc_magic(
                         &generation,

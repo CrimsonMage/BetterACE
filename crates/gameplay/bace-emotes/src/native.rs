@@ -164,6 +164,44 @@ impl NativeProgram {
         Self::select_set(&self.sets, trigger, draw)
     }
 
+    /// ACE EmoteManager.ForceMotion targets the wielder. Only complete,
+    /// immediate singleton sets with a supported stationary motion qualify.
+    pub fn equipment_motion(
+        source: &bace_content::WeenieV1,
+        trigger: drop_stamp::ItemTrigger,
+    ) -> Option<u32> {
+        use drop_stamp::ItemTrigger::{Unwield, Wield};
+        if !matches!(trigger, Wield | Unwield) {
+            return None;
+        }
+        let mut sets = source
+            .properties
+            .emotes
+            .iter()
+            .filter(|s| s.category == trigger as i32);
+        let set = sets.next()?;
+        if sets.next().is_some()
+            || set.probability != 1.
+            || set.quest.is_some()
+            || set.vendor_type.is_some()
+            || set.weenie_class_id.is_some()
+            || set.style.is_some()
+            || set.substyle.is_some()
+            || set.min_health.is_some()
+            || set.max_health.is_some()
+        {
+            return None;
+        }
+        let [action] = set.actions.as_slice() else {
+            return None;
+        };
+        if action.r#type != 52 || action.delay != 0. || action.extent != 1. {
+            return None;
+        }
+        let motion = action.motion?;
+        matches!(motion, 0x4100_0013 | 0x4100_0003 | 0x1300_0090).then_some(motion)
+    }
+
     /// A committed item or door transition may project only self-contained
     /// broadcast sets. Never execute the visible prefix of a quest script.
     pub fn immediate_broadcasts(

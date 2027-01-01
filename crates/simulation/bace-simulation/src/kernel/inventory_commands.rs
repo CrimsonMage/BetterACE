@@ -36,7 +36,7 @@ pub(super) struct InventoryCommands {
     trades: bace_economy::trading::Trades,
     exchange_holds: BTreeMap<u64, ([CharacterBinding; 2], bool)>,
     pending: BTreeMap<u64, InventoryOperation>,
-    equipment: BTreeMap<u64, std::sync::Arc<crate::PreparedEquipmentPhysical>>,
+    equipment: BTreeMap<u64, (std::sync::Arc<crate::PreparedEquipmentPhysical>, u16)>,
     equipment_stances: BTreeMap<u64, EquipmentStance>,
     live: BTreeMap<u64, live::Live>,
     outcomes: VecDeque<InventoryOutcome>,
@@ -222,6 +222,17 @@ impl Kernel {
                     self.npcs
                         .validate_item_quests(operation.binding.actor, change)?;
                 }
+                // The receipt consumes the held physical profile. Capture its
+                // candidate now, but only apply it after every owner commits.
+                let motion = self
+                    .inventory_commands
+                    .equipment
+                    .get(&receipt.operation)
+                    .and_then(|(profile, epoch)| {
+                        profile
+                            .item_motion
+                            .map(|(_, _, _, command)| (*epoch, command))
+                    });
                 let constructed = self
                     .inventory
                     .constructed_acquisition_roots(receipt.operation)
@@ -250,6 +261,11 @@ impl Kernel {
                     }
                 }
                 self.inventory_commands.pending.remove(&receipt.operation);
+                if let Some((epoch, command)) = motion
+                    && let Some(motion) = self.apply_equipment_motion(ticket.actor, epoch, command)
+                {
+                    return Ok(InventoryDecision::CommittedWithMotion(ticket, motion));
+                }
                 Ok(InventoryDecision::Committed(ticket))
             }
             InventoryCommandKind::Reject { operation } => {

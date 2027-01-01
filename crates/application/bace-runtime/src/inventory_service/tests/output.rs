@@ -227,6 +227,7 @@ fn durable_bag_snapshot_children_publish_after_placement_and_view() {
         );
     }
     let completion = InventoryCompletion {
+        motion: None,
         work,
         committed: true,
         snapshots,
@@ -367,6 +368,7 @@ fn carried_move_updates_container_property_before_containment_event() {
         .ints
         .push(bace_content::Property { id: 11, value: 1 });
     let completion = InventoryCompletion {
+        motion: None,
         work,
         committed: true,
         snapshots: vec![SaveSnapshot {

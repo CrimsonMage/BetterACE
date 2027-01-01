@@ -79,7 +79,11 @@ pub enum InventoryDecision {
     MotionStarted,
     Motion(InventoryMotion),
     Committed(InventoryTicket),
-    Rejected { operation: u64 },
+    /// Only a new receipt can carry an accepted equipment ForceMotion.
+    CommittedWithMotion(InventoryTicket, InventoryMotion),
+    Rejected {
+        operation: u64,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct InventoryOutcome {

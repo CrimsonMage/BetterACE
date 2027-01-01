@@ -5,6 +5,8 @@ use bace_types::EntityId;
 use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub struct PreparedEquipmentPhysical {
+    /// Source ID, WCID, trigger and forward command for a stationary ForceMotion.
+    pub item_motion: Option<(EntityId, u32, bace_emotes::ItemTrigger, u32)>,
     pub item_scripts: Vec<(EntityId, bace_emotes::ItemQuestProgram)>,
     pub actor: EntityId,
     pub before_revision: u64,

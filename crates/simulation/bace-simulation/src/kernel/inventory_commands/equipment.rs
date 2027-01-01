@@ -473,6 +473,20 @@ impl Kernel {
             return Err(E::InvalidState);
         }
         let (_, vitals) = self.validate_equipment_candidate(&value, &prepared)?;
+        let epoch = self
+            .world
+            .body(value.binding.actor)
+            .map_err(|_| E::InvalidState)?
+            .accepted()
+            .epoch();
+        if let Some((id, template, trigger, command)) = prepared.item_motion
+            && (!matches!(command, 0x4100_0013 | 0x4100_0003 | 0x1300_0090)
+                || !value
+                    .equipment_triggers()
+                    .any(|row| row == (id, template, trigger)))
+        {
+            return Err(E::InvalidState);
+        }
         if !prepared.item_scripts.is_empty() {
             if prepared.item_scripts.len() > 32 || self.npcs.reserved(value.binding.actor) {
                 return Err(E::Busy);
@@ -508,7 +522,7 @@ impl Kernel {
         value.equipment_vitals = Some(vitals);
         self.inventory_commands
             .equipment
-            .insert(operation, std::sync::Arc::new(prepared));
+            .insert(operation, (std::sync::Arc::new(prepared), epoch));
         self.inventory_commands
             .pending
             .insert(operation, value.clone());
@@ -712,6 +726,55 @@ impl Kernel {
             .map_err(|_| E::InvalidState)?;
         Ok((values, vitals))
     }
+    /// ACE ForceMotion broadcasts a forward command on the wielder. A
+    /// stationary substate also has to update the authoritative posture that
+    /// defense and regeneration read. Never interrupt an active movement.
+    pub(super) fn apply_equipment_motion(
+        &mut self,
+        actor: EntityId,
+        epoch: u16,
+        command: u32,
+    ) -> Option<crate::InventoryMotion> {
+        const PEACE: u32 = 0x8000_003d;
+        if !self.characters.entered(actor)
+            || self.world.is_in_portal_transit(actor)
+            || self
+                .world
+                .combatant(actor)
+                .is_none_or(|c| c.health() == 0 || c.mode() != 1)
+            || !self.world.permits_manual_rest(actor)
+            || self.combat.active(actor)
+            || self.magic.busy(actor)
+            || self.recall_busy(actor)
+            || self.portals.reserved(actor)
+            || self.player_death_pending(actor)
+        {
+            return None;
+        }
+        let body = self.world.body_mut(actor).ok()?;
+        if body.accepted().epoch() != epoch
+            || !body.accepted().grounded()
+            || body.jump_pending()
+            || body.has_locomotion_intent()
+            || body.server_move().is_some()
+            || body.server_turn().is_some()
+            || body.prepared_locomotion_style() != Some(PEACE)
+        {
+            return None;
+        }
+        match command {
+            0x4100_0013 => body.set_stationary_rest(Some(command)).ok()?,
+            0x4100_0003 => body.set_stationary_rest(None).ok()?,
+            // YawnStretch is a one-shot gesture, never a new locomotion drive.
+            0x1300_0090 if !body.resting() => (),
+            _ => return None,
+        }
+        Some(crate::InventoryMotion {
+            actor,
+            style: PEACE,
+            command: Some(command),
+        })
+    }
     pub(in crate::kernel) fn preflight_inventory_equipment(&self, operation: u64) -> Result<(), E> {
         let Some(value) = self
             .inventory_commands
@@ -721,7 +784,7 @@ impl Kernel {
         else {
             return Ok(());
         };
-        let prepared = self
+        let (prepared, _) = self
             .inventory_commands
             .equipment
             .get(&operation)
@@ -748,7 +811,7 @@ impl Kernel {
         };
         let actor = value.binding.actor;
         if committed {
-            let prepared = self
+            let (prepared, _) = self
                 .inventory_commands
                 .equipment
                 .remove(&operation)

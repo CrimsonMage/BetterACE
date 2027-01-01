@@ -35,6 +35,7 @@ pub struct InventoryWork {
     pub world_epoch: u64,
 }
 pub struct InventoryCompletion {
+    pub motion: Option<bace_simulation::InventoryMotion>,
     pub work: InventoryWork,
     pub committed: bool,
     pub snapshots: Vec<SaveSnapshot>,
@@ -68,6 +69,7 @@ enum Phase {
         committed: Option<Vec<SaveSnapshot>>,
     },
     Finishing {
+        motion: Option<bace_simulation::InventoryMotion>,
         committed: Option<Vec<SaveSnapshot>>,
     },
 }
@@ -410,7 +412,7 @@ impl InventoryService {
                         }
                     }
                 }
-                Phase::Finishing { committed } => {
+                Phase::Finishing { committed, .. } => {
                     if let Some(rows) = committed {
                         online.finish_critical_for(&[p.work.binding.actor.0], rows)?;
                     } else if p.baseline_reserved {
@@ -423,10 +425,11 @@ impl InventoryService {
         })();
         if finished {
             let p = self.pending.take().expect("finished operation");
-            let Phase::Finishing { committed } = p.phase else {
+            let Phase::Finishing { committed, motion } = p.phase else {
                 unreachable!()
             };
             self.completion = Some(InventoryCompletion {
+                motion,
                 work: p.work,
                 committed: committed.is_some(),
                 snapshots: committed.unwrap_or_default(),
@@ -488,9 +491,17 @@ impl InventoryService {
         if *correlation != outcome.correlation || command.is_some() {
             return Err(Box::new(outcome));
         }
+        let mut motion = None;
         let matched = match &outcome.result {
             Ok(InventoryDecision::Committed(ticket)) => {
                 committed.is_some() && *ticket == p.work.operation.ticket
+            }
+            Ok(InventoryDecision::CommittedWithMotion(ticket, accepted)) => {
+                motion = Some(*accepted);
+                committed.is_some()
+                    && *ticket == p.work.operation.ticket
+                    && p.work.operation.equipment.is_some()
+                    && accepted.actor == p.work.binding.actor
             }
             Ok(InventoryDecision::Rejected { operation: id }) => {
                 committed.is_none() && *id == p.work.operation.ticket.operation
@@ -505,6 +516,7 @@ impl InventoryService {
             return Err(Box::new(outcome));
         }
         p.phase = Phase::Finishing {
+            motion,
             committed: committed.take(),
         };
         Ok(())

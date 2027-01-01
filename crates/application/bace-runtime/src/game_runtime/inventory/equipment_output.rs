@@ -7,6 +7,33 @@ use bace_types::EntityId;
 use bace_wire::{InventoryEvent, MagicEvent, PropertyValue};
 #[cfg(test)]
 mod tests;
+/// ACE EmoteManager.cs:871 and Entity/Motion.SetForwardCommand. Even
+/// YawnStretch is a forward command here. MotionState contains no action
+/// sequence and the default speed (1) is omitted.
+fn project_force_motion(
+    motion: bace_simulation::InventoryMotion,
+    properties: &mut bace_replication::Sequences,
+    limits: &mut bace_replication::BatchLimits,
+) -> Result<bace_replication::ReplicationMessage, String> {
+    let view = bace_wire::MovementDescription {
+        autonomous: false,
+        motion_flags: 0,
+        current_style: motion.style as u16,
+        body: bace_wire::MotionBody::State {
+            sticky_object: None,
+            state: bace_wire::InterpretedMotion {
+                forward_command: Some(motion.command.ok_or("missing equipment motion")? as u16),
+                ..Default::default()
+            },
+        },
+    };
+    let message =
+        bace_replication::project_server_motion(motion.actor.0, &view, properties, *limits)
+            .map_err(|e| format!("equipment motion: {e:?}"))?;
+    limits.max_messages -= 1;
+    limits.max_bytes -= message.bytes.len();
+    Ok(message)
+}
 fn equipment_focus_item(
     source: EntityId,
     request: bace_gameplay_api::InventoryRequest,
@@ -449,20 +476,34 @@ impl GameRuntime {
         if replica.binding != operation.binding || replica.key != key {
             return Err("equipment output binding mismatch".into());
         }
+        // Preflight the movement counters on a copy. The item and actor
+        // publication may still fail without consuming a movement sequence.
+        let mut candidate = completion
+            .motion
+            .map(|_| replica.properties.proposal_copy());
+        let motion = completion
+            .motion
+            .zip(candidate.as_mut())
+            .map(|(m, p)| project_force_motion(m, p, &mut limits))
+            .transpose()?;
         let batch = replica
             .events
             .project_inventory_with_actor(
                 operation.binding,
                 &steps,
                 &mut replica.item_properties,
-                Some(&mut replica.properties),
+                Some(candidate.as_mut().unwrap_or(&mut replica.properties)),
                 output::object_limits(self.limits.message_bytes),
                 limits,
             )
             .map_err(|e| format!("equipment publication: {e:?}"))?;
+        if let Some(candidate) = candidate {
+            replica.properties = candidate;
+        }
         let observers = public
             .into_iter()
             .map(|i| batch.messages[i].clone())
+            .chain(motion.iter().cloned())
             .collect::<Vec<_>>();
         // Both lanes were capacity checked before any sequence changed.
         self.retain_observer_messages(vec![(actor, observers)])?;
@@ -472,6 +513,7 @@ impl GameRuntime {
                 messages: batch
                     .messages
                     .into_iter()
+                    .chain(motion)
                     .chain(broadcasts)
                     .map(|m| (m.queue, m.bytes))
                     .collect(),
