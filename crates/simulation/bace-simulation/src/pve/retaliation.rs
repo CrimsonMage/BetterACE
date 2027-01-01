@@ -11,6 +11,15 @@ const AGGRO_TICKS: u64 = 10 * 30;
 
 impl Population {
     pub(super) fn ingest_retaliation(&mut self, event: CombatEvent, world: &World, tick: u64) {
+        self.ingest_provocation(event, world, tick, false);
+    }
+    pub(crate) fn ingest_provocation(
+        &mut self,
+        event: CombatEvent,
+        world: &World,
+        tick: u64,
+        combat_pet: bool,
+    ) {
         // The physical owner records an accepted evade as a zero-damage
         // outcome, matching GDLE CMonsterWeenie::OnEvadeAttack.
         let CombatEvent::Damage {
@@ -37,7 +46,7 @@ impl Population {
             })
             || world
                 .combatant(attacker)
-                .is_none_or(|state| !state.profile().player || state.health() == 0)
+                .is_none_or(|state| !(state.profile().player || combat_pet) || state.health() == 0)
         {
             return;
         }

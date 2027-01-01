@@ -13,6 +13,7 @@ mod npc_retirement;
 mod owned_loot;
 mod retaliation;
 mod shared_rewards;
+mod targeting;
 use crate::characters::Characters;
 use crate::combat::{Combat, CombatEvent};
 pub use ace::AceCreatureLootPolicy;
@@ -163,6 +164,7 @@ struct Npc {
     /// Pinned ACE PropertyInt.Tolerance (67). The Appraise bit prevents spawn
     /// acquisition until an accepted appraisal wakes this creature.
     tolerance: u32,
+    tactics: targeting::Tactics,
     awake: bool,
     geometry: Option<PreparedNpcGeometry>,
     origin: Option<GeneratedNpcOrigin>,
@@ -394,6 +396,7 @@ impl Population {
             Npc {
                 combat_ai: true,
                 tolerance: 0,
+                tactics: targeting::Tactics::NEAREST,
                 awake: false,
                 geometry,
                 origin,
@@ -424,12 +427,23 @@ impl Population {
         npc.leash = leash;
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn think(
         &mut self,
         world: &mut World,
         combat: &mut Combat,
         tick: u64,
         casting: impl Fn(EntityId) -> bool,
+    ) {
+        self.think_with_targets(world, combat, tick, casting, |_| (false, None));
+    }
+    pub(crate) fn think_with_targets(
+        &mut self,
+        world: &mut World,
+        combat: &mut Combat,
+        tick: u64,
+        casting: impl Fn(EntityId) -> bool,
+        profiles: impl Fn(EntityId) -> (bool, Option<u32>),
     ) {
         self.thought_at = tick;
         self.melee_candidates.clear();
@@ -448,7 +462,6 @@ impl Population {
             if casting(actor) {
                 continue;
             }
-            let mut nearest: Option<(EntityId, f32)> = None;
             let awareness = Awareness {
                 current_target: npc.target.map(|id| id.0),
                 visual_range_squared: npc.blueprint.visual_range * npc.blueprint.visual_range,
@@ -460,7 +473,7 @@ impl Population {
                 target_locked: npc.tolerance & retaliation::LOCK_ATTACKER != 0,
                 monsters_only: npc.tolerance & retaliation::MONSTERS_ONLY != 0,
             };
-            let Some((_, cell, accepted)) = world.states().find(|(id, _, _)| *id == actor) else {
+            let Ok((cell, accepted)) = world.actor_state(actor) else {
                 continue;
             };
             // GDLE establishes home only from accepted walkable physics state.
@@ -472,15 +485,16 @@ impl Population {
                 npc.home_heading = Some(accepted.heading_radians());
             }
             let (home_cell, home) = npc.home.expect("established from accepted physics");
-            // Local coordinates from different cells are not distances in a
-            // shared frame. Missing cross-cell navigation must not move toward
-            // unrelated coordinates or change the stored home identity.
-            let home_distance = if cell == home_cell {
-                (accepted.position() - home).length_squared()
-            } else {
-                f32::INFINITY
-            };
+            let home_delta = world
+                .actor_in_frame(actor, home_cell)
+                .ok()
+                .map(|(position, _)| home - position);
+            let home_distance = home_delta.map_or(f32::INFINITY, Vec3::length_squared);
             if npc.leash.exceeded_home(home_distance) && npc.returning_since.is_none() {
+                if let Some(target) = npc.target {
+                    self.monster_emotes
+                        .record(world, actor, target, MonsterEmoteCue::Homesick);
+                }
                 npc.returning_since = Some(tick);
             }
             if let Some(started) = npc.returning_since {
@@ -493,8 +507,8 @@ impl Population {
                         npc.awake = false;
                     }
                     ReturnHome::Travel => {
-                        if cell == home_cell {
-                            direction = (home - accepted.position()).horizontal_clamped();
+                        if let Some(delta) = home_delta {
+                            direction = delta.horizontal_clamped();
                         }
                     }
                     ReturnHome::Teleport => {
@@ -511,42 +525,37 @@ impl Population {
                 }
                 continue;
             }
-            for (candidate, candidate_cell, state) in world.states() {
-                if cell != candidate_cell
-                    || world
-                        .combatant(candidate)
-                        .is_none_or(|s| !s.profile().player || s.health() == 0)
-                {
+            let mut stream = None;
+            let selected = targeting::select(world, actor, npc, awareness, &profiles, |bound| {
+                if stream.is_none() {
+                    let root = self.native.root.as_ref().ok_or(PveError::InvalidRandom)?;
+                    let event = self
+                        .native
+                        .aces
+                        .get(&actor)
+                        .ok_or(PveError::InvalidRandom)?
+                        .event;
+                    stream = Some(
+                        root.event_stream(event, bace_random::Domain::Npc)
+                            .and_then(|stream| stream.fork(b"target-selection", tick))
+                            .map_err(|_| PveError::InvalidRandom)?,
+                    );
+                }
+                stream
+                    .as_mut()
+                    .ok_or(PveError::InvalidRandom)?
+                    .below(bound)
+                    .map_err(|_| PveError::InvalidRandom)
+            });
+            let selected = match selected {
+                Ok(choice) => choice,
+                Err(error) => {
+                    self.native_error = Some(error);
                     continue;
                 }
-                let distance = (state.position() - accepted.position()).length_squared();
-                if distance >= npc.leash.chase_range * npc.leash.chase_range {
-                    continue;
-                }
-                let eligible = awareness
-                    .eligible(&TargetCandidate {
-                        actor: candidate.0,
-                        distance_squared: distance,
-                        attackable: true,
-                        has_targeting_tactic: false,
-                        teleporting: world.is_in_portal_transit(candidate),
-                        same_faction: false,
-                        retaliate: false,
-                        player_or_combat_pet: true,
-                    })
-                    .unwrap_or(false);
-                if eligible
-                    && (npc.target == Some(candidate)
-                        || nearest.is_none_or(|(_, old)| distance < old))
-                {
-                    nearest = Some((candidate, distance));
-                    if npc.target == Some(candidate) {
-                        break;
-                    }
-                }
-            }
+            };
             let mut direction = Vec3::ZERO;
-            npc.target = nearest.map(|(target, _)| target);
+            npc.target = selected.map(|(target, _)| target);
             if npc.target != awareness.current_target.map(EntityId) {
                 npc.provoked_until = None;
                 if let Some(target) = npc.target {
@@ -563,7 +572,7 @@ impl Population {
             } else if npc.tolerance & retaliation::LOCK_ATTACKER != 0 {
                 npc.awake = false;
             }
-            if let Some((target, _)) = nearest {
+            if let Some((target, position)) = selected {
                 let range = combat
                     .physical_profile(actor)
                     .and_then(|p| p.missile)
@@ -576,14 +585,11 @@ impl Population {
                     if !combat.active(actor) && tick >= npc.next_attack {
                         self.melee_candidates.push((actor, target));
                     }
-                } else if !combat.active(actor)
-                    && let Ok(target_body) = world.body(target)
-                {
-                    direction = (target_body.accepted().position() - accepted.position())
-                        .horizontal_clamped();
+                } else if !combat.active(actor) {
+                    direction = (position - accepted.position()).horizontal_clamped();
                 }
             }
-            if nearest.is_none()
+            if selected.is_none()
                 && home_distance >= npc.leash.arrival_range * npc.leash.arrival_range
             {
                 npc.returning_since = Some(tick);

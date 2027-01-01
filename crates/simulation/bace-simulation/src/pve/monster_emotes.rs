@@ -7,6 +7,7 @@ use bace_types::ObjectGuid;
 pub(crate) enum MonsterEmoteCue {
     Wake,
     NewEnemy,
+    Homesick,
     Wounded { health: f32, critical: bool },
     ResistSpell,
 }
@@ -24,6 +25,7 @@ impl MonsterEmoteCue {
         // Player_Combat sends WoundedTaunt before the optional ReceiveCritical.
         match self {
             Self::Wake => [trigger(18, None), trigger(17, None)],
+            Self::Homesick => [trigger(19, None), None],
             Self::NewEnemy => [trigger(17, None), None],
             Self::Wounded { health, critical } => [
                 trigger(15, Some(health)),

@@ -230,6 +230,7 @@ impl Population {
         let npc = self.npcs.get_mut(&actor).expect("validated creature owner");
         npc.combat_ai = source_combat_ai(&policy.source);
         npc.tolerance = source_tolerance(&policy.source);
+        npc.tactics = targeting::Tactics::from_source(&policy.source);
         let originals = policy
             .initial_ids
             .iter()

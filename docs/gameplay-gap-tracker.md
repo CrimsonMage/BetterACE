@@ -17,7 +17,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | NPC fellowship locks and shared quest stamps | Focused tests passed | Two-member shared stamp, quest branches, named relocks, rejoin cutoff, delayed group refresh and packet ordering |
 | Emote dispatch audit | Active | [Catalog and execution findings](emote-behavior-audit.md) |
 | NPC local speech, direct tells and yes/no prompts | Focused tests passed | Case matching, branch identity, expiry, replay and wire bytes |
-| Monster targeting | Queued | Threat, tactics, pets, faction and cell visibility |
+| Monster targeting | Simulation fixtures | Threat, tactics, combat pets, faction and Homesick. Cross-cell attacks and monster-only combat remain open. |
 | Assess Person and Assess Creature | Queued | Contest, cooldown, wake and public profile |
 | Books and inscriptions | Verified in UDP | Owned blank book, edit permissions and SQLite saves. See [scope](player-exchange-and-books.md). |
 | House finder, guest boots and hidden hook use | Focused tests passed | [Housing coverage](house-finder-and-activation.md) includes UDP and SQLite for listing and storage. Live guest transit and mounted use unverified. |

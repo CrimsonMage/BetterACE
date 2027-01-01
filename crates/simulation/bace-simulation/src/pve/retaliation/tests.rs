@@ -194,3 +194,156 @@ fn queued_damage_cannot_cross_nonplayer_admissions_at_the_same_alias() {
     assert!(event.stale_damage(&world));
     assert_eq!(world.combatant(MONSTER).unwrap().health(), 100);
 }
+
+#[test]
+fn gdle_tactic_switch_uses_level_distance_or_damage_only_for_eligible_targets() {
+    for (choice, expected) in [
+        (0x10, ATTACKER),
+        (0x20, BYSTANDER),
+        (0x40, BYSTANDER),
+        (1, ATTACKER),
+        (15, ATTACKER),
+    ] {
+        let (mut world, mut population) = encounter(0);
+        population.npcs.get_mut(&MONSTER).unwrap().tactics.choice = choice;
+        world
+            .combatant_mut(MONSTER)
+            .unwrap()
+            .damage_from(ATTACKER, 25)
+            .unwrap();
+        world
+            .combatant_mut(MONSTER)
+            .unwrap()
+            .damage_from(BYSTANDER, 1)
+            .unwrap();
+        let mut combat = Combat::new(8);
+        let profiles = |id| (false, Some(if id == ATTACKER { 1 } else { 275 }));
+        population.think_with_targets(&mut world, &mut combat, 1, |_| false, profiles);
+        assert_eq!(population.npcs[&MONSTER].target, Some(expected), "{choice}");
+        world.combatant_mut(expected).unwrap().damage(100).unwrap();
+        population.think_with_targets(&mut world, &mut combat, 2, |_| false, profiles);
+        assert_eq!(
+            population.npcs[&MONSTER].target,
+            Some(if expected == ATTACKER {
+                BYSTANDER
+            } else {
+                ATTACKER
+            })
+        );
+    }
+}
+
+#[test]
+fn combat_pet_is_a_candidate_and_provoker_but_ordinary_nonplayers_are_not() {
+    let (mut world, mut population) = encounter(0);
+    let actor = world.remove(BYSTANDER).unwrap();
+    world.insert(actor).unwrap();
+    world
+        .register_combatant(BYSTANDER, Combatant::new(profile(false)).unwrap())
+        .unwrap();
+    let mut combat = Combat::new(8);
+    population.think(&mut world, &mut combat, 0, |_| false);
+    assert_eq!(population.npcs[&MONSTER].target, Some(ATTACKER));
+    world.combatant_mut(ATTACKER).unwrap().damage(100).unwrap();
+    population.think_with_targets(
+        &mut world,
+        &mut combat,
+        1,
+        |_| false,
+        |id| (id == BYSTANDER, None),
+    );
+    assert_eq!(population.npcs[&MONSTER].target, Some(BYSTANDER));
+    let npc = population.npcs.get_mut(&MONSTER).unwrap();
+    npc.target = None;
+    npc.tolerance = 64;
+    npc.awake = false;
+    let impact = CombatEvent::Damage {
+        attacker: Some(BYSTANDER),
+        target: MONSTER,
+        target_incarnation: world.combatant(MONSTER).unwrap().incarnation(),
+        death_blow: None,
+        amount: 0,
+        current: 100,
+        maximum: 100,
+        killed: false,
+        revision: 0,
+    };
+    population.ingest_provocation(impact, &world, 3, true);
+    assert_eq!(population.npcs[&MONSTER].target, Some(BYSTANDER));
+}
+
+#[test]
+fn matching_faction_bits_and_nonattackable_targets_are_excluded() {
+    use bace_entity::{EntityProperties, PropertyFamily as F, PropertyValue as V};
+    let (mut world, mut population) = encounter(0);
+    for (actor, family, id, value) in [
+        (MONSTER, F::Int, 281, V::Int(6)),
+        (BYSTANDER, F::Int, 281, V::Int(2)),
+        (ATTACKER, F::Bool, 19, V::Bool(false)),
+    ] {
+        let mut properties = EntityProperties::new(2).unwrap();
+        properties
+            .adopt(properties.propose(family, id, Some(value)).unwrap())
+            .unwrap();
+        world.register_properties(actor, properties).unwrap();
+    }
+    population.think(&mut world, &mut Combat::new(8), 1, |_| false);
+    assert_eq!(population.npcs[&MONSTER].target, None);
+}
+
+#[test]
+fn no_damage_fallback_samples_eligible_targets_and_never_rerolls_a_current_one() {
+    let (world, mut population) = encounter(0);
+    let npc = population.npcs.get_mut(&MONSTER).unwrap();
+    npc.tactics.choice = 1;
+    let mut awareness = Awareness {
+        current_target: None,
+        visual_range_squared: 25.,
+        chase_range_squared: 25.,
+        target_locked: false,
+        monsters_only: false,
+    };
+    for (roll, expected) in [(0, BYSTANDER), (1, ATTACKER)] {
+        let mut draws = vec![];
+        let selected = targeting::select(
+            &world,
+            MONSTER,
+            npc,
+            awareness,
+            &|_| (false, None),
+            |bound| {
+                draws.push(bound);
+                Ok(roll)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.0, expected);
+        assert_eq!(draws, [2]);
+    }
+    npc.target = Some(BYSTANDER);
+    awareness.current_target = Some(BYSTANDER.0);
+    let selected = targeting::select(&world, MONSTER, npc, awareness, &|_| (false, None), |_| {
+        Err(PveError::InvalidRandom)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(selected.0, BYSTANDER);
+}
+
+#[test]
+fn home_leash_signals_previous_attack_target_once_before_returning() {
+    let (mut world, mut population) = encounter(0);
+    let npc = population.npcs.get_mut(&MONSTER).unwrap();
+    npc.target = Some(ATTACKER);
+    npc.home = Some((CELL, Vec3::new(200., 10., 0.5)));
+    let mut combat = Combat::new(8);
+    for tick in 1..=2 {
+        population.think(&mut world, &mut combat, tick, |_| false);
+    }
+    let signal = population.take_monster_emote().unwrap();
+    assert_eq!(signal.target, ATTACKER);
+    assert_eq!(signal.cue.triggers()[0].as_ref().unwrap().category, 19);
+    assert!(population.take_monster_emote().is_none());
+    assert_eq!(population.npcs[&MONSTER].target, None);
+}

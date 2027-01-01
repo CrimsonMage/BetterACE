@@ -320,6 +320,17 @@ impl Kernel {
         {
             return false;
         }
+        if let CombatEvent::Damage {
+            attacker: Some(id),
+            killed: false,
+            ..
+        } = event
+            && self.pets.active.contains_key(&id)
+        {
+            self.population
+                .ingest_provocation(event, &self.world, tick, true);
+            return true;
+        }
         let suppress = match event {
             CombatEvent::Damage {
                 target,
@@ -1053,12 +1064,22 @@ impl Kernel {
             .map_err(|_| SimulationError::SkillRefresh)?;
         self.population.maintain(&mut self.world, self.tick);
         self.step_generators()?;
-        self.population
-            .think(&mut self.world, &mut self.combat, self.tick, |actor| {
+        self.population.think_with_targets(
+            &mut self.world,
+            &mut self.combat,
+            self.tick,
+            |actor| {
                 self.magic.busy(actor)
                     || self.npcs.retiring(actor)
                     || self.npcs.admission_pending(actor)
-            });
+            },
+            |id| {
+                (
+                    self.pets.active.contains_key(&id),
+                    self.characters.native_services(id).map(|v| v.level),
+                )
+            },
+        );
         self.deliver_monster_emotes(&mut rejected);
         self.service_monster_magic();
         self.population.start_melee_candidates(

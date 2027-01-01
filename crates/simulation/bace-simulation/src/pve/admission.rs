@@ -114,6 +114,7 @@ impl Population {
                 npc: Npc {
                     combat_ai: ace::source_combat_ai(&policy.source),
                     tolerance: ace::source_tolerance(&policy.source),
+                    tactics: targeting::Tactics::from_source(&policy.source),
                     awake: false,
                     geometry: Some(geometry),
                     origin: Some(origin),
