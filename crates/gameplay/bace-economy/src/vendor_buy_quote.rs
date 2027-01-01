@@ -50,6 +50,42 @@ pub enum VendorBuyQuoteError {
     Overflow,
 }
 
+/// An ACE Vendor.ApplyService purchase pays the quoted price but creates
+/// no inventory stack. A mixed purchase requires additional effect ordering.
+pub fn quote_vendor_service(
+    stock: &VendorStock,
+    request: VendorBuyRequest,
+    offer: VendorDefaultOffer,
+    sell_rate: Option<f64>,
+) -> Result<VendorBuyQuote, VendorBuyQuoteError> {
+    if !offer.vendor_service
+        || offer.unique
+        || request.amount != 1
+        || offer.stock_id != request.stock_id
+        || offer.maximum_stack.is_some_and(|m| m > 1)
+        || offer.value <= 0
+    {
+        return Err(VendorBuyQuoteError::Unsupported);
+    }
+    let mut quote = quote_default_buy(
+        stock,
+        &[request],
+        &[VendorDefaultOffer {
+            vendor_service: false,
+            maximum_stack: None,
+            ..offer
+        }],
+        sell_rate,
+        1,
+    )?;
+    let line = quote
+        .lines
+        .first_mut()
+        .ok_or(VendorBuyQuoteError::Invalid)?;
+    line.stacks.clear();
+    Ok(quote)
+}
+
 /// Quote only. Inventory capacity, uniqueness, currency ownership and durable
 /// receipt must still join under one owner before Buy can be accepted.
 pub fn quote_default_buy(

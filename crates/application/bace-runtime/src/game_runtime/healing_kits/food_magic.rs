@@ -59,7 +59,7 @@ fn prepare_with_assets(
 }
 
 #[derive(Default)]
-pub(super) struct Output {
+pub(in crate::game_runtime) struct Output {
     update: Option<bace_wire::Enchantment>,
     dispels: Vec<(u16, u16)>,
 }
@@ -73,8 +73,17 @@ impl Output {
         let Some(change) = &ticket.spell_change else {
             return Ok(());
         };
-        if change.actor != ticket.context.actor {
-            return Err("food spell actor mismatch".into());
+        self.append_registry(ticket.context.actor, change, steps)
+    }
+
+    pub(in crate::game_runtime) fn append_registry<'a>(
+        &'a mut self,
+        actor: EntityId,
+        change: &bace_simulation::ItemExperienceRegistryChange,
+        steps: &mut Vec<InventoryProjection<'a>>,
+    ) -> Result<(), String> {
+        if change.actor != actor {
+            return Err("spell recipient mismatch".into());
         }
         let event = match change.events.as_slice() {
             [MagicEvent::Enchantment { actor, entry }] if *actor == change.actor => {

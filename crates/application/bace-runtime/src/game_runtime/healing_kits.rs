@@ -1,6 +1,6 @@
 //! ACE Healer UseWithTarget route. One retained action survives cold content,
 //! simulation output, exact durable receipt and canonical client publication.
-mod food_magic;
+pub(super) mod food_magic;
 mod keys;
 mod output;
 pub(in crate::game_runtime) mod preparation;

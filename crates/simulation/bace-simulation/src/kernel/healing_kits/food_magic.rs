@@ -13,6 +13,21 @@ impl Kernel {
         operation: u64,
         item: EntityId,
     ) -> Result<Option<Arc<ItemExperienceRegistryChange>>, E> {
+        if !self.inventory.owned(actor, item) {
+            return Err(E::Content);
+        }
+        self.prepare_registry_spell(actor, spell, operation, item, b"food_dispel")
+    }
+
+    /// Caller has authenticated the spell's source (owned food or reserved vendor stock).
+    pub(in crate::kernel) fn prepare_registry_spell(
+        &self,
+        actor: EntityId,
+        spell: &PreparedMagicDefinition,
+        operation: u64,
+        item: EntityId,
+        domain: &[u8],
+    ) -> Result<Option<Arc<ItemExperienceRegistryChange>>, E> {
         let source = &spell.spell.spell;
         if actor == item
             || item.0 == 0
@@ -20,7 +35,6 @@ impl Kernel {
             || source.id == 0
             || !self.magic.registry_reserved(actor)
             || self.magic.registry_failure(actor).is_some()
-            || !self.inventory.owned(actor, item)
         {
             return Err(E::Content);
         }
@@ -60,7 +74,7 @@ impl Kernel {
                     .combat
                     .healing_stream(operation)
                     .map_err(|_| E::Content)?
-                    .fork(b"food_dispel", u64::from(item.0))
+                    .fork(domain, u64::from(item.0))
                     .map_err(|_| E::Content)?;
                 let entries = crate::magic::Magic::apply_dispel(&mut candidate, spec, &mut random)
                     .map_err(|_| E::Content)?;

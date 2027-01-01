@@ -123,3 +123,37 @@ fn bounded_instances_and_checked_currency_total() {
         Err(E::Overflow)
     );
 }
+
+#[test]
+fn confirmed_service_price_has_no_item_grant_and_rejects_extra_quantity() {
+    let stock = stock();
+    let service = VendorDefaultOffer {
+        vendor_service: true,
+        maximum_stack: None,
+        value: 100,
+        ..offer(10)
+    };
+    let request = VendorBuyRequest {
+        stock_id: 10,
+        amount: 1,
+    };
+    let quote = bace_economy::quote_vendor_service(&stock, request, service, Some(1.)).unwrap();
+    assert_eq!(quote.total_cost, 100);
+    assert!(quote.lines[0].stacks.is_empty());
+    assert_eq!(
+        bace_economy::quote_vendor_service(
+            &stock,
+            VendorBuyRequest {
+                amount: 2,
+                ..request
+            },
+            service,
+            Some(1.)
+        ),
+        Err(E::Unsupported)
+    );
+    assert_eq!(
+        bace_economy::quote_vendor_service(&stock, request, offer(10), Some(1.)),
+        Err(E::Unsupported)
+    );
+}

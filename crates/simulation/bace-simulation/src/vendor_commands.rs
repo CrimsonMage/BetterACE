@@ -23,6 +23,7 @@ pub struct VendorSaleItem {
 
 #[derive(Clone)]
 pub struct ResidentVendorOrder {
+    pub service: Option<std::sync::Arc<crate::PreparedMagicDefinition>>,
     pub currency: u32,
     /// Validated sale rows and the exact Pyreal payout. Buy requests use stock IDs.
     pub sale: Option<(Vec<VendorSaleItem>, u32)>,
@@ -145,7 +146,8 @@ impl VendorCommand {
                         && source.hash != [0; 32]
                         && !requests.is_empty()
                         && requests.len() <= 1024
-                        && !prepared.is_empty()
+                        && (!prepared.is_empty()
+                            || matches!(&self.action,VendorAction::ReserveResidentTrade{trade,..} if trade.service.is_some() && trade.sale.is_none() && requests.len()==1))
                         && prepared.len() <= 1024
                         && !operation_id.is_empty()
                         && operation_id.len() <= 128
@@ -172,7 +174,7 @@ fn buy_ticket_bounds(ticket: &VendorBuyReservation) -> bool {
         && ticket.operation_id.len() <= 128
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum VendorDecision {
     Opened(VendorLazyStockTicket, u32),
     Reserved(VendorLazyStockTicket),
@@ -189,7 +191,7 @@ pub enum VendorCommandError {
     Buy(VendorBuyError),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VendorOutcome {
     pub correlation: u64,
     pub result: Result<VendorDecision, VendorCommandError>,

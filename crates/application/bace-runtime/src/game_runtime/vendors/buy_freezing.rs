@@ -629,6 +629,8 @@ pub(super) mod tests {
         let mut paid = item(COIN, 273, 8, 2);
         paid.unit_value = 1;
         let ticket = VendorBuyReservation {
+            service_spell: None,
+            service_vital: None,
             vendor: EntityId(VENDOR),
             marker: EntityId(MARKER),
             actor_revision: 1,

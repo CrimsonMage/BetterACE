@@ -624,3 +624,164 @@ fn purchased_bag_is_usable_only_after_its_exact_receipt() {
             .is_err()
     );
 }
+
+#[test]
+fn vendor_boost_and_payment_are_reserved_together_and_rejection_costs_nothing() {
+    use bace_entity::{EntityVital, VitalMutation};
+    let mut kernel = kernel();
+    kernel
+        .configure_combat_random_shared(
+            Arc::new(bace_random::RandomRoot::new([11; 32], 1).unwrap()),
+            1,
+        )
+        .unwrap();
+    let service = Arc::make_mut(
+        kernel
+            .generated_vendors
+            .get_mut(&VENDOR)
+            .unwrap()
+            .items
+            .get_mut(&STOCK.0)
+            .unwrap(),
+    );
+    service.properties.ints.retain(|p| p.id != 11);
+    service.properties.bools.push(Property {
+        id: 51,
+        value: true,
+    });
+    service
+        .properties
+        .data_ids
+        .push(Property { id: 28, value: 5 });
+    let buy = |kernel: &mut Kernel, seq, id| {
+        let spell = crate::PreparedMagicDefinition {
+            spell: crate::PreparedMagicSpell {
+                spell: bace_magic::PreparedSpell {
+                    id,
+                    school: bace_magic::MagicSchool::Life,
+                    power: 10,
+                    base_mana: 40,
+                    range_constant: 0.,
+                    range_per_skill: 0.,
+                    harmful: false,
+                    resistable: false,
+                    effect: bace_magic::SpellEffect::Boost {
+                        vital: bace_magic::Vital::Health,
+                        minimum: 8,
+                        maximum: 12,
+                    },
+                },
+                gestures: vec![],
+                components: vec![],
+                component_loss: 0.,
+                component_modifiers: vec![],
+                fast_resistable_pk_spell: false,
+            },
+            mana_modifier: 0,
+            metadata: None,
+            formula_level: 1,
+            category: 0,
+            flags: 0,
+            target_mask: 0,
+        };
+        kernel.reserve_vendor_trade(
+            ActionContext {
+                sequence: seq,
+                ..context()
+            },
+            VENDOR,
+            source(),
+            &[VendorBuyRequest {
+                stock_id: STOCK.0,
+                amount: 1,
+            }],
+            &[],
+            format!("service-{seq}"),
+            Some(crate::ResidentVendorOrder {
+                currency: 273,
+                sale: None,
+                service: Some(Arc::new(spell)),
+            }),
+        )
+    };
+    assert!(
+        buy(&mut kernel, 1, 5).is_err(),
+        "no payment for a full pool"
+    );
+    assert!(!kernel.world.has_reserved_vitals(ACTOR));
+    assert_eq!(kernel.inventory_item(COIN).unwrap().stack, 10);
+    kernel
+        .world
+        .apply_vital_batch(
+            &[VitalMutation {
+                actor: ACTOR,
+                vital: EntityVital::Health,
+                before: 10,
+                after: 3,
+            }],
+            None,
+        )
+        .unwrap();
+    assert!(
+        buy(&mut kernel, 2, 6).is_err(),
+        "wrong spell for this offer"
+    );
+    let ticket = buy(&mut kernel, 3, 5).unwrap();
+    assert!(kernel.world.has_reserved_vitals(ACTOR));
+    assert_eq!(ticket.service_vital.unwrap().after, 10);
+    assert!(
+        ticket
+            .inventory
+            .proposal
+            .changes
+            .iter()
+            .all(|c| c.before.is_some())
+    );
+    kernel.reject_vendor_buy(&ticket).unwrap();
+    assert!(!kernel.world.has_reserved_vitals(ACTOR));
+    assert_eq!(
+        kernel
+            .world
+            .vital(ACTOR, EntityVital::Health)
+            .unwrap()
+            .current,
+        3
+    );
+    assert_eq!(kernel.inventory_item(COIN).unwrap().stack, 10);
+    let ticket = buy(&mut kernel, 4, 5).unwrap();
+    let receipt = VendorBuyReceipt {
+        vendor: VENDOR,
+        marker: MARKER,
+        operation_id: ticket.operation_id.clone(),
+        marker_version: ticket.marker_expected_version,
+        marker_stock_revision: ticket.marker_stock_revision,
+        inventory: crate::InventoryReceipt {
+            operation: ticket.inventory.operation,
+            revisions: ticket
+                .inventory
+                .proposal
+                .changes
+                .iter()
+                .map(|c| (c.after.id, c.after.revision))
+                .collect(),
+        },
+    };
+    kernel
+        .confirm_vendor_buy_committed(&ticket, &receipt)
+        .unwrap();
+    assert_eq!(
+        kernel
+            .world
+            .vital(ACTOR, EntityVital::Health)
+            .unwrap()
+            .current,
+        10
+    );
+    assert_eq!(kernel.inventory_item(COIN).unwrap().stack, 8);
+    assert!(!kernel.world.has_reserved_vitals(ACTOR));
+    assert!(
+        kernel
+            .confirm_vendor_buy_committed(&ticket, &receipt)
+            .is_err()
+    );
+}

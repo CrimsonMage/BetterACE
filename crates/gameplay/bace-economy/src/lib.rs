@@ -8,7 +8,7 @@ mod vendor_buy_quote;
 mod vendor_stock;
 pub use vendor_buy_quote::{
     VendorBuyLine, VendorBuyQuote, VendorBuyQuoteError, VendorBuyRequest, VendorDefaultOffer,
-    quote_default_buy,
+    quote_default_buy, quote_vendor_service,
 };
 pub use vendor_stock::{
     VendorLazyStockProposal, VendorStock, VendorStockError, VendorStockItem, VendorStockProposal,

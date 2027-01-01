@@ -200,11 +200,13 @@ impl GameRuntime {
         let phase = match begin.stock {
             None => Phase::Rejected,
             Some(stock) => Phase::Cold(Box::pin(async move {
+                let magic_manifest = manifest.clone();
                 let plan = tokio::task::spawn_blocking(move || {
                     super::resident_trade::Plan::prepare(
                         stock,
                         &begin.source,
                         &begin.generation,
+                        &magic_manifest,
                         &requests,
                         begin.selling,
                         &owned,
@@ -212,10 +214,14 @@ impl GameRuntime {
                 })
                 .await
                 .map_err(|e| e.to_string())??;
-                let ids = store
-                    .allocate_dynamic_ids(plan.count())
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let ids = if plan.count() == 0 {
+                    Vec::new()
+                } else {
+                    store
+                        .allocate_dynamic_ids(plan.count())
+                        .await
+                        .map_err(|e| e.to_string())?
+                };
                 tokio::task::spawn_blocking(move || {
                     let mut assets =
                         crate::region_activation::VerifiedRegionAssets::open(&manifest)?;

@@ -411,6 +411,21 @@ fn project_committed(
     } else if burden != final_burden || coin != i64::from(final_coin) {
         return Err("vendor Buy final output counters mismatch".into());
     }
+    let mut spell_output = crate::game_runtime::healing_kits::food_magic::Output::default();
+    if let Some(change) = ticket.service_spell.as_deref() {
+        spell_output.append_registry(binding.actor, change, &mut steps)?;
+    }
+    if let Some(change) = ticket.service_vital {
+        let vital = match change.vital {
+            bace_entity::EntityVital::Health => 2,
+            bace_entity::EntityVital::Stamina => 4,
+            bace_entity::EntityVital::Mana => 6,
+        };
+        steps.push(P::Vital {
+            vital,
+            current: change.after,
+        });
+    }
     steps.push(P::Effect(bace_wire::CombatEffect::Sound {
         object_id: binding.actor.0,
         sound_id: 143,

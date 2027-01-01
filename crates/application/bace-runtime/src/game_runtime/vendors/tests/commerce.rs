@@ -259,3 +259,200 @@ async fn authenticated_resident_shop_pyreal_purchase_and_sale() {
 async fn authenticated_resident_shop_alternate_currency_purchase_and_sale() {
     trade(TOKEN).await;
 }
+
+#[tokio::test]
+#[ignore = "requires SQLite, approved DATs, and accepted full native pack"]
+async fn authenticated_shop_backpack_then_strength_service_persists_both_without_granting_service_item()
+ {
+    let (mut records, area) = commerce_records(PYREALS);
+    let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = bace_storage_codec::load_manifest(&path, Default::default())
+        .unwrap()
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    let read = |id| {
+        let PackLookup::Record(row) = generation.lookup(PackKey { namespace: 1, id }).unwrap()
+        else {
+            panic!()
+        };
+        bace_content_tools::decode(row.bytes()).unwrap()
+    };
+    let mut vendor = read(12718);
+    vendor.properties.create_list = vec![row(136, 4, -1), row(4384, 4, -1)];
+    crate::game_inventory::set(&mut vendor.properties.floats, 38, 1.);
+    vendor.properties.data_ids.retain(|p| p.id != 57);
+    records.retain(|r| r.key.namespace != 1 || !matches!(r.key.id, 12718 | 136 | 4384));
+    records.push(record(&vendor));
+    for id in [136, 4384] {
+        let mut stock = read(id);
+        crate::game_inventory::set(&mut stock.properties.ints, 19, 20);
+        records.push(record(&stock));
+    }
+    records.sort_by_key(|r| r.key);
+    let mut f = Box::pin(fixture_with_trade_funds(records, area, PYREALS)).await;
+    let actor = f.binding.actor.0;
+    let store = f.runtime.bootstrap.store.clone();
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        c.has_create(VENDOR.0, 0) && r.npc.vendor_registration(VENDOR).is_some()
+    })
+    .await;
+    request(&mut f, GameActionType::Use, &VENDOR.0.to_le_bytes());
+    let key = f.key;
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        r.vendors.open.get(&key) == Some(&VENDOR)
+            && c.messages
+                .iter()
+                .any(|m| is_event(&m.bytes, GameEventType::ApproachVendor))
+    })
+    .await;
+    let first = f.runtime.vendors.shops[&VENDOR].listing.items[0].object_id;
+    let second = f.runtime.vendors.shops[&VENDOR].listing.items[1].object_id;
+    let balance = |f: &crate::game_runtime::tests::entered::EnteredFixture| {
+        f.runtime
+            .online_saves
+            .inventory_baselines(actor)
+            .iter()
+            .filter(|s| s.entity.state.weenie_id == PYREALS)
+            .map(|i| int(&i.entity.state, 12).unwrap_or(1))
+            .sum::<i32>()
+    };
+    let funds = balance(&f);
+    let start = f.client.messages.len();
+    request(&mut f, GameActionType::Buy, &trade_payload(first));
+    wait_for_trade(&mut f, start).await;
+    assert_eq!(balance(&f), funds - 20);
+    let bag = f
+        .runtime
+        .online_saves
+        .inventory_baselines(actor)
+        .into_iter()
+        .find(|s| s.entity.state.weenie_id == 136 && s.source_destination == Some(4))
+        .unwrap();
+    let saved = ItemSaveV5::decode(
+        &store
+            .load(bag.entity.object_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes,
+    )
+    .unwrap();
+    assert!(
+        matches!(saved.placement,bace_storage_codec::ItemPlacementV2::Contained{container,pack_slot:true,..} if container==actor)
+    );
+    let start = f.client.messages.len();
+    request(&mut f, GameActionType::Buy, &trade_payload(second));
+    wait_for_trade(&mut f, start).await;
+    assert_eq!(balance(&f), funds - 40);
+    assert!(
+        f.client.messages[start..]
+            .iter()
+            .any(|m| is_event(&m.bytes, GameEventType::MagicUpdateEnchantment))
+    );
+    assert!(
+        !f.runtime
+            .online_saves
+            .inventory_baselines(actor)
+            .iter()
+            .any(|s| s.entity.state.weenie_id == 4384)
+    );
+    let saved =
+        bace_storage_codec::PlayerSaveV6::decode(&store.load(actor).await.unwrap().unwrap().bytes)
+            .unwrap();
+    assert!(
+        saved
+            .enchantments
+            .iter()
+            .any(|e| e.spell_id == 1 && e.caster_object_id == VENDOR.0)
+    );
+    f.shutdown().await;
+}
+
+#[test]
+#[ignore = "requires the pinned v0.9.295 complete BACE_WORLD_MANIFEST and approved DATs"]
+fn approved_generic_vendor_services_resolve_to_supported_effects() {
+    use crate::server_magic_assets::{ServerMagicAssets, ServerMagicWork};
+    use bace_magic::SpellEffect;
+    use std::{path::PathBuf, sync::Arc};
+    let path = PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = Arc::new(
+        bace_storage_codec::load_manifest(&path, Default::default())
+            .unwrap()
+            .open(path.parent().unwrap(), Default::default())
+            .unwrap(),
+    );
+    let dat = PathBuf::from(std::env::var_os("BACE_DAT_DIRECTORY").unwrap());
+    let mut assets = ServerMagicAssets::open(&crate::region_activation::RegionAssetManifest {
+        portal: dat.join("client_portal.dat"),
+        cell: dat.join("client_cell_1.dat"),
+        portal_sha256: "dc6e500ba22e6b186db7171e3f3345238b6444c85d798adc85e550973b8d12e4".into(),
+        cell_sha256: "6db0abf00fbceed62c3f1ee842ee7c1f423d732bed77a5b7c102ee89a52ab99e".into(),
+        store: None,
+    })
+    .unwrap();
+    let mut cursor = Some(PackKey {
+        namespace: 0,
+        id: u64::MAX,
+    });
+    let mut counts = [0; 3];
+    'read: loop {
+        let rows = generation.scan(cursor, 256).unwrap();
+        if rows.is_empty() {
+            break;
+        }
+        for (key, lookup) in rows {
+            cursor = Some(key);
+            if key.namespace != 1 {
+                break 'read;
+            }
+            let PackLookup::Record(row) = lookup else {
+                continue;
+            };
+            let item = bace_content_tools::decode(row.bytes()).unwrap();
+            if item.weenie_type != 1 || !item.properties.bools.iter().any(|p| p.id == 51 && p.value)
+            {
+                continue;
+            }
+            let spell = item
+                .properties
+                .data_ids
+                .iter()
+                .find(|p| p.id == 28)
+                .unwrap()
+                .value;
+            let prepared = assets
+                .prepare(&ServerMagicWork {
+                    token: 1,
+                    actor: VENDOR,
+                    source_revision: 0,
+                    source: Arc::new(item),
+                    generation: generation.clone(),
+                    spell,
+                    instant: true,
+                    motion: None,
+                })
+                .unwrap_or_else(|e| panic!("Vendor stock {} spell {spell} {e}", key.id));
+            let def = prepared.spell.definition;
+            assert_eq!(def.spell.spell.id, spell);
+            match &def.spell.spell.effect {
+                SpellEffect::Enchantment(spec)
+                    if spec.beneficial
+                        && spec.duration > 0.
+                        && spec.set_id.is_none()
+                        && def.metadata.is_some() =>
+                {
+                    counts[0] += 1
+                }
+                SpellEffect::Boost {
+                    minimum, maximum, ..
+                } if *minimum > 0 && *maximum > 0 => counts[1] += 1,
+                SpellEffect::Dispel(spec) if spec.harmful && spec.beneficial => counts[2] += 1,
+                effect => panic!(
+                    "Unsupported vendor stock {} spell {spell} {effect:?}",
+                    key.id
+                ),
+            }
+        }
+    }
+    assert_eq!(counts, [54, 9, 6]);
+}

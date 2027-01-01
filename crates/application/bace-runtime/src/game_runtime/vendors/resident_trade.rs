@@ -25,7 +25,8 @@ impl Plan {
     pub(super) fn prepare(
         shop: Arc<ResidentStock>,
         vendor: &WeenieV1,
-        generation: &PackGeneration,
+        generation: &Arc<PackGeneration>,
+        manifest: &crate::region_activation::RegionAssetManifest,
         requests: &[VendorBuyRequest],
         selling: bool,
         owned: &[FrozenInventoryItem],
@@ -52,6 +53,7 @@ impl Plan {
                 .as_ref()
                 .map_or(PYREALS, |c| c.class_id)
         };
+        let mut service = None;
         let mut grants = Vec::new();
         let mut seen = BTreeSet::new();
         let sale = if selling {
@@ -153,9 +155,34 @@ impl Plan {
                         !entry.tree.containers.is_empty()
                     }
                     || matches!(template.weenie_type, 10 | 12 | 15 | 20 | 61 | 69 | 71)
-                    || flag(template, 51) == Some(true)
                 {
                     return Err("vendor purchase requires default leaf stock".into());
+                }
+                if flag(template, 51) == Some(true) {
+                    if requests.len() != 1 || request.amount != 1 || template.weenie_type != 1 {
+                        return Err("vendor service requires a single supported spell".into());
+                    }
+                    let spell = template
+                        .properties
+                        .data_ids
+                        .iter()
+                        .find(|p| p.id == 28 && p.value != 0)
+                        .ok_or("vendor service missing SpellDID")?
+                        .value;
+                    let mut assets = crate::server_magic_assets::ServerMagicAssets::open(manifest)?;
+                    let prepared =
+                        assets.prepare(&crate::server_magic_assets::ServerMagicWork {
+                            token: 1,
+                            actor: shop.batch.vendor,
+                            source_revision: 0,
+                            source: entry.tree.template.clone(),
+                            generation: generation.clone(),
+                            spell,
+                            instant: true,
+                            motion: None,
+                        })?;
+                    service = Some(Arc::new(prepared.spell.definition));
+                    continue;
                 }
                 split(
                     &mut grants,
@@ -169,7 +196,11 @@ impl Plan {
         Ok(Self {
             shop,
             source,
-            order: ResidentVendorOrder { currency, sale },
+            order: ResidentVendorOrder {
+                currency,
+                sale,
+                service,
+            },
             grants,
         })
     }
@@ -184,10 +215,25 @@ impl Plan {
         ids: Vec<u32>,
         assets: &mut VerifiedRegionAssets,
     ) -> Result<Prepared, String> {
-        if self.grants.is_empty() || self.grants.len() != ids.len() {
+        if self.grants.is_empty() != self.order.service.is_some() || self.grants.len() != ids.len()
+        {
             return Err("vendor grant allocation count".into());
         }
-        let operation_id = format!("resident-trade-{}-{}", actor.0, ids[0]);
+        let operation_id = match ids.first() {
+            Some(id) => format!("resident-trade-{}-{}", actor.0, id),
+            None => {
+                use rand_core::{OsRng, RngCore};
+                let mut bytes = [0; 16];
+                OsRng
+                    .try_fill_bytes(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                format!(
+                    "vendor-service-{}-{:032x}",
+                    actor.0,
+                    u128::from_le_bytes(bytes)
+                )
+            }
+        };
         let mut inventory = Vec::with_capacity(ids.len());
         let mut fresh = Vec::with_capacity(ids.len());
         for ((template, source_destination, stack), id) in self.grants.into_iter().zip(ids) {
@@ -315,6 +361,26 @@ pub(super) fn freeze(
         unix,
     )
     .map_err(|e| e.to_string())?;
+    if let Some(change) = &ticket.service_spell {
+        let before = snapshot
+            .enchantments()
+            .ok_or("vendor service registry missing")?;
+        if change.actor.0 != actor
+            || before.revision() != change.before_revision
+            || before.entries() != change.before
+        {
+            return Err("vendor service registry mismatch".into());
+        }
+        player.enchantments = change
+            .after
+            .iter()
+            .map(crate::enchantment_saves::freeze_enchantment)
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(change) = ticket.service_vital {
+        crate::portal_saves::apply_vital(&mut player, change).map_err(|e| e.to_string())?;
+    }
     let mut items = online.operation_inventory_baselines(snapshot)?;
     let balance = |template: u32| -> Result<u32, String> {
         let before = snapshot

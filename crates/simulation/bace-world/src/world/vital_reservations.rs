@@ -14,6 +14,7 @@ pub enum VitalReservationDomain {
     NpcRetirement,
     Equipment,
     HealingKit,
+    VendorService,
     Enlightenment,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,6 +68,7 @@ impl World {
                     | VitalReservationDomain::NpcRetirement
                     | VitalReservationDomain::Equipment
                     | VitalReservationDomain::HealingKit
+                    | VitalReservationDomain::VendorService
                     | VitalReservationDomain::Enlightenment
             ) && resource.1 != EntityVital::Mana
                 && !(resource.1 == EntityVital::Stamina

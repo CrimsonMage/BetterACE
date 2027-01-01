@@ -8,7 +8,7 @@ Implementation belongs in named modules. Crate roots remain declaration-only.
 
 Vendor buy/sell pricing now preserves pinned ACE's float intermediate, +/−0.1 rounding adjustment, minimum price, and promissory-note multipliers. Invalid negative/nonfinite/overflowing inputs fail explicitly. `tests/fixtures/prices.csv` contains 160 independent C# cases generated from verbatim `Vendor.GetBuyCost/GetSellCost`; generator lives in `../bace-combat/oracle/generate.py`.
 
-Source: official ACEmulator/ACE `47edade3bd3f6044b676d4eb877c4965c7eda62b`, `Source/ACE.Server/WorldObjects/Vendor.cs`, AGPL-3.0-only, ACE contributors. Listings, negotiated transactions, currency and durable purchase/sale composition remain unsupported.
+Source: official ACEmulator/ACE `47edade3bd3f6044b676d4eb877c4965c7eda62b`, `Source/ACE.Server/WorldObjects/Vendor.cs`, AGPL-3.0-only, ACE contributors. The runtime and simulation owners join the stock quote, inventory changes and player save for resident shop trades.
 
 `VendorStock` implements pinned ACE `Vendor.AddDefaultItem` on the single owner.
 It preserves insertion order, merges into the first matching WCID with room, and
@@ -41,3 +41,30 @@ single take-plus-grant inventory proposal, player currency snapshot and later
 marker receipt are still required. `tests/vendor_buy_quote.rs` covers source
 selection and bounded failure cases; the separate 160 original C# price vectors
 remain the independent numeric evidence.
+
+## Resident vendor services and bags
+
+`quote_vendor_service` binds one quantity-one spell service to accepted
+stock and the same price calculation. Pinned ACE `Vendor.cs` lines 520 and
+664–691 check the busy vendor and cast SpellDID from the vendor onto the
+buyer. BetterACE reserves the buyer's registry or vital and exact payment in
+one operation. A successful receipt adopts both. A rejected or unavailable
+effect, full pool or empty dispel result costs nothing. Service purchases
+create no inventory object and reserve no dynamic ID. The effect occurs at
+commit without the ACE vendor casting animation. Mixed carts and multiple
+services in one request remain unsupported.
+
+An empty type-21 bag consumes a backpack slot even when Bool81 is absent,
+following pinned ACE `WorldObject_Properties.cs` line 2056. Shop purchases
+retain the original item properties. The simulation uses the accepted stock
+container to validate capacity before saving, then installs the fresh carried
+container on receipt. Stock with nested contents remains unsupported.
+
+`tests/vendor_buy_quote.rs` checks service price, quantity and absence of
+item grants. Simulation `kernel/vendor_buy/tests.rs` checks rollback,
+replayed receipts and container admission. The runtime
+`game_runtime/vendors/tests/commerce.rs` SQLite and approved DAT replay
+buys a backpack and Strength Other from the same resident shop. It verifies
+the saved pack placement, exact currency changes, enchantment caster,
+private update and absence of a service item. This replay uses a protocol
+fixture and an isolated listing.

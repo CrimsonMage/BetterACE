@@ -1,4 +1,5 @@
 //! Simulation-owned Shop commerce reservations and exact receipt admission.
+mod services;
 use super::*;
 use crate::ResidentVendorOrder;
 use bace_economy::{
@@ -23,8 +24,10 @@ pub struct VendorBuySource {
     pub sell_rate: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VendorBuyReservation {
+    pub service_spell: Option<std::sync::Arc<crate::ItemExperienceRegistryChange>>,
+    pub service_vital: Option<bace_entity::VitalMutation>,
     pub vendor: EntityId,
     pub marker: EntityId,
     pub actor_revision: u64,
@@ -104,6 +107,7 @@ impl Kernel {
         operation_id: String,
         trade: Option<ResidentVendorOrder>,
     ) -> Result<VendorBuyReservation, VendorBuyError> {
+        let service = trade.as_ref().and_then(|order| order.service.as_deref());
         if vendor.0 == 0
             || source.vendor_expected_version <= 0
             || source.revision == 0
@@ -111,7 +115,7 @@ impl Kernel {
             || operation_id.is_empty()
             || operation_id.len() > 128
             || !operation_id.bytes().all(|byte| byte.is_ascii_graphic())
-            || prepared.is_empty()
+            || prepared.is_empty() != service.is_some()
             || prepared.len() > 1024
         {
             return Err(VendorBuyError::Invalid);
@@ -176,8 +180,29 @@ impl Kernel {
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let quote = quote_default_buy(&owner.stock, requests, &offers, source.sell_rate, 1024)
-                .map_err(VendorBuyError::Quote)?;
+            let quote = if let Some(spell) = service {
+                let ([request], [offer]) = (requests, offers.as_slice()) else {
+                    return Err(VendorBuyError::Invalid);
+                };
+                let stock = owner
+                    .items
+                    .get(&request.stock_id)
+                    .ok_or(VendorBuyError::Invalid)?;
+                if self.magic.busy(vendor)
+                    || stock.weenie_type != 1
+                    || !stock
+                        .properties
+                        .data_ids
+                        .iter()
+                        .any(|p| p.id == 28 && p.value == spell.spell.spell.id && p.value != 0)
+                {
+                    return Err(VendorBuyError::Invalid);
+                }
+                bace_economy::quote_vendor_service(&owner.stock, *request, *offer, source.sell_rate)
+            } else {
+                quote_default_buy(&owner.stock, requests, &offers, source.sell_rate, 1024)
+            }
+            .map_err(VendorBuyError::Quote)?;
             if quote.lines.is_empty() || quote.total_cost == 0 {
                 return Err(VendorBuyError::Unsupported);
             }
@@ -251,14 +276,18 @@ impl Kernel {
                         quote.total_cost,
                         view(),
                     )?;
-                    propose_vendor_purchase(
-                        context.actor,
-                        currency,
-                        quote.total_cost,
-                        &debits,
-                        prepared,
-                        view(),
-                    )?
+                    if service.is_some() {
+                        bace_inventory::propose_take_items(context.actor, &debits, view())?
+                    } else {
+                        propose_vendor_purchase(
+                            context.actor,
+                            currency,
+                            quote.total_cost,
+                            &debits,
+                            prepared,
+                            view(),
+                        )?
+                    }
                 };
                 inventory.reserve(context.actor, proposal)
             })
@@ -298,7 +327,9 @@ impl Kernel {
                 .map_err(|()| VendorBuyError::Stale)?;
             return Err(VendorBuyError::Stale);
         };
-        let ticket = VendorBuyReservation {
+        let mut ticket = VendorBuyReservation {
+            service_spell: None,
+            service_vital: None,
             vendor,
             marker,
             actor_revision,
@@ -312,7 +343,19 @@ impl Kernel {
             inventory,
             resident: trade.is_some(),
         };
+        if let Some(spell) = service
+            && let Err(error) = self.prepare_vendor_service(&mut ticket, spell)
+        {
+            self.release_vendor_vital(operation);
+            self.reject_inventory_inner(operation)
+                .map_err(VendorBuyError::Inventory)?;
+            self.characters
+                .finish_vendor_buy(context.actor, operation, actor_revision, false)
+                .map_err(|()| VendorBuyError::Stale)?;
+            return Err(error);
+        }
         let Some(owner) = self.generated_vendors.get_mut(&vendor) else {
+            self.release_vendor_vital(operation);
             self.reject_inventory_inner(operation)
                 .map_err(VendorBuyError::Inventory)?;
             self.characters
@@ -359,6 +402,7 @@ impl Kernel {
         }
         self.reject_inventory_inner(ticket.inventory.operation)
             .map_err(VendorBuyError::Inventory)?;
+        self.release_vendor_vital(ticket.inventory.operation);
         self.characters
             .finish_vendor_buy(
                 ticket.inventory.actor,
@@ -425,9 +469,11 @@ impl Kernel {
                     .map(|c| &c.after),
             )?
         };
+        self.validate_vendor_service(ticket)?;
         let adopted = self
             .confirm_inventory_committed_with_containers(&receipt.inventory, &bags)
             .map_err(VendorBuyError::Inventory)?;
+        self.adopt_vendor_service(ticket)?;
         self.characters
             .finish_vendor_buy(
                 ticket.inventory.actor,
