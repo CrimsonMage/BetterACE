@@ -10,6 +10,7 @@ pub use script::{EmoteAction, EmoteEffect, EmoteError, EmoteScript, EmoteStep};
 
 mod native;
 pub use native::drop_stamp::{ItemQuestAction, ItemQuestProgram, ItemTrigger};
+pub use native::item_speech::{ItemContinuation, ItemSpeech};
 mod native_actions;
 mod native_queries;
 pub use native::{

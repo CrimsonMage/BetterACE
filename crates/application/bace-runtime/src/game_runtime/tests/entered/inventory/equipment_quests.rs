@@ -188,3 +188,6 @@ async fn committed_carpet_motions_reach_udp_and_authoritative_posture() {
     }
     f.shutdown().await;
 }
+
+#[path = "sword.rs"]
+mod sword;

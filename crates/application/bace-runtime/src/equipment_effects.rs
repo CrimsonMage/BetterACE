@@ -82,6 +82,7 @@ pub fn prepare_equipment_effect_inputs(
         let activations = entries(actor, id, &normal, spells, rows)?;
         let mana = crate::equipment_mana::prepare_equipment_mana_item(actor, id, source, spells)?;
         prepared.push(PreparedEquipmentItemEffects {
+            speech: None,
             mana,
             item: id,
             before_revision: item.entity.mutation_revision,

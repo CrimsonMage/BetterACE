@@ -17,10 +17,58 @@ pub fn prepare_generator_item_enchantments(
     if actor.0 == 0 || item.0 == 0 || actor == item || template.properties.spell_book.len() > 256 {
         return Err("invalid generated item spell identities or capacity".into());
     }
+    prepare_entries(
+        actor,
+        item,
+        template,
+        spells,
+        rows,
+        template.properties.spell_book.iter().map(|s| s.id),
+    )
+}
+
+/// A Goto may cast a timed protection on the player independently of
+/// equipment spellbook activation. Validate both source rows, without
+/// treating an instant cast as a permanent equipment effect.
+pub(crate) fn item_instant_cast(
+    actor: EntityId,
+    item: EntityId,
+    template: &WeenieV1,
+    spells: &SpellTable,
+    rows: &BTreeMap<u32, SpellRowV1>,
+    spell: u32,
+) -> Result<PreparedGeneratorEnchantment, String> {
+    let id = i32::try_from(spell).map_err(|_| "item spell id overflow")?;
+    let entry = prepare_entries(actor, item, template, spells, rows, [id])?
+        .pop()
+        .ok_or("missing item enchantment")?;
+    if entry.target != actor
+        || entry.entry.school != MagicSchool::Life
+        || !entry.entry.spec.beneficial
+        || entry.entry.spec.duration <= 0.
+        || entry.entry.spec.set_id.is_some()
+        || spells
+            .spells
+            .get(&spell)
+            .is_none_or(|row| row.flags & (0x8 | 0x100 | 0x2000) != 0)
+    {
+        return Err("unsupported item instant enchantment".into());
+    }
+    Ok(entry)
+}
+
+fn prepare_entries(
+    actor: EntityId,
+    item: EntityId,
+    template: &WeenieV1,
+    spells: &SpellTable,
+    rows: &BTreeMap<u32, SpellRowV1>,
+    ids: impl IntoIterator<Item = i32>,
+) -> Result<Vec<PreparedGeneratorEnchantment>, String> {
     let mut prepared = Vec::new();
     let mut seen = BTreeSet::new();
-    for known in &template.properties.spell_book {
-        let id = u32::try_from(known.id).map_err(|_| "invalid generated item spell ID")?;
+    for id in ids {
+        let id = u32::try_from(id).map_err(|_| "invalid generated item spell ID")?;
         if !seen.insert(id) {
             return Err("duplicate generated item spell".into());
         }

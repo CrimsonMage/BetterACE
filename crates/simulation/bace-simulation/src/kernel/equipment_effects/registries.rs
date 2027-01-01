@@ -63,12 +63,22 @@ pub(super) fn add_spell(
     entry: &PreparedGeneratorEnchantment,
     now: f64,
 ) -> Result<(), E> {
+    add_entry(magic, patches, entry, now, true)
+}
+
+pub(super) fn add_entry(
+    magic: &crate::magic::Magic,
+    patches: &mut Vec<ItemExperienceRegistryChange>,
+    entry: &PreparedGeneratorEnchantment,
+    now: f64,
+    equip: bool,
+) -> Result<(), E> {
     let patch = candidate(magic, patches, entry.target)?;
     let mut registry =
         EnchantmentRegistry::restore(patch.capacity, patch.after_revision, patch.after.clone())
             .map_err(|_| E::InvalidState)?;
     let added = registry
-        .add(entry.entry.clone(), now, true)
+        .add(entry.entry.clone(), now, equip)
         .map_err(|_| E::InvalidState)?;
     patch.events.push(crate::MagicEvent::Enchantment {
         actor: entry.target,

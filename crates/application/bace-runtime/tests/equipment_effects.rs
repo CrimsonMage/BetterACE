@@ -60,6 +60,7 @@ fn patch() -> EquipmentEffectsPatch {
         }],
         minimum_vital_maxima: None,
         activation_messages: vec![],
+        item_broadcasts: vec![],
     }
 }
 #[test]

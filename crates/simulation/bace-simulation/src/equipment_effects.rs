@@ -5,6 +5,10 @@ use bace_types::EntityId;
 pub type EquipmentActivation = bace_inventory::ActivationMessage;
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedEquipmentItemEffects {
+    pub speech: Option<(
+        bace_emotes::ItemSpeech,
+        Option<crate::PreparedGeneratorEnchantment>,
+    )>,
     pub mana: Option<crate::EquipmentManaItem>,
     pub item: EntityId,
     pub before_revision: u64,
@@ -44,6 +48,7 @@ pub struct EquipmentItemExperienceChange {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct EquipmentEffectsPatch {
+    pub item_broadcasts: Vec<String>,
     pub mana: Vec<(
         EntityId,
         Option<crate::EquipmentManaItem>,

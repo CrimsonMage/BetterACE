@@ -452,6 +452,12 @@ impl GameRuntime {
                 MagicEvent::RemoveMultiple(&removals[index])
             }));
         }
+        for message in &patch.item_broadcasts {
+            steps.push(P::System {
+                text: message,
+                chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+            });
+        }
         for message in &patch.activation_messages {
             steps.push(match message {
                 ActivationMessage::Error(error) => {
