@@ -88,7 +88,9 @@ pub(super) fn add_entry(
     patch.after = registry.into_entries();
     Ok(())
 }
-fn tier(items: &[&PreparedItemExperience]) -> Result<Vec<PreparedGeneratorEnchantment>, E> {
+pub(in crate::kernel) fn tier(
+    items: &[&PreparedItemExperience],
+) -> Result<Vec<PreparedGeneratorEnchantment>, E> {
     let Some(first) = items.first() else {
         return Ok(vec![]);
     };

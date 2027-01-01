@@ -1,6 +1,6 @@
 //! The pinned ACE corpse-null branch dequips a selected wielded treasure item
 //! before Landblock.AddObject publishes its world root. This narrow projector
-//! admits one selected equipped root without item spells, sets or gear-health
+//! admits one selected equipped root without item spellbooks or gear-health
 //! effects, and preserves the other committed equipment in the visibility handoff.
 use super::*;
 use bace_inventory::{ItemChange, ItemPlace};
@@ -135,7 +135,7 @@ fn selected_equipped(
             .properties
             .ints
             .iter()
-            .any(|p| matches!(p.id, 265 | 379) && p.value != 0 || p.id == 33 && p.value == -2)
+            .any(|p| p.id == 379 && p.value != 0 || p.id == 33 && p.value == -2)
     {
         return Ok(None);
     }
@@ -230,7 +230,7 @@ impl GameRuntime {
             || ticket
                 .before_enchantments
                 .iter()
-                .any(|entry| entry.caster == selected.item.0)
+                .any(|entry| entry.caster == selected.item.0 && entry.spec.set_id.unwrap_or(0) == 0)
             || !world_visibility
                 .iter()
                 .any(|root| root.description.object_id == selected.item.0)
@@ -254,16 +254,18 @@ impl GameRuntime {
         {
             return Ok(false);
         }
+        let set_messages = self.death_set_messages(key, ticket)?;
         let Some(update) = self.prepare_death_equipment(operation, &[selected.item])? else {
             return Ok(false);
         };
-        let (steps, public) = source_steps(
+        let (mut steps, public) = source_steps(
             actor,
             selected.item,
             selected.wielded_location,
             &update.model,
             burden,
         );
+        sets::append(&mut steps, selected.item, &set_messages);
         self.publish_death_inventory(binding, &steps, public, &[], Some(&update))
     }
 }

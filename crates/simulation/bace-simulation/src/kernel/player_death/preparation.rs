@@ -393,16 +393,8 @@ impl Kernel {
             .magic
             .prepare_death_registry(p.actor, vitae, kind, purge_bad)
             .map_err(|_| E::MissingAssets)?;
-        let lost:Vec<_>=proposal.changes.iter().filter_map(|c| c.before.as_ref().filter(|b|matches!(b.place,bace_inventory::ItemPlace::Contained{equipped,..} if equipped!=0)).filter(|_|!matches!(c.after.place,bace_inventory::ItemPlace::Contained{container,equipped,..} if container==p.actor && equipped!=0)).map(|b|b.id)).collect();
-        let removed: Vec<_> = updated
-            .entries()
-            .iter()
-            .filter(|e| e.spell != 666 && lost.contains(&EntityId(e.caster)))
-            .map(|e| (e.spell, e.spec.layer))
-            .collect();
-        if !removed.is_empty() {
-            updated.remove(&removed).map_err(|_| E::Invalid)?;
-        }
+        let lost = sets::lost_equipment(p.actor, &proposal, inventory_transcript.as_ref())?;
+        let set_effects = self.apply_death_dequips(p.actor, &lost, &mut updated)?;
         let gear_health = p
             .equipped_health
             .iter()
@@ -492,6 +484,7 @@ impl Kernel {
             corpse_items,
             registry_before_revision: registry.revision(),
             registry_after_revision: updated.revision(),
+            set_effects,
             before_enchantments: registry.entries().to_vec(),
             enchantments: updated.into_entries(),
             destination,

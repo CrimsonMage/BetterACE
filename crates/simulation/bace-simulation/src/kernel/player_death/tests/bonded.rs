@@ -253,3 +253,6 @@ fn attuned_split_requires_a_fresh_instance_with_the_same_restriction() {
         assert!(i.attuned);
     }
 }
+
+#[path = "sets.rs"]
+mod sets;

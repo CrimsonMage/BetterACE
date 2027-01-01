@@ -386,6 +386,19 @@ impl Kernel {
             .map_err(|_| E::Busy)?;
         self.admit_death_portal(actor, ticket.operation);
         let inventory = self.inventory.confirm(&receipt).map_err(|_| E::Receipt)?;
+        // The exact receipt has transferred ownership. No old item-level
+        // or set registration may follow the lost item to another player.
+        for change in &inventory.proposal.changes {
+            if !self.inventory.owned(actor, change.after.id)
+                && self
+                    .item_experience
+                    .items
+                    .get(&change.after.id)
+                    .is_some_and(|p| p.actor == actor)
+            {
+                self.item_experience.items.remove(&change.after.id);
+            }
+        }
         self.retire_inventory_registries(&inventory)
             .map_err(|_| E::Busy)?;
         self.release_inventory_registries(receipt.operation)

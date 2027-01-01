@@ -177,6 +177,7 @@ fn fixture() -> (
         corpse_items: vec![ITEM],
         corpse_decay_seconds: 3600,
         registry_before_revision: 1,
+        set_effects: vec![],
         registry_after_revision: 3,
         before_enchantments: vec![entry(100)],
         enchantments: vec![entry(666)],
@@ -876,3 +877,5 @@ fn original_corpse_spill_positions_use_float_precision() {
 
 #[path = "player_death_saves/bonded.rs"]
 mod bonded;
+#[path = "player_death_saves/sets.rs"]
+mod sets;

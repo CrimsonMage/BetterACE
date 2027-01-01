@@ -13,6 +13,7 @@ pub(super) fn prepare<'a>(
     ticket: &PlayerDeathTicket,
     transcript: &DeathInventoryTranscript,
     update: Option<&'a EquipmentVisibilityUpdate>,
+    set_messages: &'a [(EntityId, sets::SetMessage)],
 ) -> Result<LossMessages<'a>, String> {
     let mut steps = Vec::new();
     let mut public = Vec::new();
@@ -51,6 +52,7 @@ pub(super) fn prepare<'a>(
                 equipped,
                 destroyed.burden_after,
                 update,
+                set_messages,
                 &mut steps,
                 &mut public,
             )?;
@@ -225,6 +227,7 @@ pub(super) fn prepare<'a>(
                     drop.wielded_location,
                     drop.burden_after,
                     update,
+                    set_messages,
                     &mut steps,
                     &mut public,
                 )?;
@@ -350,8 +353,8 @@ mod tests {
             children: vec![],
             descriptions: vec![],
         };
-        assert!(prepare(&ticket, &transcript, None).is_err());
-        let batch = prepare(&ticket, &transcript, Some(&update)).unwrap();
+        assert!(prepare(&ticket, &transcript, None, &[]).is_err());
+        let batch = prepare(&ticket, &transcript, Some(&update), &[]).unwrap();
         // Nonselectable destroy, whole currency, selectable Slippery.
         assert_eq!(batch.steps.len(), 7 + 4 + 8);
         assert_eq!(batch.public, [0, 7, 11, 12]);
@@ -360,6 +363,43 @@ mod tests {
         assert!(matches!(batch.steps[11], P::Effect(_)));
         assert!(matches!(batch.steps[12], P::Appearance { .. }));
         assert_eq!(batch.removed, [destroyed, coin, drop.source]);
+        // Player_Inventory.cs:401–415, EnchantmentManager.cs:481–493.
+        // Set removal is Dispel, before Delete, private to the dead player.
+        let wire = bace_wire::Enchantment {
+            spell_id: 2579,
+            layer: 1,
+            category: 1,
+            has_spell_set_id: 1,
+            power: 20,
+            start_time: 0.,
+            duration: -1.,
+            caster_id: 22,
+            degrade_modifier: 0.,
+            degrade_limit: 0.,
+            last_time_degraded: 0.,
+            stat_type: 0x9002,
+            stat_key: 1,
+            stat_value: 20.,
+            spell_set_id: Some(5),
+        };
+        let messages = [
+            (
+                destroyed,
+                sets::SetMessage::Remove {
+                    spell: 2572,
+                    layer: 2,
+                },
+            ),
+            (destroyed, sets::SetMessage::Update(wire)),
+        ];
+        let with_sets = prepare(&ticket, &transcript, Some(&update), &messages).unwrap();
+        assert_eq!(with_sets.public, [0, 9, 13, 14]);
+        assert!(matches!(&with_sets.steps[4..8], [
+            P::Effect(bace_wire::CombatEffect::Sound{sound_id:0x8d,..}),
+            P::Magic(bace_wire::MagicEvent::Dispel{spell:2572,layer:2}),
+            P::Magic(bace_wire::MagicEvent::UpdateEnchantment(e)),
+            P::Delete(id)
+        ] if **e == wire && *id == destroyed));
         assert_eq!(batch.required_sequences, [destroyed, coin, drop.source]);
         ticket
             .before_enchantments
@@ -383,10 +423,10 @@ mod tests {
                 is_level8_aura: false,
                 metadata: Default::default(),
             });
-        let purged = prepare(&ticket, &transcript, Some(&update)).unwrap();
+        let purged = prepare(&ticket, &transcript, Some(&update), &[]).unwrap();
         assert_eq!(purged.steps.len(), batch.steps.len());
         ticket.purge_bad = true;
-        let retained = prepare(&ticket, &transcript, Some(&update)).unwrap();
+        let retained = prepare(&ticket, &transcript, Some(&update), &[]).unwrap();
         assert!(matches!(
             retained.steps.last(),
             Some(P::Magic(bace_wire::MagicEvent::Remove {
@@ -464,7 +504,7 @@ mod tests {
             coin_amount: 2,
             pyreals_destroyed: true,
         };
-        let batch = prepare(&ticket, &tx, None).unwrap();
+        let batch = prepare(&ticket, &tx, None, &[]).unwrap();
         assert!(batch.public.is_empty() && batch.removed.is_empty());
         assert!(
             matches!(batch.steps.as_slice(),[P::Stack{quantity:2,..},P::PrivateProperty{property:5,..},P::PrivateProperty{property:20,..},P::Stack{item,quantity:3,..}] if *item==drop.source)
@@ -474,6 +514,6 @@ mod tests {
             slot: 1,
             equipped: 0,
         };
-        assert!(prepare(&ticket, &tx, None).is_err());
+        assert!(prepare(&ticket, &tx, None, &[]).is_err());
     }
 }

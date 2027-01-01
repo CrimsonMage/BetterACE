@@ -101,6 +101,10 @@ inventory. The original coin 27435 has both properties set to 1.
   for the compiled ACE ordering vectors and suppression checks.
   [Bonded items on death](bonded-death.md) covers simultaneous losses,
   equipped items, destroyed subtrees, persistence and observer output.
+  Set tiers recalculate in dequip order before vital restoration. Tests
+  cover set 5 losing its fourth piece, reassignment of the shared spell,
+  sequential losses, item levels and private owner updates. Live retail
+  rendering of the tier change remains unverified.
   The simulation tests include the transfer of Attuned-only property
   to a player corpse and rejection of an altered split.
   In an authenticated UDP replay the player looted ten Attuned-only

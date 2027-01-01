@@ -119,12 +119,17 @@ fn destroyed_location(
     Ok(equipped)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "ordered private set deltas and observer indices share a dequip transcript"
+)]
 pub(super) fn append_dequip<'a>(
     ticket: &PlayerDeathTicket,
     item: EntityId,
     location: u32,
     burden: u64,
     update: Option<&'a crate::inventory_equipment_output::EquipmentVisibilityUpdate>,
+    set_messages: &'a [(EntityId, sets::SetMessage)],
     steps: &mut Vec<P<'a>>,
     public: &mut Vec<usize>,
 ) -> Result<(), String> {
@@ -137,11 +142,17 @@ pub(super) fn append_dequip<'a>(
         super::burden(burden)?,
     );
     public.extend(broadcasts.into_iter().map(|index| steps.len() + index));
-    steps.extend(messages);
+    for message in messages {
+        if matches!(message, P::Delete(_)) {
+            sets::append(steps, item, set_messages);
+        }
+        steps.push(message);
+    }
     // Remove only icons that survive the initial death purge, including
     // beneficial timed spells retained by the death augmentation.
     for entry in ticket.before_enchantments.iter().filter(|entry| {
-        entry.caster == item.0
+        entry.spec.set_id.unwrap_or(0) == 0
+            && entry.caster == item.0
             && bace_interactions::keep_death_enchantment(
                 entry.spec.duration,
                 entry.spell,

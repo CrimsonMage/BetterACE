@@ -501,6 +501,13 @@ pub struct PreparedOlthoiDeath {
     /// Cold-prepared descendant containers, admitted with the same inventory proposal.
     pub containers: Vec<bace_inventory::InventoryContainer>,
 }
+/// Private set delta at a particular dequip in the committed death transcript.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeathSetEffect {
+    Remove { spell: u32, layer: u16 },
+    Update(bace_magic::EnchantmentEntry),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerDeathTicket {
     pub operation: u64,
@@ -526,6 +533,7 @@ pub struct PlayerDeathTicket {
     pub corpse_decay_seconds: u64,
     pub registry_before_revision: u64,
     pub registry_after_revision: u64,
+    pub set_effects: Vec<(EntityId, DeathSetEffect)>,
     pub before_enchantments: Vec<bace_magic::EnchantmentEntry>,
     pub enchantments: Vec<bace_magic::EnchantmentEntry>,
     pub destination: bace_world::WorldTeleport,

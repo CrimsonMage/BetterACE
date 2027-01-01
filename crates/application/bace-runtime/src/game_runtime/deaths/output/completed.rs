@@ -202,12 +202,14 @@ impl GameRuntime {
         } else {
             None
         };
+        let key = replica.key;
+        let set_messages = self.death_set_messages(key, ticket)?;
         let losses::LossMessages {
             mut steps,
             public,
             removed,
             required_sequences,
-        } = losses::prepare(ticket, transcript, update.as_ref())?;
+        } = losses::prepare(ticket, transcript, update.as_ref(), &set_messages)?;
         if !chat.is_empty() {
             steps.push(P::System {
                 text: &chat,
@@ -223,6 +225,10 @@ impl GameRuntime {
         if steps.len() > 1024 {
             return Err("death inventory message capacity".into());
         }
+        let replica = self
+            .players
+            .replication(actor)
+            .ok_or("death replica disappeared")?;
         if required_sequences
             .iter()
             .any(|id| !replica.item_properties.contains_key(id))

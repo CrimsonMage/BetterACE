@@ -279,6 +279,7 @@ pub(super) mod tests {
             },
             corpse_decay_seconds: 3600,
             registry_before_revision: 1,
+            set_effects: vec![],
             registry_after_revision: 2,
             before_enchantments: vec![],
             enchantments: vec![],

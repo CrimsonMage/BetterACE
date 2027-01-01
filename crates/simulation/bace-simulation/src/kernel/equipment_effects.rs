@@ -6,7 +6,7 @@ use bace_gameplay_api::InventoryRejection as E;
 use bace_inventory::{InventoryItem, InventoryProposal, ItemPlace};
 use bace_magic::EnchantmentRegistry;
 use std::collections::{BTreeMap, BTreeSet};
-mod registries;
+pub(super) mod registries;
 use registries::*;
 impl Kernel {
     pub(super) fn prepare_item_continuation(

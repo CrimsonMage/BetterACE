@@ -204,7 +204,7 @@ mod player_death;
 pub use player_death::{
     CorpseAccessDecision, CorpseAccessDenial, CorpseAccessError, CorpseAccessProfile,
     DeathCoinSource, DeathDestroyedReceipt, DeathDropOrigin, DeathDropReceipt,
-    DeathInventoryTranscript, NoCorpseDescendant, OlthoiDeathKind, PkStatusOrigin,
+    DeathInventoryTranscript, DeathSetEffect, NoCorpseDescendant, OlthoiDeathKind, PkStatusOrigin,
     PlayerDeathAnnouncement, PlayerDeathError, PlayerDeathEvent, PlayerDeathReceipt,
     PlayerDeathState, PlayerDeathTicket, PlayerNoCorpsePlan, PlayerVitaeRecovery,
     PreparedOlthoiDeath, PreparedPlayerDeath, PreparedPlayerNoCorpse,

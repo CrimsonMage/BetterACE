@@ -11,6 +11,7 @@ mod preparation;
 #[path = "player_death/protection_tests.rs"]
 mod protection_tests;
 mod selection;
+mod sets;
 mod staff_pk;
 mod timers;
 mod vitals;

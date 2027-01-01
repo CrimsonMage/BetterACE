@@ -7,6 +7,7 @@ mod equipped_corpse;
 mod equipped_no_corpse;
 mod pk_status;
 mod protection;
+mod sets;
 #[cfg(test)]
 #[path = "output/tests.rs"]
 mod tests;

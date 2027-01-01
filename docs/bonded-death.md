@@ -30,7 +30,7 @@ cargo test -p bace-runtime --test player_death_saves
 cargo test -p bace-runtime --lib only_ranked_stacks
 ```
 
-The tests cover compiled ACE ordering vectors, status combinations, durable row validation, live receipt rejection and adoption, mixed private and observer message order, and corpse contents. The ordinary corpse work does not extend the separate NoCorpse or Olthoi selection rules. Active equipment-set tier recalculation for a lost Normal set piece and live retail-client rendering remain unverified.
+The tests cover compiled ACE ordering vectors, status combinations, durable row validation, live receipt rejection and adoption, mixed private and observer message order, and corpse contents. The ordinary corpse work does not extend the separate NoCorpse or Olthoi selection rules. Live retail-client rendering remains unverified.
 
 
 With the approved DATs and accepted pack, run
@@ -42,3 +42,34 @@ or animation preparation. The fixture checks unchanged item bytes and revision,
 then confirms ownership in SQLite after logout. This replay covers the
 creature corpse pickup path. The player corpse transfer has separate
 simulation and persistence tests.
+
+## Equipment sets on death
+
+At ACE `47edade3`, `Player_Death.cs` lines 520–566 dequip a whole lost
+piece and leave a retained equipped stack in place when splitting.
+`Player_Inventory.cs` lines 396–415 call `DequipItemFromSet` after the
+Unwield sound and before DeleteObject. `Player_Spells.cs` lines 142–185
+and `WorldObject_Set.cs` lines 149–182 compare the old and new tiers by
+spell ID, dispel by spell and set, and cast newly active effects from the
+last remaining member in equipment order. Item mana does not gate this
+comparison. The first member determines whether the tier uses levels or
+piece count.
+
+BetterACE applies these changes to a candidate player registry in loss
+order before deriving restored vital maxima. When a shared spell would
+keep a removed caster, BetterACE also moves that spell to the last
+remaining member, preserving its layer and timing. This avoids a stale
+caster at login (see ACE `Player_Spells.cs` lines 535–589). The death
+save checks the private spell changes against equipped set IDs and the
+final permanent rows. Only a matching receipt publishes the new state.
+Observers see the dequip without the owner's private spell changes.
+
+Run `cargo test -p bace-simulation --lib equipment_set` for the compiled
+ACE tier vectors. The death suites above exercise the retail set 5
+transition from four pieces (2575, 2572) to three (2575, 2579), using
+synthetic modifiers to test vital restoration. They also cover sequential
+Destroy and Slippery losses, level-based tiers, identical spell IDs from
+different sets, save validation and private message ordering. The death
+path supports player-targeted set spells. It rejects a newly activated
+item-targeted set effect, which was absent from the reviewed retail set
+definitions.
