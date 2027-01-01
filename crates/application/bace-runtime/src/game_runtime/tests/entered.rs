@@ -16,6 +16,7 @@ mod client;
 mod comparison;
 #[path = "entered/door_switches.rs"]
 mod door_switches;
+mod exchange;
 mod flight;
 #[path = "entered/healing.rs"]
 mod healing;
@@ -876,8 +877,12 @@ async fn seed_trade_funds(
         panic!("trade fixture currency template missing");
     };
     let mut state: bace_content::WeenieV1 = bace_content_tools::decode(record.bytes()).unwrap();
-    for (property, value) in [(12, 100), (19, 100)] {
-        crate::game_inventory::set(&mut state.properties.ints, property, value);
+    // The writing fixture uses this same dynamic placement for a native
+    // blank book and preserves its non-stack qualities.
+    if state.weenie_type != 8 {
+        for (property, value) in [(12, 100), (19, 100)] {
+            crate::game_inventory::set(&mut state.properties.ints, property, value);
+        }
     }
     let entity = EntitySaveV1 {
         object_id: id,

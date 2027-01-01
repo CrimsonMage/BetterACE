@@ -1,0 +1,480 @@
+//! Two-party routing only. Bindings come from authenticated sessions. The
+//! simulation owns negotiation state, placement eligibility and settlement.
+use super::*;
+use crate::placement_saves::PendingPlacementSave;
+use bace_simulation::{
+    ExchangeAction as A, ExchangeCommand, ExchangeDecision as D, ExchangeNotice as N,
+    InventoryTicket,
+};
+use bace_wire::{InventoryAction as Input, opcode::GameActionType as Op};
+use std::time::Instant;
+
+mod output;
+mod save;
+
+#[derive(Clone, Copy)]
+struct Pair {
+    keys: [SessionKey; 2],
+    parties: [CharacterBinding; 2],
+}
+impl Pair {
+    fn ids(self) -> [u32; 2] {
+        self.parties.map(|p| p.actor.0)
+    }
+    fn orient(mut self, key: SessionKey) -> Self {
+        if self.keys[0] != key {
+            self.keys.swap(0, 1);
+            self.parties.swap(0, 1);
+        }
+        self
+    }
+}
+struct Window {
+    pair: Pair,
+    check: Instant,
+    // Items described to the opposite participant for this trade only.
+    previews: BTreeMap<EntityId, SessionKey>,
+}
+#[derive(Default)]
+pub(super) struct Runtime {
+    windows: VecDeque<Window>,
+    pending: Option<Box<Work>>,
+}
+
+impl Runtime {
+    pub(super) fn active(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(super) fn contains(&self, key: SessionKey) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.pair.keys.contains(&key))
+    }
+    pub(super) fn route(&mut self, outcome: &InventoryOutcome) -> bool {
+        if let Some(w) = self.pending.as_mut()
+            && w.awaiting
+            && w.correlation == outcome.correlation
+        {
+            w.awaiting = false;
+            w.outcome = Some(outcome.result.clone());
+            return true;
+        }
+        false
+    }
+}
+
+struct Settlement {
+    ticket: InventoryTicket,
+    transfers: Vec<(EntityId, EntityId)>,
+    burden: [u64; 2],
+    save: PendingPlacementSave,
+    submitted: bool,
+    retry: Option<Instant>,
+}
+struct Work {
+    pair: Pair,
+    sequence: u32,
+    action: A,
+    correlation: u64,
+    cold: Option<Job<Result<cold::Prepared, String>>>,
+    prepared: Option<cold::Prepared>,
+    model: Option<crate::player_entry::PreparedEntryModel>,
+    request: Option<A>,
+    awaiting: bool,
+    outcome: Option<Result<InventoryDecision, InventoryRejection>>,
+    reserved: bool,
+    settling: bool,
+    settlement: Option<Box<Settlement>>,
+    notice: Option<N>,
+    sent: usize,
+}
+impl Work {
+    fn new(pair: Pair, sequence: u32, action: A, correlation: u64) -> Self {
+        Self {
+            pair,
+            sequence,
+            request: Some(action.clone()),
+            action,
+            correlation,
+            cold: None,
+            prepared: None,
+            model: None,
+            awaiting: false,
+            outcome: None,
+            reserved: false,
+            settling: false,
+            settlement: None,
+            notice: None,
+            sent: 0,
+        }
+    }
+}
+impl GameRuntime {
+    pub(in crate::game_runtime) fn handle_exchange_message(
+        &mut self,
+        key: SessionKey,
+        message: &ReceivedMessage,
+    ) -> Result<InventoryIngress, String> {
+        use InventoryIngress as I;
+        let Ok(envelope) =
+            bace_wire::GameActionEnvelope::decode(&message.bytes, self.limits.message_bytes)
+        else {
+            return Ok(I::Unsupported);
+        };
+        if !matches!(
+            envelope.action,
+            Op::GiveObjectRequest
+                | Op::OpenTradeNegotiations
+                | Op::CloseTradeNegotiations
+                | Op::AddToTrade
+                | Op::AcceptTrade
+                | Op::DeclineTrade
+                | Op::ResetTrade
+        ) {
+            return Ok(I::Unsupported);
+        }
+        let decoded = bace_wire::InventoryRequest::decode(
+            envelope.action,
+            envelope.payload,
+            self.limits.message_bytes,
+            0,
+        )
+        .map_err(|e| format!("exchange decode: {e:?}"))?;
+        let (target, action) = match decoded.action {
+            Input::Give {
+                target_id,
+                item_id,
+                amount,
+            } => (
+                Some(target_id),
+                A::Give {
+                    item: EntityId(item_id),
+                    amount: u32::try_from(amount).unwrap_or(0),
+                    fresh: None,
+                },
+            ),
+            Input::OpenTrade(id) => (Some(id), A::Open),
+            Input::AddToTrade { item_id, .. } => (None, A::Add(EntityId(item_id))),
+            Input::AcceptTrade(_) => (None, A::Accept),
+            Input::CloseTrade => (None, A::Close),
+            Input::ResetTrade => (None, A::Reset),
+            Input::DeclineTrade => (None, A::Decline),
+            _ => return Ok(I::Unsupported),
+        };
+        let Some((_, sender)) = self.players.entered_bindings().find(|(k, _)| *k == key) else {
+            return Ok(I::Unsupported);
+        };
+        let pair = if let Some(id) = target {
+            let Some((other, recipient)) = self
+                .players
+                .entered_bindings()
+                .find(|(_, b)| b.actor.0 == id)
+            else {
+                // GiveObjectRequest to an NPC belongs to the NPC interaction handler.
+                return Ok(I::Unsupported);
+            };
+            if key == other || !self.visibility.service.knows(key, recipient.actor) {
+                if self.network_output.len() >= self.limits.messages {
+                    return Ok(I::Blocked);
+                }
+                if let A::Give { item, .. } = action {
+                    self.project_inventory_rejection(key, sender, item, "invalid gift target")?
+                }
+                return Ok(I::Accepted);
+            }
+            Pair {
+                keys: [key, other],
+                parties: [sender, recipient],
+            }
+        } else {
+            let Some(w) = self
+                .inventory
+                .exchange
+                .windows
+                .iter()
+                .find(|w| w.pair.keys.contains(&key))
+            else {
+                return Ok(if self.inventory.exchange.contains(key) {
+                    I::Blocked
+                } else {
+                    I::Accepted
+                });
+            };
+            w.pair.orient(key)
+        };
+        if self.inventory.exchange.active()
+            || pair.keys.iter().any(|k| self.inventory_ingress_blocked(*k))
+        {
+            return Ok(I::Blocked);
+        }
+        let mut work = Work::new(pair, message.sequence, action, self.token()?);
+        if let A::Give { item, .. } | A::Add(item) = work.action {
+            if let Some(source) = self.online_saves.inventory_baseline(sender.actor.0, item.0) {
+                let source = source.entity.state.clone();
+                let stack = source
+                    .properties
+                    .ints
+                    .iter()
+                    .find(|p| p.id == 12)
+                    .map_or(1, |p| p.value);
+                let manifest = self.bootstrap.assets.clone();
+                work.cold = Some(
+                    if let A::Give { amount, .. } = work.action
+                        && amount > 0
+                        && (amount as i32) < stack
+                    {
+                        let context = ActionContext {
+                            actor: sender.actor,
+                            account: sender.account,
+                            session: sender.session,
+                            sequence: message.sequence,
+                        };
+                        let request = InventoryRequest::SplitToContainer {
+                            item,
+                            container: pair.parties[1].actor,
+                            placement: 0,
+                            amount: amount as i32,
+                        };
+                        Box::pin(cold::prepare_split(
+                            self.bootstrap.store.clone(),
+                            self.bootstrap.pack.generation.clone(),
+                            manifest,
+                            context,
+                            request,
+                            source,
+                        ))
+                    } else {
+                        Box::pin(async move {
+                            tokio::task::spawn_blocking(move || {
+                                let mut assets =
+                                    crate::region_activation::VerifiedRegionAssets::open(
+                                        &manifest,
+                                    )?;
+                                let mut result = cold::Prepared::ordinary();
+                                result.appearance =
+                                    Some(assets.prepare_entry_appearance(&[&source])?);
+                                Ok(result)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())?
+                        })
+                    },
+                );
+            } else {
+                work.notice = Some(N::Refused(0x450));
+            }
+        }
+        self.inventory.exchange.pending = Some(Box::new(work));
+        Ok(I::Accepted)
+    }
+}
+
+impl GameRuntime {
+    fn endpoint_online(&self, pair: Pair, i: usize) -> bool {
+        self.sessions.get(&pair.keys[i]).is_some_and(|s| {
+            !s.disconnected
+                && !s.terminated
+                && s.loading
+                    .as_ref()
+                    .is_some_and(|l| l.loaded.binding == pair.parties[i])
+        }) && self.players.entered(pair.parties[i].actor)
+    }
+    pub(super) fn poll_exchange(&mut self) -> Result<(), String> {
+        let mut work = if let Some(work) = self.inventory.exchange.pending.take() {
+            work
+        } else {
+            let now = Instant::now();
+            let Some(window) = self.inventory.exchange.windows.front() else {
+                return Ok(());
+            };
+            if !self.draining && now < window.check {
+                return Ok(());
+            }
+            let pair = window.pair;
+            let close = self.draining || (0..2).any(|i| !self.endpoint_online(pair, i));
+            let mut window = self
+                .inventory
+                .exchange
+                .windows
+                .pop_front()
+                .expect("observed window");
+            window.check = now + Duration::from_millis(500);
+            self.inventory.exchange.windows.push_back(window);
+            Box::new(Work::new(
+                pair,
+                0,
+                if close { A::Close } else { A::Check },
+                self.token()?,
+            ))
+        };
+        let result = self.advance_exchange(&mut work);
+        if !matches!(result, Ok(true)) {
+            self.inventory.exchange.pending = Some(work)
+        }
+        result.map(|_| ())
+    }
+    fn advance_exchange(&mut self, w: &mut Work) -> Result<bool, String> {
+        if w.awaiting {
+            return Ok(false);
+        }
+        if w.cold.is_some() {
+            let Some(prepared) = ready(&mut w.cold) else {
+                return Ok(false);
+            };
+            if let Err(reason) = prepared.and_then(|p| self.exchange_model(w, p)) {
+                self.diagnostic("warn", "game.exchange_prepare", &reason);
+                w.notice = Some(N::Refused(0x450));
+            }
+        }
+        if let Some(outcome) = w.outcome.take() {
+            match outcome {
+                Ok(InventoryDecision::Exchange(decision)) => match *decision {
+                    D::Notice(n) => w.notice = Some(n),
+                    D::Pending {
+                        ticket,
+                        transfers,
+                        burden,
+                    } => {
+                        let id = ticket.operation;
+                        match self.freeze_exchange(w, ticket, transfers, burden) {
+                            Ok(settlement) => w.settlement = Some(Box::new(settlement)),
+                            Err(reason) => {
+                                self.diagnostic("warn", "game.exchange_freeze", &reason);
+                                w.request = Some(A::Reject(id));
+                                w.settling = true;
+                            }
+                        }
+                    }
+                },
+                Err(e) if !w.settling => {
+                    self.diagnostic("warn", "game.exchange_rejected", &format!("{e:?}"));
+                    w.notice = Some(match e {
+                        InventoryRejection::Attuned | InventoryRejection::ActivePet => {
+                            N::Refused(0x426)
+                        }
+                        InventoryRejection::OutOfRange | InventoryRejection::Obstructed => {
+                            N::Refused(0x44e)
+                        }
+                        InventoryRejection::NotBound if matches!(w.action, A::Close | A::Check) => {
+                            N::Closed
+                        }
+                        _ => N::Refused(0x450),
+                    });
+                }
+                other => {
+                    let error = format!("invalid exchange owner receipt: {other:?}");
+                    w.outcome = Some(other);
+                    return Err(error);
+                }
+            }
+        }
+        if let Some(n) = w.notice {
+            if w.reserved {
+                if n == N::Committed {
+                    let mut rows = w
+                        .settlement
+                        .as_ref()
+                        .ok_or("missing exchange settlement")?
+                        .save
+                        .operation()
+                        .snapshots
+                        .clone();
+                    for row in &mut rows {
+                        row.expected_version += 1
+                    }
+                    self.online_saves
+                        .finish_critical_for(&w.pair.ids(), &rows)?;
+                } else {
+                    self.online_saves.cancel_critical(&w.pair.ids())?;
+                }
+                w.reserved = false;
+            }
+            return self.project_exchange(w, n);
+        }
+        if w.settlement.is_some() && !w.settling {
+            let Some(action) = self.poll_exchange_save(w)? else {
+                return Ok(false);
+            };
+            w.request = Some(action);
+            w.settling = true;
+        }
+        if !w.settling
+            && !matches!(w.action, A::Close | A::Check)
+            && (0..2).any(|i| !self.endpoint_online(w.pair, i))
+        {
+            w.notice = Some(N::Refused(0x450));
+            return Ok(false);
+        }
+        if !w.reserved && matches!(w.action, A::Give { .. } | A::Accept) {
+            let ids = w.pair.ids();
+            match self.online_saves.critical_ready(&ids) {
+                Ok(false) => return Ok(false),
+                Ok(true) => {
+                    self.online_saves.begin_critical(&ids)?;
+                    w.reserved = true
+                }
+                Err(_) => {
+                    w.notice = Some(N::Refused(0x450));
+                    return Ok(false);
+                }
+            }
+        }
+        let command = InventoryCommand {
+            correlation: w.correlation,
+            kind: InventoryCommandKind::Exchange(Box::new(ExchangeCommand {
+                parties: w.pair.parties,
+                sequence: w.sequence,
+                action: w
+                    .request
+                    .as_ref()
+                    .ok_or("missing exchange request")?
+                    .clone(),
+            })),
+        };
+        match self
+            .simulation
+            .input()
+            .try_submit(Command::Inventory(Box::new(command)))
+        {
+            Ok(()) => {
+                w.request = None;
+                w.awaiting = true;
+            }
+            Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => {
+                return Err("exchange simulation owner closed".into());
+            }
+        }
+        Ok(false)
+    }
+    fn exchange_model(&self, w: &mut Work, p: cold::Prepared) -> Result<(), String> {
+        let (A::Give { item, .. } | A::Add(item)) = w.action else {
+            return Err("exchange source action missing".into());
+        };
+        let state = if let Some(stack) = &p.fresh {
+            let Some(A::Give { fresh, .. }) = &mut w.request else {
+                return Err("unexpected exchange split".into());
+            };
+            *fresh = Some(stack.item.clone());
+            &stack.frozen.entity.state
+        } else {
+            &self
+                .online_saves
+                .inventory_baseline(w.pair.ids()[0], item.0)
+                .ok_or("missing exchange source")?
+                .entity
+                .state
+        };
+        let character = self
+            .character_assets
+            .as_ref()
+            .ok_or("missing character assets")?;
+        let appearance = p.appearance.as_ref().ok_or("missing exchange appearance")?;
+        w.model = Some(crate::player_entry::prepare_item_model(
+            state,
+            &appearance.borrowed(character.char_gen()),
+        )?);
+        w.prepared = Some(p);
+        Ok(())
+    }
+}

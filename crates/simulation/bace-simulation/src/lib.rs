@@ -65,6 +65,9 @@ mod inventory;
 mod inventory_commands;
 mod inventory_equipment;
 pub use inventory::{InventoryReceipt, InventoryTicket};
+pub use inventory_commands::exchange::{
+    ExchangeAction, ExchangeCommand, ExchangeDecision, ExchangeNotice,
+};
 pub use inventory_commands::{
     InventoryCommand, InventoryCommandKind, InventoryDecision, InventoryInspection,
     InventoryLivePrepared, InventoryMotion, InventoryOperation, InventoryOutcome,

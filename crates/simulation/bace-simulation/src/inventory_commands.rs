@@ -1,4 +1,5 @@
 //! Trusted immutable inventory inputs and correlated single-owner decisions.
+pub mod exchange;
 use crate::{InventoryReceipt, InventoryTicket, PreparedStackDrop};
 use bace_gameplay_api::{
     ActionContext, CharacterBinding, GeneratorLocation, InventoryRejection, InventoryRequest,
@@ -21,6 +22,13 @@ pub struct InventoryCommand {
     pub kind: InventoryCommandKind,
 }
 pub enum InventoryCommandKind {
+    WriteItem {
+        binding: CharacterBinding,
+        sequence: u32,
+        item: EntityId,
+        revision: u64,
+    },
+    Exchange(Box<exchange::ExchangeCommand>),
     Propose(Box<InventoryPreparedRequest>),
     /// Live contained-only ingress; ancestry and unequipped state are rechecked by the owner.
     ProposeOwned(Box<InventoryPreparedRequest>),
@@ -60,6 +68,8 @@ pub struct InventoryOperation {
 }
 #[derive(Clone, Debug)]
 pub enum InventoryDecision {
+    Writing(Box<InventoryTicket>),
+    Exchange(Box<exchange::ExchangeDecision>),
     Proposed(Box<InventoryOperation>),
     Inspected(Box<InventoryInspection>),
     EquipmentPrepared(Box<InventoryOperation>),
@@ -77,6 +87,13 @@ impl InventoryCommand {
     pub fn valid_bounds(&self) -> bool {
         self.correlation != 0
             && match &self.kind {
+                InventoryCommandKind::Exchange(c) => c.bounded(),
+                InventoryCommandKind::WriteItem {
+                    binding,
+                    item,
+                    revision,
+                    ..
+                } => binding.actor.0 != 0 && item.0 != 0 && *revision != 0,
                 InventoryCommandKind::Propose(p) | InventoryCommandKind::ProposeOwned(p) => {
                     p.context.actor.0 != 0
                         && p.context.actor == p.authority.actor

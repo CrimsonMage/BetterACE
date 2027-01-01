@@ -567,18 +567,24 @@ impl GameRuntime {
                         return Err(NetworkEvent::Message { key, message });
                     }
                 }
-                match self.handle_npc_message(key, &message) {
-                    Ok(inventory::InventoryIngress::Accepted) => return Ok(()),
-                    Ok(inventory::InventoryIngress::Blocked) => {
-                        return Err(NetworkEvent::Message { key, message });
-                    }
-                    Ok(inventory::InventoryIngress::Unsupported) => {}
-                    Err(error) => {
-                        self.sessions
-                            .get_mut(&key)
-                            .expect("retained session")
-                            .failure = Some(error);
-                        return Err(NetworkEvent::Message { key, message });
+                for handler in [
+                    Self::handle_book_message,
+                    Self::handle_exchange_message,
+                    Self::handle_npc_message,
+                ] {
+                    match handler(self, key, &message) {
+                        Ok(inventory::InventoryIngress::Accepted) => return Ok(()),
+                        Ok(inventory::InventoryIngress::Blocked) => {
+                            return Err(NetworkEvent::Message { key, message });
+                        }
+                        Ok(inventory::InventoryIngress::Unsupported) => {}
+                        Err(error) => {
+                            self.sessions
+                                .get_mut(&key)
+                                .expect("retained session")
+                                .failure = Some(error);
+                            return Err(NetworkEvent::Message { key, message });
+                        }
                     }
                 }
                 match self.handle_appraisal_message(key, &message) {

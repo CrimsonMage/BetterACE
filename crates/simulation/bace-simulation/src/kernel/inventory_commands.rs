@@ -1,8 +1,10 @@
 //! Inventory request/receipt lane; immutable proposals remain owned until adoption.
 mod corpse_decay;
 mod equipment;
+mod exchange;
 mod live;
 mod requirements;
+mod writing;
 use super::*;
 use crate::{
     InventoryCommand, InventoryCommandKind, InventoryDecision, InventoryOperation,
@@ -30,6 +32,9 @@ enum ProposalScope<'a> {
     Constructed,
 }
 pub(super) struct InventoryCommands {
+    writing: std::collections::BTreeSet<u64>,
+    trades: bace_economy::trading::Trades,
+    exchange_holds: BTreeMap<u64, ([CharacterBinding; 2], bool)>,
     pending: BTreeMap<u64, InventoryOperation>,
     equipment: BTreeMap<u64, std::sync::Arc<crate::PreparedEquipmentPhysical>>,
     equipment_stances: BTreeMap<u64, EquipmentStance>,
@@ -40,9 +45,14 @@ pub(super) struct InventoryCommands {
 impl InventoryCommands {
     pub(super) fn owns(&self, operation: u64) -> bool {
         self.pending.contains_key(&operation)
+            || self.exchange_holds.contains_key(&operation)
+            || self.writing.contains(&operation)
     }
     pub(super) fn new(capacity: usize) -> Self {
         Self {
+            trades: Default::default(),
+            exchange_holds: BTreeMap::new(),
+            writing: Default::default(),
             pending: BTreeMap::new(),
             equipment: BTreeMap::new(),
             equipment_stances: BTreeMap::new(),
@@ -73,7 +83,9 @@ impl Kernel {
         Ok(())
     }
     pub fn has_inventory_command_state(&self) -> bool {
-        !self.inventory_commands.live.is_empty()
+        !self.inventory_commands.exchange_holds.is_empty()
+            || !self.inventory_commands.writing.is_empty()
+            || !self.inventory_commands.live.is_empty()
             || !self.inventory_commands.equipment_stances.is_empty()
             || !self.inventory_commands.pending.is_empty()
             || !self.inventory_commands.outcomes.is_empty()
@@ -106,6 +118,15 @@ impl Kernel {
         command: InventoryCommandKind,
     ) -> Result<InventoryDecision, E> {
         match command {
+            InventoryCommandKind::WriteItem {
+                binding,
+                sequence,
+                item,
+                revision,
+            } => self.reserve_writing(binding, sequence, item, revision),
+            InventoryCommandKind::Exchange(command) => self
+                .exchange_command(*command)
+                .map(|d| InventoryDecision::Exchange(Box::new(d))),
             InventoryCommandKind::ProposeEquipment(p) => {
                 self.prepare_inventory_equipment(correlation, *p)
             }
@@ -159,6 +180,11 @@ impl Kernel {
                 .prepare_inventory_operation(*request)
                 .map(|p| InventoryDecision::Proposed(Box::new(p))),
             InventoryCommandKind::Commit(receipt) => {
+                if self.inventory_commands.writing.contains(&receipt.operation) {
+                    let ticket = self.confirm_inventory_committed_inner(&receipt)?;
+                    self.inventory_commands.writing.remove(&receipt.operation);
+                    return Ok(InventoryDecision::Committed(ticket));
+                }
                 let operation = self
                     .inventory_commands
                     .pending
@@ -211,6 +237,11 @@ impl Kernel {
                 Ok(InventoryDecision::Committed(ticket))
             }
             InventoryCommandKind::Reject { operation } => {
+                if self.inventory_commands.writing.contains(&operation) {
+                    self.reject_inventory_inner(operation)?;
+                    self.inventory_commands.writing.remove(&operation);
+                    return Ok(InventoryDecision::Rejected { operation });
+                }
                 if !self.inventory_commands.pending.contains_key(&operation) {
                     return Err(E::InvalidState);
                 }

@@ -7,6 +7,7 @@ use bace_types::EntityId;
 use bace_wire::{InventoryEvent, ObjectCodecLimits, ObjectControl, ObjectDescription};
 use std::collections::{BTreeMap, BTreeSet};
 pub enum InventoryProjection<'a> {
+    Book(bace_wire::BookEvent<'a>),
     Skill(bace_gameplay_api::ProgressionProjection),
     FullAttributeOrVital(bace_gameplay_api::ProgressionProjection),
     PrivateProperty {
@@ -507,6 +508,11 @@ impl EventSequencer {
                         }
                         .encode()?,
                     )
+                }
+                InventoryProjection::Book(event) => {
+                    let bytes = event.encode(binding.actor.0, next, limits.max_message_bytes)?;
+                    next = next.wrapping_add(1);
+                    (9, bytes)
                 }
                 InventoryProjection::Event(event) => {
                     let bytes =

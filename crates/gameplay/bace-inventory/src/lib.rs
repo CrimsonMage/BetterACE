@@ -59,3 +59,7 @@ pub use vendor_purchase::{
     propose_housing_checkout, propose_vendor_purchase, propose_vendor_sale,
     select_vendor_currency_debits,
 };
+
+mod exchange;
+pub use exchange::{ExchangeOffer, ExchangePlan};
+pub mod books;

@@ -434,6 +434,10 @@ dependencies = [
 [[package]]
 name = "bace-economy"
 version = "0.1.0"
+dependencies = [
+ "bace-gameplay-api",
+ "bace-types",
+]
 
 [[package]]
 name = "bace-emotes"
@@ -509,6 +513,7 @@ dependencies = [
 name = "bace-inventory"
 version = "0.1.0"
 dependencies = [
+ "bace-content",
  "bace-gameplay-api",
  "bace-types",
 ]

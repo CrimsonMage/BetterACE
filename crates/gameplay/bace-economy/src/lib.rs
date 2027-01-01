@@ -14,3 +14,5 @@ pub use vendor_stock::{
     VendorLazyStockProposal, VendorStock, VendorStockError, VendorStockItem, VendorStockProposal,
     VendorStockReceipt, VendorStockWithdrawal,
 };
+
+pub mod trading;

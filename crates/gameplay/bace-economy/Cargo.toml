@@ -11,3 +11,5 @@ description = "Vendors, currencies and player trading"
 workspace = true
 
 [dependencies]
+bace-gameplay-api.workspace = true
+bace-types.workspace = true

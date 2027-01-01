@@ -158,6 +158,12 @@ impl Inventory {
     pub(crate) fn item(&self, id: EntityId) -> Option<&InventoryItem> {
         self.items.get(&id)
     }
+    /// Negotiation flags are live-only and never advance a saved revision.
+    pub(crate) fn set_trade_reserved(&mut self, id: EntityId, reserved: bool) {
+        if let Some(item) = self.items.get_mut(&id) {
+            item.trade_reserved = reserved;
+        }
+    }
     pub(crate) fn container(&self, id: EntityId) -> Option<&InventoryContainer> {
         self.containers.get(&id)
     }
@@ -614,6 +620,13 @@ impl Inventory {
     ) -> Result<u64, Error> {
         if !self.can_accept() {
             return Err(Error::Capacity);
+        }
+        if proposal
+            .participants
+            .iter()
+            .any(|(id, _)| self.items.get(id).is_some_and(|i| i.trade_reserved))
+        {
+            return Err(Error::TradeReserved);
         }
         self.equipment_after(&proposal.changes)?;
         let additions = proposal

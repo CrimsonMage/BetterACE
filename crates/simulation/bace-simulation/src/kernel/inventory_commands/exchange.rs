@@ -1,0 +1,354 @@
+//! Session-fenced player gifts and negotiated trades. The shared placement
+//! journal owns the atomic write, the simulation owns offers and both bags.
+use super::*;
+use crate::{ExchangeAction as A, ExchangeCommand, ExchangeDecision as D, ExchangeNotice as N};
+use bace_economy::trading::{Offer, TradeError};
+use bace_inventory::{ExchangeOffer, InventoryView};
+
+impl Kernel {
+    fn release_offers(&mut self, parties: [CharacterBinding; 2]) -> Result<(), E> {
+        for id in self
+            .inventory_commands
+            .trades
+            .offered_items(parties)
+            .map_err(|_| E::NotBound)?
+        {
+            self.inventory.set_trade_reserved(id, false);
+        }
+        Ok(())
+    }
+    fn exchange_reach(&self, parties: [CharacterBinding; 2]) -> Result<(), E> {
+        let [a, b] = parties.map(|p| p.actor);
+        let (cell, from) = self.world.actor_state(a).map_err(|_| E::MissingGeometry)?;
+        let (other, _) = self.world.actor_state(b).map_err(|_| E::MissingGeometry)?;
+        if cell != other && !matches!(self.world.cells_share_visibility(cell, other), Ok(true)) {
+            return Err(E::OutOfRange);
+        }
+        let (to, _) = self
+            .world
+            .actor_in_frame(b, cell)
+            .map_err(|_| E::MissingGeometry)?;
+        let shape = |id| {
+            self.world
+                .body(id)
+                .ok()
+                .and_then(|body| body.collision_shape())
+                .ok_or(E::MissingGeometry)
+        };
+        let first = shape(a)?;
+        let second = shape(b)?;
+        let radius = |s: &bace_physics::CollisionShape| {
+            s.nominal_radius().unwrap_or_else(|| s.horizontal_radius())
+        };
+        let start = from.position();
+        // GDLE TradeManager.CheckDistance uses one metre between surfaces.
+        let allowed = radius(first) + radius(second) + 1.;
+        if (to - start).length_squared() >= allowed * allowed {
+            return Err(E::OutOfRange);
+        }
+        let mid = |h| bace_geometry::Vec3::new(0., 0., h * 0.5);
+        if !matches!(
+            self.world.segment_clear(
+                cell,
+                start + mid(first.height()),
+                to + mid(second.height()),
+                Some(b.0),
+            ),
+            Ok(true)
+        ) {
+            return Err(E::Obstructed);
+        }
+        Ok(())
+    }
+
+    pub(super) fn exchange_command(&mut self, command: ExchangeCommand) -> Result<D, E> {
+        let ExchangeCommand {
+            parties,
+            sequence,
+            action,
+        } = command;
+        let [actor, peer] = parties.map(|b| b.actor);
+        let notice = |value| Ok(D::Notice(value));
+        let settling = match &action {
+            A::Commit(r) => Some(r.operation),
+            A::Reject(id) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = settling {
+            let &(held, trade) = self
+                .inventory_commands
+                .exchange_holds
+                .get(&id)
+                .ok_or(E::InvalidState)?;
+            if held != parties || (trade && !self.inventory_commands.trades.paired(parties)) {
+                return Err(E::OwnershipMismatch);
+            }
+            let outcome = if let A::Commit(receipt) = action {
+                self.confirm_inventory_committed_inner(&receipt)?;
+                N::Committed
+            } else {
+                self.reject_inventory_inner(id)?;
+                N::RolledBack
+            };
+            self.inventory_commands.exchange_holds.remove(&id);
+            if trade {
+                self.inventory_commands
+                    .trades
+                    .reset(parties)
+                    .expect("held trade validated");
+            }
+            return notice(outcome);
+        }
+        if self
+            .inventory_commands
+            .exchange_holds
+            .values()
+            .any(|(pair, _)| pair.iter().any(|p| parties.contains(p)))
+        {
+            return Err(E::DurabilityPending);
+        }
+        if let A::Close = action {
+            self.release_offers(parties)?;
+            self.inventory_commands
+                .trades
+                .close(parties)
+                .map_err(|_| E::OwnershipMismatch)?;
+            return notice(N::Closed);
+        }
+        let is_gift = matches!(action, A::Give { .. });
+        let request = matches!(action, A::Open | A::Give { .. });
+        if !request && !self.inventory_commands.trades.paired(parties) {
+            return Err(E::NotBound);
+        }
+        let valid = parties.iter().all(|b| {
+            self.characters.entered_binding(b.actor) == Some(*b)
+                && !self.world.is_in_portal_transit(b.actor)
+                && !self.world.actor_region_dormant(b.actor)
+                && !self.player_death_pending(b.actor)
+                && self
+                    .world
+                    .combatant(b.actor)
+                    .is_some_and(|c| c.health() > 0)
+                && !self.social_presence(b.actor).is_some_and(|p| p.olthoi)
+        });
+        let peace = is_gift
+            || parties
+                .iter()
+                .all(|b| self.world.combatant(b.actor).is_some_and(|c| c.mode() == 1));
+        let reach = self.exchange_reach(parties);
+        if !valid || !peace || reach.is_err() {
+            if !request {
+                self.release_offers(parties)?;
+                self.inventory_commands
+                    .trades
+                    .close(parties)
+                    .map_err(|_| E::NotBound)?;
+                return notice(N::Closed);
+            }
+            if !valid {
+                return Err(E::AccessDenied);
+            }
+            if !peace {
+                return notice(N::Refused(0x455));
+            }
+            reach?;
+        }
+        if matches!(action, A::Check) {
+            return notice(N::Unchanged);
+        }
+        let [sender, recipient] = parties;
+        self.characters
+            .authorize(
+                bace_gameplay_api::ActionContext {
+                    account: sender.account,
+                    session: sender.session,
+                    actor,
+                    sequence,
+                },
+                true,
+            )
+            .map_err(|_| E::StaleSequence)?;
+        let options = self
+            .character_ui(recipient.actor)
+            .ok_or(E::NotBound)?
+            .options1;
+        if is_gift && options & 0x40 == 0 {
+            return Err(E::AccessDenied);
+        }
+        if matches!(action, A::Open) {
+            if options & 0x20000 != 0 {
+                return notice(N::Refused(0x44c));
+            }
+            return notice(
+                if self
+                    .inventory_commands
+                    .trades
+                    .open(parties, self.inventory_commands.capacity)
+                    .is_err()
+                {
+                    N::Refused(0x44f)
+                } else {
+                    N::Opened
+                },
+            );
+        }
+        if matches!(action, A::Reset | A::Decline) {
+            if matches!(action, A::Reset) {
+                self.release_offers(parties)?;
+                self.inventory_commands
+                    .trades
+                    .reset(parties)
+                    .map_err(|_| E::NotBound)?;
+                return notice(N::Reset);
+            }
+            self.inventory_commands
+                .trades
+                .decline(parties)
+                .map_err(|_| E::NotBound)?;
+            return notice(N::Declined);
+        }
+        if parties.iter().any(|p| {
+            let id = p.actor;
+            self.inventory.reserved(id)
+                || self.characters.reserved(id)
+                || self.npcs.reserved(id)
+                || self.housing.reserved(id)
+                || self.recall_busy(id)
+                || self.magic.busy(id)
+                || self.combat.active(id)
+                || self.equipment_mana_pending(id)
+                || self.world.motion_busy(id)
+                || self.portals.reserved(id)
+        }) {
+            return Err(E::Busy);
+        }
+        if is_gift
+            && (self.inventory_commands.trades.trading(actor)
+                || self.inventory_commands.trades.trading(peer))
+        {
+            return Err(E::TradeReserved);
+        }
+        self.prepare_inventory_time()?;
+        let mut items = Vec::new();
+        let mut containers = Vec::new();
+        for id in [actor, peer] {
+            containers.push(*self.inventory.container(id).ok_or(E::MissingContainer)?);
+            for item in self.inventory.owned_items(id) {
+                if items.len() >= 2046 {
+                    return Err(E::Capacity);
+                }
+                items.push(item.clone());
+                if item.is_container {
+                    containers.push(
+                        *self
+                            .inventory
+                            .container(item.id)
+                            .ok_or(E::MissingContainer)?,
+                    );
+                }
+            }
+        }
+        let view = InventoryView {
+            items: &items,
+            containers: &containers,
+        };
+        let (offers, fresh) = match action {
+            A::Give {
+                item,
+                amount,
+                fresh,
+            } => {
+                if let Some(value) = fresh.as_ref() {
+                    self.validate_split_identity(value.id)?;
+                }
+                (
+                    [
+                        vec![view.exchange_offer(actor, item, Some(amount))?],
+                        vec![],
+                    ],
+                    fresh,
+                )
+            }
+            A::Add(item) => {
+                let offer = view.exchange_offer(actor, item, None)?;
+                if self.inventory.reserved(item) {
+                    return Err(E::Busy);
+                }
+                self.inventory_commands
+                    .trades
+                    .add(
+                        parties,
+                        Offer {
+                            item,
+                            revision: offer.revision,
+                            stack: offer.amount,
+                        },
+                    )
+                    .map_err(|_| E::TradeReserved)?;
+                self.inventory.set_trade_reserved(item, true);
+                return notice(N::Added(item));
+            }
+            A::Accept => match self.inventory_commands.trades.accept(parties) {
+                Ok(None) => return notice(N::Accepted),
+                Ok(Some(offers)) => (
+                    offers.map(|items| {
+                        items
+                            .into_iter()
+                            .map(|o| ExchangeOffer {
+                                item: o.item,
+                                revision: o.revision,
+                                amount: o.stack,
+                            })
+                            .collect()
+                    }),
+                    None,
+                ),
+                Err(TradeError::Empty) => return notice(N::Refused(0x459)),
+                _ => return Err(E::InvalidState),
+            },
+            _ => return Err(E::InvalidState),
+        };
+        // In one simulation turn swap the live offer locks for both parties'
+        // placement reservation. Failed preflight clears the whole window.
+        if !is_gift {
+            self.release_offers(parties)?;
+            for item in &mut items {
+                if offers.iter().flatten().any(|o| o.item == item.id) {
+                    item.trade_reserved = false;
+                }
+            }
+        }
+        let view = InventoryView {
+            items: &items,
+            containers: &containers,
+        };
+        let result = view
+            .propose_exchange([actor, peer], [&offers[0], &offers[1]], fresh)
+            .and_then(|plan| {
+                let operation = self
+                    .stage_inventory(actor, |inventory| inventory.reserve(actor, plan.proposal))?;
+                self.inventory.claim(operation)?;
+                self.inventory_commands
+                    .exchange_holds
+                    .insert(operation, (parties, !is_gift));
+                let ticket = self
+                    .inventory
+                    .pending_ticket(operation)
+                    .expect("just reserved")
+                    .clone();
+                Ok(D::Pending {
+                    ticket,
+                    transfers: plan.transfers,
+                    burden: plan.burden,
+                })
+            });
+        if result.is_err() && !is_gift {
+            self.inventory_commands
+                .trades
+                .reset(parties)
+                .map_err(|_| E::NotBound)?;
+            return notice(N::RolledBack);
+        }
+        result
+    }
+}

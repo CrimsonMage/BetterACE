@@ -1,9 +1,11 @@
 //! Retained inventory actions across owner proposal, immutable save, owner
 //! receipt and canonical reliable output admission.
+mod books;
 mod carried;
 mod cold;
 mod equipment;
 mod equipment_output;
+mod exchange;
 pub(super) mod output;
 mod physical;
 mod registration;
@@ -143,6 +145,8 @@ impl InventoryLane {
 }
 
 pub(super) struct InventoryRuntime {
+    writing: Option<Box<books::Writing>>,
+    exchange: exchange::Runtime,
     world: InventoryLane,
     equipment_lanes: [Option<Box<InventoryLane>>; MAX_PARALLEL_INVENTORY_LANES],
     equipment_queue: VecDeque<EquipmentIntent>,
@@ -156,6 +160,8 @@ impl InventoryRuntime {
     pub(super) fn new() -> Self {
         Self {
             world: InventoryLane::default(),
+            exchange: Default::default(),
+            writing: None,
             equipment_lanes: Default::default(),
             equipment_queue: VecDeque::new(),
             carried: Default::default(),
@@ -176,6 +182,8 @@ impl InventoryRuntime {
 
     pub(super) fn has_pending(&self) -> bool {
         self.carried.has_pending()
+            || self.exchange.active()
+            || self.writing.is_some()
             || !self.equipment_queue.is_empty()
             || self.unexpected.is_some()
             || self.lanes().any(|(_, lane)| lane.has_pending())
@@ -238,6 +246,12 @@ impl GameRuntime {
 
     pub(super) fn inventory_ingress_blocked(&self, key: SessionKey) -> bool {
         self.inventory.carried.contains(key)
+            || self.inventory.exchange.contains(key)
+            || self
+                .inventory
+                .writing
+                .as_ref()
+                .is_some_and(|w| w.key == key)
             || self.inventory.lanes().any(|(_, lane)| lane.contains(key))
             || self
                 .inventory
@@ -546,7 +560,12 @@ impl GameRuntime {
         let world = self.with_inventory_lane(LaneOwner::World, Self::poll_inventory_lane);
         let carried = self.poll_carried_inventory();
         let equipment = self.poll_equipment_lanes();
-        received.and(world).and(carried).and(equipment)
+        received
+            .and(world)
+            .and(carried)
+            .and(equipment)
+            .and(self.poll_exchange())
+            .and(self.poll_writing())
     }
 
     fn poll_equipment_lanes(&mut self) -> Result<(), String> {
@@ -605,6 +624,15 @@ impl GameRuntime {
             let Ok(outcome) = self.simulation.inventory_outcomes().try_recv() else {
                 break;
             };
+            if let Some(w) = self.inventory.writing.as_mut()
+                && w.accepts(&outcome)
+            {
+                w.receive(outcome);
+                continue;
+            }
+            if self.inventory.exchange.route(&outcome) {
+                continue;
+            }
             let outcome = match self
                 .inventory
                 .carried

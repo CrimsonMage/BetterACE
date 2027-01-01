@@ -161,7 +161,9 @@ pub use housing_input::{HousingAction, HousingRequest};
 mod channel_input;
 pub use channel_input::{ChannelAction, ChannelRequest};
 mod book_input;
+mod book_output;
 pub use book_input::{BookAction, BookRequest};
+pub use book_output::{BookChange, BookDescription, BookEntry, BookEvent};
 mod housing_output;
 pub use housing_output::{
     HAR_ALLEGIANCE_GUESTS, HAR_ALLEGIANCE_STORAGE, HAR_OPEN_HOUSE, HOUSE_BITFIELD_ACTIVE,
