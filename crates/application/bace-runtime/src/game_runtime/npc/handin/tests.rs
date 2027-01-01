@@ -166,6 +166,7 @@ async fn npc_use_completes_while_an_unrelated_hand_in_fails() {
                 source: other_npc,
                 item: EntityId(0x8005_7d42),
                 item_attunement: Some((1, 0)),
+                contents: Default::default(),
                 count: 1,
                 event: [1; 16],
                 operation: 2,
@@ -179,6 +180,7 @@ async fn npc_use_completes_while_an_unrelated_hand_in_fails() {
             pending: None,
             critical: false,
             committed: false,
+            coin_change: false,
             rows: vec![],
         },
     );

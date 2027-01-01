@@ -1,0 +1,140 @@
+//! ACE 47edade3 Player_Inventory.cs:217–249, 3417–3448.
+//! The private pack overlay enables AiAcceptEverything on a nearby NPC.
+use super::*;
+use bace_storage_codec::{ItemPlacementV2, ItemSaveV5, PackKey, PackLookup, PackRecord};
+use bace_wire::{GameEventEnvelope, opcode::GameEventType};
+
+fn accept_all_record() -> PackRecord {
+    let path = PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = bace_storage_codec::load_manifest(&path, Default::default())
+        .unwrap()
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    let key = PackKey {
+        namespace: 1,
+        id: 44895,
+    };
+    let PackLookup::Record(record) = generation.lookup(key).unwrap() else {
+        panic!("missing Alcott")
+    };
+    let mut alcott = bace_content_tools::decode(record.bytes()).unwrap();
+    alcott.properties.bools.retain(|p| p.id != 79);
+    alcott.properties.bools.push(bace_content::Property {
+        id: 79,
+        value: true,
+    });
+    alcott.properties.bools.sort_by_key(|p| p.id);
+    PackRecord {
+        key,
+        schema: 1,
+        value: Some(bace_content_tools::compile_template(&alcott).unwrap()),
+    }
+}
+
+fn transferred(client: &client::Client, start: usize, item: u32, to: u32, kind: u32) -> bool {
+    let fields = [item, to, 0, kind]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    client.messages[start..].iter().any(|m| {
+        GameEventEnvelope::decode(&m.bytes, 1024).is_ok_and(|event| {
+            event.event == GameEventType::InventoryPutObjInContainer && event.payload == fields
+        })
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn npc_pack_handin_removes_one_visible_bag_and_retires_contents() {
+    let (mut f, npc) = Box::pin(alcott_with_funds(vec![accept_all_record()], Some(273))).await;
+    let me = f.binding.actor;
+    let items = f.runtime.online_saves.inventory_baselines(me.0);
+    let bag = items.iter().find(|row| matches!(row.placement,Some(ItemPlacementV2::Contained {container, pack_slot:true, equipped:0,..}) if container == me.0)).unwrap().entity.object_id;
+    let coins = items
+        .iter()
+        .find(|i| {
+            i.entity.state.weenie_id == 273
+                && i.entity
+                    .state
+                    .properties
+                    .ints
+                    .iter()
+                    .any(|p| p.id == 12 && p.value == 100)
+        })
+        .unwrap()
+        .entity
+        .object_id;
+    drop(items);
+    let payload = |fields: [u32; 3]| {
+        fields
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    let start = f.client.messages.len();
+    send_action(
+        &mut f,
+        2,
+        GameActionType::PutItemInContainer,
+        &payload([coins, bag, 0]),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        poll_until(&mut f.runtime, &mut f.client, |runtime, client| {
+            assert_eq!(runtime.inventory_failure(f.key), None);
+            transferred(client, start, coins, bag, 0)
+        }),
+    )
+    .await
+    .expect("move stack into bag");
+    let start = f.client.messages.len();
+    send_action(
+        &mut f,
+        3,
+        GameActionType::GiveObjectRequest,
+        &payload([npc, bag, 1]),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        poll_until(&mut f.runtime, &mut f.client, |runtime, client| {
+            assert_eq!(runtime.npc_failure(), None);
+            transferred(client, start, bag, npc, 1)
+        }),
+    )
+    .await
+    .expect("give loaded bag to NPC");
+    let messages = &f.client.messages[start..];
+    let removed = messages
+        .iter()
+        .filter(|m| {
+            m.bytes
+                .starts_with(&GameMessageOpcode::InventoryRemoveObject.0.to_le_bytes())
+        })
+        .map(|m| u32::from_le_bytes(m.bytes[4..8].try_into().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(removed, [bag]);
+    for property in [5_u32, 20] {
+        assert!(
+            messages.iter().any(|m| m
+                .bytes
+                .starts_with(&GameMessageOpcode::PrivateUpdatePropertyInt.0.to_le_bytes())
+                && m.bytes[5..9] == property.to_le_bytes()),
+            "missing private Int {property}"
+        );
+    }
+    for id in [bag, coins] {
+        let row = f.runtime.bootstrap.store.load(id).await.unwrap().unwrap();
+        let durable = ItemSaveV5::decode_or_migrate(&row.bytes, None).unwrap();
+        assert_eq!(durable.placement, ItemPlacementV2::Removed);
+        assert!(f.runtime.online_saves.item_baseline(id).is_none());
+        assert!(
+            !f.runtime
+                .players
+                .replication(me)
+                .unwrap()
+                .item_properties
+                .contains_key(&EntityId(id))
+        );
+    }
+    f.shutdown().await;
+}

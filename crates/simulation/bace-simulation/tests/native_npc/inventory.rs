@@ -199,6 +199,7 @@ fn handin_request() -> bace_simulation::NpcHandInRequest {
         source: EntityId(2),
         item: EntityId(10),
         item_attunement: Some((1, 0)),
+        contents: Default::default(),
         count: 3,
         event: [55; 16],
         operation: 77,
@@ -487,7 +488,16 @@ fn auto_handin(
     allow_give: bool,
     categories: &[i32],
 ) -> (Kernel, bace_simulation::NpcHandInRequest) {
-    let mut k = kernel_with_handin_flags(16, true, 0., 2., [10; 3], allow_give, true);
+    handin_fixture(level, allow_give, categories, false)
+}
+
+fn handin_fixture(
+    level: i32,
+    allow_give: bool,
+    categories: &[i32],
+    pack: bool,
+) -> (Kernel, bace_simulation::NpcHandInRequest) {
+    let mut k = kernel_with_handin_flags(2048, true, 0., 2., [10; 3], allow_give, true);
     k.register_inventory_container(bace_inventory::InventoryContainer {
         id: EntityId(1),
         revision: 0,
@@ -502,6 +512,42 @@ fn auto_handin(
     .unwrap();
     let mut stack = item();
     stack.attuned = level > 0;
+    if pack {
+        for (id, parent) in [(10, 1), (11, 10)] {
+            k.register_inventory_item(InventoryItem {
+                id: EntityId(id),
+                is_container: true,
+                pack_slot: true,
+                stack: 1,
+                maximum_stack: 1,
+                place: ItemPlace::Contained {
+                    container: EntityId(parent),
+                    slot: 0,
+                    equipped: 0,
+                },
+                ..item()
+            })
+            .unwrap();
+            k.register_inventory_container(bace_inventory::InventoryContainer {
+                id: EntityId(id),
+                revision: 1,
+                root_owner: Some(EntityId(1)),
+                slots: 8,
+                pack_slots: 2,
+                burden_limit: 1000,
+                accessible: true,
+                open: false,
+                generation: 0,
+            })
+            .unwrap();
+        }
+        stack.id = EntityId(12);
+        stack.place = ItemPlace::Contained {
+            container: EntityId(11),
+            slot: 0,
+            equipped: 0,
+        };
+    }
     k.register_inventory_item(stack).unwrap();
     let program = categories
         .iter()
@@ -526,7 +572,12 @@ fn auto_handin(
     )
     .unwrap();
     let mut request = handin_request();
-    request.item_attunement = Some((1, level));
+    if pack {
+        request.count = 1;
+        request.contents = Arc::from([(EntityId(11), 1, 0), (EntityId(12), 1, level)]);
+    } else {
+        request.item_attunement = Some((1, level));
+    }
     (k, request)
 }
 
@@ -581,5 +632,95 @@ fn handin_never_auto_accepts_sticky_or_unverified_instances() {
         assert!(k.take_inventory_proposal().is_none());
         k.step().unwrap();
         assert!(k.take_npc_proposal().is_none());
+    }
+}
+
+// ACE 47edade3 Player_Inventory.cs:3417–3448 and WorldObject.cs:837–853.
+#[test]
+fn npc_nested_handin_sticky_disables_auto_only_and_consumption_requires_exact_receipt() {
+    for (level, allow, categories, category, count) in [
+        (0, false, &[][..], 6, 1),
+        (1, false, &[1], 1, 1),
+        (2, true, &[6], 6, 1),
+        (2, true, &[6, 1], 1, 0),
+    ] {
+        let (mut k, request) = handin_fixture(level, allow, categories, true);
+        let ticket = k.prepare_npc_handin(request).unwrap();
+        assert_eq!((ticket.category, ticket.accepted_count), (category, count));
+        let proposal = &ticket.inventory.proposal;
+        for id in 10..=12 {
+            assert!(proposal.participants.contains(&(EntityId(id), 1)));
+        }
+        assert_eq!(proposal.changes.len(), 3 * count as usize);
+        assert_eq!(proposal.actor_burden, if count == 0 { 12 } else { 0 });
+        let receipt = bace_simulation::InventoryReceipt {
+            operation: ticket.inventory.operation,
+            revisions: proposal
+                .changes
+                .iter()
+                .map(|c| (c.after.id, c.after.revision))
+                .collect(),
+        };
+        if count != 0 {
+            let mut short = receipt.clone();
+            short.revisions.pop();
+            assert!(k.confirm_npc_handin_committed(&ticket, &short).is_err());
+        }
+        assert_eq!(k.inventory_item(EntityId(12)).unwrap().stack, 10);
+        k.confirm_npc_handin_committed(&ticket, &receipt).unwrap();
+        for id in 10..=12 {
+            assert_eq!(k.inventory_item(EntityId(id)).is_some(), count == 0);
+            if id != 12 {
+                assert_eq!(k.inventory_container(EntityId(id)).is_some(), count == 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn npc_nested_handin_rejects_sticky_auto_and_incomplete_or_stale_evidence() {
+    let (mut k, request) = handin_fixture(2, false, &[], true);
+    assert!(k.prepare_npc_handin(request).is_err());
+    let (mut k, request) = handin_fixture(1, false, &[], true);
+    let mut stale = request.clone();
+    Arc::make_mut(&mut stale.contents)[1].1 += 1;
+    assert!(k.prepare_npc_handin(stale).is_err());
+    let mut short = request.clone();
+    short.contents = Arc::from(&short.contents[..1]);
+    assert!(k.prepare_npc_handin(short).is_err());
+    let ticket = k.prepare_npc_handin(request).unwrap();
+    k.reject_npc_handin(&ticket).unwrap();
+    assert!(k.inventory_container(EntityId(10)).is_some());
+    assert_eq!(k.inventory_item(EntityId(12)).unwrap().stack, 10);
+}
+
+#[test]
+fn npc_handin_and_inspection_ignore_other_actors_containers() {
+    for (level, categories, pack) in [(0, &[][..], false), (2, &[1], false), (0, &[], true)] {
+        let (mut k, request) = handin_fixture(level, false, categories, pack);
+        for id in 1000..2024 {
+            k.register_inventory_container(bace_inventory::InventoryContainer {
+                id: EntityId(id),
+                revision: 0,
+                root_owner: Some(EntityId(id)),
+                slots: 8,
+                pack_slots: 2,
+                burden_limit: 1000,
+                accessible: true,
+                open: false,
+                generation: 0,
+            })
+            .unwrap();
+        }
+        let ticket = k.prepare_npc_handin(request).unwrap();
+        assert!(
+            ticket
+                .inventory
+                .proposal
+                .participants
+                .iter()
+                .all(|(id, _)| id.0 < 1000)
+        );
+        k.reject_npc_handin(&ticket).unwrap();
     }
 }

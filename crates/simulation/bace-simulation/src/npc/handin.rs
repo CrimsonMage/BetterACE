@@ -8,6 +8,10 @@ pub struct NpcHandInRequest {
     /// Server-owned item mutation revision and PropertyInt.Attuned (114).
     /// Missing durable evidence must never default to an ordinary item.
     pub item_attunement: Option<(u64, i32)>,
+    /// Server-held descendants in ID order. Each tuple carries the exact item
+    /// revision and PropertyInt.Attuned. An empty slice proves an empty bag
+    /// only if the simulation also finds no descendants.
+    pub contents: std::sync::Arc<[(EntityId, u64, i32)]>,
     pub count: u32,
     pub event: [u8; 16],
     pub operation: u64,

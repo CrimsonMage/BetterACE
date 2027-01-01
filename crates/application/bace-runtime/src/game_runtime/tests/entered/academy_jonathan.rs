@@ -1,6 +1,8 @@
 use super::*;
 #[path = "academy_jonathan/barber.rs"]
 mod barber;
+#[path = "academy_jonathan/handin_bag.rs"]
+mod handin_bag;
 use bace_wire::opcode::{GameActionType, GameMessageOpcode};
 
 #[tokio::test]

@@ -432,23 +432,6 @@ impl Inventory {
             self.burden.remove(&actor);
         }
     }
-    pub(crate) fn inspect_npc_handin(
-        &mut self,
-        actor: EntityId,
-        item: EntityId,
-    ) -> Result<u64, Error> {
-        let items: Vec<_> = self.items.values().cloned().collect();
-        let containers: Vec<_> = self.containers.values().copied().collect();
-        let proposal = bace_inventory::propose_npc_inspection(
-            actor,
-            item,
-            InventoryView {
-                items: &items,
-                containers: &containers,
-            },
-        )?;
-        self.reserve(actor, proposal)
-    }
     pub(crate) fn grant_many(
         &mut self,
         actor: EntityId,

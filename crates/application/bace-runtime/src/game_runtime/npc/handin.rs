@@ -51,6 +51,7 @@ pub(super) struct HandIn {
     pending: Option<PendingNpcHandIn>,
     critical: bool,
     committed: bool,
+    coin_change: bool,
     rows: Vec<bace_persistence::SaveSnapshot>,
 }
 pub(super) fn accept(
@@ -240,14 +241,28 @@ impl GameRuntime {
         }
         match hand_in {
             Some((item, count)) => {
+                let actor = binding.actor.0;
+                let saved = self.online_saves.inventory_baseline(actor, item.0);
+                let contents = if saved
+                    .is_some_and(|row| row.entity.state.properties.ints.iter().any(|p| p.id == 6))
+                {
+                    crate::npc_persistence::handin_contents(
+                        item.0,
+                        self.online_saves
+                            .inventory_rows(actor)
+                            .map(|row| (&row.entity, &row.placement)),
+                    )
+                } else {
+                    Ok(Vec::new())
+                };
                 let request = NpcHandInRequest {
                     context,
                     source,
                     item,
-                    item_attunement: self
-                        .online_saves
-                        .inventory_baseline(binding.actor.0, item.0)
+                    item_attunement: saved
+                        .filter(|_| contents.is_ok())
                         .map(|saved| crate::npc_persistence::handin_attunement(&saved.entity)),
+                    contents: contents.unwrap_or_default().into(),
                     count,
                     event,
                     operation,
@@ -274,6 +289,7 @@ impl GameRuntime {
                         pending: None,
                         critical: false,
                         committed: false,
+                        coin_change: false,
                         rows: vec![],
                     },
                 );
@@ -458,6 +474,16 @@ impl GameRuntime {
                 });
                 others.extend(self.online_saves.inventory_operation_player_row(&player)?);
                 let items = self.online_saves.operation_inventory_baselines(snapshot)?;
+                work.coin_change = items.iter().any(|item| {
+                    item.entity.state.weenie_type == 9
+                        && ticket.inventory.proposal.changes.iter().any(|change| {
+                            change.after.id.0 == item.entity.object_id
+                                && change
+                                    .before
+                                    .as_ref()
+                                    .is_some_and(|before| before.stack != change.after.stack)
+                        })
+                });
                 let positions = BTreeMap::new();
                 let (binding, _) = self
                     .npc
@@ -596,28 +622,82 @@ impl GameRuntime {
                     .as_ref()
                     .is_some_and(|ticket| ticket.accepted_count > 0)
             {
-                for change in &work
+                // ACE Player_Inventory:217–249, 3421–3430, 3555–3618.
+                // Only the bag is removed on the wire. All descendant
+                // property sequences retire once the batch has succeeded.
+                let ticket = work
                     .ticket
                     .as_ref()
-                    .ok_or("committed hand-in ticket missing")?
-                    .inventory
-                    .proposal
+                    .ok_or("committed hand-in ticket missing")?;
+                let proposal = &ticket.inventory.proposal;
+                let root = proposal
                     .changes
-                {
-                    if change.after.place == bace_inventory::ItemPlace::Removed {
-                        steps.push(P::Remove(change.after.id));
-                        removed.push(change.after.id);
-                    } else {
-                        steps.push(P::Stack {
-                            item: change.after.id,
-                            quantity: change.after.stack,
-                            value: change
-                                .after
-                                .stack
-                                .checked_mul(change.after.unit_value)
-                                .ok_or("NPC stack value overflow")?,
-                        });
-                    }
+                    .iter()
+                    .find(|c| c.after.id == work.request.item)
+                    .ok_or("committed hand-in root missing")?;
+                let item = &root.after;
+                if item.place == bace_inventory::ItemPlace::Removed {
+                    steps.push(P::Remove(item.id));
+                    removed.extend(
+                        proposal
+                            .changes
+                            .iter()
+                            .filter(|c| c.after.place == bace_inventory::ItemPlace::Removed)
+                            .map(|c| c.after.id),
+                    );
+                } else {
+                    steps.push(P::Stack {
+                        item: item.id,
+                        quantity: item.stack,
+                        value: item
+                            .stack
+                            .checked_mul(item.unit_value)
+                            .ok_or("NPC stack value overflow")?,
+                    });
+                }
+                steps.push(P::PrivateProperty {
+                    property: 5,
+                    value: bace_wire::PropertyValue::Int(
+                        i32::try_from(proposal.actor_burden)
+                            .map_err(|_| "NPC actor burden packet bound")?,
+                    ),
+                });
+                if work.coin_change {
+                    // ACE Player_Commerce.UpdateCoinValue totals WeenieType.Coin values.
+                    let coins = self
+                        .online_saves
+                        .inventory_rows(work.binding.actor.0)
+                        .filter(|i| i.entity.state.weenie_type == 9)
+                        .try_fold(0_i32, |total, i| {
+                            total.checked_add(
+                                i.entity
+                                    .state
+                                    .properties
+                                    .ints
+                                    .iter()
+                                    .find(|p| p.id == 19)
+                                    .map_or(0, |p| p.value),
+                            )
+                        })
+                        .ok_or("NPC actor coin value overflow")?;
+                    steps.push(P::PrivateProperty {
+                        property: 20,
+                        value: bace_wire::PropertyValue::Int(coins),
+                    });
+                }
+                if item.place == bace_inventory::ItemPlace::Removed {
+                    steps.push(P::Event(bace_wire::InventoryEvent::PutInContainer {
+                        object_id: item.id.0,
+                        container_id: source.0,
+                        placement: 0,
+                        container_type: if item.is_container {
+                            1
+                        } else if item.pack_slot {
+                            2
+                        } else {
+                            0
+                        },
+                    }));
                 }
             } else {
                 steps.push(P::Event(bace_wire::InventoryEvent::SaveFailed {
@@ -640,10 +720,11 @@ impl GameRuntime {
             };
             let batch = replica
                 .events
-                .project_inventory(
+                .project_inventory_with_actor(
                     work.binding,
                     &steps,
                     &mut replica.item_properties,
+                    Some(&mut replica.properties),
                     bace_wire::ObjectCodecLimits {
                         max_message_bytes: self.limits.message_bytes,
                         max_model_entries: 255,

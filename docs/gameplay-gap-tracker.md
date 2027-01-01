@@ -86,8 +86,10 @@ inventory. The original coin 27435 has both properties set to 1.
 - **NPC gifts.** ACE `Player_Inventory.cs` 3417–3425 excludes only
   Sticky items and containers holding them from automatic acceptance.
   [Scripted gifts and stack identity](attunement.md) covers Give, Refuse,
-  unmatched items, the saved property checks and the restriction on
-  consuming loaded packs. The server preserves both properties across
+  unmatched items and the saved property checks for the whole bag.
+  The Alcott UDP fixture checks removal of a bag and its coins in one
+  SQLite transaction, private burden and coin totals, and cleanup of the
+  giver's item sequences. The server preserves both properties across
   splits and rejects merges with different binding properties.
   [Sticky house deeds](deed-handin.md) use the housing transaction for
   an eligible NPC. A Town Crier replay checked rejection of an invalid

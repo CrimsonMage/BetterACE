@@ -147,10 +147,112 @@ pub(crate) fn handin_attunement(entity: &bace_storage_codec::EntitySaveV1) -> (u
     (entity.mutation_revision, level)
 }
 
+/// Resolve the actor's saved graph both at admission and again under the
+/// inventory hold. The simulation independently checks its live graph.
+pub(crate) fn handin_contents<'a>(
+    root: u32,
+    rows: impl Iterator<
+        Item = (
+            &'a bace_storage_codec::EntitySaveV1,
+            &'a bace_storage_codec::ItemPlacementV2,
+        ),
+    >,
+) -> Result<Vec<(bace_types::EntityId, u64, i32)>, InventoryFreezeError> {
+    use bace_storage_codec::ItemPlacementV2;
+    use std::collections::BTreeMap;
+    let mut children = BTreeMap::<_, Vec<_>>::new();
+    for (entity, place) in rows {
+        if let ItemPlacementV2::Contained { container, .. } = place {
+            children.entry(*container).or_default().push(entity);
+        }
+    }
+    let mut contents = BTreeMap::new();
+    let mut pending = vec![(root, 0)];
+    while let Some((parent, depth)) = pending.pop() {
+        let Some(items) = children.remove(&parent) else {
+            continue;
+        };
+        for entity in items {
+            // Stage participant limit includes the actor, NPC, and bag.
+            if depth >= 64 || contents.len() >= 1021 {
+                return Err(InventoryFreezeError::Capacity);
+            }
+            let id = entity.object_id;
+            if id == root || contents.insert(id, handin_attunement(entity)).is_some() {
+                return Err(InventoryFreezeError::Identity);
+            }
+            pending.push((id, depth + 1));
+        }
+    }
+    Ok(contents
+        .into_iter()
+        .map(|(id, (revision, level))| (bace_types::EntityId(id), revision, level))
+        .collect())
+}
+
+fn validate_contents(
+    ticket: &NpcHandInTicket,
+    items: &[crate::game_inventory::FrozenInventoryItem],
+) -> Result<(), InventoryFreezeError> {
+    use bace_inventory::ItemPlace;
+    let request = &ticket.request;
+    let contents = handin_contents(
+        request.item.0,
+        items
+            .iter()
+            .filter_map(|saved| Some((&saved.entity, saved.placement.as_ref()?))),
+    )?;
+    let proposal = &ticket.inventory.proposal;
+    if request.contents.as_ref() != contents
+        || contents
+            .iter()
+            .any(|&(id, revision, _)| !proposal.participants.contains(&(id, revision)))
+    {
+        return Err(InventoryFreezeError::Identity);
+    }
+    if ticket.accepted_count == 0 {
+        return Ok(());
+    }
+    // Shifted siblings can be in this proposal but must never be consumed.
+    let mut consumed = 0;
+    for change in &proposal.changes {
+        let before = change
+            .before
+            .as_ref()
+            .ok_or(InventoryFreezeError::Identity)?;
+        if before.id != change.after.id {
+            return Err(InventoryFreezeError::Identity);
+        }
+        if before.id == request.item && contents.is_empty() {
+            continue;
+        }
+        if before.id == request.item
+            || contents
+                .binary_search_by_key(&before.id, |row| row.0)
+                .is_ok()
+        {
+            if change.after.place != ItemPlace::Removed
+                || change.after.stack != 0
+                || before.stack == 0
+            {
+                return Err(InventoryFreezeError::Identity);
+            }
+            consumed += 1;
+        } else if change.after.place == ItemPlace::Removed || before.stack != change.after.stack {
+            return Err(InventoryFreezeError::Identity);
+        }
+    }
+    if !contents.is_empty() && consumed != contents.len() + 1 {
+        return Err(InventoryFreezeError::Identity);
+    }
+    Ok(())
+}
+
 pub fn freeze_handin_stage(
     input: NpcHandInStageInput<'_>,
 ) -> Result<PendingNpcHandIn, InventoryFreezeError> {
     let ticket = input.ticket;
+    validate_contents(ticket, input.inventory.items)?;
     let source = input
         .inventory
         .items
@@ -166,15 +268,11 @@ pub fn freeze_handin_stage(
         || !matches!(ticket.category, 1 | 6)
         || (ticket.accepted_count == 0
             && (ticket.category != 1 || !ticket.inventory.proposal.changes.is_empty()))
-        || (ticket.accepted_count == 0
-            && !ticket
-                .inventory
-                .proposal
-                .participants
-                .iter()
-                .any(|(item, revision)| {
-                    *item == ticket.request.item && source.entity.mutation_revision == *revision
-                }))
+        || !ticket
+            .inventory
+            .proposal
+            .participants
+            .contains(&(ticket.request.item, source.entity.mutation_revision))
         || ticket.accepted_count > ticket.request.count
         || ticket.inventory.actor != ticket.request.context.actor
         || input.inventory.proposal != &ticket.inventory.proposal

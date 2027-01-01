@@ -64,6 +64,7 @@ fn fixture() -> (NpcHandInTicket, FrozenInventoryItem) {
             source: EntityId(SOURCE),
             item: EntityId(ITEM),
             item_attunement: Some((1, 0)),
+            contents: Default::default(),
             count: 3,
             event: [55; 16],
             operation: 77,
@@ -247,4 +248,89 @@ fn sticky_give_revalidates_saved_instance_and_keeps_bindings_on_remainder() {
                 .any(|p| p.id == id && p.value == value)
         );
     }
+}
+
+// A scripted Sticky bag hand-in consumes the whole graph with its continuation.
+#[test]
+fn npc_handin_bag_binds_each_descendant_and_tombstone_to_one_receipt() {
+    const CHILD: u32 = ITEM + 1;
+    let (mut ticket, mut bag) = fixture();
+    let mut child = bag.clone();
+    child.entity.object_id = CHILD;
+    child.entity.state.properties.ints.extend([
+        bace_content::Property { id: 12, value: 10 },
+        bace_content::Property { id: 114, value: 2 },
+    ]);
+    child.placement = Some(ItemPlacementV2::Contained {
+        container: ITEM,
+        slot: 0,
+        pack_slot: false,
+        equipped: 0,
+    });
+    bag.entity.state.weenie_type = 21;
+    bag.entity
+        .state
+        .properties
+        .ints
+        .push(bace_content::Property { id: 6, value: 8 });
+    bag.placement = Some(ItemPlacementV2::Contained {
+        container: PLAYER,
+        slot: 0,
+        pack_slot: true,
+        equipped: 0,
+    });
+    ticket.request.count = 1;
+    ticket.request.contents = [(EntityId(CHILD), 1, 2)].into();
+    ticket.accepted_count = 1;
+    let proposal = &mut ticket.inventory.proposal;
+    proposal.actor_burden = 0;
+    proposal.participants.push((EntityId(CHILD), 1));
+    let mut stack = proposal.changes[0].before.clone().unwrap();
+    stack.id = EntityId(CHILD);
+    stack.attuned = true;
+    stack.place = ItemPlace::Contained {
+        container: EntityId(ITEM),
+        slot: 0,
+        equipped: 0,
+    };
+    let mut pack = proposal.changes[0].before.clone().unwrap();
+    pack.stack = 1;
+    pack.maximum_stack = 1;
+    pack.is_container = true;
+    pack.pack_slot = true;
+    proposal.changes = [pack, stack]
+        .into_iter()
+        .map(|before| {
+            let mut after = before.clone();
+            after.stack = 0;
+            after.place = ItemPlace::Removed;
+            after.revision += 1;
+            ItemChange {
+                before: Some(before),
+                after,
+            }
+        })
+        .collect();
+    let items = [bag, child];
+    let pending = freeze(&ticket, &items).unwrap();
+    let inventory = &pending.operation().inventory;
+    assert_eq!(inventory.participants, [PLAYER, SOURCE, ITEM, CHILD]);
+    assert_eq!(inventory.snapshots.len(), 2);
+    for snapshot in &inventory.snapshots {
+        let restored = ItemSaveV5::decode(&snapshot.bytes).unwrap();
+        assert_eq!(restored.placement, ItemPlacementV2::Removed);
+        assert_eq!(restored.entity.mutation_revision, 2);
+    }
+    assert!(freeze(&ticket, &items[..1]).is_err());
+    let mut stale = ticket.clone();
+    std::sync::Arc::make_mut(&mut stale.request.contents)[0].2 = 1;
+    assert!(freeze(&stale, &items).is_err());
+    let mut incomplete = ticket.clone();
+    incomplete.inventory.proposal.changes.pop();
+    assert!(freeze(&incomplete, &items).is_err());
+    let mut orphan = ticket.clone();
+    orphan.inventory.proposal.participants.pop();
+    assert!(freeze(&orphan, &items).is_err());
+    ticket.request.contents = Default::default();
+    assert!(freeze(&ticket, &items).is_err());
 }

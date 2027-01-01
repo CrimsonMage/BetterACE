@@ -28,9 +28,21 @@ The server uses the offered item's saved Int114 and mutation revision. The
 simulation checks ownership, revision and its own attunement flag. Persistence
 rechecks the instance evidence against the held row before freezing the
 consumption and the unexecuted continuation in one operation. Failed or stale
-requests cannot use an automatic fallback. BetterACE retains its restriction
-on consuming nonempty containers in a single-item hand-in. A loaded bag can
-still be inspected by an explicit Refuse script.
+requests cannot use an automatic fallback.
+
+A bag inherits the Sticky check from every item inside it. The NPC selects
+scripts for the offered bag alone. The simulation verifies the full list of
+descendants against the live inventory. A Refuse inspection holds the same
+items until its receipt. An accepted bag and its contents are removed in one
+operation, matching the recursive destruction in `WorldObject.cs:837–853`.
+The hand-in fails if any descendant is missing, reserved, active as a pet,
+or has stale identity or attunement evidence.
+
+For a successful hand-in of a whole bag, the giver sees one removal for the
+bag, a private burden update, a coin total if the contents changed it, and
+the NPC as recipient. BetterACE also retires the property sequences for all
+removed contents. See `Player_Inventory.cs:217–249,3421–3430,3555–3618` and
+`Player_Commerce.cs:319–333`.
 
 ## Stack identity
 
@@ -48,9 +60,12 @@ restriction or changing the death policy.
 ## Regression coverage
 
 - `bace-simulation/tests/native_npc/inventory.rs` checks the table above,
-  missing and stale evidence, and the committed stack after receipt.
+  nested Sticky contents, stale evidence, rollback, and incomplete receipts.
 - `bace-runtime/tests/npc_handin_saves.rs` checks a persisted Sticky
-  remainder and rejects evidence from a different item revision or level.
+  remainder and rejects missing bag members and incomplete removal sets.
+- The ignored `npc_pack_handin_removes_one_visible_bag_and_retires_contents`
+  test uses an authenticated UDP client and a private Holtburg pack overlay
+  to check the giver's packets and both saved tombstones.
 - `bace-runtime/tests/stack_factory.rs` checks per-instance qualities,
   fresh defaults and compatible and incompatible merge pairs.
 - `bace-inventory/tests/actions.rs` and

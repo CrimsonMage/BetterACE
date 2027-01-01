@@ -155,6 +155,13 @@ impl OnlinePlayerSaveService {
     pub fn equipped_inventory_baselines(&self, actor: u32) -> Vec<&ItemSaveV4> {
         self.items.values().filter(|i|i.owner==actor&&matches!(i.saved.placement,bace_storage_codec::ItemPlacementV2::Contained{equipped,..}if equipped!=0)).map(|i|&i.saved).collect()
     }
+    /// Borrow an actor's carried rows for a bounded inventory inspection.
+    pub(crate) fn inventory_rows(&self, actor: u32) -> impl Iterator<Item = &ItemSaveV4> {
+        self.items
+            .values()
+            .filter(move |i| i.owner == actor)
+            .map(|i| &i.saved)
+    }
     pub fn inventory_count(&self, actor: u32) -> usize {
         self.items
             .values()

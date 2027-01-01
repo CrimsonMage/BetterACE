@@ -65,15 +65,39 @@ impl Kernel {
         }
         // ACE Player_Inventory.cs:3417-3448 disables only automatic acceptance
         // for Sticky. Keep scripted Refuse and AllowGive for those items.
-        // Nonempty bags cannot be consumed by this single-item operation.
-        let accept_all = enabled(79)
-            && attunement < 2
-            && (!item.is_container
-                || self
-                    .inventory
-                    .container_descendants(item.id)
-                    .map_err(|_| E::Conflict)?
-                    .is_empty());
+        let mut sticky = attunement >= 2;
+        if item.is_container {
+            let descendants = self
+                .inventory
+                .container_descendants(item.id)
+                .map_err(|_| E::Conflict)?;
+            if descendants.len() != request.contents.len() || item.stack != 1 {
+                return Err(E::Conflict);
+            }
+            for (id, &(expected, revision, level)) in
+                descendants.into_iter().zip(request.contents.iter())
+            {
+                let child = self.inventory.item(id).ok_or(E::Conflict)?;
+                if expected != id
+                    || child.revision != revision
+                    || level < 0
+                    || child.attuned != (level >= 1)
+                    || child.active_pet
+                    || child.trade_reserved
+                    || !self.inventory.owned(request.context.actor, id)
+                    || !matches!(
+                        child.place,
+                        bace_inventory::ItemPlace::Contained { equipped: 0, .. }
+                    )
+                {
+                    return Err(E::Conflict);
+                }
+                sticky |= level >= 2;
+            }
+        } else if !request.contents.is_empty() {
+            return Err(E::Conflict);
+        }
+        let accept_all = enabled(79) && !sticky;
         let (checkpoint, category) = self.npcs.preview_handin(
             &request,
             item.template,
@@ -97,14 +121,9 @@ impl Kernel {
                 self.world.body(request.context.actor).is_ok(),
             )
             .map_err(|_| E::InvalidInput)?;
-        let operation = if accepted_count == 0 {
-            self.stage_inventory(request.context.actor, |inventory| {
-                inventory.inspect_npc_handin(request.context.actor, request.item)
-            })
-        } else {
-            self.propose_item_take(request.context.actor, request.item, accepted_count)
-        }
-        .map_err(|_| E::Conflict)?;
+        let operation = self
+            .stage_handin_inventory(&request, accepted_count)
+            .map_err(|_| E::Conflict)?;
         let inventory = self
             .inventory
             .pending_ticket(operation)
@@ -125,6 +144,68 @@ impl Kernel {
         };
         self.npcs.handins.insert(operation, (ticket.clone(), false));
         Ok(ticket)
+    }
+    /// ACE WorldObject.Destroy:837–853 recursively destroys accepted contents.
+    /// A Refuse inspection holds the same members without spending any item.
+    fn stage_handin_inventory(
+        &mut self,
+        request: &NpcHandInRequest,
+        accepted_count: u32,
+    ) -> Result<u64, bace_gameplay_api::InventoryRejection> {
+        use bace_gameplay_api::InventoryRejection as Error;
+        use bace_inventory::{InventoryView, ItemChange, ItemPlace};
+        let actor = request.context.actor;
+        self.stage_inventory(actor, |inventory| {
+            // Registry synchronization in stage_inventory can advance revisions.
+            // Compare again before reserving the actor's carried graph.
+            if inventory.item(request.item).map(|i| i.revision)
+                != request.item_attunement.map(|row| row.0)
+                || request.contents.iter().any(|&(id, revision, _)| {
+                    inventory.item(id).is_none_or(|i| i.revision != revision)
+                })
+            {
+                return Err(Error::StaleView);
+            }
+            let (items, containers) = inventory.carried_graph(actor)?;
+            let view = InventoryView {
+                items: &items,
+                containers: &containers,
+            };
+            let proposal = if accepted_count == 0 {
+                let mut inspection =
+                    bace_inventory::propose_npc_inspection(actor, request.item, view)?;
+                inspection.participants.extend(
+                    request
+                        .contents
+                        .iter()
+                        .map(|&(id, revision, _)| (id, revision)),
+                );
+                inspection.participants.sort_unstable();
+                inspection
+            } else if request.contents.is_empty() {
+                bace_inventory::propose_take(actor, request.item, accepted_count, view)?
+            } else {
+                let mut removed = Vec::with_capacity(request.contents.len() + 1);
+                for id in
+                    std::iter::once(request.item).chain(request.contents.iter().map(|row| row.0))
+                {
+                    let before = inventory.item(id).ok_or(Error::MissingItem)?.clone();
+                    let mut after = before.clone();
+                    after.place = ItemPlace::Removed;
+                    after.stack = 0;
+                    removed.push(ItemChange {
+                        before: Some(before),
+                        after,
+                    });
+                }
+                bace_inventory::propose_item_changes(actor, removed, view)?
+            };
+            // The source NPC is also a participant in the durable operation.
+            if proposal.participants.len() >= 1024 {
+                return Err(Error::Capacity);
+            }
+            inventory.reserve(actor, proposal)
+        })
     }
     pub fn confirm_npc_handin_committed(
         &mut self,
