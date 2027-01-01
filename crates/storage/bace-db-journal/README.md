@@ -7,6 +7,42 @@ The journal crate has no SQL dependency. Its game module owns typed keys,
 frozen rows, leases, gameplay transitions, receipts and recovery. The server
 keeps the journal open until saves and checkpoint maintenance drain.
 
+[Bounded group commits](../../../docs/journal-groups.md) share one durable frame
+across disjoint routine batches. Each owner retains private validation and
+an exact outcome. The same sync and replay rules apply.
+
+Routine captures skip clean revisions. During a row-only sync, account
+lookups and stored rows up to 64 KiB may read the previous committed index.
+Lease changes, receipt queries and uncertain-save resolution stay ordered.
+`GameHandle::stats` reports cumulative and longest successful foreground
+write, sync and publication times since open. Each peak is independent.
+An explicit accepted replacement advances its version even when data bytes
+match. Do not reconcile an uncertain write with an ordinary point lookup.
+
+### CP05 recovery and upgrades
+
+Take a complete offline backup before upgrading. This reader accepts old
+CP05 segments and TX05 transactions. Earlier releases cannot read RS05
+segments or DX05 transactions. Rollback requires a compatible backup.
+
+* New CP05 active and standby files reserve the smaller of 64 MiB and
+  the checkpoint threshold. Above 4 MiB each begins with the immutable
+  16-byte [RS05 v1 tag](src/reserve.rs). Untagged files keep the 4 MiB
+  suffix rule. Recovery checks the nonzero fill and replays from the
+  segment's recorded start regardless of current tuning. The default
+  reserves 120 MiB more disk per shard and increases recovery reads and
+  background write volume. Writes may still extend a segment.
+* [DX05](src/game/tables/delta.rs) stores a SHA-256 digest of the complete
+  TX05 bytes followed by ascending row IDs, literal lengths, suffix lengths
+  (all little-endian u32) and literal bytes per row. The prior committed
+  row supplies the unchanged suffix. Replay checks the previous version,
+  reconstructs at most 1 MiB and 1,024 rows with at most 32× expansion,
+  and checks the digest before publishing any row. The enclosing sequenced
+  frame retains its own checksum and commit marker. A missing or mismatched
+  base fails recovery. Full TX05 is used when the compact encoding would
+  exceed half the original size or the transaction is ineligible.
+  Checkpoints always store complete values.
+
 The formats described below have separate entry points. Keep benchmark
 directories separate from live data. There is no automatic migration.
 

@@ -84,23 +84,16 @@ pub(super) fn fixture() -> (
 ) {
     fixture_with_queued_capture(false)
 }
-pub(super) fn fixture_with_queued_capture(
-    queued: bool,
-) -> (
+fn registered_player() -> (
     bace_simulation::Kernel,
     OnlinePlayerSaveService,
-    InventoryWork,
+    CharacterBinding,
+    ItemSaveV4,
 ) {
     let binding = CharacterBinding {
         actor: ACTOR,
         account: AccountId(1),
         session: SessionId(1),
-    };
-    let action = |sequence| ActionContext {
-        actor: ACTOR,
-        account: binding.account,
-        session: binding.session,
-        sequence,
     };
     let mut world = bace_world::World::default();
     world
@@ -212,8 +205,24 @@ pub(super) fn fixture_with_queued_capture(
     let source = saved_item(SOURCE, 0);
     let target = saved_item(TARGET, 1);
     online
-        .register_inventory(ACTOR.0, vec![(source.clone(), 4), (target.clone(), 4)])
+        .register_inventory(ACTOR.0, vec![(source.clone(), 4), (target, 4)])
         .unwrap();
+    (kernel, online, binding, source)
+}
+pub(super) fn fixture_with_queued_capture(
+    queued: bool,
+) -> (
+    bace_simulation::Kernel,
+    OnlinePlayerSaveService,
+    InventoryWork,
+) {
+    let (mut kernel, mut online, binding, source) = registered_player();
+    let action = |sequence| ActionContext {
+        actor: ACTOR,
+        account: binding.account,
+        session: binding.session,
+        sequence,
+    };
     kernel
         .apply_ui(action(1), bace_gameplay_api::UiRequest::Filters(3))
         .unwrap();
@@ -284,3 +293,39 @@ pub(super) fn fixture_with_queued_capture(
     )
 }
 pub(super) const FRESH: EntityId = EntityId(0x80000003);
+
+#[tokio::test]
+async fn idle_player_and_two_items_submit_zero_saves_in_twelve_captures() {
+    let (mut kernel, mut online, binding, _) = registered_player();
+    let worker = spawn_save_worker(Backend::default(), SaveWorkerConfig::default()).unwrap();
+    for tick in 1..=12 {
+        let now = Duration::from_secs(tick * 5);
+        // Even a redundant dirty notice must not create a new version.
+        online
+            .mark_dirty(ACTOR.0, now - Duration::from_secs(5))
+            .unwrap();
+        let snapshot = kernel.read_player_snapshot(binding).unwrap();
+        online.stage_test_capture(&snapshot, now, 10_000 + tick * 5000);
+        assert!(online.player_clean(ACTOR.0));
+        assert_eq!(online.submit_due(&worker.handle, now, false, 8).unwrap(), 0);
+        assert_eq!(online.baseline(ACTOR.0).unwrap().1, 3);
+    }
+    worker.handle.close();
+    assert_eq!(worker.task.await.unwrap().routine_completed, 0);
+
+    kernel
+        .apply_ui(
+            ActionContext {
+                actor: ACTOR,
+                account: binding.account,
+                session: binding.session,
+                sequence: 1,
+            },
+            bace_gameplay_api::UiRequest::Filters(3),
+        )
+        .unwrap();
+    online.mark_dirty(ACTOR.0, Duration::from_secs(60)).unwrap();
+    let changed = kernel.read_player_snapshot(binding).unwrap();
+    online.stage_test_capture(&changed, Duration::from_secs(65), 75_000);
+    assert!(!online.player_clean(ACTOR.0));
+}

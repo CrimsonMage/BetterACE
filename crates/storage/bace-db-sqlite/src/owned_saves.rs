@@ -6,6 +6,26 @@ use bace_persistence::{CharacterLease, OwnedSaveBatch, OwnershipState, SaveAck};
 use sqlx::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 impl SqliteStore {
+    pub fn supports_routine_groups(&self) -> bool {
+        self.game.is_some()
+    }
+
+    pub async fn save_routine_group(
+        &self,
+        batches: Vec<OwnedSaveBatch>,
+    ) -> Result<Vec<Result<Vec<SaveAck>, StoreError>>, StoreError> {
+        let game = self
+            .game
+            .as_ref()
+            .ok_or(StoreError::Invalid("routine groups require CP05"))?;
+        Ok(game
+            .save_routine_group(batches)
+            .await?
+            .into_iter()
+            .map(|r| r.map_err(Into::into))
+            .collect())
+    }
+
     pub async fn save_owned_batch(
         &self,
         batch: &OwnedSaveBatch,

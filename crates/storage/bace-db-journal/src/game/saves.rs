@@ -85,12 +85,15 @@ impl Guards {
 }
 
 impl Transaction<'_> {
-    fn validate_player(&self, snapshot: &SaveSnapshot, prior: &[u8]) -> Result<(), Error> {
+    fn validate_player(
+        &self,
+        snapshot: &SaveSnapshot,
+        prior: &[u8],
+        decode: fn(&[u8]) -> Result<PlayerSaveV6, bace_storage_codec::SaveCodecError>,
+    ) -> Result<(), Error> {
         let id = snapshot.object_id;
-        let player = PlayerSaveV6::decode_or_migrate(&snapshot.bytes)
-            .map_err(|_| Error::Invalid("player payload"))?;
-        let old =
-            PlayerSaveV6::decode_or_migrate(prior).map_err(|_| Error::Corrupt("prior player"))?;
+        let player = decode(&snapshot.bytes).map_err(|_| Error::Invalid("player payload"))?;
+        let old = decode(prior).map_err(|_| Error::Corrupt("prior player"))?;
         if player.player.entity.object_id != id
             || player.player.name != old.player.name
             || player.player.account_id != old.player.account_id
@@ -253,6 +256,12 @@ impl Transaction<'_> {
         {
             return Ok(());
         }
+        // The hint selects a decoder only. The V6 decoder verifies
+        // both envelopes, kind, schema, bounds and domain invariants once.
+        const PLAYER_V6: &[u8] = &[100, 0, 6, 0];
+        if prior.get(10..14) == Some(PLAYER_V6) && s.bytes.get(10..14) == Some(PLAYER_V6) {
+            return self.validate_player(s, prior, PlayerSaveV6::decode);
+        }
         let prev = bace_storage_codec::inspect(prior, limits)
             .map_err(|_| Error::Corrupt("prior envelope"))?;
         let next = bace_storage_codec::inspect(&s.bytes, limits)
@@ -261,7 +270,7 @@ impl Transaction<'_> {
             return Err(Error::Invalid("snapshot schema downgrade"));
         }
         match next.kind {
-            100 => self.validate_player(s, prior)?,
+            100 => self.validate_player(s, prior, PlayerSaveV6::decode_or_migrate)?,
             101 if next.schema_version == 1 => {
                 let entity = bace_storage_codec::EntitySaveV1::decode_item(&s.bytes)
                     .map_err(|_| Error::Invalid("legacy item"))?;

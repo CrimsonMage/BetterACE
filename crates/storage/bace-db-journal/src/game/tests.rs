@@ -1,3 +1,5 @@
+mod deltas;
+mod segments;
 mod staff_storage;
 use super::*;
 use crate::tests::Fault;
@@ -250,3 +252,4 @@ async fn world_verification_reads_only_published_epochs_during_a_stalled_sync() 
         Err(Error::Poisoned)
     ));
 }
+mod groups;

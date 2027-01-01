@@ -14,6 +14,7 @@ pub struct Transaction<'a> {
     state: &'a Tables,
     changes: Changes,
     pending: usize,
+    routine_limit: usize,
 }
 impl GameDatabase {
     pub fn create(path: &Path, limits: Limits) -> Result<Self, Error> {
@@ -34,13 +35,14 @@ impl GameDatabase {
     ) -> Result<T, Error> {
         let db = &mut self.0;
         db.poll_checkpoint()?;
-        let (value, encoded) = {
+        let (value, encoded, window) = {
             let index = db.index.read().map_err(|_| Error::Poisoned)?;
             let state = index.game.as_ref().ok_or(Error::Poisoned)?;
             let mut tx = Transaction {
                 state,
                 changes: Changes::new(),
                 pending: 0,
+                routine_limit: db.limits.owners,
             };
             let result = f(&mut tx)?;
             if tx.pending != 0 {
@@ -49,12 +51,19 @@ impl GameDatabase {
             if tx.changes.is_empty() {
                 return Ok(result);
             }
-            (result, state.encode(&tx.changes)?)
+            // Only row-only writes may be overtaken by point reads. Account,
+            // lease, epoch and ownership transitions always use the FIFO path.
+            let window = tx
+                .changes
+                .keys()
+                .all(|k| matches!(k, Key::Row(_)))
+                .then(|| index.syncing.clone());
+            (result, state.encode(&tx.changes)?, window)
         };
         rolling::maintain(db)?;
         let seq = db.sequence.checked_add(1).ok_or(Error::Full)?;
         frame::database(&mut db.buffer, seq, &[], &encoded);
-        let result = db.append_frame(seq, None);
+        let result = db.append_frame_with_window(seq, None, window);
         db.invalidate_if_poisoned();
         result?;
         Ok(value)
@@ -134,6 +143,11 @@ impl GameHandle {
         .await
         .map_err(|_| Error::Uncertain(io::Error::other("game writer aborted")))?
     }
+    /// Snapshot cumulative foreground and checkpoint counters between writer turns.
+    pub async fn stats(&self) -> Result<crate::Stats, Error> {
+        let guard = self.db.lock().await;
+        Ok(guard.as_ref().ok_or(Error::Poisoned)?.stats())
+    }
     pub async fn close(&self) -> Result<(), Error> {
         let mut guard = self.db.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
@@ -192,8 +206,11 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
     Ok(value)
 }
 mod accounts;
+mod group;
 mod players;
+mod published;
 mod saves;
+pub use group::{MAX_ROUTINE_GROUP, routine_prefix};
 pub use players::{PlayerIdentity, PlayerIdentityQuery};
 
 fn unix_time() -> Result<i64, Error> {

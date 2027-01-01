@@ -32,44 +32,31 @@ bace-server exercise --ticks 300 --players 100 --bodies 1000
 See the [command reference](docs/command-reference.md) or run `bace-server --help` and `bace-cli --help`.
 
 <a id="database-tests"></a>
-## 💾 Rust journal vs. SQLite
+## 💾 Player storage and benchmarks
 
-**The Rust player journal is the default.** To keep existing SQLite players,
-set `player_storage = "sqlite"` before launch. Switching stores does not
-migrate players. SQLite still holds server metadata and content.
+**CP05 is the default Rust player journal.** Autosaves skip unchanged revisions.
+Use `player_storage = "sqlite"` to keep existing SQLite players. Switching stores does not migrate data.
 
-**CP05 read 500 characters about 15× faster. SQLite restarted faster.**
-Four paired runs used 4,000 synthetic accounts and 30,000 characters.
+> ⚠️ [Back up before upgrading CP05](docs/journal-v5.md#operator-limits). Older builds cannot read new records.
+> Allow 120 MiB more per shard at default settings.
 
-| Median total, ms ↓ | CP05 journal | SQLite |
-| --- | ---: | ---: |
-| Restart and recover leases | 729.55 | **676.88** |
-| Read 500 distinct characters | **6.86** | 102.64 |
-| Look up 500 accounts and rosters | **20.96** | 134.57 |
-| Enter 500 with inventory | **3,994.13** | 5,490.12 |
-| Save 500 individually | **2,278.77** | 2,552.38 |
+On SATA with 4,000 synthetic accounts and 30,000 characters, CP05 read 500 characters in
+**5.27 ms** vs SQLite’s **18.37 ms**. Startup with lease recovery took **347 ms** vs **534 ms**.
 
-[📊 Storage test, tail latency and limits](docs/journal-v5.md) · Python 3.10+ and Rust
+### ⚡ 500 changed players · 32 durable commits
 
-```sh
-python3 crates/storage/bace-db-sqlite/benchmarks/populated.py
-```
+| Paired test | CP05 ms ↓ | SQL ms ↓ | CP05 wins |
+| --- | ---: | ---: | ---: |
+| NVMe · PostgreSQL | **57.85** | 80.37 | 7/8 |
+| NVMe · MariaDB | **58.27** | 234.92 | 8/8 |
+| NVMe · MySQL | **63.50** | 896.26 | 3/4 |
+| NVMe · SQLite | **76.00** | 419.18 | 4/4 |
+| SATA · SQLite | **123.50** | 305.32 | 8/8 |
 
-<details>
-<summary>🔎 Earlier V3 results vs. MariaDB, PostgreSQL and MySQL</summary>
+Each row shows paired medians on a shared machine. SQL services used simpler tables.
+MySQL hit redo log pressure during setup. SQLite grouping is test-only.
 
-| Grouped saves/s ↑ | V3 journal | SQL service |
-| --- | ---: | ---: |
-| MariaDB | **3,179** | 1,984 |
-| PostgreSQL | **3,242** | 2,502 |
-| MySQL | **1,872** | 474 |
-
-[Three paired runs](docs/journal-portable.md) used groups of 16 and running
-SQL services. These results apply to V3 only. [Run the portable test](crates/storage/bace-db-sqlite/benchmarks/README.md).
-
-</details>
-
-[Indexed login test](docs/journal-portable.md#does-login-scan-the-journal) · [Read-only API design, off by default](docs/storage-api-design.md)
+[📊 Reads and restart](docs/journal-v5.md) · [Save latency and raw results](docs/journal-groups.md) · [Run locally](crates/storage/bace-db-sqlite/benchmarks/README.md#grouped-cp05-saves) · [Read API design](docs/storage-api-design.md)
 
 <a id="benchmarks"></a>
 ## 🏁 BetterACE vs. ACE

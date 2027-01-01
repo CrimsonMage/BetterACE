@@ -249,7 +249,7 @@ impl Journal {
             }
             ends.push(self.buffer.len());
         }
-        self.append_frames(&ends, None)
+        self.append_frames(&ends, None, None)
     }
 
     pub fn character_lease(&self, id: u32) -> Result<Option<CharacterLease>, Error> {

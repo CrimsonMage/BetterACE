@@ -19,7 +19,8 @@ The [original durable group probe](../../../docs/login-performance.md) and
 The grouped comparison uses the production lease, ancestry, identity and write
 checks in one immediate transaction with per-owner savepoints. Any SQL failure
 aborts the entire group. Definite owner conflicts roll back only that savepoint.
-The live worker continues to commit individual owner batches.
+The live SQLite worker commits individual owner batches. The CP05 adapter
+forwards [bounded groups](../../../docs/journal-groups.md) to the journal.
 The [entry benchmark](../../../docs/journal-rolling.md) uses one recursive
 read-only SQL statement on a fixed-lease fixture. The concurrent profile uses
 a separate reader connection. Production login fencing and repair remain

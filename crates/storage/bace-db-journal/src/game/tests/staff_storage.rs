@@ -25,7 +25,7 @@ fn entity(id: u32) -> EntitySaveV1 {
         },
     }
 }
-fn player(store: &mut Transaction<'_>, n: u32) -> (PlayerSaveV1, CharacterLease) {
+pub(super) fn player(store: &mut Transaction<'_>, n: u32) -> (PlayerSaveV1, CharacterLease) {
     let CreateAccountOutcome::Created(a) = store
         .create(NewAccount {
             name: AccountName::parse(&format!("placement{n}")).unwrap(),

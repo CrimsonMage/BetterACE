@@ -15,6 +15,9 @@ GUID lookup selects the player, then indexed edges identify the inventory.
 The [optional read API](storage-api-design.md) defaults to off. It exposes
 specific queries and does not accept SQL.
 
+For queued routine saves see [CP05 group commits and measurements](journal-groups.md).
+The individual-save comparison below submits one request at a time.
+
 ## Operator limits
 
 * Stop the world cleanly before taking an offline backup. Keep the entire
@@ -22,6 +25,10 @@ specific queries and does not accept SQL.
   SQLite database and sidecars, RNG key and accepted packs together. Protect
   account hashes and keys. Restore and test a copy before deployment.
   Removing both journal and marker would allow a fresh world to initialize.
+* **Before upgrading**, keep a verified offline backup. New builds read
+  existing CP05 data and can write [RS05 segments and DX05 deltas](../crates/storage/bace-db-journal/README.md#cp05-recovery-and-upgrades)
+  automatically. Older binaries cannot read these additions. Allow an
+  extra 120 MiB per shard at the default checkpoint threshold.
 * CP05 validates the packed checkpoint and replays committed tail frames at
   open. Generation changes fence stale leases. A sealed generation can be
   checkpointed while the writer accepts new changes. A blocked checkpoint
@@ -68,27 +75,25 @@ and a four-connection pool. The journal path includes host database opening.
 
 ## Measurements
 
-Median of four phase totals in milliseconds on an i7-14700F running Linux
-and Rust 1.96.1. The two series used a [Samsung 870 EVO, Btrfs](journal-v5.csv)
-and [contended AGI NVMe, ext4](journal-v5-contended.csv). Other builds ran
-on the shared machine. Disk and scheduling pressure varied during each
-series. The NVMe run is an observation under contention, without a
-controlled pressure level. Compare engines within each series cautiously.
+Four paired runs used a [Samsung 870 EVO on Btrfs](journal-v5.csv),
+an i7-14700F, Linux and Rust 1.96.1 in release mode. This shared machine
+had variable background load. See [paired group commits](journal-groups.md)
+for the NVMe save tests.
 
-| Phase | Journal SSD | SQLite SSD | Journal contended | SQLite contended |
-| --- | ---: | ---: | ---: | ---: |
-| Open | 534.57 | 1.72 | 1,638.01 | 40.37 |
-| Ready including open | 729.55 | 676.88 | 1,660.27 | 965.63 |
-| Read 500 snapshots | 6.86 | 102.64 | 17.03 | 999.52 |
-| Repeat those reads | 5.82 | 25.85 | 14.08 | 72.84 |
-| 500 account and roster lookups | 20.96 | 134.57 | 29.48 | 2,689.05 |
-| 500 entries with inventory | 3,994.13 | 5,490.12 | 19,449.44 | 58,269.34 |
-| 500 individual saves | 2,278.77 | 2,552.38 | 7,634.55 | 7,923.10 |
-| 500 warm reads, up to 16 in flight | 8.09 | 8.83 | 23.80 | 96.79 |
+| Median total, ms ↓ | CP05 journal | SQLite |
+| --- | ---: | ---: |
+| Open | 337.53 | **1.22** |
+| Ready including open | **347.02** | 533.76 |
+| Read 500 snapshots | **5.27** | 18.37 |
+| Repeat those reads | **5.10** | 18.12 |
+| 500 account and roster lookups | **16.17** | 71.88 |
+| 500 entries with inventory | **3,568.63** | 4,023.85 |
+| 500 individual saves | **1,699.70** | 2,112.61 |
+| 500 warm reads, up to 16 in flight | **5.09** | 7.44 |
 
 Ready includes migration checks, exclusive world acquisition and recovery
-of all 30,000 leases. SQLite won both restart medians. The journal does
-more validation up front. Entry checks the lease, loads the snapshot and
+of all 30,000 leases. SQLite opened faster. CP05 did more validation
+at open but completed recovery sooner in this series. Entry checks the lease, loads the snapshot and
 inventory and commits the login receipt. It follows the read passes.
 Saves use the reserved writer with identity, lease and version checks.
 The test checks login counts, inventory sizes, acknowledgements and exact
@@ -99,11 +104,9 @@ Sequential totals sum timed calls. Concurrent reads measure one elapsed
 interval including task dispatch and joins. The CSV records per-round
 nanoseconds, nearest-rank percentiles and maxima. Single observations
 cannot estimate a latency distribution. Four pairs give limited evidence
-about small differences. For example, the worst individual save on the
-Samsung took 202.40 ms with the journal and 38.50 ms with SQLite. Under
-contention the highest per-round save p99 was 178.00 ms and 431.71 ms
-respectively. A lower median does not guarantee a shorter stall.
+about small differences. The worst individual saves in this series took
+102.64 ms with the journal and 132.89 ms with SQLite. Larger stalls
+remain possible.
 
 See [end-to-end game measurements](login-performance.md) for a separate
-UDP workload and [the benchmark guide](../crates/storage/bace-db-sqlite/benchmarks/README.md)
-for the earlier CP04 session and portable V3 adapters.
+UDP workload.

@@ -21,15 +21,17 @@ pub(crate) enum Maintenance {
 }
 
 pub(crate) struct Segment {
+    base: u64,
     writer: Arc<File>,
     reader: Arc<File>,
 }
 
 impl Segment {
-    fn open(path: &Path, writer: File) -> Result<Self, Error> {
+    fn open(path: &Path, writer: File, game: bool) -> Result<Self, Error> {
         // Independent cursor even on platforms where positional reads
         // update the file pointer.
         Ok(Self {
+            base: crate::reserve::base(&writer, game)?,
             writer: writer.into(),
             reader: File::open(path)?.into(),
         })
@@ -166,21 +168,29 @@ pub(crate) fn attach(store: &mut Journal) -> Result<(), Error> {
     // A published checkpoint always requires this file. Never silently
     // recreate it, even if no later segment appears to contain a group.
     let current = tail(dir, generation);
-    let active = Segment::open(&current, open(&current)?)?;
+    let game = store
+        .index
+        .read()
+        .map_err(|_| Error::Poisoned)?
+        .game
+        .is_some();
+    let active = Segment::open(&current, open(&current)?, game)?;
     let path = tail(dir, next(generation)?);
     let standby = if path.try_exists()? {
         open(&path)?
     } else {
         new_tail(
             &path,
-            if store.reserved {
+            if game {
+                crate::reserve::size(checkpoint::Format::Game, store.limits)
+            } else if store.reserved {
                 crate::reserve::size(checkpoint::Format::Database, store.limits)
             } else {
                 0
             },
         )?
     };
-    let standby = Segment::open(&path, standby)?;
+    let standby = Segment::open(&path, standby, game)?;
     let stale = tail(dir, generation - 1);
     if stale.try_exists()? {
         fs::remove_file(stale)?;
@@ -194,14 +204,15 @@ pub(crate) fn attach(store: &mut Journal) -> Result<(), Error> {
             file: mem::replace(&mut store.file, active.writer),
         });
     }
-    store.base = 0;
-    store.end = 0;
-    let interrupted = crate::reserve::used(&standby.writer, store.reserved)? != 0;
+    store.base = active.base;
+    store.end = active.base;
+    let interrupted =
+        crate::reserve::used(&standby.writer, store.reserved, standby.base)? != standby.base;
     frame::recover(store, !interrupted)?;
     store.rolling = Some(Maintenance::Ready(standby));
     if interrupted {
         // Only the newest segment may have a torn suffix.
-        if store.end == 0 {
+        if store.end == store.base {
             return Err(Error::Corrupt("incomplete sealed segment"));
         }
         rotate(store)?;
@@ -217,7 +228,7 @@ pub(crate) fn maintain(store: &mut Journal) -> Result<(), Error> {
     if store.needs_checkpoint() {
         if !busy {
             start(store)?;
-        } else if store.end >= (store.limits.checkpoint_bytes * 8).min(1 << 30) {
+        } else if store.end - store.base >= (store.limits.checkpoint_bytes * 8).min(1 << 30) {
             return Err(Error::Full);
         }
     }
@@ -242,7 +253,8 @@ fn rotate(store: &mut Journal) -> Result<(), Error> {
         rows: Arc::new(mem::take(&mut index.active)),
         file: mem::replace(&mut store.file, file.writer),
     });
-    store.end = 0;
+    store.base = file.base;
+    store.end = file.base;
     Ok(())
 }
 
@@ -313,7 +325,11 @@ fn spawn(store: &mut Journal, sequence: u64) -> Result<(), Error> {
             // The foreground's open file handles remain usable until handoff.
             fs::remove_file(tail(&dir, generation))?;
             let path = tail(&dir, next(replacement)?);
-            let standby = Segment::open(&path, new_tail(&path, reserve)?)?;
+            let standby = Segment::open(
+                &path,
+                new_tail(&path, reserve)?,
+                format == checkpoint::Format::Game,
+            )?;
             checkpoint::sync_dir(&dir)?;
             // Active rows shadow both frozen layers. Replace the two frozen
             // layers together, preserving concurrent writes and pinned reads.
@@ -341,7 +357,7 @@ fn spawn(store: &mut Journal, sequence: u64) -> Result<(), Error> {
             drop((retired, base, sealed, state.players));
             Ok(Completed {
                 generation: replacement,
-                bytes: state.base + state.cache_bytes + reserve,
+                bytes: state.base + state.cache_bytes + reserve + standby.base,
                 standby,
                 elapsed: begin.elapsed(),
             })

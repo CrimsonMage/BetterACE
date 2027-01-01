@@ -74,6 +74,16 @@ pub struct Seed {
 pub struct Stats {
     pub commits: u64,
     pub syncs: u64,
+    /// Foreground append time only, excluding recovery and checkpoint I/O.
+    pub tail_write_time: std::time::Duration,
+    pub tail_sync_time: std::time::Duration,
+    pub tail_publish_time: std::time::Duration,
+    /// Phase maxima since open. These may come from different appends.
+    pub longest_tail_write: std::time::Duration,
+    pub longest_tail_sync: std::time::Duration,
+    pub longest_tail_publish: std::time::Duration,
+    pub tail_syncs: u64,
+    pub tail_bytes: u64,
     pub bytes_written: u64,
     pub checkpoints: u64,
     pub longest_checkpoint: std::time::Duration,
@@ -337,7 +347,7 @@ impl Journal {
         self.healthy()?;
         if self.rolling.is_some() {
             self.finish_checkpoint()?;
-            if self.end > 0 {
+            if self.end > self.base {
                 rolling::start(self)?;
                 self.finish_checkpoint()?;
             }
@@ -469,38 +479,56 @@ impl Journal {
         seq: u64,
         creation: Option<crate::creation::Creation>,
     ) -> Result<(), Error> {
+        self.append_frame_with_window(seq, creation, None)
+    }
+
+    pub(crate) fn append_frame_with_window(
+        &mut self,
+        seq: u64,
+        creation: Option<crate::creation::Creation>,
+        window: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<(), Error> {
         debug_assert_eq!(self.sequence.checked_add(1), Some(seq));
         if self.reserved {
             self.buffer.extend(crate::reserve::MARK);
         }
-        self.append_frames(&[self.buffer.len()], creation)
+        self.append_frames(&[self.buffer.len()], creation, window)
     }
 
     pub(crate) fn append_frames(
         &mut self,
         ends: &[usize],
         creation: Option<crate::creation::Creation>,
+        window: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<(), Error> {
         let last = self
             .sequence
             .checked_add(ends.len() as u64)
             .ok_or(Error::Invalid("sequence exhaustion"))?;
+        let start = std::time::Instant::now();
         let mut writer = &*self.file;
         writer.seek(SeekFrom::Start(self.end))?;
         self.poisoned = true;
         #[cfg(test)]
         crate::tests::before_write(self.fault, &mut writer, &self.buffer)?;
         writer.write_all(&self.buffer).map_err(Error::Uncertain)?;
-        #[cfg(test)]
-        crate::tests::sync_failure(self.fault)?;
-        #[cfg(test)]
-        if let Some((ready, release)) = self.sync_gate.take() {
-            ready.send(()).unwrap();
-            release
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .unwrap();
+        // Close admission before taking the publication lock, including
+        // on an uncertain outcome. Hold no index lock during disk I/O.
+        let written = std::time::Instant::now();
+        {
+            let _guard = window.map(SyncWindow::open);
+            #[cfg(test)]
+            crate::tests::sync_failure(self.fault)?;
+            #[cfg(test)]
+            if let Some((ready, release)) = self.sync_gate.take() {
+                ready.send(()).unwrap();
+                release
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+            }
+            self.sync_tail().map_err(Error::Uncertain)?;
         }
-        self.sync_tail().map_err(Error::Uncertain)?;
+        let synced = std::time::Instant::now();
         #[cfg(test)]
         crate::tests::lost_ack(self.fault)?;
         {
@@ -520,6 +548,15 @@ impl Journal {
                 }
             }
         }
+        self.stats.tail_write_time += written - start;
+        self.stats.tail_sync_time += synced - written;
+        let publish = synced.elapsed();
+        self.stats.tail_publish_time += publish;
+        self.stats.longest_tail_write = self.stats.longest_tail_write.max(written - start);
+        self.stats.longest_tail_sync = self.stats.longest_tail_sync.max(synced - written);
+        self.stats.longest_tail_publish = self.stats.longest_tail_publish.max(publish);
+        self.stats.tail_syncs += 1;
+        self.stats.tail_bytes += self.buffer.len() as u64;
         self.sequence = last;
         self.end += self.buffer.len() as u64;
         self.stats.commits += ends.len() as u64;
@@ -538,5 +575,19 @@ impl Drop for Journal {
         // Explicit unlock prevents a concurrently spawned child retaining the
         // open-file-description lock until exec. Closing is the fallback.
         let _ = self.lock.unlock();
+    }
+}
+
+struct SyncWindow(Arc<std::sync::atomic::AtomicBool>);
+
+impl SyncWindow {
+    fn open(flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        flag.store(true, std::sync::atomic::Ordering::Release);
+        Self(flag)
+    }
+}
+impl Drop for SyncWindow {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
     }
 }

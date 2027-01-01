@@ -48,7 +48,7 @@ pub(super) fn export(root: &Path, owners: usize, waves: u32) {
     out.flush().unwrap();
 }
 
-fn write_row(out: &mut impl Write, id: u32, version: i64, bytes: &[u8]) {
+pub(super) fn write_row(out: &mut impl Write, id: u32, version: i64, bytes: &[u8]) {
     out.write_all(&id.to_le_bytes()).unwrap();
     out.write_all(&version.to_le_bytes()).unwrap();
     out.write_all(&u32::try_from(bytes.len()).unwrap().to_le_bytes())

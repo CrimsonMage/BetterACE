@@ -224,7 +224,7 @@ fn incomplete_header(bytes: &[u8], seq: u64) -> Result<(), Error> {
 }
 
 pub(crate) fn recover(store: &mut Journal, allow_short_tail: bool) -> Result<(), Error> {
-    let length = crate::reserve::used(&store.file, store.reserved)?;
+    let length = crate::reserve::used(&store.file, store.reserved, store.base)?;
     if length < store.base
         || length - store.base
             > (1 << 30)

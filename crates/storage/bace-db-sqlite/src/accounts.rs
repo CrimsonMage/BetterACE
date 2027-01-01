@@ -11,11 +11,7 @@ impl AccountRepository for SqliteStore {
 
     async fn find_by_name(&self, name: &AccountName) -> Result<Option<AccountRecord>, Self::Error> {
         if let Some(game) = &self.game {
-            let name = name.to_owned();
-            return game
-                .call(move |tx| tx.find_by_name(&name))
-                .await
-                .map_err(Into::into);
+            return game.lookup_account(name).await.map_err(Into::into);
         }
 
         let row = sqlx::query("SELECT id,canonical_name,password_phc,access_level,disabled FROM accounts WHERE canonical_name=?1")

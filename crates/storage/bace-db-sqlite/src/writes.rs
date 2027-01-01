@@ -5,10 +5,7 @@ use sqlx::{Row, Sqlite, Transaction};
 impl SqliteStore {
     pub async fn load(&self, object_id: u32) -> Result<Option<StoredAggregate>, StoreError> {
         if let Some(game) = &self.game {
-            return game
-                .call(move |tx| tx.load(object_id))
-                .await
-                .map_err(Into::into);
+            return game.load_snapshot(object_id).await.map_err(Into::into);
         }
 
         let row = sqlx::query("SELECT version,payload FROM entity_snapshots WHERE object_id=?1")

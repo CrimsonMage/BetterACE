@@ -38,7 +38,21 @@ fn player(i: u32) -> PlayerSaveV1 {
 fn snapshot(i: u32, version: u32) -> SaveSnapshot {
     let mut p = PlayerSaveV6::migrate_v1(player(i)).unwrap();
     p.player.entity.mutation_revision = version.into();
-    p.ui.gameplay_options = (0..3900).map(|j| (j ^ i) as u8).collect();
+    // The grouped probe can also replace the entire options blob each wave
+    // to measure the full-write path with low-redundancy payloads.
+    p.ui.gameplay_options = if std::env::var_os("BACE_GROUP_REWRITE").is_some() {
+        let mut seed = 0x99cf_5a1e_9c05_8851u64 ^ (u64::from(i) << 32) ^ u64::from(version);
+        (0..3900)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect()
+    } else {
+        (0..3900).map(|j| (j ^ i) as u8).collect()
+    };
     SaveSnapshot {
         object_id: FIRST + i,
         mutation_revision: version.into(),
@@ -308,3 +322,4 @@ async fn compare_populated() {
         }
     }
 }
+mod groups;

@@ -16,6 +16,8 @@ pub(crate) struct Layer {
 
 #[derive(Default)]
 pub(crate) struct Index {
+    /// Allow short, read-only point queries during a foreground disk barrier.
+    pub syncing: Arc<std::sync::atomic::AtomicBool>,
     pub game: Option<crate::game::Tables>,
     pub catalog: Option<crate::catalog::Catalog>,
     pub active: Rows,

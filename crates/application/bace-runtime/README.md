@@ -371,6 +371,8 @@ collision qualification.
 
 Routine `OwnedSaveBatch` submissions use the reserved age/deadline lane, keeping
 clean ancestor snapshots out of writes while still checking their ownership fences.
+CP05 can [group pending routine saves](../../../docs/journal-groups.md)
+without waiting for more work. Each ticket keeps its own age and outcome.
 `GameLoginService` returns the complete bounded decoded possession tree or retains
 the Loading fence on failure. Combat, death-proposal, PvE and door channels preserve
 admitted output during backpressure and recover it with the kernel on shutdown.

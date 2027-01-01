@@ -16,6 +16,42 @@ Add `--disk . --pressure --csv player-results.csv` for both ambient and
 contended runs. The pressure test issues sustained writes and syncs. Use
 a scratch disk away from live saves. See the [workload and interpretation](../../../../docs/journal-v4.md).
 
+## Grouped CP05 saves
+
+Use an existing scratch directory with several GiB free on the disk under
+test. The default runs CP05 and SQLite together in release mode. Each of
+four rounds saves 500 distinct players individually and in groups of 4,
+8 and 16. The CSV path must be new. See the [workload, limits and measured
+results](../../../../docs/journal-groups.md).
+
+```sh
+probe=crates/storage/bace-db-sqlite/benchmarks/groups.py
+python3 "$probe" --disk . --csv embedded.csv
+```
+
+For a service comparison use a disposable database on the same disk,
+with a running server and the Python drivers described [below](#choose-the-comparison).
+Supply credentials through the private environment. Each command creates
+a randomly named scratch table, verifies rollback and every wave, reconnects,
+checks the final versions and drops the table. A crash can leave the table.
+The service schema only checks row versions. Only CP05 and SQLite run
+the BetterACE ownership checks. Each service command also runs CP05,
+alternating which store goes first each round. Wave handshakes and
+verification take place outside the timer. The CSV contains both stores.
+The console prints CP05 `tail` rows with round, width, bytes appended,
+write, sync and publication nanoseconds, then completed checkpoints.
+
+The default changes the revision and keeps the 3,900 UI bytes stable.
+Set `BACE_GROUP_REWRITE=1` to generate a new low-redundancy options blob
+per character and revision on both sides. Use a separate CSV for that run.
+
+```sh
+export BACE_BENCH_DATABASE=bace_probe BACE_BENCH_USER=bench
+BACE_BENCH_SOCKET=/path/to/postgres-dir python3 "$probe" --backend postgres --csv pg.csv
+BACE_BENCH_SOCKET=/path/to/mariadb.sock python3 "$probe" --backend mariadb --csv maria.csv
+BACE_BENCH_SOCKET=/path/to/mysql.sock python3 "$probe" --backend mysql --csv mysql.csv
+```
+
 ## Portable V3 grouped saves and reads
 
 From the repository root, use the workspace Rust toolchain and Python 3.10+

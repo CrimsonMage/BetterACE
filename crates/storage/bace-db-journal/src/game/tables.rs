@@ -1,3 +1,4 @@
+mod delta;
 use super::{Error, decode, encode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -281,9 +282,16 @@ impl Tables {
                 return Err(Error::Full);
             }
         }
-        Ok(buffer)
+        Ok(self.compact_rows(changes, &buffer).unwrap_or(buffer))
     }
     pub(crate) fn apply(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let expanded;
+        let bytes = if let Some(delta) = bytes.strip_prefix(b"DX05") {
+            expanded = self.expand_rows(delta)?;
+            &expanded[..]
+        } else {
+            bytes
+        };
         let mut body = bytes
             .strip_prefix(b"TX05")
             .ok_or(Error::Corrupt("game transaction"))?;

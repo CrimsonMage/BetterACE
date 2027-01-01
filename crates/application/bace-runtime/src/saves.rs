@@ -11,6 +11,7 @@ use bace_persistence::{
 };
 use bace_storage_codec::HouseSaveV1;
 mod gameplay;
+mod group;
 use gameplay::GameplayWrite;
 pub use gameplay::HousingWrite;
 use std::{collections::VecDeque, future::Future, sync::Arc, time::Duration};
@@ -56,7 +57,7 @@ pub enum SaveSubmitError {
     #[error("save worker is closed; caller retains ownership")]
     Closed,
 }
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum SaveFailure {
     #[error("storage operation timed out; commit outcome is uncertain and must be resolved")]
     Timeout,
@@ -225,6 +226,21 @@ pub trait SaveBackend: Send + Sync + 'static {
             })
         }
     }
+    fn supports_routine_groups(&self) -> bool {
+        false
+    }
+    fn owned_group(
+        &self,
+        _batches: Vec<OwnedSaveBatch>,
+    ) -> impl Future<Output = Result<Vec<Result<Vec<SaveAck>, SaveFailure>>, SaveFailure>> + Send
+    {
+        async {
+            Err(SaveFailure::Storage {
+                message: "routine groups unsupported".into(),
+                uncertain: false,
+            })
+        }
+    }
     fn owned_batch(
         &self,
         _batch: &OwnedSaveBatch,
@@ -361,6 +377,21 @@ impl SaveBackend for SqliteStore {
         self.apply_offline_xp(&event.event_id, lease)
             .await
             .map_err(storage_failure)
+    }
+    fn supports_routine_groups(&self) -> bool {
+        SqliteStore::supports_routine_groups(self)
+    }
+    async fn owned_group(
+        &self,
+        batches: Vec<OwnedSaveBatch>,
+    ) -> Result<Vec<Result<Vec<SaveAck>, SaveFailure>>, SaveFailure> {
+        Ok(self
+            .save_routine_group(batches)
+            .await
+            .map_err(storage_failure)?
+            .into_iter()
+            .map(|r| r.map_err(storage_failure))
+            .collect())
     }
     async fn owned_batch(&self, batch: &OwnedSaveBatch) -> Result<Vec<SaveAck>, SaveFailure> {
         self.save_owned_batch(batch).await.map_err(storage_failure)
@@ -722,6 +753,25 @@ async fn run<B: SaveBackend>(
             None
         };
         if let Some(request) = request {
+            if request.owned_batch.is_some()
+                && !routines.is_empty()
+                && backend.supports_routine_groups()
+            {
+                let count = group::count(&request, &mut routines);
+                if count > 1 {
+                    group::dispatch(
+                        &backend,
+                        request,
+                        &mut routines,
+                        count,
+                        config.operation_timeout,
+                        &mut summary,
+                    )
+                    .await;
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+            }
             let late = request.deadline().map_or(Duration::ZERO, |deadline| {
                 Instant::now().saturating_duration_since(deadline)
             });
@@ -781,35 +831,7 @@ async fn run<B: SaveBackend>(
             let result = tokio::time::timeout(config.operation_timeout, operation)
                 .await
                 .unwrap_or(Err(SaveFailure::Timeout));
-            match &result {
-                Ok(WriteOutcome::Offline(_)) => summary.offline_completed += 1,
-                Ok(WriteOutcome::Routine(_)) => summary.routine_completed += 1,
-                Ok(WriteOutcome::Valuable(_) | WriteOutcome::Allegiance(_)) => {
-                    summary.valuable_completed += 1
-                }
-                Err(error) => {
-                    summary.failed += 1;
-                    summary.first_failure.get_or_insert_with(|| {
-                        let lane = if request.offline.is_some() {
-                            "offline"
-                        } else if request.gameplay.is_some() || request.operation_id.is_some() {
-                            "valuable"
-                        } else {
-                            "routine"
-                        };
-                        let reason: String = error.to_string().chars().take(512).collect();
-                        format!("{lane} save failed with {reason}")
-                    });
-                }
-            }
-            // Even a dropped receiver does not cancel an admitted durable write.
-            let _ = request.reply.send(SaveReport {
-                result,
-                dirty_since: request.dirty_since,
-                started_late_by: late,
-            });
-            drop(request.snapshots);
-            drop(request._budget);
+            complete(request, result, late, &mut summary);
             tokio::task::yield_now().await;
             continue;
         }
@@ -854,4 +876,41 @@ fn admit(
         *order = order.saturating_add(1);
         pending.push_back(request);
     }
+}
+
+fn complete(
+    request: Request,
+    result: Result<WriteOutcome, SaveFailure>,
+    late: Duration,
+    summary: &mut SaveWorkerSummary,
+) {
+    match &result {
+        Ok(WriteOutcome::Offline(_)) => summary.offline_completed += 1,
+        Ok(WriteOutcome::Routine(_)) => summary.routine_completed += 1,
+        Ok(WriteOutcome::Valuable(_) | WriteOutcome::Allegiance(_)) => {
+            summary.valuable_completed += 1
+        }
+        Err(error) => {
+            summary.failed += 1;
+            summary.first_failure.get_or_insert_with(|| {
+                let lane = if request.offline.is_some() {
+                    "offline"
+                } else if request.gameplay.is_some() || request.operation_id.is_some() {
+                    "valuable"
+                } else {
+                    "routine"
+                };
+                let reason: String = error.to_string().chars().take(512).collect();
+                format!("{lane} save failed with {reason}")
+            });
+        }
+    }
+    // Even a dropped receiver does not cancel an admitted durable write.
+    let _ = request.reply.send(SaveReport {
+        result,
+        dirty_since: request.dirty_since,
+        started_late_by: late,
+    });
+    drop(request.snapshots);
+    drop(request._budget);
 }
