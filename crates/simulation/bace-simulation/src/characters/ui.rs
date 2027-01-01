@@ -74,6 +74,24 @@ impl Characters {
             return Err(UiError::RevisionExhausted);
         }
         let ui = entry.ui.as_mut().ok_or(UiError::Invalid)?;
+        if let UiRequest::AbandonContract(id) = request {
+            if !ui.entered {
+                return Err(UiError::BeforeEntry);
+            }
+            let revision = entry.progression.revision();
+            let change = entry
+                .contracts
+                .as_ref()
+                .ok_or(UiError::Invalid)?
+                .propose(id, false, false)
+                .map_err(|_| UiError::Invalid)?;
+            if change.before == change.after {
+                return Err(UiError::ContractUnchanged);
+            }
+            self.adopt_contract(context.actor, revision, change)
+                .map_err(|_| UiError::Invalid)?;
+            return Ok(revision + 1);
+        }
         if bace_character::ui::apply_with_titles(
             &mut ui.state,
             request,

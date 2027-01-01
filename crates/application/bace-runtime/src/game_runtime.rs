@@ -3,6 +3,8 @@
 mod allegiance;
 mod appraisal;
 mod combat;
+mod contracts;
+pub use contracts::ContractCatalog;
 mod crafting;
 mod ddd;
 mod deaths;
@@ -93,6 +95,7 @@ pub struct GameRuntimeOwners {
 }
 #[derive(Clone)]
 pub struct GameRuntimeAssets {
+    pub contract_catalog: Arc<ContractCatalog>,
     /// Accepted startup world policy; closing later is managed by ShardControl.
     pub world_open: bool,
     /// Explicit offset for pinned shutdown labels, supplied by the cold host.

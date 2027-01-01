@@ -53,6 +53,8 @@ pub fn apply_with_titles(
     validate(state)?;
     let mut next = state.clone();
     match request {
+        // Only the owning contract registry can apply an abandonment.
+        UiRequest::AbandonContract(_) => return Err(UiError::Invalid),
         UiRequest::TitleSet(title) => {
             // The client can clear or display an earned title. Only server rewards
             // can grant one, unlike ACE's HandleActionSetTitle -> AddTitle.

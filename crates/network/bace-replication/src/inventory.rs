@@ -33,6 +33,7 @@ pub enum InventoryProjection<'a> {
         vital: u32,
         current: u32,
     },
+    Contract(bace_wire::ContractEvent<'a>),
     Magic(bace_wire::MagicEvent<'a>),
     Effect(bace_wire::CombatEffect<'a>),
     Group(bace_wire::GroupEvent<'a>),
@@ -450,6 +451,11 @@ impl EventSequencer {
                     },
                     effect.encode(limits.max_string_bytes, limits.max_message_bytes)?,
                 ),
+                InventoryProjection::Contract(event) => {
+                    let bytes = event.encode(binding.actor.0, next, limits.max_message_bytes)?;
+                    next = next.wrapping_add(1);
+                    (9, bytes)
+                }
                 InventoryProjection::Magic(event) => {
                     let bytes =
                         event.encode(binding.actor.0, next, 4096, limits.max_message_bytes)?;

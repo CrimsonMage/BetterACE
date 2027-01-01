@@ -15,6 +15,7 @@ fn words(values: &[u32]) -> Vec<u8> {
 fn calls(action: &UiAction) -> String {
     match action {
         UiAction::TitleSet(title) => format!("title={title}"),
+        UiAction::AbandonContract(id) => format!("abandon={id}"),
         UiAction::SingleOption { option, enabled } => format!("option={option}:{enabled}"),
         UiAction::AddShortcut(s) => {
             format!("shortcut={}:{}:{}:{}", s.index, s.object, s.spell, s.layer)

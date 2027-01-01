@@ -333,3 +333,52 @@ fn allegiance_update_and_done_share_one_atomic_ui_batch() {
     assert_eq!(info.messages.len(), 1);
     assert_eq!(events.next_sequence(), 9);
 }
+
+#[test]
+fn ace_send_self_places_contracts_after_equipment_and_rolls_back_on_budget_failure() {
+    let mut seq = EventSequencer::new(binding(), 1);
+    let self_object = object(binding().actor.0);
+    let equipped = object(0x80000002);
+    let description = PlayerDescription::default();
+    let titles = CharacterTitle {
+        current: 0,
+        titles: vec![],
+    };
+    let friends = FriendsUpdate {
+        kind: FriendsUpdateKind::Full,
+        friends: vec![],
+    };
+    let rows = [ContractTracker {
+        version: 0,
+        id: 185,
+        stage: 2,
+        time_when_done: 0.,
+        time_when_repeats: 0.,
+    }];
+    let possessions = [
+        LoginPossession::Create(&equipped),
+        LoginPossession::ContractTable(&rows),
+    ];
+    let projection = || LoginProjection {
+        description: &description,
+        titles: &titles,
+        friends: &friends,
+        self_object: &self_object,
+        possessions: &possessions,
+    };
+    let mut short = limits();
+    short.batch.max_messages = 6;
+    assert!(seq.project_login(binding(), projection(), short).is_err());
+    assert_eq!(seq.next_sequence(), 1);
+    let batch = seq
+        .project_login(binding(), projection(), limits())
+        .unwrap();
+    assert_eq!(batch.messages.len(), 7);
+    assert_eq!(batch.messages[5].queue, 10);
+    let packet = &batch.messages[6];
+    assert_eq!(packet.queue, 9);
+    let event = GameEventEnvelope::decode(&packet.bytes, 128).unwrap();
+    assert_eq!((event.sequence, event.event.0), (4, 0x314));
+    assert_eq!(&event.payload[..8], &[1, 0, 32, 0, 185, 0, 0, 0]);
+    assert_eq!(seq.next_sequence(), 5);
+}

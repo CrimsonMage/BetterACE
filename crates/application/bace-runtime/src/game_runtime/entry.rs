@@ -376,14 +376,22 @@ impl GameRuntime {
                         && self.sessions[&key].account.access_level as u8 > 1),
                 assets: &assets,
             })?;
+        let contracts = self.assets.contract_catalog.login(
+            &saved,
+            u32::try_from(unix / 1000).map_err(|_| "entry contract clock overflow")?,
+        )?;
         self.register_player_visibility(
             key,
             saved.player.entity.mutation_revision,
             snapshot.tick(),
             &entry,
         )?;
-        self.players
-            .queue_prepared_entry(key, &entry, entry_limits(self.limits.message_bytes))?;
+        self.players.queue_prepared_entry_with_contracts(
+            key,
+            &entry,
+            &contracts,
+            entry_limits(self.limits.message_bytes),
+        )?;
         // This phase means queued, not entered; the exact trusted receipt still
         // gates UI and network world-state acceptance.
         self.sessions

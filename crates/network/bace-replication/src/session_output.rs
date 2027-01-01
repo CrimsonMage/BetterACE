@@ -35,6 +35,7 @@ pub struct LoginProjectionLimits {
 }
 #[derive(Clone, Copy, Debug)]
 pub enum LoginPossession<'a> {
+    ContractTable(&'a [bace_wire::ContractTracker]),
     Create(&'a ObjectDescription),
     Contents {
         container_id: u32,
@@ -247,6 +248,15 @@ impl EventSequencer {
         )?;
         for possession in input.possessions {
             match possession {
+                LoginPossession::ContractTable(rows) => {
+                    let bytes = bace_wire::ContractEvent::Table(rows).encode(
+                        binding.actor.0,
+                        sequence,
+                        limits.batch.max_message_bytes,
+                    )?;
+                    sequence = sequence.wrapping_add(1);
+                    push(&mut messages, &mut total, 9, bytes, limits.batch)?;
+                }
                 LoginPossession::Create(object) => push(
                     &mut messages,
                     &mut total,

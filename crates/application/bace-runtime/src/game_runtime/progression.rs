@@ -47,6 +47,7 @@ enum Phase {
     Proposed(SkillTicket),
     Saving,
     DisplayTitle(u32),
+    Abandoned(u32),
     Raised(ProgressionChange),
     Trained(SkillTicket),
 }
@@ -162,13 +163,20 @@ impl ProgressionRuntime {
             Err(bace_gameplay_api::UiError::DurabilityPending) => {
                 self.pending.get_mut(&key).expect("matched action").phase = Phase::Queued
             }
-            Err(bace_gameplay_api::UiError::TitleUnchanged) => {
+            Err(
+                bace_gameplay_api::UiError::TitleUnchanged
+                | bace_gameplay_api::UiError::ContractUnchanged,
+            ) => {
                 self.pending.remove(&key);
             }
             Err(error) => self.reject(key, error),
             Ok(_) => {
                 let pending = self.pending.get_mut(&key).expect("matched UI action");
                 match pending.action {
+                    Action::Ui(UiRequest::AbandonContract(id)) => {
+                        pending.phase = Phase::Abandoned(id);
+                        return Ok(());
+                    }
                     Action::Ui(UiRequest::TitleSet(title)) => {
                         self.title_views.entry(key).or_default().display = Some(title);
                         pending.phase = Phase::DisplayTitle(title);
@@ -351,11 +359,11 @@ impl GameRuntime {
                 break;
             };
             let matched = self.progression.matched(outcome.context, 1);
-            let changed_title = outcome.result.is_ok()
+            let changed_display_or_contract = outcome.result.is_ok()
                 && matched.is_some_and(|key| {
                     matches!(
                         self.progression.pending[&key].action,
-                        Action::Ui(UiRequest::TitleSet(_))
+                        Action::Ui(UiRequest::TitleSet(_) | UiRequest::AbandonContract(_))
                     )
                 });
             let shortcut =
@@ -372,7 +380,7 @@ impl GameRuntime {
                 self.progression.unexpected = Some(Unexpected::Ui(outcome));
                 return Err("uncorrelated UI outcome retained".into());
             }
-            if changed_title {
+            if changed_display_or_contract {
                 self.online_saves.mark_dirty(actor.0, self.last_elapsed)?;
             }
             if let Some((key, kind, index, object)) = shortcut {
@@ -490,7 +498,10 @@ impl GameRuntime {
             |p| {
                 matches!(
                     p,
-                    Phase::Raised(_) | Phase::Trained(_) | Phase::DisplayTitle(_)
+                    Phase::Raised(_)
+                        | Phase::Trained(_)
+                        | Phase::DisplayTitle(_)
+                        | Phase::Abandoned(_)
                 )
             },
         );
@@ -545,6 +556,43 @@ impl GameRuntime {
                 .get_mut(&key)
                 .ok_or("progression cursor missing")?;
             let (queue, messages, follow_up_vital) = match pending.phase {
+                Phase::Abandoned(id) => {
+                    let (saved, _, _) = self
+                        .online_saves
+                        .baseline(pending.context.actor.0)
+                        .ok_or("abandon contract actor unavailable")?;
+                    let display = saved
+                        .contracts
+                        .iter()
+                        .any(|row| row.id == id && row.display);
+                    let events = self.assets.contract_catalog.updates(
+                        saved,
+                        &contracts::Update::Membership {
+                            id,
+                            delete: true,
+                            display,
+                        },
+                        contracts::now(self.clock, self.last_elapsed)?,
+                    )?;
+                    let limits = super::entry::entry_limits(self.limits.message_bytes);
+                    let batch = replica
+                        .events
+                        .project_inventory(
+                            replica.binding,
+                            &[bace_replication::InventoryProjection::Contract(
+                                *events.first().ok_or("missing contract deletion")?,
+                            )],
+                            &mut replica.item_properties,
+                            limits.objects,
+                            limits.batch,
+                        )
+                        .map_err(|e| format!("contract removal projection: {e:?}"))?;
+                    (
+                        9,
+                        batch.messages.into_iter().map(|m| m.bytes).collect(),
+                        None,
+                    )
+                }
                 Phase::DisplayTitle(title) => {
                     let limits = super::entry::entry_limits(self.limits.message_bytes);
                     let event = bace_wire::SimpleGameEvent::DisplayTitle(title);
@@ -697,6 +745,7 @@ fn decode_action(
             )
         }
         Op::TitleSet
+        | Op::AbandonContract
         | Op::SetCharacterOptions
         | Op::SetSingleCharacterOption
         | Op::AddShortCut

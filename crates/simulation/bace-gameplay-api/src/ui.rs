@@ -35,6 +35,7 @@ impl Default for CharacterUi {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiRequest {
     TitleSet(u32),
+    AbandonContract(u32),
     Options {
         options1: u32,
         options2: Option<u32>,
@@ -69,6 +70,7 @@ pub enum UiRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiError {
     TitleUnchanged,
+    ContractUnchanged,
     Invalid,
     Capacity,
     UnknownSpell,

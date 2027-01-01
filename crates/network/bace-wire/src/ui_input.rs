@@ -20,6 +20,7 @@ pub struct UiOptions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
     TitleSet(u32),
+    AbandonContract(u32),
     Options(UiOptions),
     SingleOption { option: u32, enabled: bool },
     AddShortcut(UiShortcut),
@@ -41,6 +42,7 @@ impl UiInput {
         }
         let mut r = Reader::new(payload);
         let action = match op {
+            Op::AbandonContract => UiAction::AbandonContract(r.u32()?),
             Op::TitleSet => UiAction::TitleSet(r.u32()?),
             Op::SetCharacterOptions => UiAction::Options(options(&mut r)?),
             Op::SetSingleCharacterOption => UiAction::SingleOption {

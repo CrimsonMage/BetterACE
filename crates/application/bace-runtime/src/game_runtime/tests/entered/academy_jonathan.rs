@@ -421,3 +421,96 @@ fn academy_exit_token(runtime: &GameRuntime, actor: u32) -> Option<u32> {
         .find(|item| item.entity.state.weenie_id == 29335)
         .map(|item| item.entity.object_id)
 }
+
+#[tokio::test]
+#[ignore = "requires approved retail DATs and accepted world pack"]
+async fn holtburg_alcott_contract_is_private_and_abandon_preserves_the_quest() {
+    use bace_wire::{GameEventEnvelope, opcode::GameEventType};
+    let (mut fixture, alcott) = Box::pin(alcott_gear_fixture()).await;
+    let key = fixture.key;
+    let actor = fixture.binding.actor.0;
+    let tracked = |client: &client::Client, delete: u8| {
+        client.messages.iter().any(|message|{
+            let Ok(event)=GameEventEnvelope::decode(&message.bytes,128) else {return false;};
+            message.queue==9 && event.object_id==actor && event.event==GameEventType::SendClientContractTracker
+                // DAT 185 tracks LifestoneFound1111. Alcott stamps it before AddContract.
+                && event.payload==[0,0,0,0,185,0,0,0,2,0,0,0,
+                    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,delete,0,0,0,0,0,0,0]
+        })
+    };
+    send_action(&mut fixture, 2, GameActionType::Use, &alcott.to_le_bytes());
+    tokio::time::timeout(
+        Duration::from_secs(45),
+        poll_until(
+            &mut fixture.runtime,
+            &mut fixture.client,
+            |runtime, client| {
+                tracked(client, 0)
+                    && runtime
+                        .saves()
+                        .baseline(actor)
+                        .is_some_and(|(saved, _, _)| {
+                            saved.contracts.iter().any(|row| row.id == 185)
+                                && saved
+                                    .player
+                                    .quests
+                                    .iter()
+                                    .any(|q| q.name.eq_ignore_ascii_case("ToTheBarkeep"))
+                        })
+            },
+        ),
+    )
+    .await
+    .expect("Alcott did not grant the authored tracker");
+    send_action(
+        &mut fixture,
+        3,
+        GameActionType::AbandonContract,
+        &185u32.to_le_bytes(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        poll_until(&mut fixture.runtime, &mut fixture.client, |_, client| {
+            tracked(client, 1)
+        }),
+    )
+    .await
+    .expect("no delete tracker after abandonment");
+    fixture.client.send_message_on_queue(
+        &fixture.runtime,
+        key,
+        9,
+        &GameMessageOpcode::CharacterLogOff.0.to_le_bytes(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        poll_until(&mut fixture.runtime, &mut fixture.client, |runtime, _| {
+            runtime
+                .sessions
+                .get(&key)
+                .is_some_and(|s| s.loading.is_none())
+        }),
+    )
+    .await
+    .unwrap();
+    let stored = fixture
+        .runtime
+        .bootstrap
+        .store
+        .load(actor)
+        .await
+        .unwrap()
+        .unwrap();
+    let saved = bace_storage_codec::PlayerSaveV6::decode_or_migrate(&stored.bytes).unwrap();
+    assert!(saved.contracts.iter().all(|row| row.id != 185));
+    for flag in ["LifestoneFound1111", "ToTheBarkeep"] {
+        assert!(
+            saved
+                .player
+                .quests
+                .iter()
+                .any(|q| q.name.eq_ignore_ascii_case(flag) && q.completions == 1)
+        );
+    }
+    fixture.shutdown().await;
+}

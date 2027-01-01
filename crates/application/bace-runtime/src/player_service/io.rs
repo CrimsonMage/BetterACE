@@ -427,7 +427,16 @@ impl PlayerService {
         entry: &crate::player_entry::PreparedPlayerEntry,
         limits: LoginProjectionLimits,
     ) -> Result<(), String> {
-        let possessions: Vec<_> = entry
+        self.queue_prepared_entry_with_contracts(key, entry, &[], limits)
+    }
+    pub(crate) fn queue_prepared_entry_with_contracts(
+        &mut self,
+        key: SessionKey,
+        entry: &crate::player_entry::PreparedPlayerEntry,
+        contracts: &[bace_wire::ContractTracker],
+        limits: LoginProjectionLimits,
+    ) -> Result<(), String> {
+        let mut possessions: Vec<_> = entry
             .possessions
             .iter()
             .map(|p| match p {
@@ -443,6 +452,10 @@ impl PlayerService {
                 },
             })
             .collect();
+        if !contracts.is_empty() {
+            // Player_Networking.SendSelf appends the table after equipped objects.
+            possessions.push(bace_replication::LoginPossession::ContractTable(contracts));
+        }
         self.queue_entry(
             key,
             LoginProjection {

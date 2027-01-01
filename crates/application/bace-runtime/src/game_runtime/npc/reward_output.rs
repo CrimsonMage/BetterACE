@@ -10,6 +10,7 @@ pub(super) struct Delivery {
 }
 
 enum Reward {
+    Contract(crate::game_runtime::contracts::Update),
     Skill(Box<bace_simulation::NpcSkillResetTicket>),
     Vitae(std::sync::Arc<bace_simulation::NpcVitaeTicket>),
     Title(u32),
@@ -84,6 +85,42 @@ impl Delivery {
                     .ok_or("NPC TeachSpell invalid spell")?;
                 (ticket.actor, Reward::Spell(spell))
             }
+            NpcEffect::Contract { actor, change, .. } => {
+                if change.before == change.after {
+                    return Ok(None);
+                }
+                let (delete, larger, smaller) = if change.before.len() > change.after.len() {
+                    (true, &change.before, &change.after)
+                } else {
+                    (false, &change.after, &change.before)
+                };
+                let changed = larger
+                    .iter()
+                    .find(|entry| {
+                        smaller
+                            .binary_search_by_key(&entry.id, |row| row.id)
+                            .is_err()
+                    })
+                    .ok_or("NPC contract change lacks membership delta")?;
+                (
+                    *actor,
+                    Reward::Contract(crate::game_runtime::contracts::Update::Membership {
+                        id: changed.id,
+                        delete,
+                        display: changed.display,
+                    }),
+                )
+            }
+            NpcEffect::Quest {
+                actor,
+                aggregate: Some(_),
+                change,
+            } if change.before != change.after => (
+                *actor,
+                Reward::Contract(crate::game_runtime::contracts::Update::Quest(
+                    change.name.clone(),
+                )),
+            ),
             NpcEffect::CharacterService { actor, change } => {
                 let Some(&title) = change
                     .after
@@ -172,6 +209,22 @@ impl GameRuntime {
         let mut steps = Vec::with_capacity(2);
         let vitae_wire;
         match &delivery.reward {
+            Reward::Contract(update) => {
+                let (saved, _, _) = self
+                    .online_saves
+                    .baseline(binding.actor.0)
+                    .ok_or("NPC contract actor unavailable")?;
+                let events = self.assets.contract_catalog.updates(
+                    saved,
+                    update,
+                    crate::game_runtime::contracts::now(self.clock, self.last_elapsed)?,
+                )?;
+                if events.is_empty() {
+                    self.npc.reward_output = None;
+                    return Ok(true);
+                }
+                steps.extend(events.into_iter().map(P::Contract));
+            }
             Reward::Vitae(ticket) => {
                 vitae_wire = vitae::project(self.sessions.get(&replica.key), &self.assets, ticket)?;
                 vitae::append(ticket, vitae_wire.as_ref(), &mut steps)?;

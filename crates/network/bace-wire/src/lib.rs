@@ -116,6 +116,8 @@ pub use character_title::CharacterTitle;
 mod world_control;
 pub use world_control::{WorldControlAction, WorldControlRequest};
 
+mod contracts;
+pub use contracts::{ContractEvent, ContractTracker};
 mod ui_input;
 pub use ui_input::{UiAction, UiInput, UiOptions, UiShortcut};
 

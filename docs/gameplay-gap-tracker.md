@@ -23,7 +23,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | House finder, guest boots and hidden hook use | Focused tests passed | [Housing coverage](house-finder-and-activation.md) includes UDP and SQLite for listing and storage. Live guest transit and mounted use unverified. |
 | Player /die | Queued | Countdown, cancellation and recall policy |
 | Finish barber | Queued | Validate selected appearance and persist |
-| Abandon contract | Queued | Player action and refreshed contract list |
+| Abandon contract | Verified in UDP | Login tracker, abandon reply, retained quest history and regrant after a later stamp |
 | Channel index and list | Focused tests passed | Authorized requests, role checks, generation and packet layouts. Live playback pending. |
 | Chess | Queued | GamePiece admission and match actions |
 | Compatible staff commands | Queued | See staff-command-matrix.md, starting with missing in-world routes |

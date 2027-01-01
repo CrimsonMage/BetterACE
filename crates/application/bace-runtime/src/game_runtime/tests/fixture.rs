@@ -116,6 +116,7 @@ pub(in crate::game_runtime) async fn fixture_with_limits(
         contracts: vec![],
         recall_locations: Arc::new(recall_locations),
         runtime: GameRuntimeAssets {
+            contract_catalog: Default::default(),
             world_open: true,
             local_offset_seconds: 0,
             staff_definitions: Arc::from([]),

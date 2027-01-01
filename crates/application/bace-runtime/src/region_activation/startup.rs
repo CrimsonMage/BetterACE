@@ -219,10 +219,14 @@ impl VerifiedRegionAssets {
         let contracts =
             bace_dat::ContractTable::decode(&read(&mut self.portal, 0x0e00_001d, &mut budget)?)
                 .map_err(|e| format!("startup contract table: {e}"))?
-                .contracts
-                .into_iter()
-                .map(|(id, contract)| (id, contract.name))
-                .collect();
+                .contracts;
+        let contract_catalog = Arc::new(crate::game_runtime::ContractCatalog::prepare(
+            &contracts, &quests,
+        )?);
+        let contracts = contracts
+            .into_iter()
+            .map(|(id, contract)| (id, contract.name))
+            .collect();
         let mapper = bace_dat::DualDidMapper::decode(&read(
             &mut self.portal,
             bace_dat::DualDidMapper::COMPONENT_RECORD_ID,
@@ -322,6 +326,7 @@ impl VerifiedRegionAssets {
         };
         Ok(crate::game_runtime::GameRuntimeStartupAssets {
             runtime: crate::game_runtime::GameRuntimeAssets {
+                contract_catalog,
                 world_open: policy.world_open,
                 local_offset_seconds: policy.local_offset_seconds,
                 staff_definitions: staff_magic.definitions.clone().into(),
