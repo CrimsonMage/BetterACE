@@ -126,13 +126,7 @@ fn prepare_entries(
                     .get(set)
                     .is_some_and(|tiers| tiers.values().any(|ids| ids.contains(&id)))
             });
-        let target = if school != MagicSchool::Item
-            || [152, 154, 156, 158, 195, 695].contains(&base.category)
-        {
-            actor
-        } else {
-            item
-        };
+        let target = item_spell_target(actor, item, base);
         let entry = EnchantmentEntry {
             spell: id,
             caster: item.0,
@@ -171,4 +165,18 @@ fn prepare_entries(
         prepared.push(PreparedGeneratorEnchantment { target, entry });
     }
     Ok(prepared)
+}
+
+// Creature_Magic.cs:154 and Spell.HasItemCategory. Use DAT school IDs
+// (MagicSchool.cs), which differ from the internal saved discriminants.
+pub(crate) fn item_spell_target(
+    actor: EntityId,
+    item: EntityId,
+    spell: &bace_dat::SpellBase,
+) -> EntityId {
+    if spell.school == 3 && ![152, 154, 156, 158, 195, 695].contains(&spell.category) {
+        item
+    } else {
+        actor
+    }
 }

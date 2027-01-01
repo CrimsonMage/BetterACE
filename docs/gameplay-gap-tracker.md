@@ -113,3 +113,21 @@ inventory. The original coin 27435 has both properties set to 1.
   Raider Lightning Arrows from a golem corpse. Dropping them and splitting
   nine to the ground each returned 0x426. All ten remained with the player
   on logout.
+
+## Inventory and equipment follow-up
+
+| Area | Evidence and scope |
+| --- | --- |
+| [Player exchange](player-exchange-and-books.md) | Authenticated UDP checks cover a wand equipped after a bag gift, re-entry while the donor stays online, stale offers, declines, and both acceptance messages. Busy, capacity, combat and Olthoi feedback still need individual client replays. |
+| Coin totals and item targeting | Login and vendor tests cover carried currency and burden. Item-cast tests cover the resistance threshold and separate wield permission. The combined trade, purchase and relog sequence needs a client replay. |
+| [NPC gifts](attunement.md) | A second session cannot replace the first hand-in. The Holtburg UDP test covers rejection before save, successful retry with the same bag, sound, confirmation text and both saved removals. Emote continuation across restart is unsupported. |
+| [Sets and death](bonded-death.md) | Coverage includes ordinary unequip, stale set casters in a pack and multiple equipped NoCorpse drops. |
+| Mana depletion | The compiled ACE spell routing fixture checks all 24 active item, creature and life magic routes, including the six legacy aura categories. |
+
+At ACE `47edade3`, `Player_Tick.cs` lines 681–699 call
+`Creature_Magic.RemoveItemSpell` after depletion. Lines 154–164 of
+`Creature_Magic.cs` use `Spell.HasItemCategory` (lines 337–353 of
+`Entity/Spell.cs`). The DAT uses ItemEnchantment 3 and CreatureEnchantment
+4 as in `ACE.Entity/Enum/MagicSchool.cs`. The runtime uses these DAT values
+for both equipment activation and depletion. The frozen save enum stays
+unchanged. Run `cargo test -p bace-runtime --test generator_enchantments`.

@@ -169,3 +169,36 @@ fn source_no_op_war_and_void_spellbooks_need_no_server_effect_rows() {
         assert!(entries.is_empty());
     }
 }
+
+#[test]
+fn depletion_removes_gear_spells_from_the_same_ace_target_as_activation() {
+    // Player_Tick.cs:681–699 calls RemoveItemSpell after depletion.
+    // Check every active route from the compiled ACE CreateItemSpell fixture.
+    let mut source = template();
+    source.properties.ints.push(Property { id: 107, value: 0 });
+    let mut checked = 0;
+    for line in include_str!("fixtures/ace_generator_item_spell_routes.tsv").lines() {
+        let fields: Vec<u32> = line.split('\t').map(|s| s.parse().unwrap()).collect();
+        let target = match fields[2] {
+            0 => continue,
+            1 => EntityId(10),
+            2 => EntityId(20),
+            _ => panic!("invalid ACE spell route"),
+        };
+        let spells = SpellTable {
+            spells: BTreeMap::from([(1, base(fields[0], fields[1]))]),
+            sets: BTreeMap::new(),
+        };
+        let item = bace_runtime::equipment_mana::prepare_equipment_mana_item(
+            EntityId(10),
+            EntityId(20),
+            &source,
+            &spells,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(item.removals, [(target, 1)], "ACE row {line}");
+        checked += 1;
+    }
+    assert_eq!(checked, 24);
+}

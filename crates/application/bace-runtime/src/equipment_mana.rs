@@ -94,12 +94,7 @@ fn prepare_values(
                 .spells
                 .get(&id)
                 .ok_or("equipment mana spell missing")?;
-            let target =
-                if spell.school == 4 && ![152, 154, 156, 158, 195, 695].contains(&spell.category) {
-                    item_id
-                } else {
-                    actor
-                };
+            let target = crate::generator_enchantments::item_spell_target(actor, item_id, spell);
             removals.push((target, id));
         }
         prepared.push(EquipmentManaItem {
