@@ -124,3 +124,28 @@ the original C# methods and source away-from-zero float rounding; 100 vectors
 cover tier edges, one-hour accrual, repeat drops, Vitae and timestamp mutation.
 The bounded random cursor commits only on success. An adversarial repeat stream
 exhausting the 1,024-draw bound returns an error without consuming the cursor.
+
+## NPC CreateTreasure
+
+Pinned ACE `47edade3` handles emote 56 in
+`Source/ACE.Server/WorldObjects/Managers/EmoteManager.cs` and calls
+`Factories/LootGenerationFactory.cs` once with the explicit item class.
+`create_emote_treasure` takes the same zero-quality, one-item route through
+the existing WCID tables and mutations. Only category 2 assigns magic.
+The supported categories are ordinary and magic items (1, 2), classes are
+jewelry, weapon and armor (3, 5, 6), and tiers are 1 through 8. Unsupported
+terms or missing assets leave the random cursor unchanged. No profile
+fallback, detached Give animation or additional death drops apply.
+
+The runtime uses the ordinary-loot stream keyed by invocation and ticket.
+The NPC worker checks the pinned source template before allocating a GUID.
+Simulation requires one grant with matching ticket, terms and WCID, then
+commits the inventory and script checkpoint together before client delivery.
+`tests/death_treasure.rs` checks WCID 622 against the pinned selection
+fixture and rejects invalid terms. The simulation test rejects a generic
+Give item substituted for a treasure roll. The opt-in runtime test
+`npc_create_treasure_mutates_and_delivers_three_persisted_rewards` uses
+a private test delta, approved DATs and the accepted world pack. It exercises
+all 53 authored rows against the loot generator and three rewards over UDP
+with SQLite verification. This does not test every source quest or a retail
+client.

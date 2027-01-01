@@ -23,7 +23,7 @@ impl Kernel {
         prepared: Vec<InventoryItem>,
         containers: Vec<bace_inventory::InventoryContainer>,
     ) -> Result<NpcInventoryTicket, E> {
-        self.prepare_npc_inventory_batch_for(expected, prepared, containers, None)
+        self.prepare_npc_inventory_batch_for(expected, prepared, containers, None, None)
     }
 
     pub(super) fn prepare_npc_inventory_batch_for(
@@ -32,8 +32,17 @@ impl Kernel {
         prepared: Vec<InventoryItem>,
         containers: Vec<bace_inventory::InventoryContainer>,
         enlightenment_credits: Option<u32>,
+        treasure: Option<bace_loot::EmoteTreasureGrant>,
     ) -> Result<NpcInventoryTicket, E> {
         self.npcs.validate_service(expected)?;
+        if treasure.is_some()
+            != matches!(
+                expected.effect,
+                NpcEffect::Service(NpcOperation::Treasure { .. })
+            )
+        {
+            return Err(E::InvalidInput);
+        }
         if self
             .npcs
             .inventory_services
@@ -81,6 +90,34 @@ impl Kernel {
                     || containers
                         .iter()
                         .any(|c| !prepared.iter().any(|i| i.id == c.id && i.is_container))
+                {
+                    return Err(E::InvalidInput);
+                }
+                self.inventory.grant_many(actor, &prepared)
+            }
+            // CreateTreasure runs on the source chain. Only a successful loot
+            // roll bound to this request can admit one fresh, non-stack item.
+            NpcEffect::Service(NpcOperation::Treasure {
+                tier,
+                category,
+                class,
+            }) => {
+                let [item] = prepared.as_slice() else {
+                    return Err(E::InvalidInput);
+                };
+                if self.npcs.service_detached(expected.ticket)
+                    || enlightenment_credits.is_some()
+                    || !containers.is_empty()
+                    || item.stack != 1
+                    || item.is_container
+                    || !(0x80000000..=0xfffffffe).contains(&item.id.0)
+                    || !treasure.is_some_and(|grant| {
+                        grant.matches(expected.ticket, *tier, *category, *class, item.template)
+                    })
+                    || self.world.contains_identity(item.id)
+                    || self.population.reserves_identity(item.id)
+                    || self.generator_reserves_identity(item.id)
+                    || self.magic.reserves_identity(item.id)
                 {
                     return Err(E::InvalidInput);
                 }

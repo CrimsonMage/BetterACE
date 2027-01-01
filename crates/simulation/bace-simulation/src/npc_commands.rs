@@ -53,6 +53,11 @@ pub enum NpcServiceAction {
         definition: crate::PreparedMagicDefinition,
         shapes: Vec<(u32, Arc<bace_physics::CollisionShape>)>,
     },
+    PrepareTreasure {
+        proposal: NpcProposal,
+        item: bace_inventory::InventoryItem,
+        grant: bace_loot::EmoteTreasureGrant,
+    },
     PrepareInventoryBatch {
         proposal: NpcProposal,
         items: Vec<bace_inventory::InventoryItem>,

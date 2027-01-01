@@ -113,6 +113,19 @@ impl Kernel {
                         shapes,
                     )
                     .map(|()| R::Applied),
+                A::PrepareTreasure {
+                    proposal,
+                    item,
+                    grant,
+                } => self
+                    .prepare_npc_inventory_batch_for(
+                        &proposal,
+                        vec![item],
+                        vec![],
+                        None,
+                        Some(grant),
+                    )
+                    .map(R::Inventory),
                 A::PrepareInventoryBatch {
                     proposal,
                     items,
@@ -124,6 +137,7 @@ impl Kernel {
                         items,
                         containers,
                         enlightenment_credits,
+                        None,
                     )
                     .map(R::Inventory),
                 A::Use {

@@ -13,6 +13,7 @@ use std::{
 };
 #[derive(Clone)]
 pub struct NpcGivePlan {
+    pub treasure: Option<bace_loot::EmoteTreasureGrant>,
     pub template: Arc<bace_content::WeenieV1>,
     pub generation: u64,
     pub count: u32,
@@ -22,12 +23,23 @@ pub struct NpcGivePlan {
     pub shade: f32,
 }
 pub struct PreparedNpcGift {
+    pub treasure: Option<bace_loot::EmoteTreasureGrant>,
     pub items: Vec<bace_inventory::InventoryItem>,
     pub containers: Vec<bace_inventory::InventoryContainer>,
     pub frozen: Vec<FrozenInventoryItem>,
     pub descriptions: BTreeMap<EntityId, bace_wire::ObjectDescription>,
 }
 pub enum NpcItemJob {
+    Treasure {
+        source: EntityId,
+        ticket: u64,
+        generation: Arc<PackGeneration>,
+        assets: Arc<bace_loot::TreasureAssets>,
+        tier: i32,
+        category: i32,
+        class: i32,
+        random: bace_random::RandomStream,
+    },
     Plan {
         source: EntityId,
         ticket: u64,
@@ -69,6 +81,25 @@ impl NpcItemWorker {
                 let mut assets = None;
                 while let Ok(job) = inbox.recv() {
                     let result = match job.as_ref() {
+                        NpcItemJob::Treasure {
+                            generation,
+                            assets,
+                            ticket,
+                            tier,
+                            category,
+                            class,
+                            random,
+                            ..
+                        } => plan_treasure(
+                            generation,
+                            assets,
+                            *ticket,
+                            *tier,
+                            *category,
+                            *class,
+                            random.clone(),
+                        )
+                        .map(NpcItemResult::Plan),
                         NpcItemJob::Plan {
                             generation,
                             template,
@@ -141,6 +172,31 @@ impl NpcItemWorker {
         Ok(results)
     }
 }
+fn plan_treasure(
+    generation: &PackGeneration,
+    assets: &bace_loot::TreasureAssets,
+    ticket: u64,
+    tier: i32,
+    category: i32,
+    class: i32,
+    mut random: bace_random::RandomStream,
+) -> Result<NpcGivePlan, String> {
+    let (item, grant) =
+        bace_loot::create_emote_treasure(ticket, tier, category, class, assets, &mut random)
+            .map_err(|error| format!("NPC CreateTreasure: {error:?}"))?;
+    // Reuse the same constructor restrictions and asset budgets as Give. The
+    // source's pinned template must still agree with the mutation inputs.
+    let mut result = plan(generation, item.weenie_id, 1, 0, 0.0)?;
+    if assets.templates.get(&item.weenie_id) != Some(&result.template)
+        || bace_loot::is_stackable(item.weenie_type)
+    {
+        return Err("NPC CreateTreasure incompatible template".into());
+    }
+    result.template = Arc::new(item);
+    result.treasure = Some(grant);
+    Ok(result)
+}
+
 fn plan(
     generation: &PackGeneration,
     template: u32,
@@ -195,6 +251,7 @@ fn plan(
         return Err("NPC Give batch byte/count budget".into());
     }
     Ok(NpcGivePlan {
+        treasure: None,
         template: Arc::new(value),
         generation: generation.revision(),
         count,
@@ -222,6 +279,7 @@ fn build(
         return Err("NPC Give reserved identity batch".into());
     }
     let mut result = PreparedNpcGift {
+        treasure: plan.treasure,
         items: vec![],
         containers: vec![],
         frozen: vec![],

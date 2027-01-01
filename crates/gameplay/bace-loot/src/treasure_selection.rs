@@ -42,6 +42,13 @@ pub fn select_treasure<R: TreasureRandom>(
         return Ok(TreasureRoll::default());
     }
     let item = indexed(class, field, (index - 1) as usize, 0.0, r)?;
+    select_item_class(p, item, r)
+}
+pub(crate) fn select_item_class<R: TreasureRandom>(
+    p: &TreasureDeathRowV1,
+    item: i32,
+    r: &mut R,
+) -> Result<TreasureRoll, TreasureError> {
     let mut result = TreasureRoll {
         item_type: item,
         ..TreasureRoll::default()

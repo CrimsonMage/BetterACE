@@ -33,6 +33,7 @@ pub fn freeze_inventory_stage(
             npc.effect,
             NpcEffect::Service(
                 NpcOperation::Give { .. }
+                    | NpcOperation::Treasure { .. }
                     | NpcOperation::Take { .. }
                     | NpcOperation::Reward {
                         kind: bace_gameplay_api::NpcRewardKind::Enlightenment,

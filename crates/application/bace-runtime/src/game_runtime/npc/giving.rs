@@ -25,18 +25,50 @@ pub(super) enum Gift {
     PreparingInventory(Arc<PreparedNpcGift>),
     Held(String),
 }
-pub(super) fn gift_terms(effect: &NpcEffect) -> Option<(u32, u32, i32, f32)> {
+pub(super) enum GiftTerms {
+    Item {
+        template: u32,
+        count: u32,
+        palette: i32,
+        shade: f32,
+    },
+    Treasure {
+        tier: i32,
+        category: i32,
+        class: i32,
+    },
+}
+pub(super) fn gift_terms(effect: &NpcEffect) -> Option<GiftTerms> {
     match *effect {
         NpcEffect::Service(NpcOperation::Give {
             template,
             count,
             palette,
             shade,
-        }) => Some((template, count, palette, shade)),
+        }) => Some(GiftTerms::Item {
+            template,
+            count,
+            palette,
+            shade,
+        }),
+        NpcEffect::Service(NpcOperation::Treasure {
+            tier,
+            category,
+            class,
+        }) => Some(GiftTerms::Treasure {
+            tier,
+            category,
+            class,
+        }),
         NpcEffect::Service(NpcOperation::Reward {
             kind: bace_gameplay_api::NpcRewardKind::Enlightenment,
             ..
-        }) => Some((bace_character::ENLIGHTENMENT_CERTIFICATE, 1, 0, 0.0)),
+        }) => Some(GiftTerms::Item {
+            template: bace_character::ENLIGHTENMENT_CERTIFICATE,
+            count: 1,
+            palette: 0,
+            shade: 0.0,
+        }),
         _ => None,
     }
 }
@@ -109,7 +141,8 @@ impl GameRuntime {
             && let Some(result) = worker.poll()?
         {
             let (source, ticket) = match result.job.as_ref() {
-                NpcItemJob::Plan { source, ticket, .. }
+                NpcItemJob::Treasure { source, ticket, .. }
+                | NpcItemJob::Plan { source, ticket, .. }
                 | NpcItemJob::Build { source, ticket, .. } => (*source, *ticket),
             };
             let Some(work) = self.npc.work.get_mut(&source) else {
@@ -170,9 +203,12 @@ impl GameRuntime {
             .work
             .get_mut(&source)
             .ok_or("NPC Give source work missing")?;
-        let (template, count, palette, shade) =
-            gift_terms(&work.proposal.effect).ok_or("NPC Give opcode mismatch")?;
-        let gift = work.gift.get_or_insert(Gift::Begin);
+        let terms = gift_terms(&work.proposal.effect).ok_or("NPC Give opcode mismatch")?;
+        // ACE CreateTreasure gives directly on the current source chain.
+        let gift = work.gift.get_or_insert(match terms {
+            GiftTerms::Treasure { .. } => Gift::Plan,
+            GiftTerms::Item { .. } => Gift::Begin,
+        });
         if work.phase == Phase::Ready && matches!(gift, Gift::Preview) {
             let (binding, workflow_version) = self
                 .npc
@@ -266,16 +302,46 @@ impl GameRuntime {
                 if definition.content_hash != binding.content_generation {
                     return Err("NPC Give generation differs from source continuation".into());
                 }
-                *gift = Gift::Cold {
-                    job: Arc::new(NpcItemJob::Plan {
-                        source,
-                        ticket: work.proposal.ticket,
-                        generation: definition.generation.clone(),
+                let ticket = work.proposal.ticket;
+                let generation = definition.generation.clone();
+                let job = match terms {
+                    GiftTerms::Item {
                         template,
                         count,
                         palette,
                         shade,
-                    }),
+                    } => NpcItemJob::Plan {
+                        source,
+                        ticket,
+                        generation,
+                        template,
+                        count,
+                        palette,
+                        shade,
+                    },
+                    GiftTerms::Treasure {
+                        tier,
+                        category,
+                        class,
+                    } => NpcItemJob::Treasure {
+                        source,
+                        ticket,
+                        generation,
+                        tier,
+                        category,
+                        class,
+                        assets: self.assets.npc_treasure.clone(),
+                        random: self
+                            .bootstrap
+                            .random
+                            .root()
+                            .event_stream(binding.invocation, bace_random::Domain::OrdinaryLoot)
+                            .and_then(|r| r.fork(b"npc-create-treasure", ticket))
+                            .map_err(|e| format!("NPC treasure stream: {e:?}"))?,
+                    },
+                };
+                *gift = Gift::Cold {
+                    job: Arc::new(job),
                     submitted: false,
                 };
             }
@@ -348,17 +414,30 @@ impl GameRuntime {
                 } else {
                     None
                 };
+                let proposal = work.proposal.clone();
+                let action = if let Some(grant) = prepared.treasure {
+                    let [item] = prepared.items.as_slice() else {
+                        return Err("NPC CreateTreasure requires a single item".into());
+                    };
+                    if !prepared.containers.is_empty() {
+                        return Err("NPC CreateTreasure cannot create a container".into());
+                    }
+                    A::PrepareTreasure {
+                        proposal,
+                        item: item.clone(),
+                        grant,
+                    }
+                } else {
+                    A::PrepareInventoryBatch {
+                        proposal,
+                        items: prepared.items.clone(),
+                        containers: prepared.containers.clone(),
+                        enlightenment_credits,
+                    }
+                };
                 self.npc
                     .coordinator
-                    .enqueue(
-                        source,
-                        A::PrepareInventoryBatch {
-                            proposal: work.proposal.clone(),
-                            items: prepared.items.clone(),
-                            containers: prepared.containers.clone(),
-                            enlightenment_credits,
-                        },
-                    )
+                    .enqueue(source, action)
                     .map_err(|_| "NPC Give inventory queue pressure")?;
                 *gift = Gift::PreparingInventory(prepared.clone());
             }

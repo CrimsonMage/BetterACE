@@ -194,3 +194,63 @@ fn invalid_prepared_dependency_is_rejected_before_generation() {
     ));
 }
 mod table_support;
+
+#[test]
+fn create_treasure_skips_the_profile_and_binds_the_mutated_template_to_one_ticket() {
+    table_support::install_tables();
+    let mut random = Draw {
+        value: 0.5,
+        count: 0,
+    };
+    let mut assets = TreasureAssets::default();
+    // Pinned ACE selection.csv: tier 1, item profile 5, draw .5 selects
+    // Jewelry then WCID 622. Explicit Jewelry starts at the second draw.
+    assert_eq!(
+        bace_loot::create_emote_treasure(12, 1, 1, 3, &assets, &mut random),
+        Err(TreasureError::MissingTemplate(622))
+    );
+    assert_eq!(random.count, 0);
+    assets
+        .templates
+        .insert(622, Arc::new(template(622, 1, 0, 0)));
+    let (item, proof) =
+        bace_loot::create_emote_treasure(12, 1, 1, 3, &assets, &mut random).unwrap();
+    assert_eq!(item.weenie_id, 622);
+    assert!(proof.matches(12, 1, 1, 3, 622));
+    assert!(!proof.matches(13, 1, 1, 3, 622));
+    assert!(!proof.matches(12, 1, 2, 3, 622));
+    assert!(!proof.matches(12, 1, 1, 3, 623));
+    assert!(random.count > 1);
+}
+
+#[test]
+fn create_treasure_rejects_unsupported_terms_without_advancing_the_stream() {
+    let mut random = Draw {
+        value: 0.0,
+        count: 0,
+    };
+    for (ticket, tier, category, class) in [
+        (0, 1, 1, 3),
+        (1, 0, 1, 3),
+        (1, 9, 1, 3),
+        (1, i32::MIN, 1, 3),
+        (1, 1, 0, 3),
+        (1, 1, 3, 3),
+        (1, 1, 4, 3),
+        (1, 1, 2, 0),
+        (1, 1, 1, 7),
+    ] {
+        assert_eq!(
+            bace_loot::create_emote_treasure(
+                ticket,
+                tier,
+                category,
+                class,
+                &TreasureAssets::default(),
+                &mut random
+            ),
+            Err(TreasureError::Bounds)
+        );
+        assert_eq!(random.count, 0);
+    }
+}

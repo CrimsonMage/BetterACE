@@ -356,3 +356,34 @@ fn source_refuse_precedes_give_and_commits_inspection_without_consuming() {
         matches!(message.operation,bace_gameplay_api::NpcOperation::Text{text,..}if text=="No thanks")
     );
 }
+
+#[test]
+fn create_treasure_cannot_be_fulfilled_by_an_arbitrary_give_item() {
+    let mut k = xp_kernel();
+    install(
+        &mut k,
+        vec![set(
+            7,
+            None,
+            vec![EmoteAction {
+                r#type: 56,
+                wealth_rating: Some(1),
+                treasure_type: Some(1),
+                treasure_class: Some(3),
+                ..Default::default()
+            }],
+        )],
+    );
+    assert!(k.step().unwrap().is_empty());
+    let npc = k.take_npc_proposal().unwrap();
+    let mut fake = item();
+    fake.id = EntityId(0x80000001);
+    fake.template = 622;
+    fake.stack = 1;
+    assert!(matches!(
+        k.prepare_npc_inventory(&npc, Some(fake)),
+        Err(bace_gameplay_api::NpcFailure::InvalidInput)
+    ));
+    assert!(k.inventory_item(EntityId(0x80000001)).is_none());
+    assert!(k.take_inventory_proposal().is_none());
+}

@@ -326,6 +326,7 @@ impl VerifiedRegionAssets {
         };
         Ok(crate::game_runtime::GameRuntimeStartupAssets {
             runtime: crate::game_runtime::GameRuntimeAssets {
+                npc_treasure: treasure.clone(),
                 contract_catalog,
                 world_open: policy.world_open,
                 local_offset_seconds: policy.local_offset_seconds,

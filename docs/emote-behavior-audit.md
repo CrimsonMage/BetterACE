@@ -29,7 +29,8 @@ authored surface. They do not measure how often the affected scripts run.
 | Act, World, Admin, FellowTell, FellowBroadcast | The simulation audience and runtime channel tests cover the five routes. Live playback remains open. |
 | 631 AwardSkillXP, 179 AwardSkillPoints, 57 AwardLevelProportionalSkillXP, 16 InflictVitaePenalty | [NPC skill awards](npc-skill-awards.md) now test clipped XP, skill transitions and receipts. Vitae tests cover penalty, removal, rejected and stale receipts and spell 666 in the saved registry. |
 | 280 Activate and 187 Activation sets | [Activation tests](interaction-emotes.md) cover instance links, single responses and linked generators. Compound flags and unadmitted links remain open. |
-| 53 CreateTreasure, 4 barber starts | Missing named services. Verify receipt-backed item grants and the appearance completion request. |
+| 53 CreateTreasure | [Loot tests](../crates/gameplay/bace-loot/README.md) cover all authored terms and three receipt-backed grants over UDP with SQLite. |
+| 4 barber starts | Missing gate, appearance validation, saved avatar update and client refresh. |
 | 61 Portal sets | [Portal emotes](portal-emotes.md) tested over UDP for denial, successful Use and the post-teleport trigger. |
 | 36 Homesick sets | Simulation checks a single cue targeting the former enemy at the home leash. |
 | 14,233 HeartBeat, 754 Generation sets | Simulation checks idle intervals, motion state and fresh generated creature births. Static placements and item Generation remain open. |

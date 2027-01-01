@@ -320,6 +320,12 @@ async fn holtburg_fresh_world_owner_rebuilds_alcotts_worn_equipment() {
 }
 
 async fn alcott_gear_fixture() -> (EnteredFixture, u32) {
+    alcott_fixture_with_records(Vec::new()).await
+}
+
+async fn alcott_fixture_with_records(
+    records: Vec<bace_storage_codec::PackRecord>,
+) -> (EnteredFixture, u32) {
     let position = bace_content::Position {
         obj_cell_id: 0xa9b4_0019,
         position_x: 84.438,
@@ -331,7 +337,7 @@ async fn alcott_gear_fixture() -> (EnteredFixture, u32) {
         rotation_z: -0.0785,
     };
     let mut fixture = Box::pin(fixture_with_early_action(
-        Vec::new(),
+        records,
         0,
         false,
         false,
@@ -514,3 +520,6 @@ async fn holtburg_alcott_contract_is_private_and_abandon_preserves_the_quest() {
     }
     fixture.shutdown().await;
 }
+
+#[path = "academy_jonathan/treasure.rs"]
+mod treasure;

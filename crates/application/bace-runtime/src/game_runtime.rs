@@ -95,6 +95,7 @@ pub struct GameRuntimeOwners {
 }
 #[derive(Clone)]
 pub struct GameRuntimeAssets {
+    pub npc_treasure: Arc<bace_loot::TreasureAssets>,
     pub contract_catalog: Arc<ContractCatalog>,
     /// Accepted startup world policy; closing later is managed by ShardControl.
     pub world_open: bool,

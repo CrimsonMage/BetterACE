@@ -79,7 +79,7 @@ are missing.
 | 15, 72, 116, 117 | 936 | Activation, Generate, OpenMe and CloseMe via `kernel/npc/generators.rs` and `doors.rs`. Depends on links and object type. |
 | 23, 24, 88 | 3,311 | Start/stop event and local signal via `npc/host.rs` and `npc/signals.rs` |
 | 3, 74 | 16,512 | Give and TakeItems through `kernel/npc/inventory.rs` and the player inventory receipt |
-| 56 | 53 | CreateTreasure in progress. ACE EM 248 onward. Verify materialization and durable delivery separately. |
+| 56 | 53 | CreateTreasure via bace-loot and the inventory receipt. ACE EM 248 onward. Approved-pack generation and UDP delivery tested. |
 | 2, 49, 62, 112, 113 | 4,006 | XP and luminance through `npc/host.rs` and `npc/queued_experience.rs`. XP sharing depends on the reward kind. |
 | 27–29, 34, 47, 48, 50, 110, 9001 | 7,017 | Spell, skill, title, credit, Vitae and enlightenment services in `kernel/npc/`. See [skill award limits](npc-skill-awards.md). |
 | 20–22, 30–33, 70, 79–86, 102, 103, 106, 107 | 23,527 | Target and source quest checks, mutations, solve counts and bits |
