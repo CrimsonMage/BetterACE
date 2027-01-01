@@ -6,7 +6,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 
 | Work | Status | Owner or next check |
 |---|---|---|
-| Player physics | Focused tests | [Jump stamina and launch](player-physics.md) checked against indexed retail, GDLE and 240 human DAT release cases. |
+| Player physics | Focused tests | [Physics checks](player-physics.md) cover 240 DAT jump releases, landing, falls, steep slopes, off-axis turns, shorelines and the Academy under ocean terrain. Live client timing remains unverified. |
 | Melee, Missile and Magic Defense | Formula and simulation tests passed | [Extreme skill and equipment bonuses](combat-probabilities.md#defense-at-the-skill-storage-boundary) still allow hits. Explicit immunities and item resistance have separate rules. |
 | Ordinary chest view, loot and reset | Simulation tests passed | [Generation, exclusivity, quest timers and relock](chests-and-lockpicks.md). Checked 146 quest chest templates. Partial transfers and custom quest scripts remain unsupported. |
 | Lockpick skill and consumption | Focused tests passed | Charge, proficiency and failed roll rollback |

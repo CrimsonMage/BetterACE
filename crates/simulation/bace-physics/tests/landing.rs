@@ -283,3 +283,26 @@ fn authored_friction_changes_momentum_without_changing_acceptance_of_controls() 
         assert!(body.accepted().velocity().z > 0.);
     }
 }
+
+// Exercise the body transition used by bace-simulation/src/magic.rs
+// when an action stops movement and the following gesture is rootless.
+// The action cancels authored travel. Already accepted inertia must still
+// match an ordinary release at every tick, including the final stop.
+#[test]
+fn zero_translation_action_after_touchdown_decays_like_released_run() {
+    let region = chamber(false);
+    let mut body = touchdown(&region, 1., true, None);
+    let mut idle = touchdown(&region, 1., false, None);
+    body.stop_motion();
+    for _ in 0..40 {
+        body.apply_motion_root(bace_motion::RootFrame {
+            translation: Vec3::ZERO,
+            heading: 0.,
+        })
+        .unwrap();
+        step(&mut body, &region);
+        step(&mut idle, &region);
+        assert_eq!(body.accepted(), idle.accepted());
+    }
+    assert_eq!(body.accepted().velocity(), Vec3::ZERO);
+}

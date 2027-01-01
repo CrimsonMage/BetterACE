@@ -99,3 +99,23 @@ The server keeps the last facing if it cannot check the whole turn.
 one partway through the arc, the unobstructed retry, projectile contact,
 geometry reload and atomic teleport validation. This sequential sweep
 can differ from a client interpolating simultaneous travel and rotation.
+
+## Action and timing checks
+
+A rootless action stopping a run on the landing tick cancels authored
+movement. The accepted slide still loses speed under friction. The
+`zero_translation_action_after_touchdown_decays_like_released_run` test
+compares position, velocity, contact, yaw and epoch with a released jump
+for 40 ticks. The simulation tests in `magic_motion.rs` cover action
+completion, payment, loss of ground contact and facing before a gesture.
+
+Keep the simulation at 30 Hz. Vitaeum `retail_update_clock.rs` can
+retain a partial client frame. To reproduce the clock comparison, feed
+30 intervals of 1/60 second, one 0.225 second interval and two further
+1/60 second intervals through `RetailPhysicsUseTimeClock::advance`.
+Pass each admitted interval to `RetailPhysicsUpdateClock::advance`.
+The summed quanta reach 0.700 seconds immediately after the stall and
+0.758333 seconds after the next two frames. With a 2.1 second stall the
+client clock discards the gap. These are local clock observations.
+They do not grant additional server movement time. Live retail
+reconciliation during stalls and spell release remains unverified.
