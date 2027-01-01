@@ -308,7 +308,7 @@ fn carried_bag_receipt_must_not_leave_previous_owner_item_metadata() {
     assert_eq!(k.item_experience(STACK).unwrap().actor, OWNER);
     assert_eq!(
         k.equipment_mana_snapshot(OWNER).unwrap().items,
-        [mana.clone()]
+        std::slice::from_ref(&mana)
     );
     receipt.revisions.push((existing, 2));
     assert!(matches!(

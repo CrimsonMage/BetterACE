@@ -582,41 +582,24 @@ async fn ephemeral_npc_stage_skips_sql_and_player_stage_uses_exact_placement_ret
             .enqueue_stage(source, pending, NpcDurableAdoption::Player)
             .is_ok()
     );
-    let mut committed = false;
-    let mut adoption_failed = false;
-    for _ in 0..200 {
-        coordinator.pump(&simulation.input(), &saves.handle);
-        while let Ok(outcome) = simulation.npc_service_outcomes().try_recv() {
-            assert!(coordinator.accept(outcome).is_ok());
-        }
-        while let Some(event) = coordinator.take_event() {
-            match event {
-                NpcCoordinatorEvent::Durable { resolution, .. }
-                    if matches!(
-                        resolution.as_ref(),
-                        bace_runtime::npc_persistence::NpcStageResolution::Committed { .. }
-                    ) =>
-                {
-                    committed = true
-                }
-                NpcCoordinatorEvent::Command { outcome, .. } => {
-                    assert!(outcome.result.is_err());
-                    adoption_failed = true;
-                }
-                _ => {}
-            }
-        }
-        if adoption_failed {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-    }
-    assert!(
-        committed && adoption_failed,
-        "committed={committed} adoption_failed={adoption_failed} calls={} binding={:?}",
-        backend.0.lock().unwrap().len(),
-        coordinator.binding(source)
-    );
+    // The resident-only stage is acknowledged synchronously. Its adoption
+    // executes on the simulation thread and reports a separate receipt.
+    coordinator.pump(&simulation.input(), &saves.handle);
+    assert!(matches!(
+        coordinator.take_event(),
+        Some(NpcCoordinatorEvent::Durable { resolution, .. })
+            if matches!(resolution.as_ref(), bace_runtime::npc_persistence::NpcStageResolution::Committed { .. })
+    ));
+    assert!(backend.0.lock().unwrap().is_empty());
+    let outcome = simulation
+        .npc_service_outcomes()
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("simulation must reply to the committed NPC stage");
+    assert!(coordinator.accept(outcome).is_ok());
+    assert!(matches!(
+        coordinator.take_event(),
+        Some(NpcCoordinatorEvent::Command { outcome, .. }) if outcome.result.is_err()
+    ));
     assert!(coordinator.busy(source));
     assert_eq!(coordinator.binding(source).unwrap().0.source_version, 1);
     assert_eq!(coordinator.binding(source).unwrap().1, 1);
