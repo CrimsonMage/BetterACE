@@ -3,6 +3,7 @@ use super::*;
 fn publish(service: &mut VisibilityService, open: Option<bool>, ethereal: Option<bool>) {
     service
         .publish_door(bace_simulation::DoorEvent {
+            activated: false,
             door: EntityId(7),
             style: 0x3d,
             motion: open.map(|open| bace_interactions::DoorMotion {

@@ -188,6 +188,7 @@ struct Pending {
     detached: bool,
 }
 struct Source {
+    activation_target: Option<EntityId>,
     admission_bound: bool,
     admission_hold: Option<bace_world::WorldNpcAdmissionHold>,
     admission: Option<NpcScriptIdentity>,
@@ -399,6 +400,7 @@ impl Npcs {
         self.sources.insert(
             actor,
             Source {
+                activation_target: None,
                 admission_bound: false,
                 admission_hold: None,
                 admission: None,

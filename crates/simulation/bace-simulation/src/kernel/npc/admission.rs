@@ -22,6 +22,9 @@ impl Kernel {
         source: crate::npc::PreparedNpcScriptSource,
     ) -> Result<(), bace_gameplay_api::NpcFailure> {
         if self.npcs.admitted_same(actor, source.identity) {
+            if self.npcs.activation_target(actor)? != source.activation_target {
+                return Err(bace_gameplay_api::NpcFailure::Conflict);
+            }
             return Ok(());
         }
         self.register_native_npc_with_properties(
@@ -30,7 +33,8 @@ impl Kernel {
             source.use_radius,
             source.properties,
         )?;
-        self.npcs.mark_admitted(actor, source.identity)?;
+        self.npcs
+            .mark_admitted(actor, source.identity, source.activation_target)?;
         match self.world.begin_npc_admission(actor) {
             Ok(hold) => {
                 self.npcs.set_admission_hold(actor, Some(hold));

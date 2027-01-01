@@ -165,6 +165,7 @@ impl Doors {
                 .authority = authority;
             if let Some(motion) = prepared.animation {
                 self.events.push_back(DoorEvent {
+                    activated: false,
                     door: prepared.entity,
                     style: motion.style,
                     motion: None,

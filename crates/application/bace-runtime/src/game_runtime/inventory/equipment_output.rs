@@ -439,6 +439,9 @@ impl GameRuntime {
             });
         }
         steps.append(&mut vital_steps);
+        let mut limits = output::batch_limits(self.limits.message_bytes);
+        limits.max_bytes = 1024 * 1024;
+        let broadcasts = self.committed_item_broadcasts(completion, focus, &mut limits)?;
         let replica = self
             .players
             .replication(actor)
@@ -446,8 +449,6 @@ impl GameRuntime {
         if replica.binding != operation.binding || replica.key != key {
             return Err("equipment output binding mismatch".into());
         }
-        let mut limits = output::batch_limits(self.limits.message_bytes);
-        limits.max_bytes = 1024 * 1024;
         let batch = replica
             .events
             .project_inventory_with_actor(
@@ -471,6 +472,7 @@ impl GameRuntime {
                 messages: batch
                     .messages
                     .into_iter()
+                    .chain(broadcasts)
                     .map(|m| (m.queue, m.bytes))
                     .collect(),
             });

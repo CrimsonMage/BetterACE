@@ -132,6 +132,14 @@ impl PreparedNpcRegistration {
     }
     pub fn script_source(&self) -> bace_simulation::PreparedNpcScriptSource {
         bace_simulation::PreparedNpcScriptSource {
+            activation_target: self
+                .source
+                .authored
+                .properties
+                .instance_ids
+                .iter()
+                .find(|p| p.id == 16 && p.value != 0)
+                .map(|p| EntityId(p.value)),
             identity: self.script_identity(),
             program: self.source.program.clone(),
             properties: self.source.properties.clone(),

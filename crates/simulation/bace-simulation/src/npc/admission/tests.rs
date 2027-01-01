@@ -7,6 +7,7 @@ fn staged() -> Npcs {
         actor,
         Source {
             admission_hold: None,
+            activation_target: None,
             admission_bound: false,
             admission: Some(NpcScriptIdentity {
                 template: 10,

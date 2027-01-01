@@ -28,11 +28,11 @@ authored surface. They do not measure how often the affected scripts run.
 | 174 InqFellowQuest, 1 UpdateFellowQuest, 65 StampFellowQuest and 27 LockFellow | See [the simulation report](../crates/simulation/bace-simulation/README.md#npc-audiences-and-fellowship-actions) and the lock packet tests. |
 | Act, World, Admin, FellowTell, FellowBroadcast | The simulation audience and runtime channel tests cover the five routes. Live playback remains open. |
 | 631 AwardSkillXP, 179 AwardSkillPoints, 57 AwardLevelProportionalSkillXP, 16 InflictVitaePenalty | [NPC skill awards](npc-skill-awards.md) now test clipped XP, skill transitions and receipts. Vitae tests cover penalty, removal, rejected and stale receipts and spell 666 in the saved registry. |
-| 280 Activate and 187 Activation sets | Action and trigger are separate. Verify instance targets, flags and linked generators. |
+| 280 Activate and 187 Activation sets | [Activation tests](interaction-emotes.md) cover instance links, single responses and linked generators. Compound flags and unadmitted links remain open. |
 | 53 CreateTreasure, 4 barber starts | Missing named services. Verify receipt-backed item grants and the appearance completion request. |
 | 14,233 HeartBeat, 754 Generation, 61 Portal, 36 Homesick sets | Check live trigger scheduling, retirement and motion selection. Program admission alone cannot establish execution. |
-| 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | Check the item owner after committed transfers and equipment changes. |
-| 5 door Use sets | Check local text against successful transitions, resets and no-op uses. |
+| 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | Immediate owner messages covered after committed pickup and equipment changes. Drop, delayed and combined scripts remain open. |
+| 5 door Use sets | Local text tested on successful activation. Reset and contact motion do not replay text. |
 
 The remaining categories need individual runtime review. The catalog test does
 not establish every branch, delayed action, checkpoint or retail interaction.

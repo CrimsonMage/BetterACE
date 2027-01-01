@@ -3,6 +3,7 @@
 use super::housing::containers::{ContainerOutput, Panel};
 use super::*;
 mod chests;
+mod emotes;
 use bace_gameplay_api::{ActionContext, DoorChange, DoorOutcome, DoorRejection, UseDoor};
 use bace_simulation::{Command, DoorEvent};
 use bace_types::EntityId;
@@ -148,6 +149,16 @@ impl GameRuntime {
             {
                 return Ok(());
             }
+            let broadcast = if event.activated {
+                self.world
+                    .as_ref()
+                    .and_then(|w| w.regions.appraisal_source(event.door))
+                    .map(emotes::door_use)
+                    .transpose()?
+                    .flatten()
+            } else {
+                None
+            };
             if door_update {
                 match self.visibility.service.publish_door(event) {
                     Ok(()) => {}
@@ -229,6 +240,7 @@ impl GameRuntime {
                     Err(error) => return Err(format!("door reset projection: {error:?}")),
                 }
             }
+            messages.extend(broadcast);
             if !messages.is_empty() {
                 self.retain_observer_messages(vec![(event.door, messages)])?;
             }

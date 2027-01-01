@@ -21,6 +21,7 @@ fn envoy_regen_retires_the_existing_member_and_requests_one_replacement() {
         random_identity: [1; 16],
     };
     k.register_generator(Arc::new(GeneratorDefinition {
+        activation_response: 2,
         identity,
         profiles: vec![GeneratorProfile {
             id: 0,

@@ -154,3 +154,36 @@ fn switch_use_range_includes_both_radii_and_gdle_tolerance() {
     assert!(in_range(0.8999));
     assert!(!in_range(0.8997));
 }
+
+#[test]
+fn scripted_activation_is_block_local_honors_locks_and_reports_only_started_uses() {
+    let (mut world, mut doors) = fixture(false);
+    let door = EntityId(3);
+    assert_eq!(
+        doors.scripted_activate(door, CellId(0x10001), 10),
+        Err(DoorRejection::MissingDoor)
+    );
+    assert!(doors.take_event().is_none());
+    assert!(matches!(
+        doors.scripted_activate(door, CellId(1), 10),
+        Ok(DoorChange::Motion { open: true, .. })
+    ));
+    let event = doors.take_event().unwrap();
+    assert_eq!(event.door, door);
+    assert!(event.activated);
+    assert_eq!(
+        doors.scripted_activate(door, CellId(1), 10),
+        Ok(DoorChange::Busy)
+    );
+    assert!(doors.take_event().is_none());
+    doors.step(&mut world, 11);
+    assert!(!doors.take_event().unwrap().activated);
+    assert!(!world.door(door).unwrap().solid);
+
+    let (_, mut locked) = fixture(true);
+    assert_eq!(
+        locked.scripted_activate(door, CellId(1), 10),
+        Ok(DoorChange::Locked { door })
+    );
+    assert!(locked.take_event().is_none());
+}

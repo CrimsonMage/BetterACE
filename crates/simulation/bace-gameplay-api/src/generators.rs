@@ -68,6 +68,9 @@ pub enum GeneratorDestruction {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneratorDefinition {
+    /// ACE PropertyInt.ActivationResponse for remote emote triggers.
+    /// Inactive definitions admit no responses. This does not change normal generation.
+    pub activation_response: i32,
     pub identity: GeneratorIdentity,
     pub profiles: Vec<GeneratorProfile>,
     pub location: GeneratorLocation,

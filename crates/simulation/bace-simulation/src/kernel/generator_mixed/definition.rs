@@ -18,8 +18,9 @@ pub(super) fn profile(id: u32) -> GeneratorProfile {
         position: Default::default(),
     }
 }
-pub(super) fn definition() -> GeneratorDefinition {
+pub(in crate::kernel) fn definition() -> GeneratorDefinition {
     GeneratorDefinition {
+        activation_response: 2,
         identity: GeneratorIdentity {
             entity: EntityId(1),
             incarnation: 1,

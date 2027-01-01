@@ -38,6 +38,8 @@ pub struct PreparedDoor {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DoorEvent {
+    /// A successful user or linked activation, distinct from a reset or lock change.
+    pub activated: bool,
     pub door: EntityId,
     pub style: u16,
     pub motion: Option<DoorMotion>,
@@ -100,6 +102,7 @@ impl Doors {
         }
         debug_assert!(self.can_accept());
         self.events.push_back(DoorEvent {
+            activated: false,
             door: chest,
             style: 0x3d,
             motion: movement.map(|(open, generation)| DoorMotion {
@@ -347,6 +350,7 @@ impl Doors {
         if let DoorAction::Motion(motion) = action {
             Self::started(entry, motion, tick)?;
             events.push_back(DoorEvent {
+                activated: true,
                 door,
                 style: entry.prepared.style,
                 motion: Some(motion),
@@ -357,6 +361,25 @@ impl Doors {
         }
         Ok(change(door, action))
     }
+    /// A server-issued Activate resolves the destination in the source landblock.
+    /// Like a linked switch it has no second player use-distance test.
+    pub(crate) fn scripted_activate(
+        &mut self,
+        door: EntityId,
+        source_cell: bace_types::CellId,
+        tick: u64,
+    ) -> Result<DoorChange, DoorRejection> {
+        if !self.can_accept() {
+            return Err(DoorRejection::Capacity);
+        }
+        let entry = self
+            .entries
+            .get_mut(&door)
+            .filter(|d| d.prepared.collider.cell.0 >> 16 == source_cell.0 >> 16)
+            .ok_or(DoorRejection::MissingDoor)?;
+        Self::activate(entry, &mut self.events, door, tick, true, true)
+    }
+
     pub(crate) fn scripted_state(
         &mut self,
         door: EntityId,
@@ -380,6 +403,7 @@ impl Doors {
         if let DoorAction::Motion(motion) = action {
             Self::started(entry, motion, tick)?;
             self.events.push_back(DoorEvent {
+                activated: false,
                 door,
                 style: entry.prepared.style,
                 motion: Some(motion),
@@ -430,6 +454,7 @@ impl Doors {
                 && Self::started(entry, motion, tick).is_ok()
             {
                 self.events.push_back(DoorEvent {
+                    activated: false,
                     door: id,
                     style: entry.prepared.style,
                     motion: Some(motion),
@@ -497,6 +522,7 @@ impl Doors {
                 (entry.authority.locked() != old_locked).then_some(entry.authority.locked());
             if motion.is_some() || physics.is_some() || locked.is_some() {
                 self.events.push_back(DoorEvent {
+                    activated: false,
                     door,
                     style: entry.prepared.style,
                     motion,

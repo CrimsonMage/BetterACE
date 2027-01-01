@@ -396,4 +396,4 @@ fn inventory_error(error: bace_gameplay_api::InventoryRejection) -> G {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -4,6 +4,7 @@ fn registered() -> Npcs {
     owner.sources.insert(
         EntityId(2),
         Source {
+            activation_target: None,
             admission_bound: false,
             admission_hold: None,
             admission: None,

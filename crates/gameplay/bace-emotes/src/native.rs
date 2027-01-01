@@ -160,6 +160,59 @@ impl NativeProgram {
         trigger: &NativeTrigger,
         draw: Option<f64>,
     ) -> Result<Option<usize>, NativeError> {
+        Self::select_set(&self.sets, trigger, draw)
+    }
+
+    /// A committed item or door transition may project only self-contained
+    /// broadcast sets. Never execute the visible prefix of a quest script.
+    pub fn immediate_broadcasts(
+        source: &bace_content::WeenieV1,
+        category: u32,
+        draw: f64,
+    ) -> &[EmoteAction] {
+        let kind = match category {
+            7 if source.weenie_type == 19 => {
+                let ints = &source.properties.ints;
+                if ints
+                    .iter()
+                    .any(|p| (p.id == 83 && p.value & 2 == 0) || (p.id == 119 && p.value == 0))
+                {
+                    return &[];
+                }
+                17 // LocalBroadcast
+            }
+            10 | 25 | 26 => 18, // DirectBroadcast
+            _ => return &[],
+        };
+        let sets = &source.properties.emotes;
+        let trigger = NativeTrigger {
+            category,
+            ..Default::default()
+        };
+        let Ok(Some(index)) = Self::select_set(sets, &trigger, Some(draw)) else {
+            return &[];
+        };
+        let set = &sets[index];
+        if set.quest.is_some()
+            || set.actions.len() > 8
+            || set.actions.iter().any(|a| {
+                a.r#type != kind
+                    || a.delay != 0.0
+                    || a.message
+                        .as_ref()
+                        .is_none_or(|s| s.is_empty() || s.len() > 1024 || s.contains('%'))
+            })
+        {
+            return &[];
+        }
+        &set.actions
+    }
+
+    fn select_set(
+        sets: &[Emote],
+        trigger: &NativeTrigger,
+        draw: Option<f64>,
+    ) -> Result<Option<usize>, NativeError> {
         if trigger.category > 38 {
             return Err(NativeError::InvalidContent);
         }
@@ -167,7 +220,7 @@ impl NativeProgram {
             return Err(NativeError::InvalidContent);
         }
         let mut result = None;
-        for (index, set) in self.sets.iter().enumerate() {
+        for (index, set) in sets.iter().enumerate() {
             if set.category as u32 != trigger.category {
                 continue;
             }
@@ -204,7 +257,7 @@ impl NativeProgram {
                 if f64::from(set.probability) <= draw.expect("validated draw") {
                     continue;
                 }
-                if result.is_none_or(|old: usize| set.probability < self.sets[old].probability) {
+                if result.is_none_or(|old: usize| set.probability < sets[old].probability) {
                     result = Some(index);
                 }
             } else {

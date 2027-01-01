@@ -10,6 +10,7 @@ async fn a_door_timeout_releases_use_while_observer_motion_is_blocked() {
         .retain_observer_messages((0..256).map(|_| (door, Vec::new())).collect())
         .unwrap();
     runtime.doors.event = Some(DoorEvent {
+        activated: false,
         switch_motion: None,
         door,
         style: 0x003d,

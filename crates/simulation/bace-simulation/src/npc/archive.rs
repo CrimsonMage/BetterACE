@@ -65,6 +65,7 @@ impl Npcs {
         self.sources.insert(
             id,
             Source {
+                activation_target: None,
                 admission_bound: false,
                 admission_hold: None,
                 admission: None,

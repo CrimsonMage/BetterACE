@@ -1,5 +1,6 @@
 //! The committed row supplies gameplay qualities and placement. Verified DATs
 //! supply the model; canonical replication supplies all sequences.
+mod emotes;
 use super::*;
 use crate::{
     inventory_service::project_inventory_completion,
@@ -136,6 +137,8 @@ impl GameRuntime {
         }
         let key = pending.key;
         let binding = pending.binding;
+        let mut limits = batch_limits(self.limits.message_bytes);
+        let broadcasts = self.committed_item_broadcasts(completion, pending.item, &mut limits)?;
         self.sessions
             .get(&key)
             .and_then(|s| s.loading.as_ref())
@@ -211,7 +214,6 @@ impl GameRuntime {
         }
         let max = self.limits.message_bytes;
         let objects = object_limits(max);
-        let limits = batch_limits(max);
         let fresh_ids: Vec<_> = fresh_sequences.iter().map(|(id, _)| *id).collect();
         for (id, sequences) in fresh_sequences {
             replica.item_properties.insert(id, sequences);
@@ -244,6 +246,7 @@ impl GameRuntime {
                 messages: batch
                     .messages
                     .into_iter()
+                    .chain(broadcasts)
                     .map(|m| (m.queue, m.bytes))
                     .collect(),
             });

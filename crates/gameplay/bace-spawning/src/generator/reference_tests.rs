@@ -30,6 +30,7 @@ fn definition(
     maximum_count: i32,
 ) -> GeneratorDefinition {
     GeneratorDefinition {
+        activation_response: 2,
         identity: GeneratorIdentity {
             entity: EntityId(1),
             incarnation: 1,

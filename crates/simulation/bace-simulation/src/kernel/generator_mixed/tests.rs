@@ -1,6 +1,6 @@
 use super::*;
 #[path = "definition.rs"]
-mod definition;
+pub(in crate::kernel) mod definition;
 #[path = "fixture.rs"]
 mod fixture;
 #[path = "profile.rs"]

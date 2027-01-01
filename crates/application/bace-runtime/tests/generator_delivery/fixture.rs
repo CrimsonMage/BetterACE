@@ -20,6 +20,7 @@ pub fn profile(id: u32) -> GeneratorProfile {
 }
 pub fn definition() -> GeneratorDefinition {
     GeneratorDefinition {
+        activation_response: 2,
         identity: GeneratorIdentity {
             entity: EntityId(1),
             incarnation: 1,

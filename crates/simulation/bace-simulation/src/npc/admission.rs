@@ -11,6 +11,8 @@ pub struct NpcScriptIdentity {
 }
 #[derive(Clone)]
 pub struct PreparedNpcScriptSource {
+    /// IID 16 is bound to the placed source. Programs may be shared across actors.
+    pub activation_target: Option<EntityId>,
     pub identity: NpcScriptIdentity,
     pub program: Arc<NativeProgram>,
     pub properties: bace_entity::EntityProperties,
@@ -29,6 +31,15 @@ impl PreparedNpcScriptSource {
     }
 }
 impl Npcs {
+    pub(crate) fn activation_target(
+        &self,
+        actor: EntityId,
+    ) -> Result<Option<EntityId>, NpcFailure> {
+        self.sources
+            .get(&actor)
+            .map(|s| s.activation_target)
+            .ok_or(NpcFailure::MissingActor)
+    }
     pub(crate) fn admitted_same(&self, actor: EntityId, identity: NpcScriptIdentity) -> bool {
         self.sources
             .get(&actor)
@@ -81,11 +92,13 @@ impl Npcs {
         &mut self,
         actor: EntityId,
         identity: NpcScriptIdentity,
+        activation_target: Option<EntityId>,
     ) -> Result<(), NpcFailure> {
         let source = self
             .sources
             .get_mut(&actor)
             .ok_or(NpcFailure::MissingActor)?;
+        source.activation_target = activation_target;
         source.admission = Some(identity);
         source.admission_bound = false;
         source.recovery_ready = false;

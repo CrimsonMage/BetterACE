@@ -56,6 +56,7 @@ fn kernel() -> Kernel {
 }
 fn definition(id: u32, flags: u32) -> GeneratorDefinition {
     GeneratorDefinition {
+        activation_response: 2,
         identity: GeneratorIdentity {
             entity: EntityId(id),
             incarnation: 1,

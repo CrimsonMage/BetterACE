@@ -68,6 +68,11 @@ pub fn prepare_generator(
         })
         .collect();
     let mut definition = GeneratorDefinition {
+        activation_response: if p.ints.iter().any(|p| p.id == 119 && p.value == 0) {
+            0
+        } else {
+            p.ints.iter().find(|p| p.id == 83).map_or(2, |p| p.value)
+        },
         identity,
         profiles,
         location,

@@ -565,7 +565,10 @@ impl GameRuntime {
                                 proposal: work.proposal.clone(),
                             }
                         }
-                        (NpcEffect::Service(NpcOperation::Generate), _) => {
+                        (
+                            NpcEffect::Service(NpcOperation::Generate | NpcOperation::Activate),
+                            _,
+                        ) => {
                             work.phase = Phase::Direct;
                             A::Generate {
                                 proposal: work.proposal.clone(),
