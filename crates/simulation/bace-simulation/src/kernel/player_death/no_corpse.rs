@@ -92,7 +92,8 @@ impl Kernel {
         {
             return Err(E::Invalid);
         }
-        let animation_ticks = ((p.animation_seconds + 1.) * 30.).ceil() as u64;
+        let animation_ticks =
+            self.death_presentation_delay(p.actor, pending.motion, p.animation_seconds)?;
         self.tick
             .checked_add(animation_ticks)
             .and_then(|tick| tick.checked_add(90))
@@ -409,6 +410,7 @@ impl Kernel {
             corpse_decay_seconds: 0,
             registry_before_revision: registry.revision(),
             registry_after_revision: updated.revision(),
+            gear_health: self.death_gear_health(p.actor, &p.equipped_health, &lost, gear_health)?,
             set_effects,
             before_enchantments: registry.entries().to_vec(),
             enchantments: updated.into_entries(),

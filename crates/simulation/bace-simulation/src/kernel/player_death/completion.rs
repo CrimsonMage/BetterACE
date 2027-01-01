@@ -79,6 +79,7 @@ impl Kernel {
         } else {
             self.validate_corpse_expiry_registration(t.corpse, t.operation, corpse_expiry_tick)?;
         }
+        self.check_death_equipment_owner(t, p.equipment.is_some())?;
         self.inventory
             .validate_receipt(&receipt.inventory)
             .map_err(|_| E::Receipt)?;
@@ -313,6 +314,7 @@ impl Kernel {
                 return Err(E::Capacity);
             }
         }
+        self.check_death_equipment_owner(&ticket, pending.equipment.is_some())?;
         now.checked_add(90).ok_or(E::Invalid)?;
         // All fallible projection checks precede adoption. A committed receipt never
         // rolls back or rerolls when geometry/output capacity temporarily blocks it.
@@ -399,6 +401,7 @@ impl Kernel {
                 self.item_experience.items.remove(&change.after.id);
             }
         }
+        self.adopt_death_equipment(&ticket);
         self.retire_inventory_registries(&inventory)
             .map_err(|_| E::Busy)?;
         self.release_inventory_registries(receipt.operation)

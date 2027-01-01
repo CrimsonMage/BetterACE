@@ -2,6 +2,8 @@
 //! are separate obligations and none can be dropped when another lane blocks.
 mod access;
 mod access_saves;
+#[cfg(test)]
+mod capture_tests;
 mod cold;
 mod consent;
 mod expiry;
@@ -79,6 +81,8 @@ struct Pending {
     cold: Option<cold::Metadata>,
     command: Option<PlayerDeathCommand>,
     ticket: Option<PlayerDeathTicket>,
+    equipment_job: Option<Job<Result<bace_simulation::PreparedEquipmentPhysical, String>>>,
+    equipment_submitted: bool,
     ids: Vec<EntityId>,
     loot_clock: Option<i32>,
     regions: std::collections::BTreeSet<u16>,
@@ -180,6 +184,11 @@ impl DeathRuntime {
             {
                 p.phase = Phase::Captured(s.clone(), unix)
             }
+            // The authored Dead root can still be moving the player. Retry
+            // the same capture without latching normal backpressure as fatal.
+            Err(bace_simulation::CharacterRegistrationError::DurabilityPending) => {
+                p.phase = Phase::Capture;
+            }
             Err(e) => {
                 self.blocked = Some(format!("death preparation capture: {e:?}"));
                 p.phase = Phase::Capture;
@@ -271,8 +280,15 @@ impl GameRuntime {
                 && matches!(p.phase, Phase::Ready | Phase::Cold)
             {
                 p.command = None;
-                p.cold = None;
-                p.phase = Phase::Capture;
+                // Once the simulation selected losses it holds the exact
+                // operation. Retry only its derived equipment preparation.
+                if p.ticket.is_some() {
+                    p.equipment_submitted = false;
+                    p.phase = Phase::Proposal;
+                } else {
+                    p.cold = None;
+                    p.phase = Phase::Capture;
+                }
             }
             true
         } else {
@@ -474,6 +490,8 @@ impl GameRuntime {
                 cold: None,
                 command: None,
                 ticket: None,
+                equipment_job: None,
+                equipment_submitted: false,
                 ids: vec![],
                 loot_clock: None,
                 regions: Default::default(),

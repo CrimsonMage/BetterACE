@@ -107,3 +107,21 @@ pub(super) fn append_dispels(
     }
     Ok(())
 }
+
+// Player_Inventory.cs:408–415 and Player_Vitals.cs:210–224. The death
+// notification already set Health.Current to zero. The later respawn has
+// its own vital update. Only the owner sees these two messages.
+pub(super) fn health_messages<'a>(health: u32) -> Result<[P<'a>; 2], String> {
+    Ok([
+        P::PrivateProperty {
+            property: 379,
+            value: bace_wire::PropertyValue::Int(
+                i32::try_from(health).map_err(|_| "death gear health overflow")?,
+            ),
+        },
+        P::Vital {
+            vital: 2,
+            current: 0,
+        },
+    ])
+}

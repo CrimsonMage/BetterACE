@@ -177,6 +177,7 @@ fn fixture() -> (
         corpse_items: vec![ITEM],
         corpse_decay_seconds: 3600,
         registry_before_revision: 1,
+        gear_health: None,
         set_effects: vec![],
         registry_after_revision: 3,
         before_enchantments: vec![entry(100)],

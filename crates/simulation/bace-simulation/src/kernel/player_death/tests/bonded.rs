@@ -34,7 +34,7 @@ fn add(k: &mut Kernel, id: u32, slot: u32, mask: u32, stack: u32, bonded: i32) -
     p
 }
 
-fn commit(k: &mut Kernel, t: &PlayerDeathTicket) {
+pub(super) fn commit(k: &mut Kernel, t: &PlayerDeathTicket) {
     let mut receipt = PlayerDeathReceipt {
         operation: t.operation,
         actor: ACTOR,

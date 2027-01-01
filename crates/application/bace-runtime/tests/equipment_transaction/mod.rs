@@ -35,6 +35,7 @@ pub struct ExerciseOptions<'a> {
     pub generation: &'a PackGeneration,
     pub equip_location: u32,
     pub first_sequence: u32,
+    pub leave_equipped: bool,
     pub first_correlation: u64,
 }
 pub fn exercise(
@@ -44,13 +45,14 @@ pub fn exercise(
     dat: &PreparedAvatarDat,
     mut gear: ItemSaveV4,
     options: ExerciseOptions<'_>,
-) {
+) -> ItemSaveV4 {
     let ExerciseOptions {
         assets,
         generation,
         equip_location,
         first_sequence,
         first_correlation,
+        leave_equipped,
     } = options;
     let id = EntityId(gear.entity.object_id);
     if !gear
@@ -107,7 +109,10 @@ pub fn exercise(
     )
     .ok()
     .unwrap();
-    for (iteration, location) in [(0, equip_location), (1, 0)] {
+    for (iteration, location) in [(0, equip_location), (1, 0)]
+        .into_iter()
+        .chain(leave_equipped.then_some((2, equip_location)))
+    {
         let before = k.read_player_snapshot(b).unwrap();
         let revision = before.character().progression().revision();
         let effects = bace_runtime::equipment_effects::prepare_equipment_effect_inputs(
@@ -342,4 +347,5 @@ pub fn exercise(
         assert!(!k.has_inventory_command_state());
         gear = after;
     }
+    gear
 }

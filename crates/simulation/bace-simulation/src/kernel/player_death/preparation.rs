@@ -5,6 +5,24 @@ use crate::player_death::{
 use bace_entity::{EntityVital, VitalMutation};
 use bace_interactions::{PlayerDeathKind, death_destination};
 impl Kernel {
+    /// ACE 47edade3 Player_Death.cs:185,224–233 creates the corpse after
+    /// Dead plus one second. The server root must settle before capture.
+    /// The client receives Started only after receipt and still needs the
+    /// full presentation delay. Never restart the server motion.
+    pub(super) fn death_presentation_delay(
+        &self,
+        actor: EntityId,
+        motion: Option<(bace_motion::MotionToken, u16)>,
+        seconds: f64,
+    ) -> Result<u64, E> {
+        match motion {
+            Some((token, epoch)) if !self.world.death_motion_complete(actor, token, epoch) => {
+                Err(E::Busy)
+            }
+            _ => Ok(((seconds + 1.) * 30.).ceil() as u64),
+        }
+    }
+
     /// Called from the accepted combat event lane. Output pressure keeps that event queued.
     pub fn begin_player_death(
         &mut self,
@@ -166,6 +184,7 @@ impl Kernel {
                 last_damager,
                 submitted: false,
                 ticket: None,
+                equipment: None,
                 corpse: None,
                 world_roots: Vec::new(),
                 committed: false,
@@ -334,7 +353,8 @@ impl Kernel {
         if !p.animation_seconds.is_finite() || !(0.0..=300.).contains(&p.animation_seconds) {
             return Err(E::MissingAssets);
         }
-        let animation_ticks = ((p.animation_seconds + 1.) * 30.).ceil() as u64;
+        let animation_ticks =
+            self.death_presentation_delay(p.actor, pending.motion, p.animation_seconds)?;
         if self
             .tick
             .checked_add(animation_ticks)
@@ -484,6 +504,7 @@ impl Kernel {
             corpse_items,
             registry_before_revision: registry.revision(),
             registry_after_revision: updated.revision(),
+            gear_health: self.death_gear_health(p.actor, &p.equipped_health, &lost, gear_health)?,
             set_effects,
             before_enchantments: registry.entries().to_vec(),
             enchantments: updated.into_entries(),

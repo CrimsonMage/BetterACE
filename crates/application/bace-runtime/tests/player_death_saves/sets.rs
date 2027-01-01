@@ -35,6 +35,24 @@ fn committed_set_tier_has_only_surviving_casters_and_matches_the_private_transcr
         equipped: 2,
         pack_slot: false,
     });
+    items[0]
+        .entity
+        .state
+        .properties
+        .ints
+        .push(Property { id: 379, value: 20 });
+    peer.entity
+        .state
+        .properties
+        .ints
+        .push(Property { id: 379, value: 5 });
+    player
+        .player
+        .entity
+        .state
+        .properties
+        .ints
+        .push(Property { id: 379, value: 25 });
     items.push(peer);
     let mut old = entry(2572);
     old.spec.duration = -1.;
@@ -58,6 +76,8 @@ fn committed_set_tier_has_only_surviving_casters_and_matches_the_private_transcr
         ),
         (ITEM, DeathSetEffect::Update(lower.clone())),
     ];
+    assert!(freeze(&player, &ticket, &items, &positions).is_err());
+    ticket.gear_health = Some(5);
     let saved = freeze(&player, &ticket, &items, &positions).unwrap();
     let row = saved
         .operation
@@ -66,6 +86,16 @@ fn committed_set_tier_has_only_surviving_casters_and_matches_the_private_transcr
         .find(|row| row.object_id == PLAYER.0)
         .unwrap();
     let restored = PlayerSaveV6::decode_or_migrate(&row.bytes).unwrap();
+    assert!(
+        restored
+            .player
+            .entity
+            .state
+            .properties
+            .ints
+            .iter()
+            .any(|p| p.id == 379 && p.value == 5)
+    );
     assert_eq!(
         restored.enchantments,
         [

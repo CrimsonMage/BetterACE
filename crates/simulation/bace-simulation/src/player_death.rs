@@ -281,6 +281,10 @@ pub(crate) struct PendingDeath {
     pub(crate) last_damager: Option<EntityId>,
     pub(crate) submitted: bool,
     pub(crate) ticket: Option<PlayerDeathTicket>,
+    pub(crate) equipment: Option<(
+        Box<crate::PreparedEquipmentPhysical>,
+        Vec<bace_character::SkillValues>,
+    )>,
     pub(crate) corpse: Option<bace_entity::Actor>,
     pub(crate) world_roots: Vec<bace_entity::Actor>,
     pub(crate) committed: bool,
@@ -533,6 +537,8 @@ pub struct PlayerDeathTicket {
     pub corpse_decay_seconds: u64,
     pub registry_before_revision: u64,
     pub registry_after_revision: u64,
+    /// ACE GearMaxHealth (379) after a change in the worn total. Zero clears it.
+    pub gear_health: Option<u32>,
     pub set_effects: Vec<(EntityId, DeathSetEffect)>,
     pub before_enchantments: Vec<bace_magic::EnchantmentEntry>,
     pub enchantments: Vec<bace_magic::EnchantmentEntry>,
@@ -590,7 +596,24 @@ pub struct PlayerDeathReceipt {
     pub after_revision: u64,
     pub inventory: crate::InventoryReceipt,
 }
+impl PlayerDeathTicket {
+    /// Even a split from an equipped stack changes the combat revision stamp.
+    pub fn changes_equipment(&self) -> bool {
+        self.inventory.proposal.changes.iter().any(|change| {
+            change.before.as_ref().is_some_and(|item| {
+                matches!(
+                    item.place, bace_inventory::ItemPlace::Contained { container, equipped, .. }
+                        if container == self.actor && equipped != 0
+                )
+            })
+        })
+    }
+}
 pub enum PlayerDeathCommand {
+    PrepareEquipment {
+        operation: u64,
+        prepared: Box<crate::PreparedEquipmentPhysical>,
+    },
     Prepare(Box<PreparedPlayerDeath>),
     PrepareNoCorpse(Box<PreparedPlayerNoCorpse>),
     Committed {
@@ -615,6 +638,20 @@ pub enum PlayerDeathCommand {
 impl PlayerDeathCommand {
     pub(crate) fn valid_bounds(&self) -> bool {
         match self {
+            Self::PrepareEquipment {
+                operation,
+                prepared,
+            } => {
+                *operation != 0
+                    && prepared.motions.len() <= 128
+                    && prepared.locomotion_styles.len() <= 4
+                    && prepared.death_motions.len() <= 16
+                    && prepared.source.equipment.len() <= 64
+                    && prepared.source.qualities.len() <= 32768
+                    && prepared.item_scripts.is_empty()
+                    && prepared.item_motion.is_none()
+                    && prepared.server_magic.definitions.len() <= 32
+            }
             Self::Prepare(p) => {
                 p.possessions.len() <= 1024
                     && p.fresh_stacks.len() <= 1024

@@ -122,3 +122,39 @@ checks an independent activation, a proc, a different caster, an item-only
 effect and a legacy player aura. For a legacy owner lacking physical
 equipment metadata, BetterACE restricts ordinary caster cleanup to permanent
 rows. This fallback cannot identify the original spellbook.
+
+### Surviving equipment at respawn
+
+ACE `Player_Death.cs` lines 520–566 and `Creature_Equipment.cs` lines
+378–406 remove the lost item from the worn roster and its derived stats.
+BetterACE prepares the resulting combat, skill, magic and vital inputs
+before saving. A split keeps the worn remainder with its new revision.
+A missing or stale profile blocks completion. The simulation installs the
+result only for the matching receipt.
+
+For lost health gear, `Player_Inventory.cs` lines 408–415 and
+`Player_Vitals.cs` lines 210–224 send private GearMaxHealth and current
+health before deletion. BetterACE sends one final pair for the committed
+roster. Health stays zero until the separate respawn update. The same
+private correction applies to a world drop without a corpse.
+
+The approved DAT avatar test in `tests/player_assets.rs` exercises
+`/die` with health gear and checks missing, stale and accepted profiles.
+The save tests check the frozen value against surviving equipment.
+The mixed loss output test checks the private pair and observer indices.
+
+### Death position and timing
+
+In ACE `Player_Death.cs` lines 185 and 224–235 the Dead animation
+precedes corpse creation and teleport. With the approved avatar assets
+the accepted position changed by about half a meter during that motion.
+The first position failed the world's exact corpse placement check.
+
+BetterACE waits for the authoritative motion token and epoch to complete
+before freezing a position for a corpse or a world drop. A pending
+capture retries on the original operation. No placement tolerance was
+added. The client still receives Dead after the save receipt and gets
+the full animation duration plus one second before teleport. Waiting
+for the server motion first can increase the time to that client update.
+The avatar test verifies that the position changes, the early capture
+waits, the final capture succeeds, and the player completes respawn.

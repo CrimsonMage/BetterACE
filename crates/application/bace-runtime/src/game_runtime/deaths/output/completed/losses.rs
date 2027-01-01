@@ -236,6 +236,20 @@ pub(super) fn prepare<'a>(
             }
         }
     }
+    if let Some(health) = ticket.gear_health {
+        // One committed roster yields one final GearMaxHealth. Place the
+        // pair before the last dequip deletion and keep later broadcasts
+        // aligned if other losses follow that piece.
+        let at = steps
+            .iter()
+            .rposition(|p| matches!(p, P::Delete(_)))
+            .ok_or("death gear health without a dequip")?;
+        let messages = sets::health_messages(health)?;
+        for index in public.iter_mut().filter(|i| **i >= at) {
+            *index += messages.len();
+        }
+        steps.splice(at..at, messages);
+    }
     Ok(LossMessages {
         steps,
         public,
@@ -446,6 +460,20 @@ mod tests {
             P::Property { property: 3, .. }
         ));
         assert_eq!(retained.public, batch.public);
+        ticket.gear_health = Some(0);
+        let health = prepare(&ticket, &transcript, Some(&update), &messages).unwrap();
+        let at = health
+            .steps
+            .iter()
+            .position(|p| matches!(p, P::PrivateProperty { property: 379, .. }))
+            .unwrap();
+        assert!(matches!(&health.steps[at..at+3], [
+            P::PrivateProperty{property:379,value:PropertyValue::Int(0)},
+            P::Vital{vital:2,current:0},
+            P::Delete(id)
+        ] if *id == drop.source));
+        assert_eq!(health.steps.len(), with_sets.steps.len() + 3); // dispel and vital pair
+        assert_eq!(health.public, with_sets.public);
         rows[1].expected_version = 0;
         assert!(receipt::lost_equipment(&ticket, &transcript, &rows).is_err());
         rows[1].expected_version = 1;

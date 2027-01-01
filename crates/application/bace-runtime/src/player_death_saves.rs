@@ -119,6 +119,18 @@ pub fn freeze_player_death(input: PlayerDeathFreezeInput<'_>) -> Result<FrozenPl
         .map_err(|e| e.to_string())?;
     bace_storage_codec::validate_enchantments_v1(&entries).map_err(|e| e.to_string())?;
     player.enchantments = entries;
+    if let Some(health) = validated_gear_health(ticket, input.items)? {
+        let ints = &mut player.player.entity.state.properties.ints;
+        if health == 0 {
+            ints.retain(|property| property.id != 379);
+        } else {
+            crate::game_inventory::set(
+                ints,
+                379,
+                i32::try_from(health).map_err(|_| "death gear health overflow")?,
+            );
+        }
+    }
     let destination = ticket.destination;
     let half = destination.heading * 0.5;
     crate::game_inventory::set(
@@ -369,4 +381,49 @@ pub fn corpse_expiry_tick(expires_at: i64, unix_seconds: i64, tick: u64) -> Resu
         .checked_mul(30)
         .and_then(|v| tick.checked_add(v))
         .ok_or_else(|| "corpse expiry tick overflow".into())
+}
+
+/// The player property is absent at zero. Recheck the cold sources against
+/// the actual inventory manifest before publishing a replacement value.
+fn validated_gear_health(
+    ticket: &PlayerDeathTicket,
+    items: &[FrozenInventoryItem],
+) -> Result<Option<u32>, String> {
+    let mut lost_health = false;
+    let mut retained = 0u32;
+    for item in items {
+        if !matches!(item.placement, Some(bace_storage_codec::ItemPlacementV2::Contained {
+            container, equipped, ..
+        }) if container == ticket.actor.0 && equipped != 0)
+        {
+            continue;
+        }
+        let Some(value) = item
+            .entity
+            .state
+            .properties
+            .ints
+            .iter()
+            .find(|p| p.id == 379)
+        else {
+            continue;
+        };
+        let value = u32::try_from(value.value).map_err(|_| "invalid death gear health")?;
+        if ticket.inventory.proposal.changes.iter().any(|change| {
+            change.after.id.0 == item.entity.object_id
+                && !matches!(change.after.place, bace_inventory::ItemPlace::Contained {
+                container, equipped, ..
+            } if container == ticket.actor && equipped != 0)
+        }) {
+            lost_health |= value != 0;
+        } else {
+            retained = retained
+                .checked_add(value)
+                .ok_or("death gear health overflow")?;
+        }
+    }
+    if lost_health.then_some(retained) != ticket.gear_health {
+        return Err("death worn health mismatch".into());
+    }
+    Ok(ticket.gear_health)
 }

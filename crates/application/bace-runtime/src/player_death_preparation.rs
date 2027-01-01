@@ -1,6 +1,8 @@
 //! Bounded cold corpse/source preparation. All positions originate from an
 //! operation-scoped accepted snapshot; the simulation rechecks them on adoption.
 mod corpse;
+mod equipment;
+pub use equipment::DeathEquipmentInput;
 mod no_corpse;
 mod olthoi;
 #[cfg(test)]

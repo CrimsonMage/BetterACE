@@ -1,5 +1,7 @@
 //! Authored avatar content with actual approved DAT assets. This tests server-side
 //! preparation/admission, not a stock-client qualification claim.
+#[path = "equipment_transaction/death.rs"]
+mod equipment_death;
 mod equipment_transaction;
 mod treasure_table_support;
 use bace_content::{Attribute, BodyPart, Property, SecondaryAttribute, Skill, WeenieV1};
@@ -34,6 +36,10 @@ fn real_avatar_dat_and_saved_state_admit_without_synthetic_scene() {
         properties: Default::default(),
     };
     source.properties.data_ids = vec![
+        Property {
+            id: 22,
+            value: gender.physics_table,
+        },
         Property {
             id: 1,
             value: gender.setup,
@@ -215,6 +221,10 @@ fn real_avatar_dat_and_saved_state_admit_without_synthetic_scene() {
         }
     }
     source.properties.ints.sort_by_key(|p| p.id);
+    source.properties.strings.push(Property {
+        id: 1,
+        value: "Alice".into(),
+    });
     let player = bace_storage_codec::PlayerSaveV6::migrate_v2(
         bace_storage_codec::PlayerSaveV2::migrate_v1(bace_storage_codec::PlayerSaveV1 {
             entity: bace_storage_codec::EntitySaveV1 {
@@ -500,7 +510,7 @@ fn real_avatar_dat_and_saved_state_admit_without_synthetic_scene() {
     assert_eq!(worker.pending(), 0);
     worker.try_shutdown().ok().unwrap().join().unwrap();
     let mut world = bace_world::World::default();
-    world.install_geometry(geometry).unwrap();
+    world.install_geometry(geometry.clone()).unwrap();
     let mut kernel = bace_simulation::Kernel::with_gameplay_limits(world, 32, 8, 32).unwrap();
     kernel
         .configure_social_random(std::sync::Arc::new(
@@ -568,7 +578,7 @@ fn real_avatar_dat_and_saved_state_admit_without_synthetic_scene() {
     }
     assert!(!kernel.world().motion_busy(binding.actor));
 
-    equipment_transaction::exercise(
+    let pack_item = equipment_transaction::exercise(
         &mut kernel,
         binding,
         &loaded.player.player.entity.state,
@@ -579,10 +589,18 @@ fn real_avatar_dat_and_saved_state_admit_without_synthetic_scene() {
             generation: &generation,
             equip_location: 0x200,
             first_sequence: 1,
+            leave_equipped: false,
             first_correlation: 100,
         },
     );
-    equipment_transaction::exercise(
+    let mut spadone = spadone;
+    let ints = &mut spadone.previous.entity.state.properties.ints;
+    ints.retain(|p| !matches!(p.id, 33 | 379));
+    ints.extend([
+        Property { id: 33, value: -1 },
+        Property { id: 379, value: 20 },
+    ]);
+    let worn = equipment_transaction::exercise(
         &mut kernel,
         binding,
         &loaded.player.player.entity.state,
@@ -593,7 +611,16 @@ fn real_avatar_dat_and_saved_state_admit_without_synthetic_scene() {
             generation: &generation,
             equip_location: 0x0200_0000,
             first_sequence: 3,
+            leave_equipped: true,
             first_correlation: 200,
         },
+    );
+    equipment_death::exercise(
+        &mut kernel,
+        &loaded,
+        &mut assets,
+        &generation,
+        &geometry,
+        [pack_item, worn],
     );
 }

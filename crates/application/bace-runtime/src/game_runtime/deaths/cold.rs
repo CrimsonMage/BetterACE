@@ -366,6 +366,65 @@ impl GameRuntime {
                 }
             }
             Phase::Proposal => {
+                if !p.equipment_submitted
+                    && let Some(ticket) = p.ticket.as_ref().filter(|t| t.changes_equipment())
+                {
+                    if p.equipment_job.is_none() {
+                        let snapshot = p
+                            .proof
+                            .as_ref()
+                            .ok_or("death equipment proof missing")?
+                            .clone();
+                        let baseline = self
+                            .online_saves
+                            .baseline(ticket.actor.0)
+                            .ok_or("death equipment baseline missing")?
+                            .0;
+                        let player = crate::player_saves::freeze_player_operation_baseline(
+                            baseline,
+                            &snapshot,
+                            PlayerSnapshotOperation::PlayerDeath(ticket.operation),
+                            ticket.before_revision,
+                            _unix,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let items = self.online_saves.operation_inventory_baselines(&snapshot)?;
+                        let ticket = ticket.clone();
+                        let generation = self.bootstrap.pack.generation.clone();
+                        let manifest = self.bootstrap.assets.clone();
+                        let shapes = self.assets.projectile_shapes.clone();
+                        p.equipment_job = Some(Box::pin(async move {
+                            tokio::task::spawn_blocking(move || {
+                                let mut assets =
+                                    crate::region_activation::VerifiedRegionAssets::open(
+                                        &manifest,
+                                    )?;
+                                assets.prepare_surviving_equipment(
+                                    crate::player_death_preparation::DeathEquipmentInput {
+                                        ticket: &ticket,
+                                        snapshot: &snapshot,
+                                        player: &player,
+                                        items,
+                                        generation: &generation,
+                                        projectile_shapes: &shapes,
+                                    },
+                                )
+                            })
+                            .await
+                            .map_err(|e| format!("death equipment preparation: {e}"))?
+                        }));
+                    }
+                    let Some(result) = ready(&mut p.equipment_job) else {
+                        return Ok(());
+                    };
+                    p.command = Some(PlayerDeathCommand::PrepareEquipment {
+                        operation: ticket.operation,
+                        prepared: Box::new(result?),
+                    });
+                    p.equipment_submitted = true;
+                    p.phase = Phase::Ready;
+                    return Ok(());
+                }
                 if let Some(ticket) = p.ticket.take() {
                     let metadata = p.cold.as_ref().ok_or("death prepared source missing")?;
                     let proof = p.proof.as_ref().ok_or("death initial capture missing")?;

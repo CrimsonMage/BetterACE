@@ -276,6 +276,9 @@ impl GameRuntime {
             }
             sets::append(&mut steps, loss.item, &set_messages);
         }
+        if let Some(health) = ticket.gear_health {
+            steps.extend(sets::health_messages(health)?);
+        }
         steps.push(P::PrivateProperty {
             property: 5,
             value: PropertyValue::Int(burden),

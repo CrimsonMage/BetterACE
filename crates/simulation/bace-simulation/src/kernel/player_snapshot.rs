@@ -29,6 +29,25 @@ impl Kernel {
         {
             return Err(E::DurabilityPending);
         }
+        // The runtime retries a pending capture. A moving death root is
+        // not the accepted final position for the durable corpse or drops.
+        if let Some((crate::PlayerSnapshotOperation::PlayerDeath(id), _)) = operation
+            && self
+                .player_deaths
+                .pending
+                .get(&binding.actor)
+                .is_some_and(|p| {
+                    p.operation == id
+                        && !p.committed
+                        && p.motion.is_some_and(|(token, epoch)| {
+                            !self
+                                .world
+                                .death_motion_complete(binding.actor, token, epoch)
+                        })
+                })
+        {
+            return Err(E::DurabilityPending);
+        }
         if let Some((crate::PlayerSnapshotOperation::PhysicalAmmo(id), revision)) = operation
             && !self.validate_physical_resource_snapshot(id, binding, revision)
         {

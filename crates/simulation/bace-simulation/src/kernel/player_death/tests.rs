@@ -755,6 +755,12 @@ fn dropped_equipment_loses_permanent_aura_and_gear_health_before_respawn() {
     aura.spec.stat_key = 1;
     aura.spec.value = 30.;
     let mut k = fixture_with_entry(Some(aura));
+    let family = bace_entity::PropertyFamily::Int;
+    let extra = bace_entity::PropertyValue::Int(20);
+    let properties =
+        bace_entity::EntityProperties::restore_snapshot(1, vec![(family, 379, extra.clone())])
+            .unwrap();
+    k.world.register_properties(ACTOR, properties).unwrap();
     let mut gear = item(
         22,
         ItemPlace::Contained {
@@ -782,6 +788,14 @@ fn dropped_equipment_loses_permanent_aura_and_gear_health_before_respawn() {
     assert_eq!(t.post_death_maxima, [95; 3]);
     assert!(!t.enchantments.iter().any(|e| e.spell == 101));
     assert!(t.corpse_items.contains(&EntityId(22)));
+    assert!(t.changes_equipment());
+    assert_eq!(t.gear_health, Some(0));
+    assert_eq!(
+        k.world.properties(ACTOR).unwrap().get(family, 379),
+        Some(&extra)
+    );
+    bonded::commit(&mut k, &t);
+    assert_eq!(k.world.properties(ACTOR).unwrap().get(family, 379), None);
 }
 #[test]
 fn protection_and_pk_respite_tick_only_after_capacity_and_reservation_checks() {

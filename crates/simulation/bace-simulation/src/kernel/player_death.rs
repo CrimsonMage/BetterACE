@@ -4,6 +4,7 @@ mod consent;
 mod corpse_access;
 #[cfg(test)]
 mod die_tests;
+mod equipment;
 mod no_corpse;
 mod olthoi;
 mod preparation;
@@ -183,6 +184,20 @@ impl Kernel {
     ) -> Result<(), (E, crate::PlayerDeathCommand)> {
         use crate::PlayerDeathCommand as C;
         match command {
+            C::PrepareEquipment {
+                operation,
+                prepared,
+            } => self
+                .prepare_death_equipment(operation, prepared)
+                .map_err(|(e, prepared)| {
+                    (
+                        e,
+                        C::PrepareEquipment {
+                            operation,
+                            prepared,
+                        },
+                    )
+                }),
             C::Prepare(input) => self
                 .prepare_player_death(*input)
                 .map_err(|(e, p)| (e, C::Prepare(p))),
