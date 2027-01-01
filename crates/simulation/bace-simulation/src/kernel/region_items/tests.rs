@@ -482,6 +482,9 @@ fn mismatched_registry_capacity_and_corpse_contents_cannot_partially_admit() {
 }
 
 fn chest_fixture() -> (Kernel, EntityId, EntityId, EntityId) {
+    chest_with_quest(None)
+}
+fn chest_with_quest(quest: Option<&str>) -> (Kernel, EntityId, EntityId, EntityId) {
     let (mut kernel, mut input) = fixture();
     let chest = EntityId(203);
     let actor = EntityId(204);
@@ -503,7 +506,8 @@ fn chest_fixture() -> (Kernel, EntityId, EntityId, EntityId) {
                 code: Some("pathwardenchestkey".into()),
                 reset_ticks: 3600,
                 regen_on_close: false,
-                quest_required: false,
+                quest: quest.map(Arc::from),
+                quest_emotes: false,
                 has_motion: true,
                 use_radius: 1.,
                 locked: true,
@@ -645,6 +649,7 @@ fn chest_exclusive_window_withdrawal_replay_and_relock() {
     let open = Ok(D::ChestView {
         chest,
         open: true,
+        quest_stamped: false,
         close_only: false,
     });
     assert_eq!(k.take_door_outcome().unwrap().result, open);
@@ -685,6 +690,7 @@ fn chest_exclusive_window_withdrawal_replay_and_relock() {
     let close = Ok(D::ChestView {
         chest,
         open: false,
+        quest_stamped: false,
         close_only: true,
     });
     assert_eq!(k.take_door_outcome().unwrap().result, close);
@@ -813,3 +819,5 @@ fn chest_compound_activation_generates_only_on_successful_open() {
     ));
     assert_eq!(k.generators.machines[&chest].pending(), 1);
 }
+
+mod chest_quests;

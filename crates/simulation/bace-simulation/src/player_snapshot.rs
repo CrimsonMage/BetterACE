@@ -6,6 +6,7 @@ use bace_types::{EntityId, ObjectIdentity};
 pub const PLAYER_SNAPSHOT_BATCH: usize = 12;
 #[derive(Debug)]
 pub struct PlayerReadSnapshot {
+    pub(crate) chest_quests: Vec<(std::sync::Arc<str>, bace_quests::QuestProgress)>,
     pub(crate) target_selection: Option<bace_gameplay_api::selection::TargetSelection>,
     pub(crate) gag: Option<crate::GagRecovery>,
     pub(crate) recall_destinations: crate::RecallDestinationSnapshot,
@@ -34,6 +35,9 @@ pub struct PlayerReadSnapshot {
     pub(crate) item_enchantments: Vec<(EntityId, bace_magic::EnchantmentRegistry)>,
 }
 impl PlayerReadSnapshot {
+    pub fn chest_quests(&self) -> &[(std::sync::Arc<str>, bace_quests::QuestProgress)] {
+        &self.chest_quests
+    }
     pub fn target_selection(&self) -> Option<bace_gameplay_api::selection::TargetSelection> {
         self.target_selection
     }

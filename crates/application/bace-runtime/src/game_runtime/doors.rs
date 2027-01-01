@@ -250,7 +250,8 @@ impl GameRuntime {
     }
 
     fn poll_door_outcome(&mut self) -> Result<(), String> {
-        if self.doors.outcome.is_none() {
+        let fresh = self.doors.outcome.is_none();
+        if fresh {
             self.doors.outcome = self.simulation.door_outcomes().try_recv().ok();
         }
         let Some(outcome) = self.doors.outcome.as_ref() else {
@@ -274,6 +275,20 @@ impl GameRuntime {
             self.doors.outcome = None;
             return Ok(());
         }
+        // Notify the save scheduler once, even if the private panel awaits
+        // replication capacity. The simulation already owns the new revision.
+        if fresh
+            && matches!(
+                outcome.result,
+                Ok(DoorChange::ChestView {
+                    quest_stamped: true,
+                    ..
+                })
+            )
+        {
+            self.online_saves
+                .mark_dirty(binding.actor.0, self.last_elapsed)?;
+        }
         if self.network_output.len() >= self.limits.messages {
             return Ok(());
         }
@@ -282,6 +297,7 @@ impl GameRuntime {
             chest,
             open,
             close_only,
+            ..
         }) = result
         {
             return self.publish_chest_view(key, binding, chest, open, close_only);
@@ -340,17 +356,26 @@ impl GameRuntime {
                 .and_then(emotes::activation_talk),
             _ => None,
         };
-        let steps = [
-            if let Some(text) = talk {
-                P::System {
-                    text,
-                    chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+        let mut steps = Vec::with_capacity(4);
+        let remaining;
+        match result {
+            Ok(DoorChange::ChestQuestWait { seconds }) => {
+                remaining = chests::remaining_message(seconds);
+                chests::quest_feedback(&mut steps, Some(&remaining));
+            }
+            Ok(DoorChange::ChestQuestLimit) => chests::quest_feedback(&mut steps, None),
+            _ => {
+                if let Some(text) = talk {
+                    steps.push(P::System {
+                        text,
+                        chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+                    });
+                } else if locked.is_some() || chest_message {
+                    steps.push(P::Social(bace_wire::SocialEvent::Transient(text)));
                 }
-            } else {
-                P::Social(bace_wire::SocialEvent::Transient(text))
-            },
-            P::Simple(bace_wire::SimpleGameEvent::UseDone(code)),
-        ];
+            }
+        }
+        steps.push(P::Simple(bace_wire::SimpleGameEvent::UseDone(code)));
         let replica = self
             .players
             .replication(binding.actor)
@@ -359,11 +384,7 @@ impl GameRuntime {
             .events
             .project_inventory(
                 binding,
-                if locked.is_some() || chest_message || talk.is_some() {
-                    &steps
-                } else {
-                    &steps[1..]
-                },
+                &steps,
                 &mut replica.item_properties,
                 bace_wire::ObjectCodecLimits {
                     max_message_bytes: self.limits.message_bytes,

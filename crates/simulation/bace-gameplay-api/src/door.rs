@@ -20,8 +20,14 @@ pub enum DoorChange {
         chest: EntityId,
         open: bool,
         close_only: bool,
+        /// A successful open changed the player's quest registry.
+        quest_stamped: bool,
     },
     ChestInUse,
+    ChestQuestWait {
+        seconds: u32,
+    },
+    ChestQuestLimit,
     Busy,
     /// The authoritative locked door, including a switch's linked target.
     Locked {

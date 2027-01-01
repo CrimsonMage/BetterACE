@@ -157,7 +157,8 @@ impl Generators {
 pub struct PreparedChest {
     pub reset_ticks: u64,
     pub regen_on_close: bool,
-    pub quest_required: bool,
+    pub quest: Option<Arc<str>>,
+    pub quest_emotes: bool,
     pub has_motion: bool,
     pub locked: bool,
     pub code: Option<Arc<str>>,

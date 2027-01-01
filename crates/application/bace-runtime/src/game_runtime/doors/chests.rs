@@ -81,3 +81,43 @@ impl GameRuntime {
         Ok(())
     }
 }
+
+// ACE 47edade3 QuestManager.HandleSolveError, TimeSpanExtensions.GetFriendlyString.
+pub(super) fn remaining_message(seconds: u32) -> String {
+    let parts = [
+        (seconds / 86400, "d"),
+        (seconds / 3600 % 24, "h"),
+        (seconds / 60 % 60, "m"),
+        (seconds % 60, "s"),
+    ];
+    let time = parts
+        .into_iter()
+        .filter(|(n, _)| *n != 0)
+        .map(|(n, suffix)| format!("{n}{suffix}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("You may complete this quest again in {time}.")
+}
+
+pub(super) fn quest_feedback<'a>(
+    steps: &mut Vec<bace_replication::InventoryProjection<'a>>,
+    remaining: Option<&'a str>,
+) {
+    use bace_replication::InventoryProjection as P;
+    let broadcast = |text| P::System {
+        text,
+        chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+    };
+    let error = if let Some(remaining) = remaining {
+        steps.push(broadcast("You have solved this quest too recently!"));
+        steps.push(broadcast(remaining));
+        0x043e
+    } else {
+        steps.push(broadcast("You have solved this quest too many times!"));
+        0x043f
+    };
+    steps.push(P::Event(bace_wire::InventoryEvent::SaveFailed {
+        item_id: 0,
+        error,
+    }));
+}

@@ -3,6 +3,7 @@
 mod activation;
 mod admission;
 mod archive;
+mod chest_quests;
 mod drop_stamp;
 pub use admission::{NpcScriptIdentity, PreparedNpcScriptSource};
 pub(crate) mod enlightenment;
@@ -257,6 +258,7 @@ pub(crate) struct Npcs {
     pub(crate) prompts: prompts::Prompts,
     sources: BTreeMap<EntityId, Source>,
     quests: BTreeMap<EntityId, QuestRegistry>,
+    chest_keys: BTreeMap<EntityId, std::collections::BTreeSet<Arc<str>>>,
     definitions: BTreeMap<String, QuestDefinition>,
     pub(crate) level_table: Option<Arc<bace_character::CharacterLevelTable>>,
     xp_rates: Option<(f64, f64)>,
@@ -342,6 +344,7 @@ impl Npcs {
             prompts: Default::default(),
             sources: BTreeMap::new(),
             quests: BTreeMap::new(),
+            chest_keys: BTreeMap::new(),
             definitions: BTreeMap::new(),
             level_table: None,
             xp_rates: None,
@@ -458,6 +461,7 @@ impl Npcs {
     }
     pub(crate) fn remove_player_quests(&mut self, actor: EntityId) {
         self.quests.remove(&actor);
+        self.chest_keys.remove(&actor);
     }
     pub(crate) fn has_active(&self) -> bool {
         !self.motion_returns.is_empty()

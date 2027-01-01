@@ -137,7 +137,6 @@ impl Chests {
             || self.draining.contains(&entry.block)
             || entry.operation.is_some()
             || entry.viewer.is_some()
-            || entry.prepared.quest_required
             || !entry.prepared.locked
             || entry.unlocked_by.is_some()
         {

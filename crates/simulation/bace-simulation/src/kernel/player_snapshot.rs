@@ -254,6 +254,7 @@ impl Kernel {
             None => Vec::new(),
         };
         Ok(crate::PlayerReadSnapshot {
+            chest_quests: self.npcs.chest_quest_rows(binding.actor),
             gag: self.gag_snapshot(binding.actor),
             identity: self.characters.identity(binding.actor),
             recall_destinations: self.capture_recall_destinations(binding),

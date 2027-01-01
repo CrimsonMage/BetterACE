@@ -82,6 +82,7 @@ impl Kernel {
             return Ok(DoorChange::ChestView {
                 chest: id,
                 open: false,
+                quest_stamped: false,
                 close_only,
             });
         }
@@ -105,10 +106,6 @@ impl Kernel {
         }
         if chest.prepared.locked && chest.unlocked_by.is_none() {
             return Ok(DoorChange::Locked { door: id });
-        }
-        // Quest-gated chests need a coordinated durable quest action.
-        if chest.prepared.quest_required {
-            return Err(Error::InvalidState);
         }
         // ACE PropertyManager unlocker_window defaults to 10 seconds.
         if chest.reset_at.is_none()
@@ -137,6 +134,28 @@ impl Kernel {
         {
             return Ok(DoorChange::ChestInUse);
         }
+        // Chest.CheckUseRequirements runs OnQuest only after exclusivity
+        // and lock checks. No mutation until the actual open succeeds.
+        let stamp = if let Some(name) = &chest.prepared.quest {
+            if chest.prepared.quest_emotes {
+                return Err(Error::InvalidState);
+            }
+            match self.npcs.chest_quest(context.actor, name, self.tick)? {
+                Ok(change) => {
+                    if self
+                        .characters
+                        .get(context.actor)
+                        .is_none_or(|c| c.revision() == u64::MAX)
+                    {
+                        return Err(Error::InvalidState);
+                    }
+                    Some(change)
+                }
+                Err(denial) => return Ok(denial),
+            }
+        } else {
+            None
+        };
         // Chest.SetEphemeralValues supplies Use even on Generate|Talk
         // chests. Reserve generation only after the viewer and lock checks.
         let response = self
@@ -156,6 +175,15 @@ impl Kernel {
             .inventory
             .open_chest(id)
             .map_err(|_| Error::InvalidState)?;
+        let quest_stamped = stamp.is_some();
+        if let Some(change) = stamp {
+            self.npcs.apply_chest_quest(context.actor, change);
+            assert_eq!(
+                self.characters.touch_auxiliary(context.actor),
+                Ok(true),
+                "preflighted unreserved player revision"
+            );
+        }
         if let Some((machine, transition)) = pending {
             self.generators
                 .adopt(id, machine, transition)
@@ -176,6 +204,7 @@ impl Kernel {
             chest: id,
             open: true,
             close_only: false,
+            quest_stamped,
         })
     }
     fn close_chest(&mut self, id: EntityId) {
@@ -231,6 +260,7 @@ impl Kernel {
                         result: Ok(DoorChange::ChestView {
                             chest: id,
                             open: false,
+                            quest_stamped: false,
                             close_only: true,
                         }),
                     });

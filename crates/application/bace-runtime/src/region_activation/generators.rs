@@ -402,10 +402,15 @@ impl PreparedRegionActivation {
                     (interval * 30.).ceil() as u64
                 },
                 regen_on_close: properties.bools.iter().any(|p| p.id == 86 && p.value),
-                quest_required: properties
+                quest: properties
                     .strings
                     .iter()
-                    .any(|p| p.id == 33 && !p.value.is_empty()),
+                    .find(|p| p.id == 33)
+                    .map(|p| Arc::from(p.value.as_str())),
+                quest_emotes: properties
+                    .emotes
+                    .iter()
+                    .any(|e| matches!(e.category, 12 | 13)),
                 has_motion: properties
                     .data_ids
                     .iter()

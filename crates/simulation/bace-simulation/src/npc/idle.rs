@@ -160,6 +160,7 @@ impl Npcs {
         self.sources.clear();
         self.source_order.clear();
         self.quests.clear();
+        self.chest_keys.clear();
         self.scratch.clear();
         Ok(())
     }

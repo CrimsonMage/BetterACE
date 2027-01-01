@@ -1,4 +1,5 @@
 //! Compose one authoritative player revision without losing sibling supplements.
+mod chest_quests;
 use bace_magic::EnchantmentRegistry;
 use bace_simulation::OwnedCharacterState;
 use bace_storage_codec::{PlayerSaveV6, SaveCodecError};
@@ -438,6 +439,7 @@ pub fn freeze_player_snapshot(
         CharacterSaveView::from(snapshot.character()),
         snapshot.enchantments(),
     )?;
+    chest_quests::overlay(&mut next.player.quests, snapshot.chest_quests())?;
     freeze_supplements(
         saved,
         &mut next,
@@ -629,6 +631,7 @@ pub fn freeze_player_operation_baseline(
         CharacterSaveView::from(snapshot.character()),
         snapshot.enchantments(),
     )?;
+    chest_quests::overlay(&mut next.player.quests, snapshot.chest_quests())?;
     freeze_supplements(
         saved,
         &mut next,
