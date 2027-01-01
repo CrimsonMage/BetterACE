@@ -108,12 +108,25 @@ impl Kernel {
             action,
         });
         if outcome.result.is_ok() {
+            let birth = crate::pve::GeneratedNpcOrigin {
+                generator: key.generator.entity,
+                incarnation: key.generator.incarnation,
+                content_revision: key.generator.content_revision,
+                profile: key.profile_id,
+                child_incarnation: key.occurrence,
+            };
             for (actor, source) in sources {
                 if self.world.body(actor).is_ok()
                     && self.npcs.bind_admitted(actor, source.identity).is_err()
                 {
                     self.admit_npc_script(actor, source)
                         .expect("aggregate script capacity and identity preflight");
+                    // Runtime-supplied scripts arrive after placement. Only the
+                    // creature from this occurrence can arm OnGeneration.
+                    // Embedded templates arm it during staging instead.
+                    if self.population.generated_origin(actor) == Some(birth) {
+                        self.npcs.queue_generation(actor);
+                    }
                 }
             }
         }

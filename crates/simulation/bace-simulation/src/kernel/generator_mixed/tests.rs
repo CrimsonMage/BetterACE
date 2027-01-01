@@ -407,3 +407,90 @@ fn motion_capacity_and_retirement_are_isolated_even_at_the_last_actor_key() {
         Err(CombatRejection::InvalidRequest)
     );
 }
+
+#[test]
+fn external_generation_waits_for_recovery_and_skips_items_rejections_and_restores() {
+    // Pinned EmoteManager.OnGeneration is category 9 with no target. Runtime
+    // preparation supplies scripts separately from the generated creature template.
+    let creature = EntityId(0x8000_0064);
+    let item_id = EntityId(0x8000_0065);
+    let script = crate::PreparedNpcScriptSource {
+        identity: crate::NpcScriptIdentity {
+            template: 200,
+            program_hash: [1; 32],
+            content_generation: [2; 32],
+        },
+        activation_target: None,
+        properties: bace_entity::EntityProperties::new(16).unwrap(),
+        use_radius: 3.,
+        program: Arc::new(
+            bace_emotes::NativeProgram::prepare(
+                vec![bace_content::Emote {
+                    category: 9,
+                    probability: 1.,
+                    actions: vec![bace_content::EmoteAction {
+                        r#type: 8,
+                        message: Some("born".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                Default::default(),
+            )
+            .unwrap(),
+        ),
+    };
+    let mut object = script.clone();
+    object.identity.template = 300;
+    let sources = vec![(creature, script), (item_id, object)];
+    let mut checkpoint = None;
+    for restored in [false, true] {
+        let (mut k, key, shape) = setup();
+        k.seed_npc_ticket_epoch(2).unwrap();
+        k.configure_npc_services_without_catalogs(
+            Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+            1000,
+        )
+        .unwrap();
+        let command = |roots| crate::GeneratorCommand {
+            correlation: 1,
+            action: crate::GeneratorAction::AdmitWithScripts {
+                sources: sources.clone(),
+                action: Box::new(crate::GeneratorAction::AdmitMixedTrees { key, roots }),
+            },
+        };
+        let rejected =
+            k.handle_generator_command(command(vec![npc(100), item(101, shape.clone())]));
+        assert!(rejected.result.is_err());
+        assert!(!k.npcs.has_source(creature));
+        assert!(!k.npcs.has_source(item_id));
+        let accepted =
+            k.handle_generator_command(command(vec![npc(100), item(101, shape), npc(102)]));
+        assert_eq!(accepted.result, Ok(()));
+        for (actor, source) in &sources {
+            assert!(k.npc_admission_pending(*actor));
+            k.npcs.bind_admitted(*actor, source.identity).unwrap();
+        }
+        assert!(k.step_native_npcs().is_empty());
+        assert!(k.take_npc_notification().is_none());
+        if restored {
+            k.restore_npc_source(checkpoint.take().unwrap()).unwrap();
+        }
+        k.acknowledge_npc_recovery_ready(creature).unwrap();
+        k.acknowledge_npc_recovery_ready(item_id).unwrap();
+        assert!(k.step_native_npcs().is_empty());
+        if !restored {
+            let notification = k.take_npc_notification().unwrap();
+            assert_eq!(notification.context.source, creature);
+            assert_eq!(notification.context.target, None);
+            assert!(
+                matches!(notification.operation,bace_gameplay_api::NpcOperation::Text {text,..} if text == "born")
+            );
+            checkpoint = Some(k.checkpoint_npc_source(creature).unwrap());
+        }
+        assert!(k.take_npc_notification().is_none());
+        k.tick += 300;
+        assert!(k.step_native_npcs().is_empty());
+        assert!(k.take_npc_notification().is_none());
+    }
+}
