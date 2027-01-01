@@ -92,3 +92,16 @@ checks the giver's messages and the receive sound.
 The inventory write is durable. The subsequent emote runs in the live
 simulation, as in `Managers/EmoteManager.cs` lines 1577–1588, 1623–1634
 and 1672–1684. Restarting a partially run NPC script is unsupported.
+
+### Failure before a hand-in save
+
+An oversized player placement or invalid frozen hand-in can be rejected
+before submission. The simulation releases the reservation and the player
+can try again. A full queue still retains the operation. After submission,
+an uncertain outcome still requires resolution against the same placement.
+These are BetterACE durability rules.
+
+The Alcott pack test forces the save limit below the hand-in size, checks
+the original SQLite bytes for both items and gives the same bag again.
+`npc_admission_saves` checks retry after a lost commit reply and verifies
+that a resident script-only transition performs no placement write.

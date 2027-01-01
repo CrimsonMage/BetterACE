@@ -112,7 +112,27 @@ async fn npc_pack_handin_removes_one_visible_bag_and_retires_contents() {
     )
     .await
     .expect("move stack into bag");
-    let start = f.client.messages.len();
+    // A permanent byte-limit failure must release both reservations.
+    // Retry exactly the same loaded bag after restoring the normal budget.
+    // Creation can leave a V1 bag alongside its migrated V5 stack. Compare
+    // the stored bytes directly, without guessing a legacy placement.
+    let mut before = Vec::new();
+    for id in [bag, coins] {
+        before.push((
+            id,
+            f.runtime
+                .bootstrap
+                .store
+                .load(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .bytes,
+        ));
+    }
+    let saves = f.runtime.saves.handle.clone();
+    f.runtime.saves.handle = saves.with_test_valuable_limit(1);
+    let rejected = f.client.messages.len();
     send_action(
         &mut f,
         3,
@@ -121,8 +141,54 @@ async fn npc_pack_handin_removes_one_visible_bag_and_retires_contents() {
     );
     tokio::time::timeout(
         Duration::from_secs(30),
+        poll_until(&mut f.runtime, &mut f.client, |_, client| {
+            client.messages[rejected..].iter().any(|m| {
+                GameEventEnvelope::decode(&m.bytes, 1024).is_ok_and(|event| {
+                    event.event == GameEventType::InventoryServerSaveFailed
+                        && event.payload.starts_with(&bag.to_le_bytes())
+                })
+            })
+        }),
+    )
+    .await
+    .expect("oversized hand-in releases player");
+    assert!(
+        f.runtime
+            .npc_failure()
+            .is_some_and(|s| s.contains("canceled before submission"))
+    );
+    assert!(
+        !f.client.messages[rejected..]
+            .iter()
+            .any(|m| m.bytes == sound)
+    );
+    for (id, bytes) in before {
+        assert!(
+            f.runtime
+                .online_saves
+                .inventory_baseline(me.0, id)
+                .is_some()
+        );
+        let row = f.runtime.bootstrap.store.load(id).await.unwrap().unwrap();
+        assert_eq!(row.bytes, bytes);
+    }
+    f.runtime.saves.handle = saves;
+
+    let start = f.client.messages.len();
+    send_action(
+        &mut f,
+        4,
+        GameActionType::GiveObjectRequest,
+        &payload([npc, bag, 1]),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(30),
         poll_until(&mut f.runtime, &mut f.client, |runtime, client| {
-            assert_eq!(runtime.npc_failure(), None);
+            assert!(
+                runtime
+                    .npc_failure()
+                    .is_none_or(|s| s.contains("canceled before submission"))
+            );
             transferred(client, start, bag, npc, 1)
                 && client.messages[start..]
                     .iter()

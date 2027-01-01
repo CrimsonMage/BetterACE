@@ -94,10 +94,27 @@ impl SaveHandle {
         self.submit_gameplay(bytes, || GameplayWrite::Allegiance(operation.clone()))
     }
 
-    pub fn try_npc_stage(
+    /// This performs no submission or queue reservation. A deterministic
+    /// failure here can be canceled while the actor still owns the ticket.
+    pub(crate) fn preflight_npc_stage(
         &self,
         operation: &NpcStageOperation,
-    ) -> Result<SaveTicket, SaveSubmitError> {
+    ) -> Result<(), SaveSubmitError> {
+        self.npc_player_stage(operation).map(|_| ())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_valuable_limit(&self, limit: u32) -> Self {
+        Self {
+            valuable_limit: limit,
+            ..self.clone()
+        }
+    }
+
+    fn npc_player_stage(
+        &self,
+        operation: &NpcStageOperation,
+    ) -> Result<Option<(PlacementOperation, u32)>, SaveSubmitError> {
         let checkpoint = bace_storage_codec::NpcWorkflowSaveV3::decode_or_migrate(
             &operation.workflow.checkpoint,
         )
@@ -126,17 +143,31 @@ impl SaveHandle {
         let mut player = operation.inventory.clone();
         player.participants.retain(|id| *id != checkpoint.source);
         if player.snapshots.is_empty() && player.changes.is_empty() {
-            // The source checkpoint advances only in the resident simulation.
-            // There is no durable player result to wait for on this stage.
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            let _ = sender.send(SaveReport {
-                result: Ok(WriteOutcome::Valuable(OperationOutcome::Committed(vec![]))),
-                dirty_since: None,
-                started_late_by: std::time::Duration::ZERO,
-            });
-            return Ok(receiver);
+            return Ok(None);
         }
-        self.try_placement(&player)
+        let bytes = placement_bytes(&player)?;
+        if bytes > self.valuable_limit {
+            return Err(SaveSubmitError::Invalid);
+        }
+        Ok(Some((player, bytes)))
+    }
+
+    pub fn try_npc_stage(
+        &self,
+        operation: &NpcStageOperation,
+    ) -> Result<SaveTicket, SaveSubmitError> {
+        if let Some((player, bytes)) = self.npc_player_stage(operation)? {
+            return self.submit_gameplay(bytes, || GameplayWrite::Placement(player));
+        }
+        // The source checkpoint advances only in the resident simulation.
+        // There is no durable player result to wait for on this stage.
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let _ = sender.send(SaveReport {
+            result: Ok(WriteOutcome::Valuable(OperationOutcome::Committed(vec![]))),
+            dirty_since: None,
+            started_late_by: std::time::Duration::ZERO,
+        });
+        Ok(receiver)
     }
 
     /// Borrowed input stays with the reserving owner on overload and uncertainty.

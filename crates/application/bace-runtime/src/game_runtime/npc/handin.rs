@@ -477,90 +477,25 @@ impl GameRuntime {
                     }
                     continue;
                 }
-                let (snapshot, unix) = work.snapshot.as_ref().expect("captured hand-in");
-                let (baseline, _, lease) = self
-                    .online_saves
-                    .baseline(actor)
-                    .ok_or("NPC hand-in baseline missing")?;
-                let player = crate::player_saves::freeze_player_operation_baseline(
-                    baseline,
-                    snapshot,
-                    PlayerSnapshotOperation::NpcHandIn {
-                        operation: ticket.inventory.operation,
-                    },
-                    ticket.character_revision,
-                    *unix,
-                )
-                .map_err(|e| e.to_string())?;
-                let mut others = self.online_saves.operation_inventory_changes(snapshot)?;
-                others.retain(|s| {
-                    !ticket
-                        .inventory
-                        .proposal
-                        .changes
-                        .iter()
-                        .any(|c| c.after.id.0 == s.object_id)
-                });
-                others.extend(self.online_saves.inventory_operation_player_row(&player)?);
-                let items = self.online_saves.operation_inventory_baselines(snapshot)?;
-                work.offer = items
-                    .iter()
-                    .find(|row| row.entity.object_id == work.request.item.0)
-                    .and_then(|row| {
-                        feedback::Offer::prepare(
-                            &row.entity.state,
-                            ticket.accepted_count,
-                            &self.assets.material_names,
+                if let Err(error) = self.prepare_handin_write(source) {
+                    // This branch is reachable only before a PendingNpcHandIn
+                    // is transferred to the coordinator. A submitted or
+                    // uncertain operation stays on its exact receipt path.
+                    let work = self.npc.handins.get_mut(&source).expect("retained hand-in");
+                    let ticket = work.ticket.as_ref().ok_or("NPC hand-in ticket missing")?;
+                    self.npc
+                        .coordinator
+                        .enqueue_retained(
+                            source,
+                            A::RejectHandIn {
+                                ticket: ticket.clone(),
+                            },
                         )
-                    });
-                work.coin_change = items.iter().any(|item| {
-                    item.entity.state.weenie_type == 9
-                        && ticket.inventory.proposal.changes.iter().any(|change| {
-                            change.after.id.0 == item.entity.object_id
-                                && change
-                                    .before
-                                    .as_ref()
-                                    .is_some_and(|before| before.stack != change.after.stack)
-                        })
-                });
-                let positions = BTreeMap::new();
-                let (binding, _) = self
-                    .npc
-                    .coordinator
-                    .binding(source)
-                    .ok_or("NPC hand-in source binding missing")?;
-                let mut pending = freeze_handin_stage(NpcHandInStageInput {
-                    binding,
-                    world_epoch: self.bootstrap.world_owner.epoch(),
-                    ticket,
-                    inventory: crate::game_inventory::InventoryFreezeInput {
-                        operation_id: "npc-hand-in-replaced",
-                        proposal: &ticket.inventory.proposal,
-                        items: &items,
-                        other_snapshots: &others,
-                        leases: &[lease],
-                        storage_views: &[],
-                        admitted_positions: &positions,
-                    },
-                })
-                .map_err(|e| e.to_string())?;
-                work.rows = pending.operation().inventory.snapshots.clone();
-                if let Some(frozen) = super::source_inventory::prepare(
-                    &mut self.npc.source_inventory,
-                    self.world.as_ref().map(|w| &w.regions),
-                    &self.npc.definitions,
-                    ticket.checkpoint.inventory.as_ref(),
-                    self.bootstrap.world_owner.epoch(),
-                )? {
-                    pending
-                        .attach_source_inventory(&frozen)
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|_| "NPC hand-in rejection held")?;
+                    work.phase = Phase::Delivering;
+                    self.npc.failure =
+                        Some(format!("NPC hand-in canceled before submission: {error}"));
                 }
-                for row in &mut work.rows {
-                    row.expected_version += 1;
-                }
-                work.pending = Some(pending);
-                work.phase = Phase::Saving;
             } else if work.phase == Phase::Saving
                 && let Some(pending) = work.pending.take()
                 && let Err(pending) = self.npc.coordinator.enqueue_handin(source, pending)
@@ -570,6 +505,104 @@ impl GameRuntime {
         }
         self.project_npc_handins()
     }
+    fn prepare_handin_write(&mut self, source: EntityId) -> Result<(), String> {
+        let work = self.npc.handins.get_mut(&source).expect("retained hand-in");
+        let ticket = work.ticket.as_ref().ok_or("NPC hand-in ticket missing")?;
+        let actor = work.binding.actor.0;
+        let (snapshot, unix) = work.snapshot.as_ref().expect("captured hand-in");
+        let (baseline, _, lease) = self
+            .online_saves
+            .baseline(actor)
+            .ok_or("NPC hand-in baseline missing")?;
+        let player = crate::player_saves::freeze_player_operation_baseline(
+            baseline,
+            snapshot,
+            PlayerSnapshotOperation::NpcHandIn {
+                operation: ticket.inventory.operation,
+            },
+            ticket.character_revision,
+            *unix,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut others = self.online_saves.operation_inventory_changes(snapshot)?;
+        others.retain(|s| {
+            !ticket
+                .inventory
+                .proposal
+                .changes
+                .iter()
+                .any(|c| c.after.id.0 == s.object_id)
+        });
+        others.extend(self.online_saves.inventory_operation_player_row(&player)?);
+        let items = self.online_saves.operation_inventory_baselines(snapshot)?;
+        work.offer = items
+            .iter()
+            .find(|row| row.entity.object_id == work.request.item.0)
+            .and_then(|row| {
+                feedback::Offer::prepare(
+                    &row.entity.state,
+                    ticket.accepted_count,
+                    &self.assets.material_names,
+                )
+            });
+        work.coin_change = items.iter().any(|item| {
+            item.entity.state.weenie_type == 9
+                && ticket.inventory.proposal.changes.iter().any(|change| {
+                    change.after.id.0 == item.entity.object_id
+                        && change
+                            .before
+                            .as_ref()
+                            .is_some_and(|before| before.stack != change.after.stack)
+                })
+        });
+        let positions = BTreeMap::new();
+        let (binding, _) = self
+            .npc
+            .coordinator
+            .binding(source)
+            .ok_or("NPC hand-in source binding missing")?;
+        let mut pending = freeze_handin_stage(NpcHandInStageInput {
+            binding,
+            world_epoch: self.bootstrap.world_owner.epoch(),
+            ticket,
+            inventory: crate::game_inventory::InventoryFreezeInput {
+                operation_id: "npc-hand-in-replaced",
+                proposal: &ticket.inventory.proposal,
+                items: &items,
+                other_snapshots: &others,
+                leases: &[lease],
+                storage_views: &[],
+                admitted_positions: &positions,
+            },
+        })
+        .map_err(|e| e.to_string())?;
+        work.rows = pending.operation().inventory.snapshots.clone();
+        if let Some(frozen) = super::source_inventory::prepare(
+            &mut self.npc.source_inventory,
+            self.world.as_ref().map(|w| &w.regions),
+            &self.npc.definitions,
+            ticket.checkpoint.inventory.as_ref(),
+            self.bootstrap.world_owner.epoch(),
+        )? {
+            pending
+                .attach_source_inventory(&frozen)
+                .map_err(|e| e.to_string())?;
+        }
+        if !crate::npc_service::NpcCoordinator::stage_fits(pending.operation()) {
+            return Err("NPC hand-in exceeds coordinator byte capacity".into());
+        }
+        self.saves
+            .handle
+            .preflight_npc_stage(pending.operation())
+            .map_err(|e| e.to_string())?;
+        for row in &mut work.rows {
+            row.expected_version += 1;
+        }
+        work.pending = Some(pending);
+        work.phase = Phase::Saving;
+        Ok(())
+    }
+
     pub(super) fn project_npc_uses(&mut self) -> Result<(), String> {
         let ready: Vec<_> = self
             .npc

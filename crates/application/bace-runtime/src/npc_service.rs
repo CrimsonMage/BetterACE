@@ -381,17 +381,25 @@ impl NpcCoordinator {
             .retry_on_failure = true;
         Ok(())
     }
+    const WRITE_BYTES: usize = 64 * 1024 * 1024;
+    fn stage_size(operation: &bace_persistence::NpcStageOperation) -> Option<usize> {
+        operation
+            .inventory
+            .snapshots
+            .iter()
+            .try_fold(operation.workflow.checkpoint.len(), |n, row| {
+                n.checked_add(row.bytes.len())
+            })
+    }
+
+    /// Check one stage independently of unrelated, drainable coordinator work.
+    pub(crate) fn stage_fits(operation: &bace_persistence::NpcStageOperation) -> bool {
+        Self::stage_size(operation).is_some_and(|bytes| bytes <= Self::WRITE_BYTES)
+    }
+
     /// Returns the original frozen stage on every rejected admission.
     fn write_room(&self, operation: &bace_persistence::NpcStageOperation) -> bool {
-        let size = |o: &bace_persistence::NpcStageOperation| {
-            o.inventory
-                .snapshots
-                .iter()
-                .try_fold(o.workflow.checkpoint.len(), |n, s| {
-                    n.checked_add(s.bytes.len())
-                })
-        };
-        let mut bytes = size(operation);
+        let mut bytes = Self::stage_size(operation);
         for source in self.sources.values() {
             bytes = bytes.and_then(|n| n.checked_add(source.retained_bytes));
             if let Some(write) = &source.write {
@@ -400,10 +408,10 @@ impl NpcCoordinator {
                     Write::HandIn(pending) => pending.operation(),
                     Write::Checkpoint { pending, .. } => pending.operation(),
                 };
-                bytes = bytes.and_then(|n| n.checked_add(size(operation)?));
+                bytes = bytes.and_then(|n| n.checked_add(Self::stage_size(operation)?));
             }
         }
-        bytes.is_some_and(|n| n <= 64 * 1024 * 1024)
+        bytes.is_some_and(|n| n <= Self::WRITE_BYTES)
     }
     pub fn enqueue_stage(
         &mut self,
