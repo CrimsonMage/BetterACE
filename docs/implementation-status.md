@@ -1031,7 +1031,9 @@ keeps their default stock in memory. The authenticated Buy and Sell routes
 commit the player's item and balance changes in one world-epoch-fenced
 transaction before publishing the refreshed listing. The adjacent Shop UDP
 replay covers Pyreal and alternate-currency purchases, Pyreal sale payouts,
-and insufficient alternate currency.
+insufficient alternate currency, container slots and single-service purchases.
+The [gameplay tracker](gameplay-gap-tracker.md) records current resident shop
+limitations. The following history describes the earlier vendor backend.
 
 The earlier durable vendor backend introduced a frozen V1 unplaced marker
 and a relational vendor mapping.
@@ -1056,12 +1058,12 @@ Creature or stock duplication, and rejects a forged generated-parent origin.
 Production NPC random composition now binds the authoritative root for this
 checkpoint. Startup loads native quest and event definitions into the NPC service. A distinct vendor listing correlation lane
 (`0x58`) prevents visibility receipt collision, with a concurrent receipt test.
-Buy/Sell and alternate currency remain unsupported. Transient-only vendors are
+At that stage the backend lacked Buy, Sell and alternate currency. Transient-only vendors were
 held until a durable vendor parent exists.
 The economy owner now has a bounded default Buy quote for accepted stock IDs,
 templates and revisions. It preserves request order, partitions stacks and
 rejects price overflow; three focused quote tests and strict Clippy pass. Live
-Buy still needs joined player/vendor durable state and retained receipt/output.
+Buy still needed joined player/vendor durable state and retained receipt/output.
 The source's minimum
 price of one rules out a zero-currency shortcut.
 The inventory owner now proposes an exact server-selected coin-stack debit and

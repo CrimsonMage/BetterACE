@@ -476,8 +476,9 @@ Successful detach releases the registry after the admitted quest edits have
 committed through the player aggregate.
 Accepted NPC tells, direct text and popups use the recipient's reliable queue.
 Local speech, local broadcasts, sound and particle effects use accepted visibility.
-This bounds the audience by known objects and leaves other scripted audience
-kinds unsupported. Output layouts come from pinned ACE `EmoteManager` and its
+Act, World, Admin and fellowship messages use server-selected audiences and
+check each recipient's session before delivery. See the [execution audit](../../../docs/emote-behavior-audit.md).
+Output layouts come from pinned ACE `EmoteManager` and its
 network message classes. GDLE2 `Source/EmoteManager.cpp` corroborates the source
 and target handling for Say and Tell.
 The source journal includes live scalar/MyQuest state, accepted cell/pose, and
@@ -1472,8 +1473,11 @@ world-epoch SQLite placement operation saves the player, debits, grants and
 slot changes. Only its exact receipt releases gameplay reservations or sends
 the inventory changes and refreshed listing. Uncertain writes retain the
 original operation ID and bytes. The supported sale path consumes sold items.
-Unique buybacks, service or container purchases, equipped sales and persistent
-vendor counter mutations remain unsupported in this resident route.
+Backpacks use the container lane and retain their authored capacity. A single
+supported service can apply a spell or vital boost with payment. The tests in
+`game_runtime/vendors/tests/commerce.rs` cover backpack 136, Strength Other,
+Pyreal and alternate currency. Mixed service carts, unique buybacks, equipped
+sales and persistent vendor counter mutations remain unsupported in this route.
 
 Skill-device `ActivationResponse.Use|Talk` (Int83 `0x12`) prepares bounded
 `ActivationTalk` String17 and emits the pinned Broadcast system chat after the

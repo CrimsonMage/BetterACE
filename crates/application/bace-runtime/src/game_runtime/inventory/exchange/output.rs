@@ -211,7 +211,8 @@ impl GameRuntime {
                         .baseline(w.pair.ids()[1 - i])
                         .ok_or("missing gift party")?
                         .0
-                        .player.name
+                        .player
+                        .name
                         .as_str();
                     let source = self
                         .online_saves
