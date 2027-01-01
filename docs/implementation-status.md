@@ -17,7 +17,7 @@ BetterACE uses ACE Armor Rending and Cleaving percentages inside GDLE's
 armor calculation. See the [armor review](shield-and-armor-review.md)
 for the skill thresholds, item text and proposed Shield changes. The
 [probability curves](combat-probabilities.md) cover diminishing returns
-at 99.5% evasion, spell resistance and component conservation.
+above 99.9% evasion, spell resistance and component conservation.
 
 ## SQLite storage
 

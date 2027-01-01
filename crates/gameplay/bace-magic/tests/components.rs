@@ -1,22 +1,24 @@
 use bace_magic::{MagicFormulaError, component_burn_rate, foci_formula};
 
 #[test]
-fn component_savings_slow_down_after_the_last_half_percent() {
-    // One-quarter loss, power 10 and full destruction reach 1 in 200 at 500.
+fn component_savings_slow_down_above_99_9_percent_conservation() {
+    // One-quarter loss, power 10 and full destruction reach 1 in 1,000 at 2,500.
     let rate = |skill| component_burn_rate(0.25, 1., 10, skill).unwrap();
     assert_eq!(rate(5), 0.25);
     assert_eq!(rate(250), f64::from(0.01_f32));
-    assert_eq!(rate(500), 0.005);
-    assert!((rate(1000) - 0.002886751345948129).abs() < 1e-15);
-    let mut reduction = rate(499) - rate(500);
-    for skill in 501..=10_000 {
+    assert_eq!(rate(500), f64::from(0.005_f32));
+    assert_eq!(rate(1000), f64::from(0.0025_f32));
+    assert_eq!(rate(2500), 0.001);
+    assert!((rate(5000) - 0.0005773502691896258).abs() < 1e-15);
+    let mut reduction = rate(2499) - rate(2500);
+    for skill in 2501..=10_000 {
         let saving = rate(skill - 1) - rate(skill);
         assert!(saving > 0. && saving < reduction, "{skill}");
         reduction = saving;
     }
     assert!(rate(u32::MAX) < rate(u32::MAX - 1));
     assert!(1.0 - rate(u32::MAX) < 1.0);
-    assert_eq!(component_burn_rate(0.5, 0.5, 10, 1000), Ok(rate(1000)));
+    assert_eq!(component_burn_rate(0.5, 0.5, 10, 5000), Ok(rate(5000)));
 }
 
 #[test]

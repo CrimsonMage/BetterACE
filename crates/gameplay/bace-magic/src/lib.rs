@@ -20,8 +20,8 @@ pub use enchantments::{
     EnchantmentStack, PreparedEnchantment, RegistryError, VitaeMutation,
 };
 pub use formulas::{
-    MagicFormulaError, cast_chance, component_burn_rate, item_resisted, mana_cost, resisted,
-    weapon_mana_conversion_skill,
+    COMPONENT_BURN_THRESHOLD, MagicFormulaError, cast_chance, component_burn_rate, item_resisted,
+    mana_cost, resisted, weapon_mana_conversion_skill,
 };
 pub use projectiles::{
     ProjectileLayoutError, life_projectile_drain, projectile_origins, projectile_pre_offset,

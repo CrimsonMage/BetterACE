@@ -21,10 +21,12 @@ fn melee_and_missiles_can_land_even_against_extreme_defense() {
     d.skills.insert(1, (7, d.skills[0].1));
     for (defense, hit, miss) in [
         (476, 0.00506, 0.00507),
-        (477, 0.004918, 0.004919),
-        (500, 0.00293, 0.00294),
-        (1300, 0.00019, 0.00020),
-        (i32::MAX as u32, 7.7e-11, 7.9e-11),
+        (477, 0.004917, 0.004918),
+        (500, 0.002472, 0.002473),
+        (530, 0.001006, 0.001007),
+        (531, 0.0009773, 0.0009774),
+        (1300, 0.0000415, 0.0000416),
+        (i32::MAX as u32, 1.55e-11, 1.56e-11),
     ] {
         for kind in [PhysicalKind::Melee, PhysicalKind::Missile] {
             // Only the defense corresponding to this attack has the high value.

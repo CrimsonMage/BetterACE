@@ -227,8 +227,9 @@ impl Magic {
                     )
                     .map_err(|_| CastRejection::InvalidState)?;
                     let mut burn = 0;
+                    let extended = rate < bace_magic::COMPONENT_BURN_THRESHOLD;
                     for _ in 0..*amount {
-                        if probability_draw(&mut components, rate < 0.005)? < rate {
+                        if probability_draw(&mut components, extended)? < rate {
                             burn += 1;
                         }
                     }

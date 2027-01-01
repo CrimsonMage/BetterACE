@@ -2,8 +2,8 @@
 
 Casting, spells and enchantments.
 
-Creature Magic Defense and component consumption use [diminishing returns
-above 99.5%](../../../docs/combat-probabilities.md). Item resistance,
+Creature Magic Defense and component conservation use [diminishing returns
+above 99.9%](../../../docs/combat-probabilities.md). Item resistance,
 mana conversion and spell success retain separate checks.
 
 Status: connected foundation. Authoritative owner integration and synthetic tests

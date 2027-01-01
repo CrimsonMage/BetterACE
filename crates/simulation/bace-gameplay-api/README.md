@@ -5,7 +5,7 @@ Typed commands, effects and subsystem contracts.
 The shared `DefenseCheck` contract returns the probability of hitting a
 creature after the caller applies its combat modifiers. The physical and
 magic owners retain their own roll comparisons. The [defense and component
-curves](../../../docs/combat-probabilities.md) document the 99.5% threshold.
+curves](../../../docs/combat-probabilities.md) document the 99.9% threshold.
 
 `PhysicalSkill` distinguishes base skill for Armor Rending from current skill
 for weapon accuracy. A weapon or creature with the Armor Cleaving marker

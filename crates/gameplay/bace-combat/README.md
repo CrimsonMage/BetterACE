@@ -9,7 +9,7 @@ the ordinary health and death paths, including lifestone protection.
 Attacks, damage, defenses and PvP rules.
 
 Melee and missile contact use the shared `DefenseCheck::Physical` curve
-after equipment, burden, pose and missile accuracy. See the [99.5% evasion
+after equipment, burden, pose and missile accuracy. See the [99.9% evasion
 rule](../../../docs/combat-probabilities.md) and `tests/physical/evasion.rs`.
 
 Status: foundation; complete subsystem behavior is not implemented.

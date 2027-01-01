@@ -8,8 +8,8 @@ pub enum DefenseCheck {
 }
 
 impl DefenseCheck {
-    // ln(199) / 0.03 is where logistic evasion reaches 99.5%.
-    const JOIN: f64 = 176.443_494_157_483_1;
+    // ln(999) / 0.03 is where logistic evasion reaches 99.9%.
+    const JOIN: f64 = 230.225_159_288_285_1;
 
     pub fn uses_extended_curve(attack: u32, defense: u32) -> bool {
         f64::from(defense) - f64::from(attack) > Self::JOIN
@@ -22,7 +22,7 @@ impl DefenseCheck {
         if Self::uses_extended_curve(attack, defense) {
             // Match both the value and slope at the join. The reciprocal
             // keeps shrinking for every additional point of defense.
-            return 0.005 / (1.0 + 0.995 * 0.03 * (lead - Self::JOIN));
+            return 0.001 / (1.0 + 0.999 * 0.03 * (lead - Self::JOIN));
         }
         // Preserve GDLE's double product for weapons and the single-precision
         // product from ACE SkillCheck.GetSkillChance for spells.

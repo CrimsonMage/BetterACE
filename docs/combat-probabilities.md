@@ -1,7 +1,8 @@
 # Defense and spell component probabilities
 
-BetterACE keeps the existing skill checks through 99.5% evasion or
-conservation. Beyond that point each additional skill point helps less.
+BetterACE keeps the existing skill checks through 99.9% evasion, spell
+resistance or component conservation. Beyond that point each additional
+skill point helps less.
 These are server balance changes requested by the owner. No network
 fields or authored spell or item data change.
 
@@ -14,9 +15,9 @@ and `WorldObject_Magic.cs` uses a single-precision product before the
 exponential. The normal physical and magic branches keep these precision
 choices and their respective roll comparisons.
 
-At `t = ln(199) / 0.03`, approximately 176.4435, the original hit chance
-is 0.005. For larger leads, the hit chance is
-`0.005 / (1 + 0.995 × 0.03 × (d − t))`. This joins the original curve with
+At `t = ln(999) / 0.03`, approximately 230.2252, the original hit chance
+is 0.001. For larger leads, the hit chance is
+`0.001 / (1 + 0.999 × 0.03 × (d − t))`. This joins the original curve with
 the same slope. Comparing the draw directly with the remaining hit chance
 avoids subtracting a rounded evasion probability from one.
 
@@ -24,10 +25,12 @@ avoids subtracting a rounded evasion probability from one.
 | ---: | ---: |
 | 0 | 50% |
 | 176 | 99.49334% |
-| 177 | 99.50817% |
-| 200 | 99.70643% |
-| 300 | 99.89335% |
-| 1,000 | 99.98046% |
+| 177 | 99.50824% |
+| 200 | 99.75274% |
+| 230 | 99.89932% |
+| 231 | 99.90227% |
+| 300 | 99.96765% |
+| 1,000 | 99.99585% |
 
 Direct hostile spells, fellowship targets and spell projectile impacts
 use the creature check. Item resistance, explicit immunities, lifestone
@@ -39,15 +42,15 @@ their own rules.
 ACE `Source/ACE.Server/Entity/Spell.cs` at the same pin supplies the
 per-occurrence chance `r = loss × destruction modifier × min(1, power / skill)`.
 GDLE `Source/SpellcastingManager.cpp` uses a different fizzle multiplier.
-BetterACE retains ACE's skill scaling. When `0 < r < 0.005`, the adjusted
-burn chance is `0.005 × sqrt(r / (0.01 − r))`. This also matches the value
+BetterACE retains ACE's skill scaling. When `0 < r < 0.001`, the adjusted
+burn chance is `0.001 × sqrt(r / (0.002 − r))`. This also matches the value
 and slope at the transition. Positive rates stay positive even at the
 highest supported skill. The rule preserves explicit safe-component
 settings and zero loss, destruction modifier or power.
 
 For a power 10 spell with 25% loss and a destruction modifier of 1,
-skill 250 burns 1% per occurrence, 500 burns 0.5% and 1,000 burns about
-0.289%. Separate occurrences still roll independently. A retry uses the
+skill 500 burns 0.5% per occurrence, 2,500 burns 0.1% and 5,000 burns about
+0.0577%. Separate occurrences still roll independently. A retry uses the
 reserved burn plan.
 
 ## Verification

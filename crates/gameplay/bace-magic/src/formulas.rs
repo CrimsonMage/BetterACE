@@ -7,8 +7,12 @@ pub enum MagicFormulaError {
     InvalidDraw,
     MissingDraw,
 }
+
+/// Below this burn chance, component savings slow and rolls use extra precision.
+pub const COMPONENT_BURN_THRESHOLD: f64 = 0.001;
+
 /// ACE Spell.TryBurnComponents, with diminishing savings once the player
-/// conserves 99.5% of this particular component. Zero-cost data stays free.
+/// conserves 99.9% of this particular component. Zero-cost data stays free.
 pub fn component_burn_rate(
     component_loss: f32,
     destruction_modifier: f32,
@@ -28,7 +32,7 @@ pub fn component_burn_rate(
     if !rate.is_finite() {
         return Err(MagicFormulaError::InvalidDraw);
     }
-    if rate > 0.005 {
+    if rate > COMPONENT_BURN_THRESHOLD as f32 {
         return Ok(f64::from(rate));
     }
     // Recompute from the original inputs. A rounded f32 skill can stop
@@ -36,12 +40,12 @@ pub fn component_burn_rate(
     let raw = f64::from(component_loss)
         * f64::from(destruction_modifier)
         * (f64::from(power) / f64::from(skill)).min(1.0);
-    if raw >= 0.005 || raw == 0.0 {
+    if raw >= COMPONENT_BURN_THRESHOLD || raw == 0.0 {
         return Ok(raw);
     }
     // This joins the original rate with the same slope. As skill increases,
     // burn falls like 1/sqrt(skill) instead of 1/skill.
-    Ok(0.005 * (raw / (0.01 - raw)).sqrt())
+    Ok(COMPONENT_BURN_THRESHOLD * (raw / (2.0 * COMPONENT_BURN_THRESHOLD - raw)).sqrt())
 }
 fn chance(skill: u32, difficulty: u32, factor: f32) -> Result<f64, MagicFormulaError> {
     let skill = i32::try_from(skill).map_err(|_| MagicFormulaError::InvalidSkill)?;
