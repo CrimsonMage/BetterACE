@@ -1,6 +1,7 @@
-//! ACE Player.HandleActionUseItem approaches a world NPC before activation.
+//! ACE Player_Move.cs:37–115. Player Use and Give share a MoveTo chain.
 //! Movement and the arrival check stay on the authoritative simulation owner.
 use super::Kernel;
+use crate::{NpcHandInRejection as Reject, NpcHandInRequest, NpcHandInTicket};
 use bace_gameplay_api::visibility::{AcceptedMoveParameters, ServerMovementGoal};
 use bace_gameplay_api::{ActionContext, NpcFailure};
 use bace_geometry::Vec3;
@@ -9,12 +10,17 @@ use bace_types::EntityId;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+enum Action {
+    Use { event: [u8; 16], operation: u64 },
+    Give(NpcHandInRequest),
+}
+
+#[derive(Clone)]
 pub(in crate::kernel) struct Approach {
     context: ActionContext,
     source: EntityId,
-    event: [u8; 16],
-    operation: u64,
+    action: Action,
     control: Option<TurnControl>,
     started_tick: u64,
     cancelled: bool,
@@ -28,7 +34,42 @@ impl Kernel {
         event: [u8; 16],
         operation: u64,
     ) -> Result<bool, NpcFailure> {
-        if self.npc_player_uses.contains_key(&context.actor)
+        self.check_approach(context.actor, source)?;
+        if self
+            .npcs
+            .player_use_in_range(source, context.actor, &self.world)?
+        {
+            return self.activate_player_npc_use(context.actor, source, event, operation);
+        }
+        self.start_approach(context, source, Action::Use { event, operation })?;
+        Ok(false)
+    }
+
+    pub(super) fn begin_npc_handin(
+        &mut self,
+        request: NpcHandInRequest,
+    ) -> Result<Option<NpcHandInTicket>, Reject> {
+        let context = request.context;
+        let source = request.source;
+        self.check_approach(context.actor, source)?;
+        if self
+            .npcs
+            .player_use_in_range(source, context.actor, &self.world)?
+        {
+            return self.try_npc_handin(request, false).map(Some);
+        }
+        // Player_Inventory.cs:3190–3257. Validate the carried graph before
+        // walking. No inventory reservation or script selection until arrival.
+        self.validate_handin_offer(&request)?;
+        self.characters
+            .authorize(context, self.world.body(context.actor).is_ok())
+            .map_err(|_| NpcFailure::InvalidInput)?;
+        self.start_approach(context, source, Action::Give(request))?;
+        Ok(None)
+    }
+
+    fn check_approach(&self, actor: EntityId, source: EntityId) -> Result<(), NpcFailure> {
+        if self.npc_player_uses.contains_key(&actor)
             || self
                 .npc_player_uses
                 .values()
@@ -36,12 +77,15 @@ impl Kernel {
         {
             return Err(NpcFailure::DurabilityPending);
         }
-        if self
-            .npcs
-            .player_use_in_range(source, context.actor, &self.world)?
-        {
-            return self.activate_player_npc_use(context.actor, source, event, operation);
-        }
+        Ok(())
+    }
+
+    fn start_approach(
+        &mut self,
+        context: ActionContext,
+        source: EntityId,
+        action: Action,
+    ) -> Result<(), NpcFailure> {
         // The signed portal threshold uses a separate MoveToPosition chain.
         if self
             .npcs
@@ -57,8 +101,7 @@ impl Kernel {
         let mut approach = Approach {
             context,
             source,
-            event,
-            operation,
+            action,
             control: None,
             started_tick: self.tick,
             cancelled: false,
@@ -68,7 +111,7 @@ impl Kernel {
             return Err(error);
         }
         self.npc_player_uses.insert(context.actor, approach);
-        Ok(false)
+        Ok(())
     }
 
     pub fn poll_player_npc_use(
@@ -76,21 +119,61 @@ impl Kernel {
         actor: EntityId,
         source: EntityId,
     ) -> Result<bool, NpcFailure> {
+        match self.poll_approach(actor, source, None, false)? {
+            Some(Action::Use { event, operation }) => {
+                self.activate_player_npc_use(actor, source, event, operation)
+            }
+            Some(Action::Give(_)) => Err(NpcFailure::Conflict),
+            None => Ok(false),
+        }
+    }
+
+    pub(super) fn poll_npc_handin(
+        &mut self,
+        actor: EntityId,
+        source: EntityId,
+        operation: u64,
+        cancel: bool,
+    ) -> Result<Option<NpcHandInTicket>, Reject> {
+        match self.poll_approach(actor, source, Some(operation), cancel) {
+            Ok(Some(Action::Give(request))) => self.try_npc_handin(request, true).map(Some),
+            Ok(Some(Action::Use { .. })) => Err(NpcFailure::Conflict.into()),
+            Ok(None) => Ok(None),
+            Err(NpcFailure::Cancelled) => Err(Reject::Cancelled),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn poll_approach(
+        &mut self,
+        actor: EntityId,
+        source: EntityId,
+        give: Option<u64>,
+        cancel: bool,
+    ) -> Result<Option<Action>, NpcFailure> {
         let mut approach = self
             .npc_player_uses
             .remove(&actor)
             .ok_or(NpcFailure::Conflict)?;
-        if approach.source != source {
+        let pending = match &approach.action {
+            Action::Use { .. } => None,
+            Action::Give(request) => Some(request.operation),
+        };
+        if approach.source != source || pending != give {
             self.npc_player_uses.insert(actor, approach);
             return Err(NpcFailure::Conflict);
         }
-        // ACE GameActionMoveToState stops the active MoveTo chain. The later
-        // TryUseItem(item, false) completes the Use action without activating
-        // the target, so retain this result until the pending PollUse receipt.
+        // A canceled Use completes without activation. Give returns the
+        // private InventoryServerSaveFailed(ActionCancelled) instead.
         if approach.cancelled {
-            return Ok(false);
+            return if give.is_some() {
+                Err(NpcFailure::Cancelled)
+            } else {
+                Ok(None)
+            };
         }
-        if self.tick.saturating_sub(approach.started_tick) >= 450
+        if cancel
+            || self.tick.saturating_sub(approach.started_tick) >= 450
             || self.characters.get(actor).is_none()
             || self.world.is_in_portal_transit(actor)
         {
@@ -106,19 +189,14 @@ impl Kernel {
         };
         if in_range {
             self.finish_player_npc_approach(&approach);
-            return self.activate_player_npc_use(
-                approach.context.actor,
-                source,
-                approach.event,
-                approach.operation,
-            );
+            return Ok(Some(approach.action));
         }
         if let Err(error) = self.advance_player_npc_approach(&mut approach) {
             self.finish_player_npc_approach(&approach);
             return Err(error);
         }
         self.npc_player_uses.insert(actor, approach);
-        Ok(false)
+        Ok(None)
     }
 
     fn activate_player_npc_use(
@@ -151,7 +229,7 @@ impl Kernel {
             return;
         }
         approach.cancelled = true;
-        let approach = *approach;
+        let approach = approach.clone();
         self.finish_player_npc_approach(&approach);
     }
 

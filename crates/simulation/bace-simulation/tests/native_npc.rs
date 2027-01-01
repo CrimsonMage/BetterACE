@@ -67,7 +67,14 @@ fn kernel_with_pools(
     npc_x: f32,
     currents: [u32; 3],
 ) -> Kernel {
-    kernel_with_handin_flags(capacity, training, turn_rate, npc_x, currents, true, false)
+    kernel_with_handin_flags(
+        capacity,
+        training,
+        turn_rate,
+        npc_x,
+        currents,
+        (true, false, None),
+    )
 }
 fn kernel_with_handin_flags(
     capacity: usize,
@@ -75,8 +82,7 @@ fn kernel_with_handin_flags(
     turn_rate: f32,
     npc_x: f32,
     currents: [u32; 3],
-    allow_give: bool,
-    accept_all: bool,
+    (allow_give, accept_all, creature_type): (bool, bool, Option<i32>),
 ) -> Kernel {
     let mut world = World::default();
     let cell = CellId(1);
@@ -148,6 +154,16 @@ fn kernel_with_handin_flags(
             .unwrap();
         props.adopt(change).unwrap();
         if id == 2 {
+            if let Some(creature_type) = creature_type {
+                let change = props
+                    .propose(
+                        PropertyFamily::Int,
+                        2,
+                        Some(PropertyValue::Int(creature_type)),
+                    )
+                    .unwrap();
+                props.adopt(change).unwrap();
+            }
             for (property, enabled) in [(8, allow_give), (79, accept_all)] {
                 if enabled {
                     let change = props
@@ -1064,6 +1080,9 @@ fn queued_quest_shared_owner_requires_joint_receipt_and_does_not_regrant() {
 // Complete player transfer now includes the admitted social identity. Tests
 // that exercise logout must register that owner rather than bypass its fence.
 fn register_logout_presence(k: &mut Kernel) {
+    register_presence_as(k, false);
+}
+fn register_presence_as(k: &mut Kernel, olthoi: bool) {
     k.register_social_presence(
         bace_social::SocialPresence {
             identity: bace_gameplay_api::social::SocialIdentity {
@@ -1076,7 +1095,7 @@ fn register_logout_presence(k: &mut Kernel) {
             appear_offline: false,
             afk: false,
             gagged: false,
-            olthoi: false,
+            olthoi,
             no_olthoi_talk: false,
             ignore_fellowship_requests: false,
             auto_accept_fellowship: false,

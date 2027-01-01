@@ -33,6 +33,7 @@ pub(super) fn reject<'a>(
         }
         Some(Reject::Cancelled) => error = Error::ActionCancelled as u32,
         Some(Reject::NotWanted) => steps.extend(named(Error::TradeAiDoesntWant as u32)),
+        Some(Reject::Cowers) => following = named(Named::CowersFromYou as u32),
         Some(Reject::Busy) => following = named(Named::AiRefuseItemDuringEmote as u32),
         Some(Reject::GiveDisabled) => following = named(Named::IsNotAcceptingGiftsRightNow as u32),
         Some(Reject::Failure(_)) | None => {}

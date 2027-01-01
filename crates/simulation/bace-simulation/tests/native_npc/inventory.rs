@@ -497,7 +497,16 @@ fn handin_fixture(
     categories: &[i32],
     pack: bool,
 ) -> (Kernel, bace_simulation::NpcHandInRequest) {
-    let mut k = kernel_with_handin_flags(2048, true, 0., 2., [10; 3], allow_give, true);
+    let k = kernel_with_handin_flags(2048, true, 0., 2., [10; 3], (allow_give, true, None));
+    install_handin_fixture(k, level, categories, pack)
+}
+
+fn install_handin_fixture(
+    mut k: Kernel,
+    level: i32,
+    categories: &[i32],
+    pack: bool,
+) -> (Kernel, bace_simulation::NpcHandInRequest) {
     k.register_inventory_container(bace_inventory::InventoryContainer {
         id: EntityId(1),
         revision: 0,
@@ -750,5 +759,154 @@ fn npc_handin_dispatch_distinguishes_refusals_from_internal_conflicts() {
         assert_eq!(k.inventory_item(EntityId(12)).unwrap().stack, 10);
         assert!(k.take_inventory_proposal().is_none());
         assert!(k.take_npc_proposal().is_none());
+    }
+}
+
+// ACE 47edade3 Player_Inventory.cs:3232–3257. Only MoveTo success may
+// enter GiveObjectToNPC. Keep the exact server-held bag graph across polls.
+#[test]
+fn npc_give_walks_before_reservation_and_polls_only_the_original_operation() {
+    use bace_simulation::{NpcServiceAction as A, NpcServiceCommand, NpcServiceResult as R};
+    let k = kernel_with_handin_flags(128, true, 3., 7., [10; 3], (true, true, None));
+    let (mut k, request) = install_handin_fixture(k, 1, &[6], true);
+    let actor = request.context.actor;
+    let source = request.source;
+    let dispatch = |k: &mut Kernel, action| {
+        k.dispatch_npc_service(NpcServiceCommand {
+            correlation: 19,
+            action,
+        })
+        .result
+    };
+    let mut stale = request.clone();
+    stale.contents = Arc::from([(EntityId(11), 1, 0), (EntityId(12), 2, 1)]);
+    assert!(matches!(
+        dispatch(&mut k, A::PrepareHandIn { request: stale }),
+        Err(NpcFailure::Conflict)
+    ));
+    assert!(k.world().body(actor).unwrap().server_move().is_none());
+    assert!(matches!(
+        dispatch(
+            &mut k,
+            A::PrepareHandIn {
+                request: request.clone()
+            }
+        ),
+        Ok(R::MovementProgress(false))
+    ));
+    assert!(k.world().body(actor).unwrap().server_move().is_some());
+    assert!(matches!(
+        dispatch(&mut k, A::PollUse { actor, source }),
+        Err(NpcFailure::Conflict)
+    ));
+    let poll = |operation, cancel| A::PollHandIn {
+        actor,
+        source,
+        operation,
+        cancel,
+    };
+    assert!(matches!(
+        dispatch(&mut k, poll(request.operation + 1, true)),
+        Err(NpcFailure::Conflict)
+    ));
+    for _ in 0..300 {
+        assert!(k.take_npc_proposal().is_none());
+        assert!(k.take_inventory_proposal().is_none());
+        assert_eq!(k.inventory_item(EntityId(12)).unwrap().stack, 10);
+        k.step().unwrap();
+        match dispatch(&mut k, poll(request.operation, false)).unwrap() {
+            R::MovementProgress(false) => continue,
+            R::HandIn(ticket) => {
+                assert_eq!(ticket.request, request);
+                assert_eq!(ticket.inventory.proposal.changes.len(), 3);
+                assert!(k.world().body(actor).unwrap().server_move().is_none());
+                assert_eq!(k.inventory_item(EntityId(12)).unwrap().stack, 10);
+                k.reject_npc_handin(&ticket).unwrap();
+                return;
+            }
+            result => panic!("unexpected hand-in result {result:?}"),
+        }
+    }
+    panic!("NPC Give never arrived");
+}
+
+#[test]
+fn npc_give_cancellation_stops_approach_without_spending_or_replaying() {
+    use bace_simulation::{
+        NpcHandInRejection as Reject, NpcServiceAction as A, NpcServiceCommand,
+        NpcServiceResult as R,
+    };
+    let k = kernel_with_handin_flags(128, true, 3., 7., [10; 3], (true, true, None));
+    let (mut k, request) = install_handin_fixture(k, 0, &[6], false);
+    let actor = request.context.actor;
+    let dispatch = |k: &mut Kernel, action| {
+        k.dispatch_npc_service(NpcServiceCommand {
+            correlation: 19,
+            action,
+        })
+        .result
+    };
+    assert!(matches!(
+        dispatch(
+            &mut k,
+            A::PrepareHandIn {
+                request: request.clone()
+            }
+        ),
+        Ok(R::MovementProgress(false))
+    ));
+    let cancel = A::PollHandIn {
+        actor,
+        source: request.source,
+        operation: request.operation,
+        cancel: true,
+    };
+    assert!(matches!(
+        dispatch(&mut k, cancel),
+        Ok(R::HandInRejected(Reject::Cancelled))
+    ));
+    assert!(k.world().body(actor).unwrap().server_move().is_none());
+    assert_eq!(k.inventory_item(request.item).unwrap().stack, 10);
+    assert!(matches!(
+        dispatch(&mut k, A::PrepareHandIn { request }),
+        Err(NpcFailure::InvalidInput)
+    ));
+    assert!(k.take_inventory_proposal().is_none());
+    assert!(k.take_npc_proposal().is_none());
+}
+
+// ACE Player.cs:171 and Player_Inventory.cs:3397–3402 distinguish the
+// player's heritage from the recipient's CreatureType (Int 2, Olthoi = 1).
+#[test]
+fn npc_give_olthoi_heritage_only_accepts_olthoi_recipients() {
+    use bace_simulation::{
+        NpcHandInRejection as Reject, NpcServiceAction as A, NpcServiceCommand,
+        NpcServiceResult as R,
+    };
+    for (olthoi, creature_type, cowers) in [
+        (true, None, true),
+        (true, Some(31), true),
+        (true, Some(1), false),
+        (false, Some(1), false),
+        (false, Some(31), false),
+    ] {
+        let k = kernel_with_handin_flags(128, true, 3., 2., [10; 3], (true, true, creature_type));
+        let (mut k, request) = install_handin_fixture(k, 0, &[6], false);
+        register_presence_as(&mut k, olthoi);
+        let result = k
+            .dispatch_npc_service(NpcServiceCommand {
+                correlation: 1,
+                action: A::PrepareHandIn { request },
+            })
+            .result
+            .unwrap();
+        if cowers {
+            assert!(matches!(result, R::HandInRejected(Reject::Cowers)));
+            assert_eq!(k.inventory_item(EntityId(10)).unwrap().stack, 10);
+            assert!(k.take_inventory_proposal().is_none());
+            assert!(k.take_npc_proposal().is_none());
+        } else {
+            assert!(matches!(result, R::HandIn(_)));
+        }
     }
 }

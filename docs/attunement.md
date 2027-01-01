@@ -105,3 +105,12 @@ The Alcott pack test forces the save limit below the hand-in size, checks
 the original SQLite bytes for both items and gives the same bag again.
 `npc_admission_saves` checks retry after a lost commit reply and verifies
 that a resident script-only transition performs no placement write.
+
+### Walking up to an NPC
+
+Pinned ACE `Player_Inventory.cs` lines 3238–3257 and 3397–3402 move the
+giver to the target and restrict Olthoi hand-ins by the recipient's creature
+type. BetterACE retains the original request while the NPC Use controller
+walks. It rechecks the item, target and distance before reserving a hand-in.
+The `native_npc/inventory.rs` tests cover arrival, cancellation, a different
+operation trying to poll the approach, and both recipient types.

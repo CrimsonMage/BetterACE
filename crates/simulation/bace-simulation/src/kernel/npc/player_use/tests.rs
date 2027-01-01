@@ -61,8 +61,10 @@ fn cancelled_approach_releases_control_and_finishes_use_without_activation() {
                 sequence: 1,
             },
             source: EntityId(2),
-            event: [1; 16],
-            operation: 1,
+            action: Action::Use {
+                event: [1; 16],
+                operation: 1,
+            },
             control: Some(control),
             started_tick: 0,
             cancelled: false,

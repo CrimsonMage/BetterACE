@@ -191,6 +191,12 @@ pub enum NpcServiceAction {
     PrepareHandIn {
         request: crate::NpcHandInRequest,
     },
+    PollHandIn {
+        actor: EntityId,
+        source: EntityId,
+        operation: u64,
+        cancel: bool,
+    },
     CommitHandIn {
         ticket: crate::NpcHandInTicket,
         receipt: InventoryReceipt,
@@ -415,6 +421,12 @@ impl NpcServiceCommand {
                     && request.operation > 0
                     && request.contents.len() <= 1021
             }
+            NpcServiceAction::PollHandIn {
+                actor,
+                source,
+                operation,
+                ..
+            } => actor.0 != 0 && source.0 != 0 && *operation != 0,
             NpcServiceAction::CommitHandIn { ticket, receipt } => {
                 ticket.inventory.proposal.changes.len() <= 1024
                     && ticket.inventory.proposal.participants.len() <= 1024

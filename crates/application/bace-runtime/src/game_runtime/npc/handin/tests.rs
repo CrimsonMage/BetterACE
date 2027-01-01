@@ -328,6 +328,7 @@ fn npc_handin_rejections_preserve_ace_event_order_and_reason() {
     use bace_replication::InventoryProjection as P;
     use bace_wire::{GroupEvent::ErrorWithString, InventoryEvent::SaveFailed};
     for (reason, code, named_first) in [
+        (Reject::Cowers, 0x058a, false),
         (Reject::NotWanted, 0x046a, true),
         (Reject::GiveDisabled, 0x03ef, false),
         (Reject::Busy, 0x04ce, false),

@@ -9,6 +9,7 @@ pub enum NpcHandInRejection {
     InvalidAmount,
     Trading,
     ActivePet,
+    Cowers,
     Busy,
     Cancelled,
     NotWanted,

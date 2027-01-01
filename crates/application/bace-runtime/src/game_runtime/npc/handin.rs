@@ -30,6 +30,7 @@ fn player_context(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Preparing,
+    Approaching,
     Ready,
     Saving,
     Delivering,
@@ -74,6 +75,9 @@ pub(super) fn accept(
     };
     match &event {
         NpcCoordinatorEvent::Command { outcome, .. } => match &outcome.result {
+            Ok(R::MovementProgress(false)) if work.phase == Phase::Preparing => {
+                work.phase = Phase::Approaching;
+            }
             Ok(R::HandIn(ticket)) if work.phase == Phase::Preparing => {
                 if ticket.request != work.request {
                     return Err(("NPC hand-in request mismatch".into(), event));
@@ -444,6 +448,31 @@ impl GameRuntime {
             }
             let correlation = self.token()?;
             let work = self.npc.handins.get_mut(&source).expect("retained hand-in");
+            if work.phase == Phase::Approaching {
+                let cancel = self.draining
+                    || self.sessions.get(&work.key).is_none_or(|session| {
+                        session.terminated
+                            || session.disconnected
+                            || session
+                                .loading
+                                .as_ref()
+                                .is_none_or(|l| l.loaded.binding != work.binding)
+                    });
+                self.npc
+                    .coordinator
+                    .enqueue(
+                        source,
+                        A::PollHandIn {
+                            source,
+                            actor: work.binding.actor,
+                            operation: work.request.operation,
+                            cancel,
+                        },
+                    )
+                    .map_err(|_| "NPC hand-in approach admission pressure")?;
+                work.phase = Phase::Preparing;
+                continue;
+            }
             if work.phase == Phase::Ready {
                 let ticket = work.ticket.as_ref().ok_or("NPC hand-in ticket missing")?;
                 let actor = work.binding.actor.0;

@@ -3,6 +3,12 @@ use super::Kernel;
 use crate::NpcHandInRejection as Reject;
 use crate::{InventoryReceipt, NpcHandInRequest, NpcHandInTicket};
 use bace_gameplay_api::NpcFailure as E;
+pub(super) struct Offer {
+    template: u32,
+    sticky: bool,
+    active_pet: bool,
+}
+
 impl Kernel {
     pub fn validate_npc_handin_snapshot(
         &self,
@@ -20,12 +26,12 @@ impl Kernel {
                 .is_some_and(|c| c.revision() == revision)
     }
     pub fn prepare_npc_handin(&mut self, request: NpcHandInRequest) -> Result<NpcHandInTicket, E> {
-        self.try_npc_handin(request).map_err(Reject::failure)
+        self.try_npc_handin(request, false).map_err(Reject::failure)
     }
-    pub(super) fn try_npc_handin(
-        &mut self,
-        request: NpcHandInRequest,
-    ) -> Result<NpcHandInTicket, Reject> {
+    pub(super) fn validate_handin_offer(
+        &self,
+        request: &NpcHandInRequest,
+    ) -> Result<Offer, Reject> {
         if self
             .world
             .combatant(request.context.actor)
@@ -55,19 +61,7 @@ impl Kernel {
         if item.trade_reserved {
             return Err(Reject::Trading);
         }
-        if item.active_pet {
-            return Err(Reject::ActivePet);
-        }
-        let properties = self
-            .world
-            .properties(request.source)
-            .ok_or(E::MissingContent)?;
-        let enabled = |id| {
-            matches!(
-                properties.get(bace_entity::PropertyFamily::Bool, id),
-                Some(bace_entity::PropertyValue::Bool(true))
-            )
-        };
+        let mut active_pet = item.active_pet;
         let (revision, attunement) = request.item_attunement.ok_or(E::MissingContent)?;
         if revision != item.revision || attunement < 0 || (attunement >= 1) != item.attuned {
             return Err(E::Conflict.into());
@@ -102,18 +96,54 @@ impl Kernel {
                 if child.trade_reserved {
                     return Err(Reject::Trading);
                 }
-                if child.active_pet {
-                    return Err(Reject::ActivePet);
-                }
+                active_pet |= child.active_pet;
                 sticky |= level >= 2;
             }
         } else if !request.contents.is_empty() {
             return Err(E::Conflict.into());
         }
-        let accept_all = enabled(79) && !sticky;
+        Ok(Offer {
+            template: item.template,
+            sticky,
+            active_pet,
+        })
+    }
+
+    pub(super) fn try_npc_handin(
+        &mut self,
+        request: NpcHandInRequest,
+        approached: bool,
+    ) -> Result<NpcHandInTicket, Reject> {
+        let offer = self.validate_handin_offer(&request)?;
+        if offer.active_pet {
+            return Err(Reject::ActivePet);
+        }
+        let properties = self
+            .world
+            .properties(request.source)
+            .ok_or(E::MissingContent)?;
+        let enabled = |id| {
+            matches!(
+                properties.get(bace_entity::PropertyFamily::Bool, id),
+                Some(bace_entity::PropertyValue::Bool(true))
+            )
+        };
+        // ACE Player_Inventory.cs:3397–3402. Player.cs:171 uses the
+        // giver's heritage. The recipient uses PropertyInt.CreatureType.
+        if self
+            .social_presence(request.context.actor)
+            .is_some_and(|p| p.olthoi)
+            && !matches!(
+                properties.get(bace_entity::PropertyFamily::Int, 2),
+                Some(bace_entity::PropertyValue::Int(1))
+            )
+        {
+            return Err(Reject::Cowers);
+        }
+        let accept_all = enabled(79) && !offer.sticky;
         let (checkpoint, category) = self.npcs.preview_handin(
             &request,
-            item.template,
+            offer.template,
             accept_all,
             &self.world,
             self.tick,
@@ -128,12 +158,15 @@ impl Kernel {
         } else {
             1
         };
-        self.characters
-            .authorize(
-                request.context,
-                self.world.body(request.context.actor).is_ok(),
-            )
-            .map_err(|_| E::InvalidInput)?;
+        let live = self.world.body(request.context.actor).is_ok();
+        if approached {
+            // The original sequence was consumed before starting MoveTo.
+            // Authenticate the current binding again without replaying it.
+            self.characters.authorize_locomotion(request.context, live)
+        } else {
+            self.characters.authorize(request.context, live)
+        }
+        .map_err(|_| E::InvalidInput)?;
         let operation = self
             .stage_handin_inventory(&request, accepted_count)
             .map_err(|_| E::Conflict)?;

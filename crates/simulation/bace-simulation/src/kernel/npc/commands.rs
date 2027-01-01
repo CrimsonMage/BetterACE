@@ -2,6 +2,17 @@
 //! outcome slot before invoking this method; queue admission is not a receipt.
 use super::Kernel;
 use crate::{NpcServiceAction as A, NpcServiceCommand, NpcServiceOutcome, NpcServiceResult as R};
+fn handin_result(
+    result: Result<Option<crate::NpcHandInTicket>, crate::NpcHandInRejection>,
+) -> Result<R, bace_gameplay_api::NpcFailure> {
+    match result {
+        Ok(Some(ticket)) => Ok(R::HandIn(ticket)),
+        Ok(None) => Ok(R::MovementProgress(false)),
+        Err(crate::NpcHandInRejection::Failure(error)) => Err(error),
+        Err(reason) => Ok(R::HandInRejected(reason)),
+    }
+}
+
 impl Kernel {
     pub fn dispatch_npc_service(&mut self, command: NpcServiceCommand) -> NpcServiceOutcome {
         let checkpoint_complete = match &command.action {
@@ -300,11 +311,13 @@ impl Kernel {
                 A::RejectSkillReset { ticket } => {
                     self.reject_npc_skill_reset(&ticket).map(|()| R::Applied)
                 }
-                A::PrepareHandIn { request } => match self.try_npc_handin(request) {
-                    Ok(ticket) => Ok(R::HandIn(ticket)),
-                    Err(crate::NpcHandInRejection::Failure(error)) => Err(error),
-                    Err(rejection) => Ok(R::HandInRejected(rejection)),
-                },
+                A::PrepareHandIn { request } => handin_result(self.begin_npc_handin(request)),
+                A::PollHandIn {
+                    actor,
+                    source,
+                    operation,
+                    cancel,
+                } => handin_result(self.poll_npc_handin(actor, source, operation, cancel)),
                 A::CommitHandIn { ticket, receipt } => self
                     .confirm_npc_handin_committed(&ticket, &receipt)
                     .map(|()| R::Applied),
