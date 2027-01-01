@@ -1,4 +1,5 @@
 //! Read-only staff commands consume authoritative snapshots and emit bounded text.
+mod distances;
 use super::*;
 use bace_gameplay_api::staff::{StaffError, StaffEvent, StaffInspection};
 impl Kernel {
@@ -14,6 +15,8 @@ impl Kernel {
             StaffInspection::WhoAmI => 4,
             StaffInspection::SelfPosition
             | StaffInspection::Gps
+            | StaffInspection::Distance
+            | StaffInspection::FellowshipDistance
             | StaffInspection::Position
             | StaffInspection::Vitals => 4,
             StaffInspection::Enchantments => 5,
@@ -55,6 +58,16 @@ impl Kernel {
                     state.position(),
                     state.heading_radians(),
                 ));
+            }
+            StaffInspection::Distance | StaffInspection::FellowshipDistance => {
+                if target != context.actor {
+                    return Err(StaffError::Invalid);
+                }
+                lines = if kind == StaffInspection::Distance {
+                    self.staff_appraisal_distances(context.actor)?
+                } else {
+                    self.staff_fellowship_distances(context.actor)?
+                };
             }
             StaffInspection::Position => {
                 let (cell, state) = self

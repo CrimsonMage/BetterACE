@@ -38,6 +38,8 @@ pub(super) fn live_in_world_name(name: &str) -> bool {
             | "pktimer"
             | "myloc"
             | "gps"
+            | "dist"
+            | "fellow-dist"
             | "targetloc"
             | "getenchantments"
             | "heal"
@@ -86,6 +88,8 @@ fn status(spec: &CommandSpec) -> String {
             "regen" => {
                 "native selected-generator route; generator lifecycle retains effects".into()
             }
+            "dist" => "native distance to the last appraised combatant".into(),
+            "fellow-dist" => "native fellowship distances and kill XP scalars".into(),
             "targetloc" => {
                 "native selected-target four-line route; explicit GUID lookup unsupported".into()
             }
@@ -257,6 +261,8 @@ mod tests {
             ("myloc", "three-line self-position route"),
             ("gps", "one-line Developer GPS route"),
             ("time", "native in-world route"),
+            ("dist", "distance to the last appraised combatant"),
+            ("fellow-dist", "fellowship distances and kill XP scalars"),
             ("targetloc", "selected-target four-line route"),
             ("getenchantments", "selected-target route"),
             ("teleloc", "native authorized teleport"),
@@ -284,6 +290,8 @@ mod tests {
             "telexyz",
             "ban",
             "boot",
+            "dist",
+            "fellow-dist",
             "targetloc",
             "regen",
             "world",

@@ -172,7 +172,7 @@ impl Kernel {
         });
     }
 }
-fn grouped(value: u64) -> String {
+pub(super) fn grouped(value: u64) -> String {
     let s = value.to_string();
     let mut result = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {

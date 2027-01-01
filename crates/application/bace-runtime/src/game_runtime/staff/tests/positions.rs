@@ -248,3 +248,62 @@ async fn sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spel
     }
     world.shutdown().await;
 }
+
+// DeveloperCommands.HandleDist uses the last requested IdentifyObject. The
+// issuer is a valid target and has zero planar and three-dimensional distance.
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn developer_distance_reads_the_identified_body_over_udp() {
+    let mut world = Box::pin(entered_traveler(false)).await;
+    invoke(
+        &mut world,
+        2,
+        "@fellow-dist",
+        "You must be in a fellowship to use this command.",
+        None,
+    )
+    .await;
+    let actor = world.binding.actor.0;
+    let start = world.client.messages.len();
+    world.client.send_message_on_queue(
+        &world.runtime,
+        world.key,
+        3,
+        &travel_packet(3, GameActionType::IdentifyObject, &actor.to_le_bytes()),
+    );
+    poll_until(&mut world.runtime, &mut world.client, |_, client| {
+        client.messages[start..].iter().any(|msg| {
+            msg.queue == 9
+                && msg.bytes.get(12..16) == Some(&0xc9u32.to_le_bytes())
+                && msg.bytes.get(16..20) == Some(&actor.to_le_bytes())
+        })
+    })
+    .await;
+    invoke(&mut world, 4, "@dist", "CylDist: ", None).await;
+    let lines: Vec<_> = world.client.messages[start..]
+        .iter()
+        .filter_map(|msg| {
+            let mut reader = bace_wire::Reader::new(&msg.bytes);
+            if reader.u32() != Ok(GameMessageOpcode::ServerMessage.0) {
+                return None;
+            }
+            let line = reader.string16(4096).ok()?;
+            if !line.contains("Dist: ") {
+                return None;
+            }
+            assert_eq!(reader.u32(), Ok(0));
+            Some(line)
+        })
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(&lines[..2], ["Dist: 0", "2D Dist: 0"]);
+    assert!(
+        lines[2]
+            .strip_prefix("CylDist: ")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+            < 0.
+    );
+    world.shutdown().await;
+}

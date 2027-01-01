@@ -161,3 +161,44 @@ fn barber_authorization_rechecks_current_role_and_action_sequence() {
         })
     ));
 }
+
+#[test]
+fn developer_fellow_dist_reports_self_and_members_in_join_order() {
+    use bace_gameplay_api::staff::StaffInspection::FellowshipDistance;
+    let mut k = teleports::pair();
+    k.refresh_staff(registration(true)).unwrap();
+    let actor = EntityId(1);
+    let inspect = |k: &mut Kernel, sequence| {
+        k.staff_inspect(context(sequence), actor, FellowshipDistance, false)
+            .unwrap();
+        let Some(StaffEvent::Inspection {
+            context: seen,
+            lines,
+            ..
+        }) = k.take_staff_event()
+        else {
+            panic!("missing @fellow-dist reply")
+        };
+        assert_eq!(seen, context(sequence));
+        lines
+    };
+    // ACE 47edade3 DeveloperCommands.HandleFellowDist includes the issuer.
+    assert_eq!(
+        inspect(&mut k, 1),
+        ["You must be in a fellowship to use this command."]
+    );
+    let mut group = bace_fellowship::Fellowship::new(1, "Travelers".into(), actor, false).unwrap();
+    group.join(EntityId(2)).unwrap();
+    k.register_fellowship(group).unwrap();
+    assert_eq!(
+        inspect(&mut k, 2),
+        [
+            "Sentinel | 2d: 0 | 3d: 0 | Scalar: 1",
+            "Visitor | 2d: 5 | 3d: 5 | Scalar: 1",
+        ]
+    );
+    assert_eq!(
+        k.staff_inspect(context(3), EntityId(2), FellowshipDistance, false),
+        Err(StaffError::Invalid)
+    );
+}

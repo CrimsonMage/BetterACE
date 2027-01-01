@@ -169,6 +169,8 @@ pub(crate) fn dispatch_staff_game_command(
                 Inspection::WhoAmI => StaffInspection::WhoAmI,
                 Inspection::SelfPosition => StaffInspection::SelfPosition,
                 Inspection::Gps => StaffInspection::Gps,
+                Inspection::Distance => StaffInspection::Distance,
+                Inspection::FellowshipDistance => StaffInspection::FellowshipDistance,
                 Inspection::Position => StaffInspection::Position,
                 Inspection::Enchantments => StaffInspection::Enchantments,
                 Inspection::Vitals => StaffInspection::Vitals,
@@ -383,6 +385,51 @@ mod tests {
                 sudo: false,
             }
         );
+    }
+
+    #[test]
+    fn developer_distances_resolve_selection_and_roster_in_simulation() {
+        let context = ActionContext {
+            actor: EntityId(0x5000_0001),
+            account: AccountId(7),
+            session: SessionId(9),
+            sequence: 11,
+        };
+        for (line, kind) in [
+            ("@dist", StaffInspection::Distance),
+            ("@fellow-dist", StaffInspection::FellowshipDistance),
+        ] {
+            let prepared = prepare_staff_game_command(
+                StaffGameInput {
+                    line,
+                    principal: StaffPrincipal {
+                        account_access: AccessLevel::Developer,
+                        character: CharacterPrivileges::from_account(AccessLevel::Developer),
+                        in_world: true,
+                    },
+                    context,
+                    token: 42,
+                    definitions: &[],
+                },
+                |target| {
+                    assert_eq!(target, StaffTarget::SelfActor);
+                    Ok(context.actor)
+                },
+            )
+            .unwrap();
+            let PreparedStaffGame::Simulation(command) = prepared else {
+                panic!("{line} must reach the simulation owner")
+            };
+            assert_eq!(
+                command.action,
+                StaffAction::Inspect {
+                    context,
+                    target: context.actor,
+                    kind,
+                    sudo: false,
+                }
+            );
+        }
     }
 
     #[test]

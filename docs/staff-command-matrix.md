@@ -6,9 +6,9 @@ The [ACE pin](https://github.com/ACEmulator/ACE/tree/47edade3bd3f6044b676d4eb877
 |---|---:|---:|---:|---:|---:|---:|
 | Sentinel | 28 | 27 | 3 | 11 | 0 | 13 |
 | Envoy | 16 | 16 | 0 | 5 | 0 | 11 |
-| Developer | 189 | 187 | 7 | 17 | 0 | 163 |
+| Developer | 189 | 187 | 8 | 18 | 0 | 161 |
 | Admin | 66 | 66 | 0 | 9 | 0 | 57 |
-| Total | 299 | 296 | 10 | 42 | 0 | 244 |
+| Total | 299 | 296 | 11 | 43 | 0 | 242 |
 
 - **UDP** means an authenticated runtime test completed a successful command through SQLite and UDP using approved assets.
 - **Owner** means a positive test exercises the indicated implementation or output. These tests stop short of a complete client session.
@@ -47,6 +47,7 @@ cargo test -p bace-runtime --test staff_commands --test staff_compatibility --te
 cargo test -p bace-runtime --lib -- staff shard
 # With approved DATs and full native world and creation manifests
 # Use a fresh process per test because the treasure tables install once.
+cargo test -p bace-runtime --lib developer_distance_reads_the_identified_body_over_udp -- --ignored
 cargo test -p bace-runtime --lib sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells -- --ignored
 cargo test -p bace-runtime --lib developer_saves_recalls_and_reads_quick_slots_across_regions -- --ignored
 cargo test -p bace-runtime --lib developer_title_grants_cross_the_owner_sqlite_and_udp -- --ignored
@@ -166,7 +167,7 @@ For an authorized Developer account, `@sudo telepoi Holtburg` exercises the veri
 | `direct_emote_name` | World | 2 | No | [AdminCommands.Handledirect_emote_name](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | No in-world dispatch |
 | `direct_emote_select` | World | 1 | No | [AdminCommands.Handledirect_emote_select](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | No in-world dispatch |
 | `dispel` | World | 0 | No | [AdminCommands.HandleDispel](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | No in-world dispatch |
-| `dist` | World | 0 | No | [DeveloperCommands.HandleDist](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
+| `dist` | World | 0 | No | [DeveloperCommands.HandleDist](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | UDP | [Last appraised combatant, incarnation and current scope checked](../crates/simulation/bace-simulation/src/kernel/staff_inspection/distances.rs) [`developer_distance_reads_the_identified_body_over_udp`](../crates/application/bace-runtime/src/game_runtime/staff/tests/positions.rs) |
 | `draw` | World | 0 | No | [AdminCommands.HandleDraw](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | ACE stub |
 | `dumpattackers` | World | 0 | No | [AdminCommands.Handledumpattackers](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | ACE stub |
 | `dungeonname` | World | – | No | [DeveloperCommands.HandleDungeonName](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
@@ -182,7 +183,7 @@ For an authorized Developer account, `@sudo telepoi Holtburg` exercises the veri
 | `export-sql-folders` | Either | 1 | No | [DeveloperContentCommands.HandleExportSqlFolder](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperContentCommands.cs) | Unsupported | Incompatible backend |
 | `faction` | World | 0 | No | [DeveloperCommands.HandleFaction](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
 | `fast` | World | – | No | [DeveloperCommands.HandleFast](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
-| `fellow-dist` | World | – | No | [DeveloperCommands.HandleFellowDist](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
+| `fellow-dist` | World | – | No | [DeveloperCommands.HandleFellowDist](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Owner | [Live fellowship, accepted poses and kill XP scalar](../crates/simulation/bace-simulation/src/kernel/staff_inspection/distances.rs) [`developer_fellow_dist_reports_self_and_members_in_join_order`](../crates/simulation/bace-simulation/tests/staff.rs) |
 | `fellow-info` | World | – | No | [DeveloperCommands.HandleFellowInfo](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
 | `food` | World | 0 | No | [DeveloperCommands.HandleFood](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
 | `forcegc` | Either | 0 | No | [DeveloperCommands.HandleForceGC](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | Incompatible backend |

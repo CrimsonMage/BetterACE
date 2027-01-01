@@ -137,6 +137,10 @@ def routes():
     sim("myiid", "staff_inspection", "Private identity",
         "envoy_myiid_rechecks_owner_authority_and_emits_exact_line")
     sim("whoami", "staff_inspection", "Padded GUID line", "ace_whoami_uses_padded_guid_and_distinct_source_line")
+    add("dist", KERNEL / "staff_inspection/distances.rs", "Last appraised combatant, incarnation and current scope checked",
+        (STAFF / "tests/positions.rs", "developer_distance_reads_the_identified_body_over_udp"), udp=True)
+    sim("fellow-dist", "staff_inspection/distances", "Live fellowship, accepted poses and kill XP scalar",
+        "developer_fellow_dist_reports_self_and_members_in_join_order", SIM / "tests/staff.rs")
     sim("gps", "staff_inspection", "Accepted pose",
         "developer_gps_emits_one_source_line_from_accepted_world_state")
     sim("myloc", "staff_inspection", "Accepted pose",
@@ -304,6 +308,7 @@ def render(repo):
         "cargo test -p bace-runtime --lib -- staff shard",
         "# With approved DATs and full native world and creation manifests",
         "# Use a fresh process per test because the treasure tables install once.",
+        "cargo test -p bace-runtime --lib developer_distance_reads_the_identified_body_over_udp -- --ignored",
         "cargo test -p bace-runtime --lib sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells -- --ignored",
         "cargo test -p bace-runtime --lib developer_saves_recalls_and_reads_quick_slots_across_regions -- --ignored",
         "cargo test -p bace-runtime --lib developer_title_grants_cross_the_owner_sqlite_and_udp -- --ignored",

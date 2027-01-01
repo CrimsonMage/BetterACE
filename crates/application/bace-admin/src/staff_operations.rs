@@ -31,6 +31,8 @@ pub enum Inspection {
     WhoAmI,
     SelfPosition,
     Gps,
+    Distance,
+    FellowshipDistance,
     Position,
     Enchantments,
     Vitals,
@@ -320,6 +322,16 @@ pub fn prepare_staff_operation(
         "gps" => StaffOperation::Inspect {
             target: StaffTarget::SelfActor,
             kind: Inspection::Gps,
+        },
+        // Resolve the requested appraisal and current fellowship inside
+        // the simulation owner, including the two ACE empty-state replies.
+        "dist" => StaffOperation::Inspect {
+            target: StaffTarget::SelfActor,
+            kind: Inspection::Distance,
+        },
+        "fellow-dist" => StaffOperation::Inspect {
+            target: StaffTarget::SelfActor,
+            kind: Inspection::FellowshipDistance,
         },
         "targetloc" => {
             // ACE accepts an optional GUID and resolves it from the current

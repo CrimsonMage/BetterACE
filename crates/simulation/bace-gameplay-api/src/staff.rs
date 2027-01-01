@@ -127,6 +127,8 @@ pub enum StaffInspection {
     WhoAmI,
     SelfPosition,
     Gps,
+    Distance,
+    FellowshipDistance,
     Position,
     Enchantments,
     Vitals,

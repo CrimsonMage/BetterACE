@@ -208,3 +208,64 @@ fn removed_target_keeps_frozen_notification_and_identity_without_blocking_body_r
         })
     );
 }
+
+#[test]
+fn developer_dist_reads_requested_body_and_rejects_reused_client_id() {
+    use bace_gameplay_api::staff::StaffInspection::Distance;
+    let mut k = fixture(10);
+    let actor = EntityId(1);
+    let target = EntityId(2);
+    assert_eq!(
+        k.staff_inspect(context(1), actor, Distance, false),
+        Err(E::NotAuthorized)
+    );
+    k.refresh_staff(StaffRegistration {
+        binding: CharacterBinding {
+            actor,
+            session: context(1).session,
+            account: context(1).account,
+        },
+        privileges: StaffPrivileges {
+            account_access: 4,
+            developer: true,
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    assert_eq!(
+        k.staff_inspect(context(2), target, Distance, false),
+        Err(E::Invalid)
+    );
+    let inspect = |k: &mut Kernel, sequence| {
+        k.staff_inspect(context(sequence), actor, Distance, false)
+            .unwrap();
+        let Some(StaffEvent::Inspection {
+            context: seen,
+            lines,
+            ..
+        }) = k.take_staff_event()
+        else {
+            panic!("missing @dist reply")
+        };
+        assert_eq!(seen, context(sequence));
+        lines
+    };
+    // ACE CommandHandlerHelper.GetLastAppraisedObject ignores HealthQueryTarget.
+    k.staff.selections.get_mut(&actor).unwrap().health = Some(target);
+    assert_eq!(
+        inspect(&mut k, 3),
+        ["GetLastAppraisedObject() - no appraisal target"]
+    );
+    let guid = k.world.combatant(target).unwrap().body_guid();
+    let selection = k.staff.selections.get_mut(&actor).unwrap();
+    selection.requested_appraisal = Some(target);
+    selection.requested_body = Some(guid);
+    // Two metres between centers, 0.5 metre radii, level ground.
+    assert_eq!(inspect(&mut k, 4), ["Dist: 2", "2D Dist: 2", "CylDist: 1"]);
+    k.staff.selections.get_mut(&actor).unwrap().requested_body =
+        Some(bace_types::ObjectGuid(guid.0 ^ (1_u64 << 32)));
+    assert_eq!(
+        inspect(&mut k, 5),
+        ["GetLastAppraisedObject() - couldn't find 00000002"]
+    );
+}
