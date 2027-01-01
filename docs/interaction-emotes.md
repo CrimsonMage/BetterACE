@@ -52,22 +52,28 @@ response without Emote. They are not ordinary Use broadcasts. Delayed item
 scripts, text substitutions and combined pickup and wield triggers in one
 operation remain unsupported here. See `house-finder-and-activation.md` for hidden hooks.
 
-## Ground drops
+## Drop and pickup quests
 
-ACE `Player_Inventory.cs` invokes `OnDrop` after a successful
-`TryDropItem` (line 1447). BetterACE recognizes the four unconditional
-category 11 StampQuest sets on the Memory Game axe, mace, spear and sword
-(29613, 29616, 29619 and 29620). The cold worker binds the single action
-to the carried item. Simulation rechecks identity after approach and
-prepares the quest change using the existing quest definition and clock.
-Ground placement and the player save commit together. Only a matching
-inventory receipt adopts both changes. Failure, rejection, a repeated
-receipt, moving into a bag and dropping a split stack do not grant credit.
+ACE `Player_Inventory.cs` invokes `OnDrop` for a transfer to an external
+container (1076) and a successful ground drop (1447). It calls `OnPickup`
+in the opposite direction (1091). BetterACE checks the same ownership
+boundary from the inspected roots and rechecks the result against the
+saved item and its placement. A slot change or a move inside one's own bag
+cannot trigger these quests. Partial stack operations use other paths.
 
-The separate transfer to external storage in ACE at line 1076 remains
-unsupported for Drop emotes. Pickup quest erasure, delayed actions,
-conditional sets and the test sword's combined Say and Goto (6385) also
-remain unsupported. No approved DAT contract monitors these four flags.
+The admitted actions are immediate StampQuest and EraseQuest, including
+ordered lists. The quest registry previews the named keys with the original
+capacity and revision. Inventory and all edits share one character revision
+and one SQLite placement transaction. Rejected receipts leave the live
+registry unchanged. Conditional, delayed or unsupported scripts never
+apply a prefix.
+
+ACE-World 0.9.295 includes the Memory Game axe, mace, spear and sword
+(29613, 29616, 29619 and 29620), which stamp on deposit and erase on
+pickup. Augmentation gem 29295 also erases on pickup. The 22 Silveran
+tokens stamp PlayerReceivedSilveranToken and erase CanPickupSilveranToken.
+The Color Puzzle card's Goto and the test sword's Say and Goto still need
+branch handling.
 
 ## Checks
 
@@ -84,8 +90,9 @@ remain unsupported. No approved DAT contract monitors these four flags.
   checks rejected and repeated receipts plus a competing NPC quest stamp.
   With the accepted world and DATs, run
   `cargo test -p bace-runtime --lib memory_game_drop -- --ignored`
-  for the four source rows and a private starter-slot UDP drop with
-  SQLite verification.
+  for the authored rows and a private starter-slot UDP drop and pickup with
+  SQLite verification. `authenticated_owned_storage_and_floor_hook` repeats
+  the quest changes on a private purse in house storage and on a hook.
 
 These tests do not establish live retail-client playback or coverage of
 all world placements.

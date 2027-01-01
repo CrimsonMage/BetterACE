@@ -65,7 +65,7 @@ fn live(evidence: InventoryInspection, fresh: Option<EntityId>) -> InventoryComm
         evidence,
         motions: pickup_chains(),
         constructed_acquisition: false,
-        drop_stamp: None,
+        item_quests: None,
         drop_shape: None,
         use_radius: 0.6,
     }))

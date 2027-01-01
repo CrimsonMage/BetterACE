@@ -1,5 +1,6 @@
 //! ACE Player_Inventory:1447 calls OnDrop only after a successful TryDropItem.
 use super::*;
+use bace_emotes::{ItemQuestAction, ItemQuestProgram, ItemTrigger};
 use bace_storage_codec::{
     ItemPlacementV2, ItemSaveV5, PackKey, PackLookup, PackRecord, PlayerSaveV6,
 };
@@ -23,11 +24,29 @@ fn memory_game_item() -> PackRecord {
         (29619, "Spear"),
         (29620, "Sword"),
     ] {
-        let stamp = bace_emotes::DropStamp::prepare(&load(id)).unwrap();
+        let stamp = ItemQuestProgram::prepare(&load(id), ItemTrigger::Drop).unwrap();
         assert_eq!(stamp.template(), id as u32);
-        assert_eq!(stamp.quest(), format!("MemoryGameDropped{name}"));
+        assert_eq!(
+            stamp.actions()[0].name(),
+            format!("MemoryGameDropped{name}")
+        );
+        let pickup = ItemQuestProgram::prepare(&load(id), ItemTrigger::Pickup).unwrap();
+        assert_eq!(
+            pickup.actions(),
+            &[ItemQuestAction::Erase(format!("MemoryGameDropped{name}"))]
+        );
     }
-    assert!(bace_emotes::DropStamp::prepare(&load(6385)).is_none());
+    for id in (33485..=33495).chain(33502..=33512) {
+        let pickup = ItemQuestProgram::prepare(&load(id), ItemTrigger::Pickup).unwrap();
+        assert_eq!(
+            pickup.actions(),
+            &[
+                ItemQuestAction::Stamp("PlayerReceivedSilveranToken".into()),
+                ItemQuestAction::Erase("CanPickupSilveranToken".into()),
+            ]
+        );
+    }
+    assert!(ItemQuestProgram::prepare(&load(6385), ItemTrigger::Drop).is_none());
     // Private starter slot, retain all authored item qualities and scripts.
     let mut item = load(29613);
     item.weenie_id = 12748;
@@ -108,12 +127,50 @@ async fn memory_game_drop_stamps_once_alongside_the_persisted_ground_item() {
     let row = store.load(item).await.unwrap().unwrap();
     let saved = ItemSaveV5::decode(&row.bytes).unwrap();
     assert!(matches!(saved.placement, ItemPlacementV2::World(_)));
-    let verify = || async {
-        let row = store.load(actor.0).await.unwrap().unwrap();
-        let saved = PlayerSaveV6::decode_or_migrate(&row.bytes).unwrap();
-        assert_eq!(stamp(&saved), Some(1));
+    let verify = |expected| {
+        let store = store.clone();
+        async move {
+            let row = store.load(actor.0).await.unwrap().unwrap();
+            let saved = PlayerSaveV6::decode_or_migrate(&row.bytes).unwrap();
+            assert_eq!(stamp(&saved), expected);
+        }
     };
-    verify().await;
+    verify(Some(1)).await;
+    let ready = std::time::Instant::now() + Duration::from_secs(2);
+    poll_until(&mut fixture.runtime, &mut fixture.client, |_, _| {
+        std::time::Instant::now() >= ready
+    })
+    .await;
+    let payload = [
+        item.to_le_bytes(),
+        actor.0.to_le_bytes(),
+        0u32.to_le_bytes(),
+    ]
+    .concat();
+    send(
+        &mut fixture,
+        3,
+        GameActionType::PutItemInContainer,
+        &payload,
+    );
+    tokio::time::timeout(
+        Duration::from_secs(35),
+        poll_until(&mut fixture.runtime, &mut fixture.client, |runtime, _| {
+            assert_eq!(runtime.inventory_failure(key), None);
+            runtime
+                .saves()
+                .baseline(actor.0)
+                .is_some_and(|(saved, _, _)| stamp(saved).is_none())
+        }),
+    )
+    .await
+    .expect("pickup removes the saved flag");
+    let row = store.load(item).await.unwrap().unwrap();
+    let saved = ItemSaveV5::decode(&row.bytes).unwrap();
+    assert!(
+        matches!(saved.placement, ItemPlacementV2::Contained { container, .. } if container == actor.0)
+    );
+    verify(None).await;
     fixture.client.send_message_on_queue(
         &fixture.runtime,
         key,
@@ -130,6 +187,6 @@ async fn memory_game_drop_stamps_once_alongside_the_persisted_ground_item() {
     })
     .await;
     // Logout must retain the simulation's adopted quest state.
-    verify().await;
+    verify(None).await;
     fixture.shutdown().await;
 }

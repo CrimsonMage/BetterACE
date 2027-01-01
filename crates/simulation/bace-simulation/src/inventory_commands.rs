@@ -50,7 +50,7 @@ pub enum InventoryCommandKind {
 #[derive(Clone, Debug)]
 pub struct InventoryOperation {
     /// Adopt with the world placement receipt, never at movement admission.
-    pub drop_stamp: Option<(crate::NpcAggregateFence, bace_quests::QuestChange)>,
+    pub item_quests: Option<(crate::NpcAggregateFence, Vec<bace_quests::QuestChange>)>,
     pub storage_fence: Option<crate::HouseContainerView>,
     pub corpse_decay: Vec<crate::CorpseDecayChange>,
     pub equipment: Option<std::sync::Arc<crate::EquipmentEffectsPatch>>,
@@ -172,7 +172,7 @@ pub struct InventoryInspection {
 }
 pub struct InventoryLivePrepared {
     /// Derived from the immutable instance before approach.
-    pub drop_stamp: Option<bace_emotes::DropStamp>,
+    pub item_quests: Option<bace_emotes::ItemQuestProgram>,
     pub evidence: InventoryInspection,
     pub request: InventoryPreparedRequest,
     /// Cold-verified construction companion for each Creature/Cow in the

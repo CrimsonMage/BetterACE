@@ -1,7 +1,7 @@
 //! A competing NPC StampQuest must not observe or overwrite a proposed Drop stamp.
 use super::*;
 use bace_content::{Emote, EmoteAction, WeenieV1};
-use bace_emotes::{DropStamp, NativeLimits, NativeProgram, NativeTrigger};
+use bace_emotes::{ItemQuestProgram, NativeLimits, NativeProgram, NativeTrigger};
 const QUEST: &str = "MemoryGameDroppedAxe";
 const ACTOR: EntityId = EntityId(1);
 
@@ -39,9 +39,9 @@ fn stamped_drop() -> (Kernel, InventoryOperation) {
         properties: Default::default(),
     };
     source.properties.emotes = vec![action(11)];
-    let stamp = DropStamp::prepare(&source).unwrap();
+    let stamp = ItemQuestProgram::prepare(&source, bace_emotes::ItemTrigger::Drop).unwrap();
     let operation = start_live_drop(&mut k, Some(stamp));
-    assert!(operation.drop_stamp.is_some());
+    assert!(operation.item_quests.is_some());
     assert_eq!(k.npc_quest(ACTOR, QUEST), None);
     (k, operation)
 }

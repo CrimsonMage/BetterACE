@@ -158,6 +158,21 @@ async fn authenticated_owned_storage_and_floor_hook() {
     };
     let mut money = bace_content_tools::decode(record.bytes()).unwrap();
     crate::game_inventory::set(&mut money.properties.ints, 151, 1);
+    // Use the real Memory Game triggers on the fixture purse. Both the chest
+    // and the hook must cross the same quest and placement receipt boundary.
+    let PackLookup::Record(axe) = generation
+        .lookup(PackKey {
+            namespace: 1,
+            id: 29613,
+        })
+        .unwrap()
+    else {
+        panic!("missing Memory Game axe")
+    };
+    money.properties.emotes = bace_content_tools::decode(axe.bytes())
+        .unwrap()
+        .properties
+        .emotes;
     records.push(pack_record(
         1,
         273,
@@ -262,6 +277,17 @@ async fn authenticated_owned_storage_and_floor_hook() {
                 matches!(saved.placement,ItemPlacementV2::Contained{container:parent,..} if parent==target)
             );
             assert_eq!(source::int(&saved.entity.state, 12), 80);
+            let player = bace_storage_codec::PlayerSaveV6::decode_or_migrate(
+                &store.load(actor).await.unwrap().unwrap().bytes,
+            )
+            .unwrap();
+            let flag = player
+                .player
+                .quests
+                .iter()
+                .find(|q| q.name.eq_ignore_ascii_case("MemoryGameDroppedAxe"))
+                .map(|q| q.completions);
+            assert_eq!(flag, (target != actor).then_some(1));
             if container == hook {
                 let display = f
                     .runtime

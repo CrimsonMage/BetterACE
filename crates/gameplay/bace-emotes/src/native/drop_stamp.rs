@@ -1,19 +1,41 @@
-//! ACE EmoteManager.OnDrop selects category 11. Only a single unconditional
-//! StampQuest can join the inventory receipt without a script continuation.
+//! ACE EmoteManager.OnDrop, OnPickup and equipment triggers. Admission is
+//! all-or-nothing: an unsupported continuation cannot leave a partial award.
 use bace_content::WeenieV1;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DropStamp {
-    template: u32,
-    quest: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemTrigger {
+    Pickup = 10,
+    Drop = 11,
+    Wield = 25,
+    Unwield = 26,
 }
-impl DropStamp {
-    pub fn prepare(source: &WeenieV1) -> Option<Self> {
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ItemQuestAction {
+    Stamp(String),
+    Erase(String),
+}
+impl ItemQuestAction {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Stamp(name) | Self::Erase(name) => name,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemQuestProgram {
+    template: u32,
+    trigger: ItemTrigger,
+    actions: Vec<ItemQuestAction>,
+}
+impl ItemQuestProgram {
+    pub fn prepare(source: &WeenieV1, trigger: ItemTrigger) -> Option<Self> {
         let mut candidates = source
             .properties
             .emotes
             .iter()
-            .filter(|row| row.category == 11);
+            .filter(|row| row.category == trigger as i32);
         let row = candidates.next()?;
         if candidates.next().is_some()
             || row.probability != 1.0
@@ -24,29 +46,40 @@ impl DropStamp {
             || row.substyle.is_some()
             || row.min_health.is_some()
             || row.max_health.is_some()
+            || !(1..=16).contains(&row.actions.len())
         {
             return None;
         }
-        let [action] = row.actions.as_slice() else {
-            return None;
-        };
-        if action.r#type != 22 || action.delay != 0.0 {
-            return None;
-        }
-        let quest = action.message.as_ref()?;
-        if quest.is_empty() || quest.len() > 256 || quest.contains(['%', '@', '\0']) {
-            return None;
+        let mut actions = Vec::with_capacity(row.actions.len());
+        for action in &row.actions {
+            let quest = action.message.as_ref()?;
+            if action.delay != 0.0
+                || quest.is_empty()
+                || quest.len() > 256
+                || quest.contains(['%', '@', '\0'])
+            {
+                return None;
+            }
+            actions.push(match action.r#type {
+                22 => ItemQuestAction::Stamp(quest.clone()),
+                31 => ItemQuestAction::Erase(quest.clone()),
+                _ => return None,
+            });
         }
         Some(Self {
             template: source.weenie_id,
-            quest: quest.clone(),
+            trigger,
+            actions,
         })
     }
     pub fn template(&self) -> u32 {
         self.template
     }
-    pub fn quest(&self) -> &str {
-        &self.quest
+    pub fn trigger(&self) -> ItemTrigger {
+        self.trigger
+    }
+    pub fn actions(&self) -> &[ItemQuestAction] {
+        &self.actions
     }
 }
 
@@ -77,11 +110,14 @@ mod tests {
         };
         source.properties.emotes = vec![row.clone()];
         assert_eq!(
-            DropStamp::prepare(&source).unwrap().quest(),
+            ItemQuestProgram::prepare(&source, ItemTrigger::Drop)
+                .unwrap()
+                .actions()[0]
+                .name(),
             "MemoryGameDroppedAxe"
         );
         source.properties.emotes.push(row.clone());
-        assert!(DropStamp::prepare(&source).is_none());
+        assert!(ItemQuestProgram::prepare(&source, ItemTrigger::Drop).is_none());
         for index in 0..6 {
             let mut rejected = row.clone();
             match index {
@@ -96,7 +132,7 @@ mod tests {
                 _ => rejected.actions[0].message = Some("%mn".into()),
             }
             source.properties.emotes = vec![rejected];
-            assert!(DropStamp::prepare(&source).is_none());
+            assert!(ItemQuestProgram::prepare(&source, ItemTrigger::Drop).is_none());
         }
     }
 }

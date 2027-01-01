@@ -452,7 +452,7 @@ fn inspect(
 }
 fn start_live_drop(
     k: &mut Kernel,
-    drop_stamp: Option<bace_emotes::DropStamp>,
+    item_quests: Option<bace_emotes::ItemQuestProgram>,
 ) -> InventoryOperation {
     let request = bace_gameplay_api::InventoryRequest::Drop { item: SOURCE };
     let evidence = inspect(k, 1, request);
@@ -472,7 +472,7 @@ fn start_live_drop(
             },
             motions: pickup_chains(),
             constructed_acquisition: false,
-            drop_stamp,
+            item_quests,
             drop_shape: Some(shape),
             use_radius: 0.6,
         })),
@@ -641,7 +641,7 @@ fn live_pickup_moves_authoritatively_then_adopts_only_after_receipt() {
             },
             motions: pickup_chains(),
             constructed_acquisition: false,
-            drop_stamp: None,
+            item_quests: None,
             drop_shape: None,
             use_radius: 0.6,
         })),
@@ -696,7 +696,7 @@ fn teleport_during_pickup_cancels_without_consuming_action_sequence() {
             },
             motions: pickup_chains(),
             constructed_acquisition: false,
-            drop_stamp: None,
+            item_quests: None,
             drop_shape: Some(shape),
             use_radius: 0.6,
         })),

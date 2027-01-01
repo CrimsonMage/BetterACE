@@ -80,6 +80,28 @@ impl QuestRegistry {
             .map_err(|_| QuestRegistryError::Time)?
             == QuestEligibility::Ready)
     }
+    /// Build a small working registry for ordered mutations. Unselected rows
+    /// still consume capacity but are neither copied nor modified.
+    pub fn preview_keys<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, QuestRegistryError> {
+        let mut entries = BTreeMap::new();
+        for (index, name) in names.into_iter().enumerate() {
+            if index >= 32 {
+                return Err(QuestRegistryError::Capacity);
+            }
+            let key = quest_key(name)?;
+            if let Some(progress) = self.entries.get(&key) {
+                entries.insert(key, *progress);
+            }
+        }
+        Ok(Self {
+            revision: self.revision,
+            capacity: self.capacity - (self.entries.len() - entries.len()),
+            entries,
+        })
+    }
     pub fn propose(
         &self,
         name: &str,

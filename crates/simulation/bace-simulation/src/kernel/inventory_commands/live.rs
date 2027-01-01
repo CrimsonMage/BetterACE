@@ -215,14 +215,25 @@ impl Kernel {
         {
             return Err(E::MissingGeometry);
         }
-        if let Some(stamp) = &prepared.drop_stamp {
-            let InventoryRequest::Drop { item } = current.request else {
-                return Err(E::InvalidState);
+        if let Some(program) = &prepared.item_quests {
+            use bace_emotes::ItemTrigger;
+            let (item, trigger) = match current.request {
+                InventoryRequest::Drop { item } => (item, ItemTrigger::Drop),
+                InventoryRequest::Move { item, .. } if current.target.is_some() => {
+                    let trigger = if self.inventory.owned(current.context.actor, item) {
+                        ItemTrigger::Drop
+                    } else {
+                        ItemTrigger::Pickup
+                    };
+                    (item, trigger)
+                }
+                _ => return Err(E::InvalidState),
             };
-            if !current
-                .rows
-                .iter()
-                .any(|row| row.id == item && row.template == stamp.template())
+            if trigger != program.trigger()
+                || !current
+                    .rows
+                    .iter()
+                    .any(|row| row.id == item && row.template == program.template())
             {
                 return Err(E::InvalidState);
             }
@@ -444,23 +455,20 @@ impl Kernel {
                 {
                     return Err(E::Busy);
                 }
-                // ACE invokes OnDrop only after TryDropItem succeeds. Prepare
-                // the quest without touching live state, then include it in
-                // the same inventory transaction as the accepted ground pose.
-                let stamp = if let Some(stamp) = &live.prepared.drop_stamp {
-                    let change = self
-                        .npcs
-                        .propose_drop_stamp(actor, stamp.quest(), self.tick)?;
+                // ACE Player_Inventory runs the trigger only on a successful
+                // ownership change. Stage every quest edit in the same receipt.
+                let quest_batch = if let Some(script) = &live.prepared.item_quests {
+                    let changes = self.npcs.propose_item_quests(actor, script, self.tick)?;
                     let before_revision = self.characters.get(actor).ok_or(E::NotBound)?.revision();
                     let after_revision = before_revision
-                        .checked_add(u64::from(change.before != change.after))
+                        .checked_add(u64::from(changes.iter().any(|c| c.before != c.after)))
                         .ok_or(E::Capacity)?;
                     Some((
                         crate::NpcAggregateFence {
                             before_revision,
                             after_revision,
                         },
-                        change,
+                        changes,
                     ))
                 } else {
                     None
@@ -504,13 +512,13 @@ impl Kernel {
                 } else {
                     self.prepare_inventory_operation(request)?
                 };
-                if let Some(stamp) = stamp {
+                if let Some(batch) = quest_batch {
                     self.inventory_commands
                         .pending
                         .get_mut(&operation.ticket.operation)
-                        .expect("claimed live drop")
-                        .drop_stamp = Some(stamp.clone());
-                    operation.drop_stamp = Some(stamp);
+                        .expect("claimed live transfer")
+                        .item_quests = Some(batch.clone());
+                    operation.item_quests = Some(batch);
                 }
                 self.inventory_commands
                     .outcomes

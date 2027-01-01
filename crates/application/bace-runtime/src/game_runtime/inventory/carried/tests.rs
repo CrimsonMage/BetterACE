@@ -133,7 +133,7 @@ fn carried_move_cannot_credit_stack_units_or_adopt_a_replayed_proposal() {
         },
     };
     let operation = InventoryOperation {
-        drop_stamp: None,
+        item_quests: None,
         storage_fence: None,
         request: request.request,
         binding: request.binding,

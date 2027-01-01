@@ -134,36 +134,89 @@ pub(super) fn freeze(
             }
         }
     }
-    if let Some((fence, change)) = &p.drop_stamp {
-        let bace_gameplay_api::InventoryRequest::Drop { item } = p.request else {
-            return Err("quest stamp without a ground drop".into());
+    if let Some((fence, changes)) = &p.item_quests {
+        use bace_emotes::{ItemQuestAction, ItemQuestProgram, ItemTrigger};
+        use bace_gameplay_api::InventoryRequest;
+        use bace_inventory::ItemPlace;
+        let item = match p.request {
+            InventoryRequest::Move { item, .. } | InventoryRequest::Drop { item } => item,
+            _ => return Err("invalid inventory quest request".into()),
         };
-        let source = items
+        let external = work.external.iter().any(|i| i.entity.object_id == item.0);
+        let row = p
+            .ticket
+            .proposal
+            .changes
+            .iter()
+            .find(|c| c.after.id == item)
+            .ok_or("missing item trigger placement")?;
+        let trigger = match (p.request, row.after.place) {
+            (InventoryRequest::Drop { .. }, ItemPlace::World)
+                if !external && p.world_placement.is_some_and(|pose| pose.item == item) =>
+            {
+                ItemTrigger::Drop
+            }
+            (
+                InventoryRequest::Move { container, .. },
+                ItemPlace::Contained {
+                    container: to,
+                    equipped: 0,
+                    ..
+                },
+            ) if container == to && external => ItemTrigger::Pickup,
+            (
+                InventoryRequest::Move { container, .. },
+                ItemPlace::Contained {
+                    container: to,
+                    equipped: 0,
+                    ..
+                },
+            ) if container == to
+                && (p.storage_fence.is_some()
+                    || work
+                        .external
+                        .iter()
+                        .any(|e| e.entity.object_id == container.0)) =>
+            {
+                ItemTrigger::Drop
+            }
+            _ => return Err("item quest placement mismatch".into()),
+        };
+        let script = items
             .iter()
             .find(|i| i.entity.object_id == item.0)
-            .and_then(|i| bace_emotes::DropStamp::prepare(&i.entity.state))
-            .ok_or("missing Drop StampQuest source")?;
+            .and_then(|i| ItemQuestProgram::prepare(&i.entity.state, trigger))
+            .ok_or("missing inventory quest source")?;
         if p.equipment.is_some()
-            || p.world_placement.is_none_or(|pose| pose.item != item)
-            || !p
-                .ticket
-                .proposal
-                .changes
+            || script.actions().len() != changes.len()
+            || script
+                .actions()
                 .iter()
-                .any(|c| c.after.id == item && c.after.place == bace_inventory::ItemPlace::World)
-            || bace_quests::quest_key(source.quest()).as_ref() != Ok(&change.name)
+                .zip(changes)
+                .any(|(action, change)| {
+                    bace_quests::quest_key(action.name()).as_ref() != Ok(&change.name)
+                        || matches!(action, ItemQuestAction::Erase(_)) != change.after.is_none()
+                })
         {
-            return Err("Drop StampQuest source or placement mismatch".into());
+            return Err("item quest script mismatch".into());
         }
-        player = crate::npc_persistence::freeze_player_effect(
-            &player,
-            &bace_simulation::NpcEffect::Quest {
-                actor: work.binding.actor,
-                aggregate: Some(*fence),
-                change: change.clone(),
-            },
-        )
-        .map_err(|e| e.to_string())?;
+        for (index, change) in changes.iter().enumerate() {
+            // A single character revision owns the entire placement. Only
+            // the last edit publishes that revision.
+            let mut aggregate = *fence;
+            if index + 1 < changes.len() {
+                aggregate.after_revision = aggregate.before_revision;
+            }
+            player = crate::npc_persistence::freeze_player_effect(
+                &player,
+                &bace_simulation::NpcEffect::Quest {
+                    actor: work.binding.actor,
+                    aggregate: Some(aggregate),
+                    change: change.clone(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
     if let Some(patch) = &p.equipment {
         let vitals = p

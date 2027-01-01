@@ -261,12 +261,21 @@ pub(super) async fn prepare(
             .chain(fresh.as_ref().map(|f| &f.frozen.entity.state))
             .collect();
         let appearance = assets.prepare_entry_appearance(&sources)?;
-        let drop_stamp = match evidence.request {
-            InventoryRequest::Drop { .. } => bace_emotes::DropStamp::prepare(source),
+        use bace_emotes::{ItemQuestProgram, ItemTrigger};
+        let trigger = match evidence.request {
+            InventoryRequest::Drop { .. } => Some(ItemTrigger::Drop),
+            InventoryRequest::Move { item, .. } if evidence.target.is_some() => {
+                Some(if owned.contains(&item.0) {
+                    ItemTrigger::Drop
+                } else {
+                    ItemTrigger::Pickup
+                })
+            }
             _ => None,
         };
+        let item_quests = trigger.and_then(|trigger| ItemQuestProgram::prepare(source, trigger));
         let command = InventoryCommandKind::ProposeLive(Box::new(InventoryLivePrepared {
-            drop_stamp,
+            item_quests,
             evidence,
             request,
             motions,
