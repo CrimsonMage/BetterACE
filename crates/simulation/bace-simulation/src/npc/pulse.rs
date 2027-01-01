@@ -21,7 +21,7 @@ impl Pulse {
 }
 
 impl Npcs {
-    // Called only by new creature staging. A rollback removes the entire Source.
+    // Only a fresh generator world root can arm this. Rollback removes the source.
     // Recovery of a previous checkpoint cancels this flag before releasing the hold.
     pub(crate) fn queue_generation(&mut self, actor: EntityId) {
         if let Some(source) = self.sources.get_mut(&actor) {

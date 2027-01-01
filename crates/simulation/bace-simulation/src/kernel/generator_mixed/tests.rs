@@ -416,15 +416,10 @@ fn motion_capacity_and_retirement_are_isolated_even_at_the_last_actor_key() {
     );
 }
 
-#[test]
-fn external_generation_waits_for_recovery_and_skips_items_rejections_and_restores() {
-    // Pinned EmoteManager.OnGeneration is category 9 with no target. Runtime
-    // preparation supplies scripts separately from the generated creature template.
-    let creature = EntityId(0x8000_0064);
-    let item_id = EntityId(0x8000_0065);
-    let script = crate::PreparedNpcScriptSource {
+fn generation_source(template: u32, kind: u32, message: &str) -> crate::PreparedNpcScriptSource {
+    crate::PreparedNpcScriptSource {
         identity: crate::NpcScriptIdentity {
-            template: 200,
+            template,
             program_hash: [1; 32],
             content_generation: [2; 32],
         },
@@ -437,8 +432,8 @@ fn external_generation_waits_for_recovery_and_skips_items_rejections_and_restore
                     category: 9,
                     probability: 1.,
                     actions: vec![bace_content::EmoteAction {
-                        r#type: 8,
-                        message: Some("born".into()),
+                        r#type: kind,
+                        message: Some(message.into()),
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -447,11 +442,20 @@ fn external_generation_waits_for_recovery_and_skips_items_rejections_and_restore
             )
             .unwrap(),
         ),
-    };
+    }
+}
+
+#[test]
+fn external_generation_waits_for_recovery_and_skips_rejections_and_restores() {
+    // ACE 47edade3 EmoteManager.OnGeneration:1933–1935 is category 9 with
+    // no target for both the monster and its sibling ground item.
+    let creature = EntityId(0x8000_0064);
+    let item_id = EntityId(0x8000_0065);
+    let script = generation_source(200, 8, "born");
     let mut object = script.clone();
     object.identity.template = 300;
     let sources = vec![(creature, script), (item_id, object)];
-    let mut checkpoint = None;
+    let mut checkpoints = Vec::new();
     for restored in [false, true] {
         let (mut k, key, shape) = setup();
         k.seed_npc_ticket_epoch(2).unwrap();
@@ -482,25 +486,167 @@ fn external_generation_waits_for_recovery_and_skips_items_rejections_and_restore
         assert!(k.step_native_npcs().is_empty());
         assert!(k.take_npc_notification().is_none());
         if restored {
-            k.restore_npc_source(checkpoint.take().unwrap()).unwrap();
+            for checkpoint in checkpoints.drain(..) {
+                k.restore_npc_source(checkpoint).unwrap();
+            }
         }
         k.acknowledge_npc_recovery_ready(creature).unwrap();
         k.acknowledge_npc_recovery_ready(item_id).unwrap();
         assert!(k.step_native_npcs().is_empty());
         if !restored {
-            let notification = k.take_npc_notification().unwrap();
-            assert_eq!(notification.context.source, creature);
-            assert_eq!(notification.context.target, None);
-            assert!(
-                matches!(notification.operation,bace_gameplay_api::NpcOperation::Text {text,..} if text == "born")
-            );
-            checkpoint = Some(k.checkpoint_npc_source(creature).unwrap());
+            for actor in [creature, item_id] {
+                let notification = k.take_npc_notification().unwrap();
+                assert_eq!(notification.context.source, actor);
+                assert_eq!(notification.context.target, None);
+                assert!(
+                    matches!(notification.operation,bace_gameplay_api::NpcOperation::Text {text,..} if text == "born")
+                );
+                checkpoints.push(k.checkpoint_npc_source(actor).unwrap());
+            }
         }
         assert!(k.take_npc_notification().is_none());
         k.tick += 300;
         assert!(k.step_native_npcs().is_empty());
         assert!(k.take_npc_notification().is_none());
     }
+}
+
+#[test]
+fn generation_broadcast_requires_matching_world_item_and_successful_placement() {
+    use crate::GeneratorAction;
+    use bace_gameplay_api::{NpcOperation, NpcTextKind};
+
+    // ACE-World v0.9.295 portal 34517, set 86999, action 192741.
+    // ACE GeneratorProfile.Spawn_Default -> EnterWorld -> OnGeneration.
+    const MESSAGE: &str = "A Door appears on the North wall.";
+    for trees in [false, true] {
+        let (mut k, key, shape) = setup_destination(false, 65);
+        k.seed_npc_ticket_epoch(2).unwrap();
+        k.configure_npc_services_without_catalogs(
+            Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+            1000,
+        )
+        .unwrap();
+        let source = generation_source(34517, 17, MESSAGE);
+        let mut items = Vec::new();
+        for id in 100..=102 {
+            let Root::Item {
+                items: mut rows, ..
+            } = item(id, shape.clone())
+            else {
+                unreachable!()
+            };
+            rows[0].template = 34517;
+            items.extend(rows);
+        }
+        let first = items[0].id;
+        let last = items[2].id;
+        let mut shapes = vec![shape; 3];
+        if trees {
+            // A failed placement is omitted from a successful tree receipt.
+            shapes[2] = Arc::new(
+                bace_physics::CollisionShape::prepare(
+                    vec![bace_physics::CollisionSphere {
+                        center: bace_geometry::Vec3::new(0., 0., 100.),
+                        radius: 100.,
+                    }],
+                    0.1,
+                    0.1,
+                )
+                .unwrap(),
+            );
+        }
+        let action = if trees {
+            GeneratorAction::AdmitItemTrees {
+                key,
+                roots: items.iter().map(|i| i.id).collect(),
+                items,
+                containers: vec![],
+                shapes: Some(shapes),
+            }
+        } else {
+            GeneratorAction::AdmitItems {
+                key,
+                items,
+                containers: vec![],
+                shapes: Some(shapes),
+            }
+        };
+        let mut stale = source.clone();
+        stale.identity.template = 34518;
+        let rejected = k.admit_generator_script_batch(1, vec![(first, stale)], action.clone());
+        assert_eq!(rejected.result, Err(G::Invalid));
+        assert!(!k.world.contains_identity(first));
+        assert!(!k.npcs.has_source(first));
+        let mut sources = vec![(first, source.clone())];
+        if trees {
+            sources.push((last, source.clone()));
+        }
+        let outcome = k.admit_generator_script_batch(2, sources, action);
+        assert_eq!(outcome.result, Ok(()));
+        if trees {
+            assert_eq!(outcome.admission.unwrap().failed_roots, vec![last]);
+        }
+        assert!(!k.npcs.has_source(last));
+        k.npcs.bind_admitted(first, source.identity).unwrap();
+        k.acknowledge_npc_recovery_ready(first).unwrap();
+        assert!(k.step_native_npcs().is_empty());
+        let note = k.take_npc_notification().unwrap();
+        assert_eq!(note.context.source, first);
+        assert_eq!(note.context.target, None);
+        assert!(matches!(note.operation,
+            NpcOperation::Text { kind: NpcTextKind::Local, text, .. } if text == MESSAGE
+        ));
+        assert!(k.step_native_npcs().is_empty());
+        assert!(k.take_npc_notification().is_none());
+    }
+}
+
+#[test]
+fn static_region_object_with_generation_script_has_no_generator_birth() {
+    // ACE WorldObject.EnterWorld:729 checks Generator != null.
+    let (_, world, _, geometry, _) = fixture::physical_fixture();
+    let mut k = Kernel::new(bace_world::World::default(), 16).unwrap();
+    let random = Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap());
+    k.configure_generators(random.clone(), 1000, true).unwrap();
+    k.seed_npc_ticket_epoch(2).unwrap();
+    k.configure_npc_services_without_catalogs(random, 1000)
+        .unwrap();
+    let actor = EntityId(0x7123_4001);
+    let source = generation_source(34517, 17, "A Door appears on the North wall.");
+    k.admit_generator_region(crate::PreparedGeneratorRegion {
+        landblock: 0x1234,
+        epoch: 1,
+        revision: 1,
+        geometry: world.geometry().unwrap().clone(),
+        roots: vec![crate::PreparedGeneratorRoot {
+            chest: None,
+            script: Some(source.clone()),
+            entity: actor,
+            location: bace_gameplay_api::GeneratorLocation {
+                cell: 0x12340100,
+                origin: [10., 10., 0.],
+                rotation: [0., 0., 0., 1.],
+            },
+            shape: geometry.shape,
+            authored_static: true,
+            authored_ethereal: false,
+            portal: None,
+            creature: None,
+            loadout: None,
+        }],
+        containers: vec![],
+        definitions: vec![],
+        templates: vec![],
+        creatures: vec![],
+    })
+    .unwrap();
+    k.npcs.bind_admitted(actor, source.identity).unwrap();
+    k.acknowledge_npc_recovery_ready(actor).unwrap();
+    assert!(k.step_native_npcs().is_empty());
+    k.tick += 300;
+    assert!(k.step_native_npcs().is_empty());
+    assert!(k.take_npc_notification().is_none());
 }
 
 #[test]

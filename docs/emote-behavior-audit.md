@@ -33,7 +33,7 @@ authored surface. They do not measure how often the affected scripts run.
 | 4 barber starts | [Paid barber service](barber-services.md) tested from prompt through one-shot finish and saved appearance in private UDP. |
 | 61 Portal sets | [Portal emotes](portal-emotes.md) tested over UDP for denial, successful Use and the post-teleport trigger. |
 | 36 Homesick sets | Simulation checks a single cue targeting the former enemy at the home leash. |
-| 14,233 HeartBeat, 754 Generation sets | Simulation checks idle intervals, motion state and fresh generated creature births. Static placements and item Generation remain open. |
+| 14,233 HeartBeat, 754 Generation sets | Simulation checks idle intervals, motion state and fresh creature and world item births. [Ordinary static placements have no Generation trigger](#idle-and-birth-triggers). |
 | 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | [Inventory receipts](interaction-emotes.md) cover ground, storage, hooks, delayed Academy popups, Color Puzzle, equipment quests and [equipment motion](equipment-force-motion.md). [Item speech](item-speech.md) has separate eligibility checks. |
 | 5 door Use sets | Successful activation gates local text. Front-side door and chest Talk goes privately to the user. Reset and contact motion do not replay the text. |
 
@@ -63,14 +63,32 @@ and spreads the initial checks over five seconds by actor ID. Inactive regions,
 dead actors, players, awake creatures, returning creatures and unfinished work
 cannot start idle scripts. Missed intervals do not accumulate.
 
-`WorldObject.cs` and `EmoteManager.OnGeneration` distinguish fresh creation
-from recovery. A newly staged generator creature has one targetless opportunity
-after admission. A rollback removes its source and restoring a checkpoint clears
-the birth flag. This does not promise exactly-once delivery across a crash.
-The simulation `kernel::npc::monster_emotes` fixtures check motion mismatch,
-the default and one-second cadences, disabling the timer, player and awake
-exclusion, recovery holds and a single birth. These are trigger tests.
-They do not verify every authored motion, subsequent action or client animation.
+Pinned ACE `Entity/GeneratorProfile.cs` lines 274–299 assigns the generator
+before choosing the spawn path. Specific, Scatter and Default call
+`EnterWorld` at lines 349, 388 and 425. Contain and Shop bypass it.
+`WorldObjects/WorldObject.cs` lines 718–730 requires a successful placement
+and a generator reference before calling `OnGeneration`. Ordinary static
+placements therefore stay silent. `WorldObjects/Managers/EmoteManager.cs`
+lines 1933–1935 supplies category 9 without a target.
+
+BetterACE arms the trigger once for a newly admitted creature or world
+item. It checks the script's template against the root before spawning
+and skips failed placements even in a partially successful batch.
+The trigger waits for recovery. Restoring a checkpoint cancels it.
+This does not promise exactly-once delivery across a crash.
+
+In ACE-World v0.9.295, all 58 portal templates with Generation sets
+appear in generator profiles. Arena 2 portal 34517 is the child of
+generator 71704 in row 23726. Its set 86999 contains action 192741,
+a LocalBroadcast (`EmoteManager.cs` lines 848–852).
+The simulation `kernel::generator_mixed` tests use this action to check
+the text, source, missing target and local channel on both item admission
+paths. They also check stale templates, failed placements, mixed creature
+and item batches, static admission and checkpoint suppression. The
+`kernel::npc::monster_emotes` fixtures check motion mismatch, the default
+and one-second cadences, disabling the timer, player and awake exclusion
+and recovery holds. Live portal activation, subsequent actions in other
+scripts and client playback remain unverified.
 
 ## Generated creature retirement
 
