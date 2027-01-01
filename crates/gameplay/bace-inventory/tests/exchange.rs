@@ -395,3 +395,51 @@ fn carried_object_limit_counts_contents_even_if_only_one_pack_slot_is_needed() {
     items.pop();
     assert!(gift(&items).is_ok());
 }
+
+// ACE 47edade3 Player_Inventory.RemoveItemForGive splits before it tests
+// itemWasEquipped. Player_Trade.FinalizeTrade dequips each offered whole item.
+#[test]
+fn worn_stack_only_leaves_the_wielder_on_whole_transfer() {
+    let mut arrows = item(10, 1, 0);
+    arrows.stack = 10;
+    arrows.valid_wield = 0x800000;
+    arrows.place = ItemPlace::Contained {
+        container: PARTIES[0],
+        slot: 0,
+        equipped: arrows.valid_wield,
+    };
+    let items = [arrows, item(11, 1, 0)];
+    let containers = [container(1, 1), container(2, 1)];
+    let view = InventoryView {
+        items: &items,
+        containers: &containers,
+    };
+    let source = &items[0];
+    let all = [view.exchange_offer(PARTIES[0], source.id, None).unwrap()];
+    let transfer = view.propose_exchange(PARTIES, [&all, &[]], None).unwrap();
+    assert_eq!(transfer.proposal.changes.len(), 1);
+    assert_eq!(
+        transfer.proposal.changes[0].after.place,
+        item(10, 2, 0).place
+    );
+    let part = [view.exchange_offer(PARTIES[0], source.id, Some(9)).unwrap()];
+    let mut fresh = item(0x80000010, 2, 0);
+    fresh.revision = 0;
+    fresh.stack = 9;
+    let transfer = view
+        .propose_exchange(PARTIES, [&part, &[]], Some(fresh.clone()))
+        .unwrap();
+    let after = |id| {
+        &transfer
+            .proposal
+            .changes
+            .iter()
+            .find(|c| c.after.id == id)
+            .unwrap()
+            .after
+    };
+    assert_eq!(after(source.id).place, source.place);
+    assert_eq!(after(source.id).stack, 1);
+    assert_eq!(after(fresh.id).place, fresh.place);
+    assert_eq!(transfer.transfers, [(fresh.id, PARTIES[0])]);
+}

@@ -2,11 +2,13 @@
 //! effects and placement are revalidated by simulation before saving.
 use super::*;
 mod preparation;
+mod speech;
 use bace_inventory::ItemPlace;
 use bace_simulation::{
     PlayerReadSnapshot, PlayerSnapshotOutcome, PlayerSnapshotRequest, PreparedEquipmentPhysical,
 };
 use bace_storage_codec::{ItemPlacementV2, ItemSaveV2};
+pub(super) use speech::attach_speeches;
 pub(super) struct EquipmentRuntime {
     approaching: bool,
     ground: Option<(
@@ -180,7 +182,8 @@ impl GameRuntime {
         &self,
         outcome: &PlayerSnapshotOutcome,
     ) -> bool {
-        self.inventory.carried.owns_capture(outcome)
+        self.inventory.exchange.owns_capture(outcome)
+            || self.inventory.carried.owns_capture(outcome)
             || self
                 .inventory
                 .lanes()
@@ -191,6 +194,10 @@ impl GameRuntime {
         outcome: PlayerSnapshotOutcome,
         unix: u64,
     ) -> Result<(), PlayerSnapshotOutcome> {
+        if self.inventory.exchange.owns_capture(&outcome) {
+            self.inventory.exchange.accept_capture(outcome, unix);
+            return Ok(());
+        }
         if self.inventory.carried.owns_capture(&outcome) {
             return self.inventory.carried.accept_capture(outcome, unix);
         }
@@ -319,38 +326,7 @@ impl GameRuntime {
                 *unix,
                 gear.ground.as_ref().map(|(_, s)| s),
             )?;
-            // The held item revision is stable across projection retries,
-            // including any unrelated character revision recapture.
-            let mut speeches = Vec::new();
-            for item in &evidence.items {
-                use bace_emotes::{ItemSpeech, ItemTrigger};
-                let trigger = match item.placement {
-                    ItemPlacementV2::World(_) | ItemPlacementV2::Contained { equipped: 0, .. } => {
-                        ItemTrigger::Wield
-                    }
-                    ItemPlacementV2::Contained { .. } => ItemTrigger::Unwield,
-                    _ => continue,
-                };
-                let source = &item.entity.state;
-                if !source.properties.emotes.iter().any(|s| {
-                    s.category == trigger as i32 && s.actions.first().is_some_and(|a| a.r#type == 8)
-                }) {
-                    continue;
-                }
-                let id = EntityId(item.entity.object_id);
-                let draw = |tag| {
-                    self.item_transition_draw(
-                        item.entity.mutation_revision,
-                        id,
-                        tag | trigger as u32,
-                    )
-                };
-                if let Some(speech) =
-                    ItemSpeech::select(source, trigger, draw(0x100)?, draw(0x200)?)
-                {
-                    speeches.push((id, speech));
-                }
-            }
+            let speeches = self.equipment_speeches(&evidence.items)?;
             let ground = gear.ground.clone();
             let evidence = Arc::new(evidence);
             let manifest = self.bootstrap.assets.clone();
@@ -492,31 +468,7 @@ impl GameRuntime {
                         &dat.spells,
                         &rows,
                     )?;
-                    for (id, speech) in speeches {
-                        let source = items
-                            .iter()
-                            .find(|i| i.entity.object_id == id.0)
-                            .ok_or("speech item missing")?;
-                        let cast = match speech.continuation {
-                            Some(bace_emotes::ItemContinuation::Cast(spell)) => {
-                                Some(crate::generator_enchantments::item_instant_cast(
-                                    context.actor,
-                                    id,
-                                    &source.entity.state,
-                                    &dat.spells,
-                                    &rows,
-                                    spell,
-                                )?)
-                            }
-                            _ => None,
-                        };
-                        effects
-                            .items
-                            .iter_mut()
-                            .find(|p| p.item == id)
-                            .ok_or("speech inputs missing")?
-                            .speech = Some((speech, cast));
-                    }
+                    attach_speeches(&mut effects, speeches, &items, &dat.spells, &rows)?;
                     let appearance = assets.prepare_entry_appearance(
                         &std::iter::once(&player.player.entity.state)
                             .chain(items.iter().map(|i| &i.entity.state))
@@ -674,6 +626,18 @@ impl GameRuntime {
             .and_then(|p| p.prepared.as_ref())
             .and_then(|p| p.equipment_dat.clone())
             .ok_or("equipment DAT closure missing")?;
+        let job = self.equipment_physical_job(work, snapshot, unix, dat)?;
+        lane.equipment.as_mut().expect("equipment owner").physical = Some(job);
+        Ok(())
+    }
+
+    pub(super) fn equipment_physical_job(
+        &self,
+        work: &crate::inventory_service::InventoryWork,
+        snapshot: &Arc<PlayerReadSnapshot>,
+        unix: u64,
+        dat: Arc<crate::player_assets::PreparedAvatarDat>,
+    ) -> Result<Job<Result<PreparedEquipmentPhysical, String>>, String> {
         let baseline = self
             .online_saves
             .baseline(work.binding.actor.0)
@@ -841,7 +805,7 @@ impl GameRuntime {
         let shapes = self.assets.projectile_shapes.clone();
         let manifest = self.bootstrap.assets.clone();
         let generation = self.bootstrap.pack.generation.clone();
-        lane.equipment.as_mut().expect("equipment owner").physical = Some(Box::pin(async move {
+        Ok(Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let registry = patch
                     .registry(actor)
@@ -965,7 +929,6 @@ impl GameRuntime {
             })
             .await
             .map_err(|e| format!("equipment physical cold preparation: {e}"))?
-        }));
-        Ok(())
+        }))
     }
 }

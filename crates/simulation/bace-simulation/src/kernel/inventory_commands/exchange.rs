@@ -1,9 +1,12 @@
 //! Session-fenced player gifts and negotiated trades. The shared placement
 //! journal owns the atomic write, the simulation owns offers and both bags.
+mod approach;
+mod dequip;
 mod feedback;
 mod ownership;
 use super::*;
 use crate::{ExchangeAction as A, ExchangeCommand, ExchangeDecision as D, ExchangeNotice as N};
+pub(super) use approach::GiftApproach;
 use bace_economy::trading::TradeError;
 use bace_inventory::{ExchangeOffer, InventoryView};
 pub(super) use ownership::Hold;
@@ -94,6 +97,18 @@ impl Kernel {
         } = command;
         let [actor, peer] = parties.map(|b| b.actor);
         let notice = |value| Ok(D::Notice(value));
+        let action = match action {
+            A::PrepareEffects { operation, inputs } => {
+                return self.prepare_exchange_effects(parties, operation, inputs);
+            }
+            A::PreparePhysical {
+                operation,
+                prepared,
+            } => {
+                return self.prepare_exchange_physical(parties, operation, prepared);
+            }
+            other => other,
+        };
         let settling = match &action {
             A::Commit(r) => Some(r.operation),
             A::Reject(id) => Some(*id),
@@ -111,6 +126,7 @@ impl Kernel {
                 return Err(E::OwnershipMismatch);
             }
             let trade = held.trade;
+            let mut motions = Vec::new();
             let outcome = if let A::Commit(receipt) = action {
                 self.confirm_inventory_committed_inner(&receipt)?;
                 let hold = self
@@ -118,7 +134,7 @@ impl Kernel {
                     .exchange_holds
                     .remove(&id)
                     .expect("validated exchange");
-                self.adopt_exchange_ownership(hold);
+                motions = self.adopt_exchange_ownership(hold);
                 N::Committed
             } else {
                 self.reject_inventory_inner(id)?;
@@ -131,7 +147,11 @@ impl Kernel {
                     .reset(parties)
                     .expect("held trade validated");
             }
-            return notice(outcome);
+            return if motions.is_empty() {
+                notice(outcome)
+            } else {
+                Ok(D::Committed { motions })
+            };
         }
         if self
             .inventory_commands
@@ -150,6 +170,10 @@ impl Kernel {
             return notice(N::Closed);
         }
         let is_gift = matches!(action, A::Give { .. });
+        if let A::Give { item, amount, .. } = action {
+            // The original sequence was authenticated before starting movement.
+            self.consume_gift_approach(parties, sequence, item, amount)?;
+        }
         let request = matches!(action, A::Open | A::Give { .. });
         if !request && !self.inventory_commands.trades.paired(parties) {
             return Err(E::NotBound);
@@ -185,7 +209,7 @@ impl Kernel {
                     N::Closed
                 });
             }
-            if matches!(action, A::Open)
+            if request
                 && valid
                 && let Some(id) = olthoi
             {
@@ -203,17 +227,19 @@ impl Kernel {
             return notice(N::Unchanged);
         }
         let [sender, recipient] = parties;
-        self.characters
-            .authorize(
-                bace_gameplay_api::ActionContext {
-                    account: sender.account,
-                    session: sender.session,
-                    actor,
-                    sequence,
-                },
-                true,
-            )
-            .map_err(|_| E::StaleSequence)?;
+        if !is_gift {
+            self.characters
+                .authorize(
+                    bace_gameplay_api::ActionContext {
+                        account: sender.account,
+                        session: sender.session,
+                        actor,
+                        sequence,
+                    },
+                    true,
+                )
+                .map_err(|_| E::StaleSequence)?;
+        }
         // ACE Player_Trade.cs:121–143 clears both confirmations even when
         // the named item is absent. Busy and failed previews are refusals too.
         if matches!(action, A::Add(_) | A::RefuseAdd) {
@@ -375,10 +401,19 @@ impl Kernel {
         let result = view
             .propose_exchange([actor, peer], [&offers[0], &offers[1]], fresh)
             .and_then(|plan| {
-                let hold = self.prepare_exchange_ownership(parties, !is_gift, &plan.transfers)?;
+                let mut hold =
+                    self.prepare_exchange_ownership(parties, !is_gift, &plan.transfers)?;
                 let operation = self
                     .stage_inventory(actor, |inventory| inventory.reserve(actor, plan.proposal))?;
-                self.inventory.claim(operation)?;
+                if let Err(error) = self.inventory.claim(operation).and_then(|_| {
+                    hold.dequips =
+                        self.reserve_exchange_dequips(parties, operation, &plan.transfers)?;
+                    Ok(())
+                }) {
+                    self.reject_inventory_inner(operation)?;
+                    return Err(error);
+                }
+                let wearers = hold.wearers();
                 self.inventory_commands
                     .exchange_holds
                     .insert(operation, hold);
@@ -391,6 +426,7 @@ impl Kernel {
                     ticket,
                     transfers: plan.transfers,
                     burden: plan.burden,
+                    wearers,
                 })
             });
         if let Err(error) = &result

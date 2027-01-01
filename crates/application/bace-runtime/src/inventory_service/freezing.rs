@@ -4,17 +4,26 @@ use crate::game_inventory::{InventoryFreezeInput, freeze_generated_inventory, fr
 use bace_content::Position;
 use bace_storage_codec::{ItemPlacementV2, ItemSaveV5};
 use std::collections::{BTreeMap, BTreeSet};
-pub(super) fn freeze(
+/// Freeze one actor's captured rows. An exchange joins both actors' rows
+/// under its original placement proposal and a single durable operation ID.
+pub(crate) fn freeze_participant(
     work: &InventoryWork,
     snapshot: &PlayerReadSnapshot,
     unix: u64,
     online: &OnlinePlayerSaveService,
-) -> Result<PendingPlacementSave, String> {
+    positions: &BTreeMap<u32, Position>,
+) -> Result<
+    (
+        Vec<crate::game_inventory::FrozenInventoryItem>,
+        Vec<SaveSnapshot>,
+    ),
+    String,
+> {
     let p = &work.operation;
     if snapshot.binding() != work.binding {
         return Err("inventory snapshot binding mismatch".into());
     }
-    let (baseline, version, lease) = online
+    let (baseline, version, _) = online
         .baseline(work.binding.actor.0)
         .ok_or("inventory player baseline missing")?;
     let mut player = crate::player_saves::freeze_player_operation_baseline(
@@ -57,25 +66,6 @@ pub(super) fn freeze(
         }
         _ => {}
     }
-    let positions: BTreeMap<_, _> = p
-        .positions
-        .iter()
-        .map(|(id, p)| {
-            (
-                id.0,
-                Position {
-                    obj_cell_id: p.cell,
-                    position_x: p.origin[0],
-                    position_y: p.origin[1],
-                    position_z: p.origin[2],
-                    rotation_w: p.rotation[3],
-                    rotation_x: p.rotation[0],
-                    rotation_y: p.rotation[1],
-                    rotation_z: p.rotation[2],
-                },
-            )
-        })
-        .collect();
     for change in &p.ticket.proposal.changes {
         let source = items
             .iter_mut()
@@ -390,6 +380,40 @@ pub(super) fn freeze(
             bytes: player.encode().map_err(|e| e.to_string())?,
         });
     }
+    Ok((items, extra))
+}
+
+pub(super) fn freeze(
+    work: &InventoryWork,
+    snapshot: &PlayerReadSnapshot,
+    unix: u64,
+    online: &OnlinePlayerSaveService,
+) -> Result<PendingPlacementSave, String> {
+    let p = &work.operation;
+    let lease = online
+        .baseline(work.binding.actor.0)
+        .ok_or("inventory player baseline missing")?
+        .2;
+    let positions: BTreeMap<_, _> = p
+        .positions
+        .iter()
+        .map(|(id, p)| {
+            (
+                id.0,
+                Position {
+                    obj_cell_id: p.cell,
+                    position_x: p.origin[0],
+                    position_y: p.origin[1],
+                    position_z: p.origin[2],
+                    rotation_w: p.rotation[3],
+                    rotation_x: p.rotation[0],
+                    rotation_y: p.rotation[1],
+                    rotation_z: p.rotation[2],
+                },
+            )
+        })
+        .collect();
+    let (items, extra) = freeze_participant(work, snapshot, unix, online, &positions)?;
     let operation_id = format!(
         "inventory:{}:{}:{}",
         work.world_epoch, work.binding.actor.0, p.ticket.operation

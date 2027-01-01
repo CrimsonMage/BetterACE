@@ -35,6 +35,7 @@ pub(super) struct InventoryCommands {
     writing: std::collections::BTreeSet<u64>,
     trades: bace_economy::trading::Trades,
     exchange_holds: BTreeMap<u64, exchange::Hold>,
+    gift_approaches: VecDeque<exchange::GiftApproach>,
     pending: BTreeMap<u64, InventoryOperation>,
     equipment: BTreeMap<u64, (std::sync::Arc<crate::PreparedEquipmentPhysical>, u16)>,
     equipment_stances: BTreeMap<u64, EquipmentStance>,
@@ -58,6 +59,7 @@ impl InventoryCommands {
         Self {
             trades: Default::default(),
             exchange_holds: BTreeMap::new(),
+            gift_approaches: VecDeque::new(),
             writing: Default::default(),
             pending: BTreeMap::new(),
             equipment: BTreeMap::new(),
@@ -90,6 +92,11 @@ impl Kernel {
     }
     pub fn has_inventory_command_state(&self) -> bool {
         !self.inventory_commands.exchange_holds.is_empty()
+            || self
+                .inventory_commands
+                .gift_approaches
+                .iter()
+                .any(|g| g.pending())
             || !self.inventory_commands.writing.is_empty()
             || !self.inventory_commands.live.is_empty()
             || !self.inventory_commands.equipment_stances.is_empty()
@@ -107,6 +114,13 @@ impl Kernel {
         let correlation = command.correlation;
         let result = if !command.valid_bounds() {
             Err(E::InvalidState)
+        } else if let InventoryCommandKind::Exchange(request) = &command.kind
+            && let Some(result) = self.begin_gift_command(correlation, request)
+        {
+            match result {
+                Ok(()) => return Ok(()), // One terminal reply from step_gift_approaches.
+                Err(error) => Err(error),
+            }
         } else {
             self.apply_inventory_command(correlation, command.kind)
         };
@@ -533,6 +547,12 @@ impl Kernel {
         operation: u64,
         revision: u64,
     ) -> bool {
+        if let Some(hold) = self.inventory_commands.exchange_holds.get(&operation) {
+            return hold.owns_capture(binding, revision)
+                && self.characters.equipment_operation(binding.actor) == Some(operation)
+                && self.inventory.pending_ticket(operation).is_some()
+                && self.inventory.reserved(binding.actor);
+        }
         self.inventory_commands
             .pending
             .get(&operation)

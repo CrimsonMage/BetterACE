@@ -100,6 +100,17 @@ impl GameRuntime {
         let Some(category) = selected else {
             return Ok(Vec::new());
         };
+        self.item_broadcasts(operation, item, source, category, limits)
+    }
+
+    pub(in crate::game_runtime::inventory) fn item_broadcasts(
+        &self,
+        operation: &bace_simulation::InventoryOperation,
+        item: EntityId,
+        source: &bace_content::WeenieV1,
+        category: u32,
+        limits: &mut BatchLimits,
+    ) -> Result<Vec<ReplicationMessage>, String> {
         let draw = self.item_transition_draw(operation.ticket.operation, item, category)?;
         let mut result = Vec::new();
         let branch = operation

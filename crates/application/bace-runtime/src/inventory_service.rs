@@ -3,6 +3,7 @@
 mod corpse;
 mod equipment;
 mod freezing;
+pub(crate) use freezing::freeze_participant;
 mod output;
 mod preparation;
 use crate::{

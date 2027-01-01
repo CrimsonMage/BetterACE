@@ -53,6 +53,18 @@ impl Kernel {
         proposal: &InventoryProposal,
         inputs: &PreparedEquipmentEffectInputs,
     ) -> Result<EquipmentEffectsPatch, E> {
+        self.equipment_effects_for_placement(actor, proposal, inputs, false)
+    }
+
+    /// During direct transfer, the same receipt rehomes the updated metadata
+    /// after deactivation. A regular off-player move retires it instead.
+    pub(super) fn equipment_effects_for_placement(
+        &self,
+        actor: EntityId,
+        proposal: &InventoryProposal,
+        inputs: &PreparedEquipmentEffectInputs,
+        transfer: bool,
+    ) -> Result<EquipmentEffectsPatch, E> {
         if inputs.actor != actor
             || inputs.items.len() > 128
             || proposal.changes.len() > 128
@@ -239,6 +251,19 @@ impl Kernel {
             let old = before.map_or(0, |item| location(item, actor));
             let new = location(&change.after, actor);
             if (old == 0) == (new == 0) {
+                // ACE RemoveItemForGive adjusts a partial stack in place.
+                // Fence the retained object's XP without reactivating gear.
+                if transfer && old != 0 {
+                    let mut after = prepared.get(&id).ok_or(E::InvalidState)?.experience.clone();
+                    if let Some(xp) = &mut after.experience {
+                        xp.revision = change.after.revision;
+                    }
+                    patch.item_experience.push(EquipmentItemExperienceChange {
+                        item: id,
+                        before: self.item_experience.items.get(&id).cloned(),
+                        after: Some(after),
+                    });
+                }
                 continue;
             }
             let input = prepared.get(&id).ok_or(E::InvalidState)?;
@@ -271,7 +296,7 @@ impl Kernel {
                     patch.item_broadcasts.push(text);
                 }
             }
-            let mut metadata = owned_after.then(|| input.experience.clone());
+            let mut metadata = (owned_after || transfer).then(|| input.experience.clone());
             if let Some(metadata) = &mut metadata {
                 if let Some(xp) = &mut metadata.experience {
                     xp.revision = change.after.revision;

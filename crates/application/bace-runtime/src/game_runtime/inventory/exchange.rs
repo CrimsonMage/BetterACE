@@ -9,7 +9,9 @@ use bace_simulation::{
 use bace_wire::{InventoryAction as Input, opcode::GameActionType as Op};
 use std::time::Instant;
 
+mod approach;
 mod contents;
+mod gear;
 mod output;
 mod save;
 
@@ -39,19 +41,24 @@ struct Window {
 #[derive(Default)]
 pub(super) struct Runtime {
     windows: VecDeque<Window>,
+    approaches: BTreeMap<u64, approach::Gift>,
     pending: Option<Box<Work>>,
 }
 
 impl Runtime {
     pub(super) fn active(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || !self.approaches.is_empty()
     }
     pub(super) fn contains(&self, key: SessionKey) -> bool {
         self.pending
             .as_ref()
             .is_some_and(|p| p.pair.keys.contains(&key))
+            || self.approaches.values().any(|g| g.sender() == key)
     }
     pub(super) fn route(&mut self, outcome: &InventoryOutcome) -> bool {
+        if let Some(gift) = self.approaches.get_mut(&outcome.correlation) {
+            return gift.route(outcome);
+        }
         if let Some(w) = self.pending.as_mut()
             && w.awaiting
             && w.correlation == outcome.correlation
@@ -88,6 +95,7 @@ struct Work {
     outcome: Option<Result<InventoryDecision, InventoryRejection>>,
     reserved: bool,
     settling: bool,
+    gear: Option<Box<gear::Gear>>,
     settlement: Option<Box<Settlement>>,
     notice: Option<N>,
     refusal_text: Option<&'static str>,
@@ -118,6 +126,7 @@ impl Work {
             outcome: None,
             reserved: false,
             settling: false,
+            gear: None,
             settlement: None,
             notice: None,
             refusal_text: None,
@@ -218,12 +227,22 @@ impl GameRuntime {
             };
             w.pair.orient(key)
         };
-        if self.inventory.exchange.active()
+        if self.inventory.exchange.pending.is_some()
             || pair.keys.iter().any(|k| self.inventory_ingress_blocked(*k))
         {
             return Ok(I::Blocked);
         }
         let mut work = Work::new(pair, message.sequence, action, self.token()?);
+        if let A::Give { item, amount, .. } = work.action {
+            return self.start_gift_approach(work, item, amount);
+        }
+        self.prepare_exchange_source(&mut work);
+        self.inventory.exchange.pending = Some(Box::new(work));
+        Ok(I::Accepted)
+    }
+    fn prepare_exchange_source(&self, work: &mut Work) {
+        let pair = work.pair;
+        let sender = pair.parties[0];
         if let A::Give { item, .. } | A::Add(item) = work.action {
             if let Some(source) = self.online_saves.inventory_baseline(sender.actor.0, item.0) {
                 let source = source.entity.state.clone();
@@ -243,7 +262,7 @@ impl GameRuntime {
                             actor: sender.actor,
                             account: sender.account,
                             session: sender.session,
-                            sequence: message.sequence,
+                            sequence: work.sequence,
                         };
                         let request = InventoryRequest::SplitToContainer {
                             item,
@@ -280,8 +299,6 @@ impl GameRuntime {
                 work.refuse_preparation();
             }
         }
-        self.inventory.exchange.pending = Some(Box::new(work));
-        Ok(I::Accepted)
     }
 }
 
@@ -296,6 +313,7 @@ impl GameRuntime {
         }) && self.players.entered(pair.parties[i].actor)
     }
     pub(super) fn poll_exchange(&mut self) -> Result<(), String> {
+        self.poll_gift_approaches()?;
         let mut work = if let Some(work) = self.inventory.exchange.pending.take() {
             work
         } else {
@@ -346,7 +364,32 @@ impl GameRuntime {
             match outcome {
                 Ok(InventoryDecision::Exchange(decision)) => match *decision {
                     D::Notice(n) => w.notice = Some(n),
+                    D::Committed { motions } => {
+                        w.gear.as_mut().ok_or("unexpected exchange motion")?.motions = motions;
+                        w.notice = Some(N::Committed);
+                    }
+                    D::Effects(operations) => {
+                        let gear = w.gear.as_mut().ok_or("unexpected exchange effects")?;
+                        if let Err(reason) = self.prepare_exchange_physical(gear, operations) {
+                            self.reject_exchange_gear(w, reason);
+                        }
+                    }
+                    D::Prepared(operations) => match self.finish_exchange_physical(w, operations) {
+                        Ok(settlement) => w.settlement = Some(Box::new(settlement)),
+                        Err(reason) => self.reject_exchange_gear(w, reason),
+                    },
                     D::Pending {
+                        ticket,
+                        transfers,
+                        burden,
+                        wearers,
+                    } if !wearers.is_empty() => {
+                        w.gear = Some(Box::new(gear::Gear::new(
+                            ticket, transfers, burden, wearers,
+                        )));
+                    }
+                    D::Pending {
+                        wearers: _,
                         ticket,
                         transfers,
                         burden,
@@ -362,6 +405,9 @@ impl GameRuntime {
                         }
                     }
                 },
+                Err(e) if !w.settling && w.gear.is_some() => {
+                    self.reject_exchange_gear(w, format!("{e:?}"))
+                }
                 Err(e) if !w.settling => {
                     self.diagnostic("warn", "game.exchange_rejected", &format!("{e:?}"));
                     w.notice = Some(match e {
@@ -381,6 +427,27 @@ impl GameRuntime {
                                 _ => None,
                             };
                             N::Refused(bace_wire::WeenieError::AttunedItem as u32)
+                        }
+                        InventoryRejection::InvalidCount if matches!(w.action, A::Give { .. }) => {
+                            w.refusal_text = Some("Give amount not valid!");
+                            N::Refused(0)
+                        }
+                        InventoryRejection::MissingItem | InventoryRejection::OwnershipMismatch
+                            if matches!(w.action, A::Give { .. }) =>
+                        {
+                            w.refusal_text = Some("Item not found!");
+                            N::Refused(0)
+                        }
+                        InventoryRejection::TradeReserved if matches!(w.action, A::Give { .. }) => {
+                            N::Refused(0x453)
+                        }
+                        InventoryRejection::OutOfRange
+                        | InventoryRejection::Obstructed
+                        | InventoryRejection::MissingGeometry
+                        | InventoryRejection::StaleSnapshot
+                            if matches!(w.action, A::Give { .. }) =>
+                        {
+                            N::Refused(bace_wire::WeenieError::ActionCancelled as u32)
                         }
                         InventoryRejection::OutOfRange | InventoryRejection::Obstructed => {
                             N::Refused(0x44e)
@@ -421,6 +488,17 @@ impl GameRuntime {
             }
             return self.project_exchange(w, n);
         }
+        if !w.settling
+            && w.settlement.is_none()
+            && w.request.is_none()
+            && let Some(gear) = w.gear.as_mut()
+        {
+            match self.poll_exchange_gear(w.pair, gear) {
+                Ok(None) => return Ok(false),
+                Ok(Some(action)) => w.request = Some(action),
+                Err(reason) => self.reject_exchange_gear(w, reason),
+            }
+        }
         if w.settlement.is_some() && !w.settling {
             let Some(action) = self.poll_exchange_save(w)? else {
                 return Ok(false);
@@ -432,7 +510,11 @@ impl GameRuntime {
             && !matches!(w.action, A::Close | A::Check)
             && (0..2).any(|i| !self.endpoint_online(w.pair, i))
         {
-            w.notice = Some(N::Refused(0x450));
+            if w.gear.is_some() {
+                self.reject_exchange_gear(w, "exchange endpoint disconnected".into());
+            } else {
+                w.notice = Some(N::Refused(0x450));
+            }
             return Ok(false);
         }
         if !w.reserved && matches!(w.action, A::Give { .. } | A::Accept) {
@@ -476,6 +558,13 @@ impl GameRuntime {
             }
         }
         Ok(false)
+    }
+    fn reject_exchange_gear(&mut self, w: &mut Work, reason: String) {
+        self.diagnostic("warn", "game.exchange_equipment", &reason);
+        w.request = Some(A::Reject(
+            w.gear.as_ref().expect("exchange gear").operation(),
+        ));
+        w.settling = true;
     }
     fn exchange_model(&self, w: &mut Work, p: cold::Prepared) -> Result<(), String> {
         let (A::Give { item, .. } | A::Add(item)) = w.action else {

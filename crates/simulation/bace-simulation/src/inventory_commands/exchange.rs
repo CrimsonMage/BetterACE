@@ -14,6 +14,13 @@ pub struct ExchangeCommand {
 
 #[derive(Clone, Debug)]
 pub enum ExchangeAction {
+    /// Before any placement save, approach the bound player and retain the
+    /// authorized item revision through the callback.
+    ApproachGift {
+        item: EntityId,
+        amount: u32,
+    },
+    CancelGiftApproach,
     Give {
         item: EntityId,
         amount: u32,
@@ -29,6 +36,15 @@ pub enum ExchangeAction {
     Reset,
     Close,
     Check,
+    /// Cold source proof for each affected wearer, under one placement hold.
+    PrepareEffects {
+        operation: u64,
+        inputs: Vec<crate::PreparedEquipmentEffectInputs>,
+    },
+    PreparePhysical {
+        operation: u64,
+        prepared: Vec<crate::PreparedEquipmentPhysical>,
+    },
     Commit(InventoryReceipt),
     Reject(u64),
 }
@@ -38,6 +54,31 @@ impl ExchangeCommand {
         self.parties[0].actor != self.parties[1].actor
             && self.parties.iter().all(|b| b.actor.0 != 0)
             && match &self.action {
+                ExchangeAction::PrepareEffects { operation, inputs } => {
+                    *operation != 0
+                        && (1..=2).contains(&inputs.len())
+                        && inputs.iter().all(|p| {
+                            p.items.len() <= 64
+                                && p.items
+                                    .iter()
+                                    .all(|i| i.activations.len() <= 256 && i.removals.len() <= 256)
+                        })
+                }
+                ExchangeAction::PreparePhysical {
+                    operation,
+                    prepared,
+                } => {
+                    *operation != 0
+                        && (1..=2).contains(&prepared.len())
+                        && prepared.iter().all(|p| {
+                            p.motions.len() <= 128
+                                && p.locomotion_styles.len() <= 4
+                                && p.death_motions.len() <= 16
+                                && p.source.equipment.len() <= 64
+                                && p.source.qualities.len() <= 32768
+                                && p.item_scripts.len() <= 32
+                        })
+                }
                 ExchangeAction::Commit(r) => {
                     r.operation != 0 && (1..=1024).contains(&r.revisions.len())
                 }
@@ -70,6 +111,13 @@ pub enum ExchangeNotice {
 #[derive(Clone, Debug)]
 pub enum ExchangeDecision {
     Notice(ExchangeNotice),
+    Committed {
+        motions: Vec<crate::InventoryMotion>,
+    },
+    /// Filtered views of the original placement. These never authorize a
+    /// separate bag move or persistence operation.
+    Effects(Vec<crate::InventoryOperation>),
+    Prepared(Vec<crate::InventoryOperation>),
     Pending {
         ticket: InventoryTicket,
         /// Exact (item, former actor) pairs in offer order. A bag is
@@ -77,5 +125,6 @@ pub enum ExchangeDecision {
         /// Unrelated slot shifts are carried only by the ticket.
         transfers: Vec<(EntityId, EntityId)>,
         burden: [u64; 2],
+        wearers: Vec<(EntityId, u64)>,
     },
 }

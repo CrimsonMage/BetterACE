@@ -52,7 +52,11 @@ impl InventoryView<'_> {
             if member.active_pet {
                 return Err(E::ActivePet);
             }
-            if !matches!(member.place, ItemPlace::Contained { equipped: 0, .. }) {
+            // Player_Trade.cs:130–138,237–254 and Player_Inventory.cs:3555–3606
+            // allow a worn root. Only the actor can be its direct wielder.
+            if !matches!(member.place, ItemPlace::Contained { container, equipped, .. }
+                if equipped == 0 || (member.id == id && container == actor))
+            {
                 return Err(E::OwnershipMismatch);
             }
             if member.trade_reserved {

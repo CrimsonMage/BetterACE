@@ -1,6 +1,6 @@
 //! Atomic cold publication of validated spell, formula, target and shape indexes.
 use super::*;
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PreparedMagicDefinition {
     pub spell: PreparedMagicSpell,
     pub mana_modifier: u32,
@@ -14,6 +14,42 @@ pub struct PreparedMagicDefinition {
 pub struct PreparedMagicAssetBatch {
     pub definitions: Vec<PreparedMagicDefinition>,
     pub projectile_shapes: Vec<(u32, Arc<bace_physics::CollisionShape>)>,
+}
+impl PreparedMagicAssetBatch {
+    /// Both sides of a trade may retain the same proc. Validate shared
+    /// definitions before publishing either player's immutable assets.
+    pub(crate) fn join_equipment<'a>(
+        batches: impl IntoIterator<Item = &'a Self>,
+    ) -> Result<Self, CastRejection> {
+        let mut definitions = BTreeMap::new();
+        let mut shapes = BTreeMap::new();
+        for batch in batches {
+            for entry in &batch.definitions {
+                if let Some(old) = definitions.insert(entry.spell.spell.id, entry)
+                    && old != entry
+                {
+                    return Err(CastRejection::InvalidState);
+                }
+            }
+            for (id, shape) in &batch.projectile_shapes {
+                if let Some(old) = shapes.insert(*id, shape)
+                    && !actor_program::same_shape(old, shape)
+                {
+                    return Err(CastRejection::InvalidState);
+                }
+            }
+            if definitions.len() > 64 || shapes.len() > 64 {
+                return Err(CastRejection::Capacity);
+            }
+        }
+        Ok(Self {
+            definitions: definitions.into_values().cloned().collect(),
+            projectile_shapes: shapes
+                .into_iter()
+                .map(|(id, shape)| (id, shape.clone()))
+                .collect(),
+        })
+    }
 }
 impl Magic {
     pub(crate) fn register_asset_batch(

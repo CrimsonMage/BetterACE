@@ -21,7 +21,12 @@ impl GameRuntime {
                 if self.network_output.len() >= self.limits.messages {
                     return Ok(false);
                 }
-                self.exchange_batch(w, n, i)?;
+                if n == N::Committed && w.gear.is_some() && !self.observer_room(1, 1024 * 1024) {
+                    return Ok(false);
+                }
+                if !self.exchange_batch(w, n, i)? {
+                    return Ok(false);
+                }
             }
             w.sent += 1;
         }
@@ -62,7 +67,7 @@ impl GameRuntime {
         }
         Ok(true)
     }
-    fn exchange_batch(&mut self, w: &Work, n: N, i: usize) -> Result<(), String> {
+    fn exchange_batch(&mut self, w: &Work, n: N, i: usize) -> Result<bool, String> {
         let key = w.pair.keys[i];
         let binding = w.pair.parties[i];
         let who = w.pair.ids()[0];
@@ -70,6 +75,13 @@ impl GameRuntime {
         let mut additions = Vec::new();
         let mut deletions = Vec::new();
         let mut steps = Vec::new();
+        let mut public = Vec::new();
+        let mut motion = None;
+        let max = self.limits.message_bytes;
+        let mut limits = batch_limits(max);
+        let mut broadcasts = Vec::new();
+        let gear_messages;
+        let visibility;
         let created;
         let chat;
         if let Some(text) = w.refusal_text {
@@ -124,6 +136,19 @@ impl GameRuntime {
                 }));
             }
             N::Accepted => {}
+            N::Olthoi(_) if matches!(w.action, A::Give { .. }) => {
+                // ACE Player_Inventory.cs:3281–3285, sender only.
+                let A::Give { item, .. } = w.action else {
+                    unreachable!()
+                };
+                steps.push(P::Social(bace_wire::SocialEvent::Transient(
+                    "Olthoi cannot trade items with other players!",
+                )));
+                steps.push(P::Event(Event::SaveFailed {
+                    item_id: item.0,
+                    error: 0,
+                }));
+            }
             N::Olthoi(id) => {
                 // Player_Trade.cs:32–45, initiator only.
                 steps.push(if id == me {
@@ -147,7 +172,7 @@ impl GameRuntime {
             | N::NoSlots(_) => {
                 if let A::Give { item, .. } = w.action {
                     if i == 1 {
-                        return Ok(());
+                        return Ok(true);
                     }
                     steps.push(P::Event(Event::SaveFailed {
                         item_id: item.0,
@@ -180,7 +205,9 @@ impl GameRuntime {
                         .find(|v| v.pair.keys.contains(&key))
                     {
                         for (&id, &viewer) in &window.previews {
-                            if viewer == key {
+                            // A visible child remains tracked on trade reset.
+                            if viewer == key && !self.online_saves.inventory_baseline(w.pair.ids()[1-i],id.0).is_some_and(|row|
+                                matches!(row.placement,bace_storage_codec::ItemPlacementV2::Contained{equipped,..} if equipped & 0x0370_0000 != 0)) {
                                 additions.push(id);
                                 steps.push(P::Delete(id));
                                 deletions.push(id);
@@ -203,6 +230,70 @@ impl GameRuntime {
             N::Committed => {
                 let s = w.settlement.as_ref().ok_or("missing exchange completion")?;
                 let gift = matches!(w.action, A::Give { .. });
+                // Player_Inventory.cs:396–450, Creature_Equipment.cs:430–459.
+                // A partial gift has no Unwield transition. Replace its retained
+                // child description without publishing a removal.
+                let mut unwielded = std::collections::BTreeSet::new();
+                if let Some(gear) = w.gear.as_ref()
+                    && let Some(wearer) = gear
+                        .wearers
+                        .iter()
+                        .find(|p| p.snapshot.binding() == binding)
+                {
+                    let op = &wearer
+                        .work
+                        .as_ref()
+                        .ok_or("missing accepted exchange equipment")?
+                        .operation;
+                    visibility =
+                        self.equipment_visibility_for(op, key, None, &wearer.sources.appearance)?;
+                    match self
+                        .visibility
+                        .service
+                        .replace_equipment_blueprint(&visibility)
+                    {
+                        Ok(()) => {}
+                        Err(crate::visibility_service::VisibilityServiceError::Capacity) => {
+                            return Ok(false);
+                        }
+                        Err(e) => return Err(format!("exchange appearance: {e:?}")),
+                    }
+                    for (id, _, trigger) in op.equipment_triggers() {
+                        if trigger != bace_emotes::ItemTrigger::Unwield {
+                            return Err("unexpected exchange trigger".into());
+                        }
+                        let location = op
+                            .ticket
+                            .proposal
+                            .changes
+                            .iter()
+                            .find(|c| c.after.id == id)
+                            .and_then(|c| c.before.as_ref())
+                            .and_then(|before| match before.place {
+                                bace_inventory::ItemPlace::Contained { equipped, .. } => {
+                                    Some(equipped)
+                                }
+                                _ => None,
+                            })
+                            .ok_or("missing exchange wield location")?;
+                        let saved = self
+                            .online_saves
+                            .inventory_baseline(w.pair.ids()[1 - i], id.0)
+                            .ok_or("missing transferred equipment")?;
+                        broadcasts.extend(self.item_broadcasts(
+                            op,
+                            id,
+                            &saved.entity.state,
+                            trigger as u32,
+                            &mut limits,
+                        )?);
+                        unwielded.insert(id);
+                        unwield(&mut steps, &mut public, me, id, location, &visibility.model);
+                    }
+                    gear_messages = self.equipment_messages(op, &wearer.sources.dat)?;
+                    gear_messages.append(op, 0, &mut steps)?;
+                    motion = gear.motions.iter().find(|m| m.actor == me).copied();
+                }
                 let moved = s.transfers.first().ok_or("empty exchange")?.0;
                 if gift && i == 1 && s.contents.is_none() {
                     created = self.exchange_description(w, me.0, moved)?;
@@ -268,10 +359,14 @@ impl GameRuntime {
                         });
                     } else {
                         if gift {
-                            steps.push(P::Remove(id));
+                            if !unwielded.contains(&id) {
+                                steps.push(P::Remove(id));
+                            }
                             gift_root = Some((id, put));
                         } else {
-                            steps.push(P::Container { item: id, value: 0 });
+                            if !unwielded.contains(&id) {
+                                steps.push(P::Container { item: id, value: 0 });
+                            }
                             steps.push(P::Delete(id));
                         }
                         deletions.push(id);
@@ -348,7 +443,7 @@ impl GameRuntime {
                     steps.push(P::Event(Event::ResetTrade { who: me.0 }));
                 }
             }
-            N::Unchanged => return Ok(()),
+            N::Unchanged => return Ok(true),
         }
         let replica = self
             .players
@@ -363,17 +458,21 @@ impl GameRuntime {
         {
             return Err("duplicate exchange description".into());
         }
+        let mut candidate = motion.map(|_| replica.properties.proposal_copy());
+        let motion = motion
+            .zip(candidate.as_mut())
+            .map(|(m, p)| super::super::equipment_output::project_force_motion(m, p, &mut limits))
+            .transpose()?;
         for &id in &additions {
             replica.item_properties.insert(id, sequences()?);
         }
-        let max = self.limits.message_bytes;
         let result = replica.events.project_inventory_with_actor(
             binding,
             &steps,
             &mut replica.item_properties,
-            Some(&mut replica.properties),
+            Some(candidate.as_mut().unwrap_or(&mut replica.properties)),
             object_limits(max),
-            batch_limits(max),
+            limits,
         );
         let batch = match result {
             Ok(batch) => batch,
@@ -384,8 +483,19 @@ impl GameRuntime {
                 return Err(format!("exchange projection: {e:?}"));
             }
         };
+        if let Some(candidate) = candidate {
+            replica.properties = candidate;
+        }
         for id in deletions {
             replica.item_properties.remove(&id);
+        }
+        let observers = public
+            .into_iter()
+            .map(|index| batch.messages[index].clone())
+            .chain(motion.iter().cloned())
+            .collect::<Vec<_>>();
+        if !observers.is_empty() {
+            self.retain_observer_messages(vec![(me, observers)])?;
         }
         self.network_output
             .push_back(NetworkCommand::SendOrderedBatch {
@@ -393,10 +503,12 @@ impl GameRuntime {
                 messages: batch
                     .messages
                     .into_iter()
+                    .chain(motion)
+                    .chain(broadcasts)
                     .map(|m| (m.queue, m.bytes))
                     .collect(),
             });
-        Ok(())
+        Ok(true)
     }
     fn exchange_description(
         &self,
@@ -409,12 +521,31 @@ impl GameRuntime {
             .inventory_baseline(owner, item.0)
             .ok_or("missing exchange item")?;
         let model = w.model.clone().ok_or("missing exchange model")?;
-        crate::player_entry::prepare_entry_object(
-            item.0,
-            &saved.entity.state,
-            model,
-            committed_state(saved, &sequences()?)?,
-        )
+        // Player_Trade.cs:166 tracks the offered object at its actual
+        // placement. Trade windows require peace, so ammo has no parent.
+        let state = match saved.placement {
+            bace_storage_codec::ItemPlacementV2::Contained {
+                container,
+                equipped,
+                ..
+            } if container == owner && equipped != 0 && matches!(w.action, A::Add(_)) => {
+                let (_, attachments) = crate::player_entry::prepare_entry_attachments(
+                    owner,
+                    &[(item.0, &saved.entity.state, equipped)],
+                    false,
+                )?;
+                let attachment = attachments.first().ok_or("missing trade attachment")?;
+                let mut state =
+                    super::super::output::contained_state(&saved.entity.state, &sequences()?);
+                state.parent = attachment.parent;
+                state.movement = Some(bace_wire::PhysicsMovement::AnimationFrame(
+                    attachment.placement,
+                ));
+                state
+            }
+            _ => committed_state(saved, &sequences()?)?,
+        };
+        crate::player_entry::prepare_entry_object(item.0, &saved.entity.state, model, state)
     }
 }
 
@@ -432,6 +563,41 @@ fn trade_failure_text(n: N, me: EntityId) -> Option<&'static str> {
         }
         _ => return None,
     })
+}
+
+fn unwield<'a>(
+    steps: &mut Vec<P<'a>>,
+    public: &mut Vec<usize>,
+    actor: EntityId,
+    item: EntityId,
+    location: u32,
+    model: &'a bace_wire::ObjectModel,
+) {
+    let sound = || {
+        P::Effect(bace_wire::CombatEffect::Sound {
+            object_id: actor.0,
+            sound_id: 0x8d,
+            volume: 1.0,
+        })
+    };
+    if location & 0x0370_0000 != 0 {
+        public.push(steps.len());
+        steps.push(sound());
+    }
+    public.push(steps.len());
+    steps.push(P::Appearance { item: actor, model });
+    steps.push(P::Property {
+        item,
+        property: 3,
+        value: PropertyValue::InstanceId(0),
+    });
+    steps.push(P::Property {
+        item,
+        property: 10,
+        value: PropertyValue::Int(0),
+    });
+    steps.push(P::Pickup(item));
+    steps.push(sound());
 }
 
 #[cfg(test)]

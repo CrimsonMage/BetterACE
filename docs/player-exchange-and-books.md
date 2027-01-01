@@ -7,9 +7,8 @@ HandleActionSetInscription), `WorldObjects/Player_Trade.cs`,
 `WorldObjects/Book.cs`, `WorldObjects/Player_Book.cs` and the corresponding
 `Network/GameEvent/Events/GameEventBook*Response.cs` serializers.
 `TradeManager.cpp` in the pinned GDLEnhanced checkout supplies the additional
-one metre surface-distance check. ACE's move-to approach remains unsupported.
-Players need to be in reach and have an unobstructed path when they give or
-negotiate.
+one metre surface-distance check. Give approaches the recipient.
+Both giving and negotiation require live reach and an unobstructed path.
 
 ## Ownership
 
@@ -34,7 +33,7 @@ marks offered inventory unavailable for conflicting operations. During final
 acceptance it rechecks each offered identity, revision and amount, and
 replaces those temporary flags with the complete placement reservation.
 Invalid ownership, attunement, active pets, forbidden quest items, duplicates,
-overburden and capacity violations reject the operation. Equipped items must be put away before transfer. Empty and loaded packs
+overburden and capacity violations reject the operation. Empty and loaded packs
 use the pack lane.
 
 The adapter holds a single bounded pending exchange. Trade-only descriptions
@@ -173,3 +172,30 @@ and the saved transfer. The simulation test
 checks a bag's slot and its children's weight on both sides. The runtime
 test `final_trade_failure_messages_address_the_blocked_party` checks the
 two forms of each message.
+
+## Walking and worn equipment
+
+ACE `Player_Inventory.cs` lines 3238–3257 and 3281–3285 move the giver and
+reject player gifts involving an Olthoi. BetterACE checks both sessions,
+the item revision, life, reach and the path again at arrival. Manual movement
+cancels the approach. Failed approaches never submit an inventory write.
+
+ACE `Player_Trade.cs` lines 130–166 and 237–254 and `Player_Inventory.cs`
+lines 3555–3606 allow worn items to be offered directly. A partial stack
+stays equipped and the recipient gets a new stack. The whole-item path
+uses `TryDequipObjectWithNetworking` lines 396–450 and
+`Creature_Equipment.cs` lines 430–459. BetterACE prepares each wearer's
+effects, remaining combat profile and appearance against the held revision.
+Both participants share the original placement transaction. A reset or a
+rejected save leaves the equipment in place.
+
+The inventory test `worn_stack_only_leaves_the_wielder_on_whole_transfer`
+covers nine of ten arrows. Simulation tests under
+`kernel/inventory_commands/exchange` cover cancellation under output
+pressure, partial-stack effects and rollback with two wearers. Run the
+authenticated runtime tests below individually with the accepted pack and
+approved DATs. Each fixture installs process-wide treasure tables.
+
+- `player_give_walks_to_recipient_and_manual_control_cancels_before_transfer`
+- `olthoi_gift_refusal_applies_to_sender_and_receiver`
+- `direct_equipped_give_then_equipped_trade_back`

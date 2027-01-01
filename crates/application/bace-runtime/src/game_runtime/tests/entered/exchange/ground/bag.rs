@@ -635,3 +635,6 @@ async fn gift_recipient_wields_packed_wand_then_reenters_with_donor_online() {
     .await;
     f.shutdown().await;
 }
+
+#[path = "bag/giving.rs"]
+mod giving;

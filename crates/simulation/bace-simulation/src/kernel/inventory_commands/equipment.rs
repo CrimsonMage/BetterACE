@@ -5,7 +5,7 @@ use bace_motion::{MotionDomain, MotionExecutionEvent, MotionToken};
 use bace_world::{VitalReservationDomain, VitalReservationToken};
 #[cfg(test)]
 mod tests;
-fn token(operation: u64) -> VitalReservationToken {
+pub(super) fn token(operation: u64) -> VitalReservationToken {
     VitalReservationToken {
         domain: VitalReservationDomain::Equipment,
         operation,
@@ -37,13 +37,17 @@ fn equipment_mode_after(
             0x100000 | 0x200000 | 0x2000000 => Some(2),
             _ => None,
         },
-        InventoryRequest::Move { .. } => match before_location {
-            0x800000 if mode == 4 => Some(1),
-            0x100000 | 0x200000 | 0x400000 | 0x1000000 | 0x2000000 => {
-                Some(if thrown { 4 } else { 2 })
-            }
-            _ => None,
-        },
+        InventoryRequest::Move { .. } => dequip_mode(before_location, mode, thrown),
+        _ => None,
+    }
+}
+pub(super) fn dequip_mode(before_location: u32, mode: u32, thrown: bool) -> Option<u32> {
+    if mode == 1 {
+        return None;
+    }
+    match before_location {
+        0x800000 if mode == 4 => Some(1),
+        0x100000 | 0x200000 | 0x400000 | 0x1000000 | 0x2000000 => Some(if thrown { 4 } else { 2 }),
         _ => None,
     }
 }
@@ -487,10 +491,29 @@ impl Kernel {
             .get(&operation)
             .ok_or(E::InvalidState)?
             .clone();
+        let epoch = self.prepare_equipment_candidate(&mut value, &prepared)?;
+        // Cache immutable semantics before the database write. This does not
+        // activate equipment and removes a post-commit shared-cache capacity race.
+        self.magic
+            .register_instant_batch(prepared.server_magic.clone())
+            .map_err(|_| E::InvalidState)?;
+        self.inventory_commands
+            .equipment
+            .insert(operation, (std::sync::Arc::new(prepared), epoch));
+        self.inventory_commands
+            .pending
+            .insert(operation, value.clone());
+        Ok(value)
+    }
+    pub(super) fn prepare_equipment_candidate(
+        &mut self,
+        value: &mut InventoryOperation,
+        prepared: &crate::PreparedEquipmentPhysical,
+    ) -> Result<u16, E> {
         if value.equipment_vitals.is_some() {
             return Err(E::InvalidState);
         }
-        let (_, vitals) = self.validate_equipment_candidate(&value, &prepared)?;
+        let (_, vitals) = self.validate_equipment_candidate(value, prepared)?;
         let epoch = self
             .world
             .body(value.binding.actor)
@@ -532,21 +555,11 @@ impl Kernel {
             ));
             value.item_scripts.clone_from(&prepared.item_scripts);
         }
-        // Cache immutable semantics before the database write. This does not
-        // activate equipment and removes a post-commit shared-cache capacity race.
-        self.magic
-            .register_instant_batch(prepared.server_magic.clone())
-            .map_err(|_| E::InvalidState)?;
         value.equipment_vitals = Some(vitals);
-        self.inventory_commands
-            .equipment
-            .insert(operation, (std::sync::Arc::new(prepared), epoch));
-        self.inventory_commands
-            .pending
-            .insert(operation, value.clone());
-        Ok(value)
+        Ok(epoch)
     }
-    fn validate_equipment_candidate(
+
+    pub(super) fn validate_equipment_candidate(
         &self,
         operation: &InventoryOperation,
         prepared: &crate::PreparedEquipmentPhysical,
@@ -794,6 +807,13 @@ impl Kernel {
         })
     }
     pub(in crate::kernel) fn preflight_inventory_equipment(&self, operation: u64) -> Result<(), E> {
+        if self
+            .inventory_commands
+            .exchange_holds
+            .contains_key(&operation)
+        {
+            return self.preflight_exchange_dequips(operation);
+        }
         let Some(value) = self
             .inventory_commands
             .pending
@@ -818,6 +838,14 @@ impl Kernel {
         operation: u64,
         committed: bool,
     ) {
+        if self
+            .inventory_commands
+            .exchange_holds
+            .contains_key(&operation)
+        {
+            self.finish_exchange_dequips(operation, committed);
+            return;
+        }
         let Some(value) = self
             .inventory_commands
             .pending
@@ -834,95 +862,107 @@ impl Kernel {
                 .equipment
                 .remove(&operation)
                 .expect("prepared equipment profile");
-            self.world
-                .replace_locomotion_styles(actor, prepared.locomotion_styles.clone())
-                .expect("held equipment style preflight");
-            self.world
-                .register_death_motions(actor, prepared.death_motions.clone())
-                .expect("held death program preflight");
-            let effects = value
-                .equipment
-                .as_ref()
-                .expect("equipment effect companion");
-            let vitals = value
-                .equipment_vitals
-                .as_ref()
-                .expect("prepared equipment vital companion");
-            let candidate = effects
-                .registry(actor)
-                .expect("validated equipment registry");
-            let registry = candidate
-                .as_ref()
-                .or_else(|| self.magic.registry(actor))
-                .expect("equipment wearer registry");
-            let values = super::super::skill_refresh::project_skills(
-                self.characters.get(actor).expect("held character"),
-                &prepared.skills,
-                Some(registry),
-            )
-            .expect("preflighted equipment skills");
-            let registry_revision = registry.revision();
-            self.adopt_equipment_effects(effects);
-            self.combat.adopt_equipment_replacement(
-                &prepared,
-                &values,
-                vitals.after_revision,
-                registry_revision,
-            );
-            if let Some(mode) = value.equipment_mode_after {
-                self.combat
-                    .adopt_equipment_mode(&mut self.world, actor, mode);
-            }
-            self.magic.adopt_equipment_profile(
-                actor,
-                prepared.magic_damage.clone(),
-                &values,
-                prepared.skills.shield,
-            );
-            if let Some(health) = vitals.gear_health {
-                let properties = self
-                    .world
-                    .properties_mut(actor)
-                    .expect("preflighted properties");
-                let change = properties
-                    .propose(
-                        bace_entity::PropertyFamily::Int,
-                        379,
-                        if health == 0 {
-                            None
-                        } else {
-                            Some(bace_entity::PropertyValue::Int(health as i32))
-                        },
-                    )
-                    .expect("preflighted gear health");
-                properties
-                    .adopt(change)
-                    .expect("held equipment property owner");
-            }
-            self.world.adopt_equipment_vitals(
-                actor,
-                token(operation),
-                vitals.before,
-                vitals.after,
-                vitals.maxima,
-            );
-            // These exact pools are represented by the committed character and
-            // gear rows. A routine pass must not invent another revision for the
-            // same mutation. Keep observed pose and any earlier dirty age intact.
-            let observed_vitals = [EntityVital::Health, EntityVital::Stamina, EntityVital::Mana]
-                .map(|v| self.world.vital(actor, v).ok());
-            if let Some(seen) = self.player_world_seen.get_mut(&actor) {
-                seen.vitals = observed_vitals;
-            }
-            self.vital_inputs
-                .insert(actor, prepared.vital_inputs.clone());
-            self.physical_refresh_dirty.remove(&actor);
-            self.locomotion_dirty.insert(actor);
+            self.adopt_equipment_candidate(&value, &prepared);
         } else {
             self.inventory_commands.equipment.remove(&operation);
         }
         self.characters
             .finish_equipment(actor, operation, committed);
         self.world.release_vitals(token(operation));
+    }
+
+    /// Shared by individual equipment moves and multi-owner transfers.
+    /// Release the vital token only after all participating owners adopt.
+    pub(super) fn adopt_equipment_candidate(
+        &mut self,
+        value: &InventoryOperation,
+        prepared: &crate::PreparedEquipmentPhysical,
+    ) {
+        let operation = value.ticket.operation;
+        let actor = value.binding.actor;
+        self.world
+            .replace_locomotion_styles(actor, prepared.locomotion_styles.clone())
+            .expect("held equipment style preflight");
+        self.world
+            .register_death_motions(actor, prepared.death_motions.clone())
+            .expect("held death program preflight");
+        let effects = value
+            .equipment
+            .as_ref()
+            .expect("equipment effect companion");
+        let vitals = value
+            .equipment_vitals
+            .as_ref()
+            .expect("prepared equipment vital companion");
+        let candidate = effects
+            .registry(actor)
+            .expect("validated equipment registry");
+        let registry = candidate
+            .as_ref()
+            .or_else(|| self.magic.registry(actor))
+            .expect("equipment wearer registry");
+        let values = super::super::skill_refresh::project_skills(
+            self.characters.get(actor).expect("held character"),
+            &prepared.skills,
+            Some(registry),
+        )
+        .expect("preflighted equipment skills");
+        let registry_revision = registry.revision();
+        self.adopt_equipment_effects(effects);
+        self.combat.adopt_equipment_replacement(
+            prepared,
+            &values,
+            vitals.after_revision,
+            registry_revision,
+        );
+        if let Some(mode) = value.equipment_mode_after {
+            self.combat
+                .adopt_equipment_mode(&mut self.world, actor, mode);
+        }
+        self.magic.adopt_equipment_profile(
+            actor,
+            prepared.magic_damage.clone(),
+            &values,
+            prepared.skills.shield,
+        );
+        if let Some(health) = vitals.gear_health {
+            let properties = self
+                .world
+                .properties_mut(actor)
+                .expect("preflighted properties");
+            let change = properties
+                .propose(
+                    bace_entity::PropertyFamily::Int,
+                    379,
+                    if health == 0 {
+                        None
+                    } else {
+                        Some(bace_entity::PropertyValue::Int(health as i32))
+                    },
+                )
+                .expect("preflighted gear health");
+            properties
+                .adopt(change)
+                .expect("held equipment property owner");
+        }
+        self.world.adopt_equipment_vitals(
+            actor,
+            token(operation),
+            vitals.before,
+            vitals.after,
+            vitals.maxima,
+        );
+        // These exact pools are represented by the committed character and
+        // gear rows. A routine pass must not invent another revision for the
+        // same mutation. Keep observed pose and any earlier dirty age intact.
+        let observed_vitals = [EntityVital::Health, EntityVital::Stamina, EntityVital::Mana]
+            .map(|v| self.world.vital(actor, v).ok());
+        if let Some(seen) = self.player_world_seen.get_mut(&actor) {
+            seen.vitals = observed_vitals;
+        }
+        self.vital_inputs
+            .insert(actor, prepared.vital_inputs.clone());
+        self.physical_refresh_dirty.remove(&actor);
+        self.locomotion_dirty.insert(actor);
     }
 }

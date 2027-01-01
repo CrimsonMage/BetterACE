@@ -7,6 +7,8 @@ pub(in crate::kernel::inventory_commands) struct Hold {
     pub(super) parties: [CharacterBinding; 2],
     pub(super) trade: bool,
     moves: Vec<MetadataMove>,
+    pub(super) motions: Vec<(EntityId, u16, u32)>,
+    pub(super) dequips: Vec<super::dequip::Dequip>,
 }
 
 struct MetadataMove {
@@ -82,10 +84,12 @@ impl Kernel {
             parties,
             trade,
             moves,
+            dequips: Vec::new(),
+            motions: Vec::new(),
         })
     }
 
-    pub(super) fn adopt_exchange_ownership(&mut self, hold: Hold) {
+    pub(super) fn adopt_exchange_ownership(&mut self, hold: Hold) -> Vec<crate::InventoryMotion> {
         for MetadataMove {
             item,
             from,
@@ -132,5 +136,11 @@ impl Kernel {
                     .insert(item, mana);
             }
         }
+        hold.motions
+            .into_iter()
+            .filter_map(|(actor, epoch, command)| {
+                self.apply_equipment_motion(actor, epoch, command)
+            })
+            .collect()
     }
 }

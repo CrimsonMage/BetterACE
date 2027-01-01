@@ -18,8 +18,28 @@ impl GameRuntime {
         let ids = w.pair.ids();
         let mut items = Vec::new();
         let mut leases = Vec::new();
+        let mut extra = Vec::new();
+        let wearers = w.gear.as_ref().map_or(&[][..], |g| g.wearers.as_slice());
         for id in ids {
-            items.extend(self.online_saves.inventory_baselines(id));
+            if let Some(wearer) = wearers.iter().find(|p| p.snapshot.binding().actor.0 == id) {
+                let (sources, rows) = crate::inventory_service::freeze_participant(
+                    wearer.work.as_ref().ok_or("missing prepared wearer")?,
+                    &wearer.snapshot,
+                    wearer.unix,
+                    &self.online_saves,
+                    &BTreeMap::new(),
+                )?;
+                items.extend(sources);
+                extra.extend(rows.into_iter().filter(|r| {
+                    !ticket
+                        .proposal
+                        .changes
+                        .iter()
+                        .any(|c| c.after.id.0 == r.object_id)
+                }));
+            } else {
+                items.extend(self.online_saves.inventory_baselines(id));
+            }
             leases.push(
                 self.online_saves
                     .baseline(id)
@@ -31,7 +51,9 @@ impl GameRuntime {
             let A::Give { item, .. } = w.action else {
                 return Err("unexpected fresh trade item".into());
             };
-            items.push(fresh.frozen.clone());
+            if wearers.is_empty() {
+                items.push(fresh.frozen.clone());
+            }
             crate::stack_factory::check_stack_bindings(&items, item, fresh.item.id)?;
         }
         let operation_id = format!(
@@ -40,14 +62,34 @@ impl GameRuntime {
             ids[0],
             ticket.operation
         );
-        let op = freeze_inventory(InventoryFreezeInput {
+        let positions = BTreeMap::new();
+        let input = InventoryFreezeInput {
             operation_id: &operation_id,
             proposal: &ticket.proposal,
-            items: &items,
-            other_snapshots: &[],
+            items: &[],
+            other_snapshots: &extra,
             leases: &leases,
             storage_views: &[],
-            admitted_positions: &BTreeMap::new(),
+            admitted_positions: &positions,
+        };
+        for wearer in wearers {
+            let patch = wearer
+                .work
+                .as_ref()
+                .and_then(|w| w.operation.equipment.as_ref())
+                .ok_or("missing exchange equipment patch")?;
+            items = crate::equipment_effects::equipment_freeze_items(
+                &InventoryFreezeInput {
+                    items: &items,
+                    ..input
+                },
+                patch,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let op = freeze_inventory(InventoryFreezeInput {
+            items: &items,
+            ..input
         })
         .map_err(|e| format!("exchange freeze: {e:?}"))?;
         let save = PendingPlacementSave::new(op)

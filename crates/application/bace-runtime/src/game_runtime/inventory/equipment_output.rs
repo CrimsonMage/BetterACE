@@ -10,7 +10,7 @@ mod tests;
 /// ACE EmoteManager.cs:871 and Entity/Motion.SetForwardCommand. Even
 /// YawnStretch is a forward command here. MotionState contains no action
 /// sequence and the default speed (1) is omitted.
-fn project_force_motion(
+pub(super) fn project_force_motion(
     motion: bace_simulation::InventoryMotion,
     properties: &mut bace_replication::Sequences,
     limits: &mut bace_replication::BatchLimits,
@@ -204,10 +204,6 @@ impl GameRuntime {
             completion.work.fresh.as_ref().map(|stack| stack.item.id),
             &operation.ticket.proposal.changes,
         )?;
-        let patch = operation
-            .equipment
-            .as_ref()
-            .ok_or("equipment patch missing")?;
         let visibility = lane
             .equipment
             .as_ref()
@@ -251,61 +247,7 @@ impl GameRuntime {
             .as_ref()
             .and_then(|p| p.equipment_dat.as_ref())
             .ok_or("equipment spell DAT missing")?;
-        let mut updates = Vec::new();
-        let mut removals = Vec::new();
-        let mut magic_order = Vec::new();
-        for event in patch.registries.iter().flat_map(|r| &r.events) {
-            match event {
-                bace_simulation::MagicEvent::Enchantment {
-                    actor: target,
-                    entry,
-                } if *target == actor => {
-                    let definition = crate::player_assets::player_enchantment_definition(
-                        entry.spell,
-                        &dat.spells,
-                        &self.assets.spell_rows,
-                    )
-                    .ok_or("equipment enchantment definition missing")?;
-                    let projection = crate::enchantment_saves::prepare_enchantment_projection(
-                        entry,
-                        Some(definition),
-                    )
-                    .map_err(|e| e.to_string())?;
-                    let registry = bace_replication::project_enchantments(&[projection], 1)
-                        .map_err(|e| format!("equipment enchantment: {e:?}"))?;
-                    let value = registry
-                        .additive
-                        .into_iter()
-                        .chain(registry.multiplicative)
-                        .chain(registry.cooldown)
-                        .chain(registry.vitae)
-                        .next()
-                        .ok_or("equipment enchantment empty")?;
-                    magic_order.push((true, updates.len()));
-                    updates.push(value);
-                }
-                bace_simulation::MagicEvent::EnchantmentsRemoved {
-                    actor: target,
-                    entries,
-                } if *target == actor => {
-                    let entries = entries
-                        .iter()
-                        .map(|(s, l)| {
-                            Ok((
-                                u16::try_from(*s).map_err(|_| "equipment spell overflow")?,
-                                *l,
-                            ))
-                        })
-                        .collect::<Result<Vec<_>, String>>()?;
-                    magic_order.push((false, removals.len()));
-                    removals.push(entries);
-                }
-                // Item-local registries have no private character enchantment icon.
-                bace_simulation::MagicEvent::Enchantment { .. }
-                | bace_simulation::MagicEvent::EnchantmentsRemoved { .. } => {}
-                _ => return Err("unsupported equipment effect publication".into()),
-            }
-        }
+        let messages = self.equipment_messages(operation, dat)?;
         let mut steps = Vec::new();
         let mut public = Vec::new();
         if fresh {
@@ -420,63 +362,7 @@ impl GameRuntime {
                 container_type: 0,
             }));
         }
-        if let Some(mode) = operation.equipment_mode_after {
-            steps.push(P::PrivateProperty {
-                property: 40,
-                value: PropertyValue::Int(mode as i32),
-            });
-        }
-        let mut vital_steps = Vec::new();
-        let vitals = operation
-            .equipment_vitals
-            .as_ref()
-            .ok_or("equipment vital companion missing")?;
-        if let Some(health) = vitals.gear_health {
-            vital_steps.push(P::PrivateProperty {
-                property: 379,
-                value: PropertyValue::Int(health as i32),
-            });
-        }
-        for (index, vital) in [2, 4, 6].into_iter().enumerate() {
-            if vitals.before[index] != vitals.after[index]
-                || index == 0 && vitals.gear_health.is_some()
-            {
-                vital_steps.push(P::Vital {
-                    vital,
-                    current: vitals.after[index],
-                });
-            }
-        }
-        if new != 0 {
-            steps.append(&mut vital_steps);
-        }
-        for (update, index) in magic_order {
-            steps.push(P::Magic(if update {
-                MagicEvent::UpdateEnchantment(&updates[index])
-            } else {
-                MagicEvent::RemoveMultiple(&removals[index])
-            }));
-        }
-        for message in &patch.item_broadcasts {
-            steps.push(P::System {
-                text: message,
-                chat_type: bace_wire::ChatMessageType::Broadcast as u32,
-            });
-        }
-        for message in &patch.activation_messages {
-            steps.push(match message {
-                ActivationMessage::Error(error) => {
-                    P::Simple(bace_wire::SimpleGameEvent::WeenieError(*error))
-                }
-                ActivationMessage::ErrorWithString { error, text } => {
-                    P::Group(bace_wire::GroupEvent::ErrorWithString { code: *error, text })
-                }
-                ActivationMessage::Transient(text) => {
-                    P::Social(bace_wire::SocialEvent::Transient(text))
-                }
-            });
-        }
-        steps.append(&mut vital_steps);
+        messages.append(operation, new, &mut steps)?;
         let mut limits = output::batch_limits(self.limits.message_bytes);
         limits.max_bytes = 1024 * 1024;
         let popup = self.prepare_pickup_popup(completion, key);
@@ -568,7 +454,6 @@ impl GameRuntime {
             .completion
             .as_ref()
             .ok_or("equipment completion missing")?;
-        let actor = p.binding.actor;
         let operation = &c.work.operation;
         let focus = equipment_focus_item(
             p.item,
@@ -576,6 +461,22 @@ impl GameRuntime {
             c.work.fresh.as_ref().map(|stack| stack.item.id),
             &operation.ticket.proposal.changes,
         )?;
+        let appearance = p
+            .prepared
+            .as_ref()
+            .and_then(|p| p.appearance.as_ref())
+            .ok_or("equipment appearance closure missing")?;
+        self.equipment_visibility_for(operation, p.key, Some(focus), appearance)
+    }
+
+    pub(super) fn equipment_visibility_for(
+        &mut self,
+        operation: &bace_simulation::InventoryOperation,
+        key: SessionKey,
+        focus: Option<EntityId>,
+        appearance: &crate::player_entry::PreparedEntryAppearanceAssets,
+    ) -> Result<EquipmentVisibilityUpdate, String> {
+        let actor = operation.binding.actor;
         let player = self
             .online_saves
             .baseline(actor.0)
@@ -598,11 +499,6 @@ impl GameRuntime {
                 )
             })
             .collect::<Vec<_>>();
-        let appearance = p
-            .prepared
-            .as_ref()
-            .and_then(|p| p.appearance.as_ref())
-            .ok_or("equipment appearance closure missing")?;
         let chargen = self
             .character_assets
             .as_ref()
@@ -643,7 +539,7 @@ impl GameRuntime {
             state.movement = Some(bace_wire::PhysicsMovement::AnimationFrame(
                 attachment.placement,
             ));
-            if attachment.item == focus.0 {
+            if Some(EntityId(attachment.item)) == focus {
                 state.sequences.position = state.sequences.position.wrapping_add(1);
             }
             descriptions.push(Arc::new(crate::player_entry::prepare_entry_object(
@@ -662,11 +558,163 @@ impl GameRuntime {
                 .as_ref()
                 .ok_or("equipment vital revision missing")?
                 .after_revision,
-            incarnation: p.key.generation,
+            incarnation: key.generation,
             instance_sequence: replica.properties.current(SequenceKind::ObjectInstance, 0),
             model,
             children,
             descriptions,
         })
+    }
+}
+
+pub(super) struct EquipmentMessages {
+    updates: Vec<bace_wire::Enchantment>,
+    removals: Vec<Vec<(u16, u16)>>,
+    magic_order: Vec<(bool, usize)>,
+}
+impl GameRuntime {
+    pub(super) fn equipment_messages(
+        &self,
+        operation: &bace_simulation::InventoryOperation,
+        dat: &crate::player_assets::PreparedAvatarDat,
+    ) -> Result<EquipmentMessages, String> {
+        let actor = operation.binding.actor;
+        let patch = operation
+            .equipment
+            .as_ref()
+            .ok_or("equipment patch missing")?;
+        let mut updates = Vec::new();
+        let mut removals = Vec::new();
+        let mut magic_order = Vec::new();
+        for event in patch.registries.iter().flat_map(|r| &r.events) {
+            match event {
+                bace_simulation::MagicEvent::Enchantment {
+                    actor: target,
+                    entry,
+                } if *target == actor => {
+                    let definition = crate::player_assets::player_enchantment_definition(
+                        entry.spell,
+                        &dat.spells,
+                        &self.assets.spell_rows,
+                    )
+                    .ok_or("equipment enchantment definition missing")?;
+                    let projection = crate::enchantment_saves::prepare_enchantment_projection(
+                        entry,
+                        Some(definition),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let registry = bace_replication::project_enchantments(&[projection], 1)
+                        .map_err(|e| format!("equipment enchantment: {e:?}"))?;
+                    let value = registry
+                        .additive
+                        .into_iter()
+                        .chain(registry.multiplicative)
+                        .chain(registry.cooldown)
+                        .chain(registry.vitae)
+                        .next()
+                        .ok_or("equipment enchantment empty")?;
+                    magic_order.push((true, updates.len()));
+                    updates.push(value);
+                }
+                bace_simulation::MagicEvent::EnchantmentsRemoved {
+                    actor: target,
+                    entries,
+                } if *target == actor => {
+                    let entries = entries
+                        .iter()
+                        .map(|(s, l)| {
+                            Ok((
+                                u16::try_from(*s).map_err(|_| "equipment spell overflow")?,
+                                *l,
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    magic_order.push((false, removals.len()));
+                    removals.push(entries);
+                }
+                // Item-local registries have no private character enchantment icon.
+                bace_simulation::MagicEvent::Enchantment { .. }
+                | bace_simulation::MagicEvent::EnchantmentsRemoved { .. } => {}
+                _ => return Err("unsupported equipment effect publication".into()),
+            }
+        }
+
+        Ok(EquipmentMessages {
+            updates,
+            removals,
+            magic_order,
+        })
+    }
+}
+impl EquipmentMessages {
+    pub(super) fn append<'a>(
+        &'a self,
+        operation: &'a bace_simulation::InventoryOperation,
+        new: u32,
+        steps: &mut Vec<P<'a>>,
+    ) -> Result<(), String> {
+        let patch = operation
+            .equipment
+            .as_ref()
+            .ok_or("equipment patch missing")?;
+        if let Some(mode) = operation.equipment_mode_after {
+            steps.push(P::PrivateProperty {
+                property: 40,
+                value: PropertyValue::Int(mode as i32),
+            });
+        }
+        let mut vital_steps = Vec::new();
+        let vitals = operation
+            .equipment_vitals
+            .as_ref()
+            .ok_or("equipment vital companion missing")?;
+        if let Some(health) = vitals.gear_health {
+            vital_steps.push(P::PrivateProperty {
+                property: 379,
+                value: PropertyValue::Int(health as i32),
+            });
+        }
+        for (index, vital) in [2, 4, 6].into_iter().enumerate() {
+            if vitals.before[index] != vitals.after[index]
+                || index == 0 && vitals.gear_health.is_some()
+            {
+                vital_steps.push(P::Vital {
+                    vital,
+                    current: vitals.after[index],
+                });
+            }
+        }
+        if new != 0 {
+            steps.append(&mut vital_steps);
+        }
+        for &(update, index) in &self.magic_order {
+            steps.push(P::Magic(if update {
+                MagicEvent::UpdateEnchantment(&self.updates[index])
+            } else {
+                MagicEvent::RemoveMultiple(&self.removals[index])
+            }));
+        }
+        for message in &patch.item_broadcasts {
+            steps.push(P::System {
+                text: message,
+                chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+            });
+        }
+        for message in &patch.activation_messages {
+            steps.push(match message {
+                ActivationMessage::Error(error) => {
+                    P::Simple(bace_wire::SimpleGameEvent::WeenieError(*error))
+                }
+                ActivationMessage::ErrorWithString { error, text } => {
+                    P::Group(bace_wire::GroupEvent::ErrorWithString { code: *error, text })
+                }
+                ActivationMessage::Transient(text) => {
+                    P::Social(bace_wire::SocialEvent::Transient(text))
+                }
+            });
+        }
+        steps.append(&mut vital_steps);
+
+        Ok(())
     }
 }

@@ -164,6 +164,7 @@ impl Kernel {
                 // has already superseded that controller; release its visible
                 // goal and retain one successful UseDone for PollUse.
                 self.cancel_player_npc_approach(actor);
+                self.cancel_gift_approach(actor);
                 self.doors.cancel_approach(actor, &mut self.world);
             }
             LocomotionRequest::Jump { extent } => {
@@ -231,6 +232,7 @@ impl Kernel {
                 // ACE GameActionJump also cancels the player's MoveTo use
                 // chains. Finish their retained Use only after accepting jump.
                 self.cancel_player_npc_approach(actor);
+                self.cancel_gift_approach(actor);
                 self.doors.cancel_approach(actor, &mut self.world);
                 stamina = Some((before, proposal.remaining_stamina));
             }

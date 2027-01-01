@@ -1128,6 +1128,7 @@ impl Kernel {
             },
         );
         self.step_physics_with_fall_damage()?;
+        self.step_gift_approaches();
         self.step_inventory_live();
         self.step_inventory_equipment_stances();
         self.step_crafting()?;
