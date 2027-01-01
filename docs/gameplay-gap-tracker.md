@@ -25,6 +25,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Attack, Death and KillTaunt | Simulation fixtures | [Actor and target lifetime checks](emote-category-matrix.md#death-and-attack-cue-safety). Delayed branches still require available services. |
 | Generated creature retirement | Verified in UDP | [Delayed Death message and source release](emote-behavior-audit.md#generated-creature-retirement), ordinary corpse placement, a contended placement retry and looting followed by combat and logout. Static respawn and recovery of interrupted scripts remain open. |
 | Vendor emotes | Focused tests passed | [Open, Buy, Sell, Close and vendor HeartBeat](emote-category-matrix.md#vendor-interactions). Busy vendors preserve current work. |
+| Attuned and Bonded | Partial | [Transfer restrictions and death selection](#attuned-and-bonded-items) have focused tests. Sticky NPC gifts, refusal messages and some equipped or mixed death updates differ from ACE. |
 | Ground item visibility | Verified in UDP | [Two-player transfer](ground-items.md) covers late arrivals, observer removal, a bag with 100 coins, transfer sounds and competing pickups with one winner. |
 | Item Drop and PickUp | Focused tests passed | [Ground, chest and hook transfers](interaction-emotes.md), delayed Academy popups and Color Puzzle draw, message and saved flag. [Direct ground wield](interaction-emotes.md#picking-up-directly-into-an-equipment-slot) checks custody, placement and observer updates. Direct equip from external containers remains unsupported. |
 | Equipment triggers | UDP and pack checks | [Quest changes](interaction-emotes.md), [Flying Carpet and Turkey Leg](equipment-force-motion.md) and [test sword continuations](item-speech.md). Turkey Leg checked against the pack. Retail animations unverified. |
@@ -55,3 +56,43 @@ results, keyring charges, kit and consumable examine fields, shield buff
 application and expiry, authored weapon descriptions, armor cleaving templates
 and vendor service resolution. These checks use server data and projections.
 Live retail display and animation still need separate verification.
+
+## Attuned and Bonded items
+
+The [pinned ACE world objects](https://github.com/ACEmulator/ACE/tree/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects)
+use two independent properties. A read-only scan of 43,913 accepted templates
+found 68 with Attuned 1 and Bonded 0, 2,309 with Attuned 0 and Bonded 1,
+and 17 with Sticky Attuned 2. These counts include templates outside player
+inventory. The original coin 27435 has both properties set to 1.
+
+- **Voluntary transfers.** ACE `WorldObject.cs` 1064–1066 and
+  `Container.cs` 983–985 check attunement recursively. BetterACE checks
+  property 114 for outbound moves, drops, stack operations and player
+  exchanges. The inventory tests in `tests/actions.rs` cover an attuned
+  world pickup, denial of owned house storage and split-to-wield.
+  `tests/exchange.rs` covers direct refusal. Loaded bags are rejected
+  wholesale for player gifts and trade. Nested attunement needs its own
+  regression.
+- **Refusal feedback.** ACE `Player_Inventory.cs` 870, 1391 and 2524
+  sends AttunedItem (0x426) for external moves, drops and splits to the
+  ground. BetterACE `game_runtime/inventory/output.rs` currently emits
+  SaveFailed with zero. Keep the zero errors for the other stack paths
+  at lines 2328, 2666 and 2980. Trade has separate feedback in
+  `Player_Trade.cs` 140–143.
+- **NPC gifts.** ACE `Player_Inventory.cs` 3417–3425 excludes only
+  Sticky items and containers holding them from automatic acceptance.
+  Explicit Give and Refuse scripts still apply. BetterACE reduces 114
+  to a boolean, then rejects both values at accept-all NPCs in
+  `kernel/npc/handin.rs`. The fallback in `npc/handin.rs` must also
+  respect the distinction.
+- **Death.** ACE `Player_Death.cs` 481–505, 560–566 and 1022–1039
+  selects by property 33. A direct check of `select_death_items` with a
+  four-unit stack, level 100 and one allowed loss yielded one unit for
+  Normal (0), no loss for Bonded (1) and Sticky (2), four units dropped
+  for Slippery (-1) and destruction for Destroy (-2). Suppression
+  prevented all five losses. See `bace-interactions/tests/death_items.rs`
+  for the compiled ACE ordering vectors and suppression checks.
+  `game_runtime/deaths/output/completed.rs` still holds destruction
+  of equipped items or containers. `equipped_corpse.rs` requires a
+  single equipped loss without other item, coin or destruction changes.
+  An end-to-end corpse transfer of an attuned-only item remains unverified.
