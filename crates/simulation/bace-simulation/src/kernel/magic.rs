@@ -483,6 +483,7 @@ impl Kernel {
                     .is_ok()
                 {
                     self.combat.cancel(actor);
+                    self.population.record_attack(&self.world, actor, target);
                 } else {
                     self.magic.finish_monster_request(actor, event);
                 }

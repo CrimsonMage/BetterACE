@@ -343,14 +343,33 @@ impl Kernel {
             _ => false,
         };
         let social = &self.social.directory;
-        self.population.ingest(
+        let accepted = self.population.ingest(
             event,
             &self.world,
             &mut self.characters,
             tick,
             (self.allegiances.level_table.is_some(), suppress),
             |id| social.presence(id).is_some_and(|presence| presence.olthoi),
-        )
+        );
+        if accepted
+            && let CombatEvent::Damage {
+                target,
+                target_incarnation,
+                attacker,
+                killed: true,
+                ..
+            } = event
+        {
+            let last = attacker.map(|id| {
+                self.pets
+                    .active
+                    .get(&id)
+                    .map_or(id, |pet| EntityId(pet.lifetime.owner))
+            });
+            self.population
+                .record_monster_death(&self.world, target, target_incarnation, last);
+        }
+        accepted
     }
     pub fn step(&mut self) -> Result<Vec<String>, SimulationError> {
         let next_tick = self

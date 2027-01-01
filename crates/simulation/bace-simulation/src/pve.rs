@@ -709,6 +709,8 @@ impl Population {
                 .is_ok()
                 && let Some(npc) = self.npcs.get_mut(&actor)
             {
+                self.monster_emotes
+                    .record(world, actor, target, MonsterEmoteCue::Attack);
                 npc.next_attack = tick.saturating_add(
                     missile.map_or(75, |m| ((m.duration_seconds + 1.0) * 30.0).ceil() as u64),
                 );

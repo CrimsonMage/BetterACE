@@ -187,6 +187,10 @@ impl Kernel {
                 olthoi,
                 announcement,
             });
+        if let Some(attacker) = last_damager {
+            self.population
+                .record_kill_player(&self.world, attacker, actor);
+        }
         Ok(())
     }
     pub(super) fn death_announcement(

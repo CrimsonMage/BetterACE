@@ -422,3 +422,96 @@ fn generation_requires_a_fresh_birth_and_waits_for_recovery_once() {
     assert_eq!(kernel.step_native_npcs(), vec![]);
     assert_eq!(pulse_text(&mut kernel), None);
 }
+
+#[test]
+fn attack_taunt_is_only_started_by_an_accepted_attack() {
+    let mut kernel = encounter(vec![speech(14, 1., "attacking")]);
+    // Four metres is outside the melee reach of this stationary attacker.
+    for _ in 0..3 {
+        assert!(kernel.step().unwrap().is_empty());
+        assert_eq!(output(&mut kernel), None);
+    }
+    kernel
+        .world
+        .teleport(PLAYER, CELL, Vec3::new(6., 8., 0.4))
+        .unwrap();
+    for _ in 0..3 {
+        assert!(kernel.step().unwrap().is_empty());
+    }
+    assert_eq!(output(&mut kernel).as_deref(), Some("attacking"));
+    assert_eq!(output(&mut kernel), None);
+}
+
+#[test]
+fn only_death_cues_accept_a_dead_body_and_a_recycled_alias_never_receives_one() {
+    for (dead, category) in [(MONSTER, 3), (PLAYER, 16)] {
+        for replace in [false, true] {
+            let mut kernel = encounter(vec![
+                speech(14, 1., "attack"),
+                speech(category, 1., "farewell"),
+            ]);
+            kernel
+                .population
+                .record_attack(&kernel.world, MONSTER, PLAYER);
+            kernel
+                .world
+                .combatant_mut(dead)
+                .unwrap()
+                .damage(100)
+                .unwrap();
+            if dead == MONSTER {
+                let epoch = kernel.world.combatant(MONSTER).unwrap().incarnation();
+                kernel.population.record_monster_death(
+                    &kernel.world,
+                    MONSTER,
+                    epoch.wrapping_add(1),
+                    Some(PLAYER),
+                );
+                kernel
+                    .population
+                    .record_monster_death(&kernel.world, MONSTER, epoch, Some(PLAYER));
+            } else {
+                kernel
+                    .population
+                    .record_kill_player(&kernel.world, MONSTER, PLAYER);
+            }
+            if replace {
+                kernel.world.remove(PLAYER).unwrap();
+                add_player(&mut kernel);
+                if dead == PLAYER {
+                    kernel
+                        .world
+                        .combatant_mut(PLAYER)
+                        .unwrap()
+                        .damage(100)
+                        .unwrap();
+                }
+            }
+            let mut rejected = vec![];
+            kernel.deliver_monster_emotes(&mut rejected);
+            assert!(rejected.is_empty());
+            assert!(kernel.step_native_npcs().is_empty());
+            assert_eq!(
+                output(&mut kernel).as_deref(),
+                (!replace).then_some("farewell")
+            );
+            assert_eq!(output(&mut kernel), None);
+        }
+    }
+}
+
+#[test]
+fn death_without_an_attacker_starts_a_targetless_script() {
+    let mut kernel = encounter(vec![speech(3, 1., "no killer")]);
+    let state = kernel.world.combatant_mut(MONSTER).unwrap();
+    state.damage(100).unwrap();
+    let epoch = state.incarnation();
+    kernel
+        .population
+        .record_monster_death(&kernel.world, MONSTER, epoch, None);
+    let mut rejected = vec![];
+    kernel.deliver_monster_emotes(&mut rejected);
+    assert!(rejected.is_empty());
+    assert!(kernel.step_native_npcs().is_empty());
+    assert_eq!(pulse_text(&mut kernel).as_deref(), Some("no killer"));
+}

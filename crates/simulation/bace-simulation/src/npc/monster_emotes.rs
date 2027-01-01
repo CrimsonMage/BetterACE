@@ -20,7 +20,7 @@ impl Npcs {
         self.autonomous_invocation(actor, Some(target), trigger)
     }
 
-    pub(super) fn autonomous_invocation(
+    pub(crate) fn autonomous_invocation(
         &mut self,
         actor: EntityId,
         target: Option<EntityId>,

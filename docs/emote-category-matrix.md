@@ -24,7 +24,7 @@ in the selected set can finish. “Partial” identifies a narrower path.
 |---:|---|---:|---|
 | 1 | Refuse | 2,794 | Routed by `npc/handin.rs` before Give, retaining the player's item |
 | 2 | Vendor | 6,156 | Gap at audit. ACE `Vendor.cs` 305–357 and EM 1763–1770 select a vendor subtype then a separate vendor heartbeat. A shop window alone does not trigger these sets. |
-| 3 | Death | 1,303 | Gap. ACE `Creature_Death.cs` 123 and EM 1998–2008 clear busy and resolve the last damager or pet owner. BetterACE's monster cue requires a living source. |
+| 3 | Death | 1,303 | Partial. ACE `Creature_Death.cs` 123 and EM 1998–2008. Accepted combat deaths select the last attacker or active combat pet owner. BetterACE preserves existing busy work. Generator cleanup is a separate path. |
 | 4 | Portal | 61 | Partial in `kernel/portals/traversal.rs`. Distinct from category 7 on the same portal. |
 | 5 | HeartBeat | 14,233 | Routed in `npc/pulse.rs`, with motion, interval and idle checks. Includes 25 pet sets and 59 vendor sets. |
 | 6 | Give | 10,259 | Routed by `npc/handin.rs` and `kernel/npc/handin.rs` on a matching gift |
@@ -35,9 +35,9 @@ in the selected set can finish. “Partial” identifies a narrower path.
 | 11 | Drop | 5 | Gap. ACE `Player_Inventory.cs` 1076 and 1447 call EM 1953–1956. BetterACE's item broadcast helper requires a contained destination. |
 | 12 | QuestSuccess | 8,161 | Branch via `native_queries.rs` and quest updates in `npc/host.rs` |
 | 13 | QuestFailure | 8,128 | Branch via the same query and update paths |
-| 14 | Taunt | 156 | Gap. ACE `Monster_Combat.cs` 266 calls EM 1978–1981 on attack completion. No corresponding attack completion cue found. |
+| 14 | Taunt | 156 | Routed for attacks admitted by the physical or spell owner. ACE `Monster_Combat.cs` 266 and EM 1978–1981. |
 | 15 | WoundedTaunt | 89 | Routed by `pve/retaliation.rs` for survived positive damage, with health bounds |
-| 16 | KillTaunt | 243 | Gap. ACE `Player_Death.cs` 45 calls EM 2013–2016. The dead player cannot pass the current live-target cue guard. |
+| 16 | KillTaunt | 243 | Routed by `kernel/player_death/preparation.rs` on a new player death with a monster attacker. ACE `Player_Death.cs` 45 and EM 2013–2016. |
 | 17 | NewEnemy | 121 | Routed on target change or wake by `pve/monster_emotes.rs` |
 | 18 | Scream | 247 | Routed before NewEnemy on wake, including [appraisal](creature-assessment.md) |
 | 19 | Homesick | 36 | Routed by the leash transition in `pve.rs` |
@@ -99,3 +99,13 @@ The focused tests `awareness_cue_cannot_follow_a_reused_target_alias`,
 exercise monster cue boundaries. The `native_npc` integration tests cover
 receipt replay and output pressure. No claim of exhaustive script execution
 or retail-client playback follows from the catalog counts.
+
+## Death and attack cue safety
+
+Ordinary attack cues require two live bodies. Death requires a dead source
+and can run without an attacker. KillTaunt requires a live monster and the
+defeated player's original body. An alias alone cannot establish either role.
+The simulation tests in `kernel/npc/monster_emotes/tests.rs` cover range,
+dead actors, lost attackers, stale source incarnations and replaced targets.
+These tests exercise trigger selection. Delayed branches can still depend
+on retained actor state and successful service receipts.

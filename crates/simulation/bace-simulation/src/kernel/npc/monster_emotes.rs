@@ -27,7 +27,7 @@ impl Kernel {
             for trigger in signal.cue.triggers().into_iter().flatten() {
                 let result = self
                     .npcs
-                    .monster_emote_invocation(signal.source, signal.target, trigger)
+                    .autonomous_invocation(signal.source, signal.target.map(|(id, _)| id), trigger)
                     .and_then(|invocation| {
                         let Some(NativeInvocation {
                             actor,

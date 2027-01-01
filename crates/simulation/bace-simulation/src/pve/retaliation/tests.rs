@@ -342,7 +342,7 @@ fn home_leash_signals_previous_attack_target_once_before_returning() {
         population.think(&mut world, &mut combat, tick, |_| false);
     }
     let signal = population.take_monster_emote().unwrap();
-    assert_eq!(signal.target, ATTACKER);
+    assert_eq!(signal.target.unwrap().0, ATTACKER);
     assert_eq!(signal.cue.triggers()[0].as_ref().unwrap().category, 19);
     assert!(population.take_monster_emote().is_none());
     assert_eq!(population.npcs[&MONSTER].target, None);
