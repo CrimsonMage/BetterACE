@@ -21,6 +21,13 @@ pub(crate) struct Prompts {
     unsent: std::collections::BTreeSet<u32>,
     next: u32,
 }
+impl Npcs {
+    pub(crate) fn question_source_busy(&self, source: EntityId) -> bool {
+        self.sources
+            .get(&source)
+            .is_some_and(|s| !s.recovery_ready || s.manager.busy() || self.reserved(source))
+    }
+}
 impl Prompts {
     pub(crate) fn get(&self, actor: EntityId) -> Option<&Prompt> {
         self.by_actor.get(&actor)

@@ -201,7 +201,15 @@ impl Kernel {
         {
             return Err(E::Capacity);
         }
-        let authorization = self.authorize_social(context);
+        // A client may answer on the same frame that the NPC asks.
+        // Retain the original reliable action before claiming its sequence.
+        let authorization = if let SocialRequest::AnswerNpc { token, .. } = &request
+            && self.npc_answer_waiting(context.actor, *token)
+        {
+            Err(E::Busy)
+        } else {
+            self.authorize_social(context)
+        };
         let retryable = authorization == Err(E::Busy);
         let result = authorization.and_then(|()| self.apply_social(context.actor, request));
         self.social.outcomes.push_back(SocialOutcome {

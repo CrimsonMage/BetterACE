@@ -14,6 +14,19 @@ impl Kernel {
             self.social.events.push_back(event);
         }
     }
+    pub(in crate::kernel) fn npc_answer_waiting(&self, actor: EntityId, token: u32) -> bool {
+        let Some(q) = self.npcs.prompts.get(actor) else {
+            return false;
+        };
+        q.token == token
+            && q.sent()
+            && q.deadline > self.tick
+            && self.characters.entered_binding(actor) == Some(q.binding)
+            && (self.npcs.question_source_busy(q.source)
+                || self.inventory.reserved(q.source)
+                || self.portals.reserved(q.source)
+                || self.housing.reserved(q.source))
+    }
     pub(in crate::kernel) fn answer_npc_question(
         &mut self,
         actor: EntityId,

@@ -714,12 +714,21 @@ fn npc_question_is_bound_to_one_player_and_restarts_the_keyed_branch_once() {
         let ask = Emote {
             category: 7,
             probability: 1.,
-            actions: vec![EmoteAction {
-                r#type: 75,
-                message: Some("choice".into()),
-                test_string: Some("Accept?".into()),
-                ..Default::default()
-            }],
+            actions: vec![
+                EmoteAction {
+                    r#type: 75,
+                    message: Some("choice".into()),
+                    test_string: Some("Accept?".into()),
+                    ..Default::default()
+                },
+                EmoteAction {
+                    // Keep the source busy while the fast reply arrives.
+                    r#type: 10,
+                    delay: 1.0,
+                    message: Some("Waiting".into()),
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         };
         k.register_native_npc(
@@ -772,7 +781,28 @@ fn npc_question_is_bound_to_one_player_and_restarts_the_keyed_branch_once() {
             Err(SocialError::Stale)
         );
         if let Some(accept) = answer {
-            k.answer_npc_question(actor, token, accept).unwrap();
+            let request = bace_gameplay_api::social::SocialRequest::AnswerNpc {
+                token,
+                accepted: accept,
+            };
+            let context = bace_gameplay_api::ActionContext {
+                actor,
+                account: binding.account,
+                session: binding.session,
+                sequence: 1,
+            };
+            assert_eq!(
+                k.request_social(context, request.clone()),
+                Err(SocialError::Busy)
+            );
+            assert!(k.take_social_outcome().unwrap().retryable);
+            k.tick += 60;
+            for _ in 0..3 {
+                assert!(k.step_native_npcs().is_empty());
+            }
+            // The original token and reliable sequence must still be usable.
+            k.request_social(context, request).unwrap();
+            assert_eq!(k.take_social_outcome().unwrap().result, Ok(()));
             for _ in 0..3 {
                 assert!(k.step_native_npcs().is_empty());
             }
