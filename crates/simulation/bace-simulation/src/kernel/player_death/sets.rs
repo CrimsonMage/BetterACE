@@ -63,15 +63,12 @@ impl Kernel {
         roster.sort_by_key(|m| m.equipment_order);
         let mut events = Vec::new();
         for &id in lost {
-            let ordinary = registry
-                .entries()
-                .iter()
-                .filter(|e| e.spell != 666 && e.caster == id.0 && e.spec.set_id.unwrap_or(0) == 0)
-                .map(|e| (e.spell, e.spec.layer))
-                .collect::<Vec<_>>();
-            if !ordinary.is_empty() {
-                registry.remove(&ordinary).map_err(|_| E::Invalid)?;
-            }
+            let source = self
+                .combat
+                .physical_refresh_source(actor)
+                .and_then(|profile| profile.equipment.iter().find(|item| item.entity == id.0))
+                .map(|item| item.weenie.as_ref());
+            remove_worn_spells(registry, id, source)?;
             let Some(index) = roster.iter().position(|m| m.item == id) else {
                 if registry
                     .entries()
@@ -169,4 +166,51 @@ pub(super) fn dequip_set(
         }
     }
     Ok(events)
+}
+
+/// ACE 47edade3 Creature_Equipment.cs:440–448 skips ProcSpell and calls
+/// Creature_Magic.cs:140–165 once per known spell. The same item may also
+/// have cast a timed effect that survived the death augmentation's PurgeBad.
+pub(super) fn remove_worn_spells(
+    registry: &mut EnchantmentRegistry,
+    item: EntityId,
+    source: Option<&bace_content::WeenieV1>,
+) -> Result<(), E> {
+    let proc_spell = source
+        .and_then(|s| s.properties.data_ids.iter().find(|p| p.id == 55))
+        .map(|p| p.value);
+    let removals = registry
+        .entries()
+        .iter()
+        .filter(|row| {
+            if row.caster != item.0
+                || row.spell == 666
+                || row.spec.set_id.unwrap_or(0) != 0
+                || proc_spell == Some(row.spell)
+            {
+                return false;
+            }
+            // Spell.cs:337–353 routes old item-category auras to the player.
+            if row.school == bace_magic::MagicSchool::Item
+                && ![152, 154, 156, 158, 195, 695].contains(&row.spec.category)
+            {
+                return false;
+            }
+            match source {
+                Some(s) => s
+                    .properties
+                    .spell_book
+                    .iter()
+                    .any(|known| u32::try_from(known.id) == Ok(row.spell)),
+                // Legacy owners without a physical source can identify permanent
+                // caster rows only. Never infer a timed activation from its caster.
+                None => row.spec.duration == -1.,
+            }
+        })
+        .map(|row| (row.spell, row.spec.layer))
+        .collect::<Vec<_>>();
+    if !removals.is_empty() {
+        registry.remove(&removals).map_err(|_| E::Invalid)?;
+    }
+    Ok(())
 }

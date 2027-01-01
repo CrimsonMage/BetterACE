@@ -162,3 +162,52 @@ fn level_based_set_loses_its_last_active_tier_and_does_not_dispel_another_set() 
     );
     assert_eq!(registry.entries(), [other]);
 }
+
+#[test]
+fn dequip_removes_player_spellbook_entries_but_retains_unrelated_timed_casts_and_procs() {
+    use crate::kernel::player_death::sets::remove_worn_spells;
+    use bace_content::{Property, WeenieV1};
+    let mut source = WeenieV1 {
+        schema_version: 1,
+        weenie_id: 100,
+        class_name: "worn".into(),
+        weenie_type: 2,
+        last_modified: None,
+        properties: Default::default(),
+    };
+    source
+        .properties
+        .data_ids
+        .push(Property { id: 55, value: 103 });
+    source.properties.spell_book = [101, 103, 104, 105, 106]
+        .into_iter()
+        .map(|id| Property { id, value: 1. })
+        .collect();
+    let mut entries = (101..=106)
+        .map(|id| {
+            let mut row = entry(id, if id == 101 || id == 104 { -1. } else { 120. });
+            row.caster = 22;
+            row
+        })
+        .collect::<Vec<_>>();
+    entries[3].school = MagicSchool::Item;
+    entries[3].spec.category = 152;
+    entries[4].caster = 23;
+    entries[5].school = MagicSchool::Item;
+    entries[5].spec.category = 1;
+    let mut registry = EnchantmentRegistry::restore(64, 1, entries.clone()).unwrap();
+    remove_worn_spells(&mut registry, EntityId(22), Some(&source)).unwrap();
+    // 102 is an independent beneficial click effect, 103 is a proc,
+    // 105 belongs to a different caster and 106 targets the item only.
+    assert_eq!(
+        registry
+            .entries()
+            .iter()
+            .map(|e| e.spell)
+            .collect::<Vec<_>>(),
+        [102, 103, 105, 106]
+    );
+    let mut legacy = EnchantmentRegistry::restore(64, 1, entries).unwrap();
+    remove_worn_spells(&mut legacy, EntityId(22), None).unwrap();
+    assert_eq!(legacy.entries(), registry.entries());
+}

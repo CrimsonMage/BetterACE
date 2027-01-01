@@ -108,3 +108,17 @@ That permits the audit to remove an obsolete effect without failing login.
 The restore test covers set 5 spell 2575 with zero, one and two pieces
 worn. The progression save tests retain the error for missing assets on
 a permanent spell that needs them.
+
+### Ordinary player effects from lost gear
+
+ACE `Creature_Equipment.cs` lines 440–448 walks the item's spellbook,
+skipping its ProcSpell (`WorldObject_Weapon.cs` lines 952–955).
+`Creature_Magic.cs` lines 154–164 checks the target, spell and caster.
+The death augmentation may preserve a beneficial timed effect cast by
+that same item. Caster identity alone cannot identify a worn spell.
+
+`dequip_removes_player_spellbook_entries_but_retains_unrelated_timed_casts_and_procs`
+checks an independent activation, a proc, a different caster, an item-only
+effect and a legacy player aura. For a legacy owner lacking physical
+equipment metadata, BetterACE restricts ordinary caster cleanup to permanent
+rows. This fallback cannot identify the original spellbook.
