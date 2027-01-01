@@ -69,3 +69,9 @@ path = "crates/storage/bace-db-sqlite/tests/sqlite/placements.rs"
 owner = "bace-db-sqlite"
 destinations = ["crates/storage/bace-db-sqlite/tests/sqlite/placements/world.rs", "crates/storage/bace-db-sqlite/tests/sqlite/placements/contained.rs", "crates/storage/bace-db-sqlite/tests/sqlite/placements/death_receipts.rs"]
 rationale = "Keep only shared PostgreSQL fixture constructors in placements.rs; move epoch-fenced world placement and generated acquisition cases to world.rs, contained/equipment CAS races to contained.rs, and corpse/NoCorpse marker durability regressions to death_receipts.rs. Preserve independent temporary clusters and operation IDs. Split before further test growth."
+
+[[plans]]
+path = "crates/application/bace-runtime/src/game_runtime/inventory.rs"
+owner = "bace-runtime"
+destinations = ["crates/application/bace-runtime/src/game_runtime/inventory/ingress.rs", "crates/application/bace-runtime/src/game_runtime/inventory/outcomes.rs", "crates/application/bace-runtime/src/game_runtime/inventory/lanes.rs"]
+rationale = "Keep shared inventory state and equipment exports in the parent. Move authenticated request decoding and refusals to ingress.rs, correlated simulation replies to outcomes.rs and lane polling and retry scheduling to lanes.rs. Preserve the existing single owner of pending transfers and split before further growth."

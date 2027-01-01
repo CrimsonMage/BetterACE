@@ -176,6 +176,20 @@ impl Kernel {
             .ok_or(E::Conflict)?
             .clone();
         self.inventory.claim(operation).map_err(|_| E::Conflict)?;
+        if let Err(error) = self.reserve_handin_equipment(
+            operation,
+            request.context.actor,
+            request.item,
+            request.source,
+            accepted_count,
+        ) {
+            self.reject_inventory_inner(operation)
+                .map_err(|_| E::DurabilityPending)?;
+            return Err(match error {
+                bace_gameplay_api::InventoryRejection::Busy => Reject::Busy,
+                _ => E::Conflict.into(),
+            });
+        }
         let ticket = NpcHandInTicket {
             category,
             accepted_count,
@@ -258,13 +272,40 @@ impl Kernel {
         ticket: &NpcHandInTicket,
         receipt: &InventoryReceipt,
     ) -> Result<(), E> {
+        self.confirm_npc_handin_with_motion(ticket, receipt)
+            .map(|_| ())
+    }
+
+    pub(super) fn confirm_npc_handin_with_motion(
+        &mut self,
+        ticket: &NpcHandInTicket,
+        receipt: &InventoryReceipt,
+    ) -> Result<Option<crate::InventoryMotion>, E> {
         let Some((held, adopted)) = self.npcs.handins.get(&receipt.operation) else {
             return Err(E::Conflict);
         };
         if held != ticket || ticket.inventory.operation != receipt.operation {
             return Err(E::Conflict);
         }
-        if !adopted {
+        if *adopted {
+            // Inventory has already retired its reservation. A retry can only
+            // restore the source for the exact same item revisions. Like
+            // Inventory::validate_receipt, ignore order but reject duplicates.
+            let changes = &held.inventory.proposal.changes;
+            if changes.len() != receipt.revisions.len() {
+                return Err(E::Conflict);
+            }
+            let mut expected: Vec<_> = changes
+                .iter()
+                .map(|c| (c.after.id, c.after.revision))
+                .collect();
+            let mut supplied = receipt.revisions.clone();
+            expected.sort_unstable();
+            supplied.sort_unstable();
+            if expected != supplied {
+                return Err(E::Conflict);
+            }
+        } else {
             self.inventory
                 .validate_receipt(receipt)
                 .map_err(|_| E::Conflict)?;
@@ -281,7 +322,7 @@ impl Kernel {
         self.npcs
             .acknowledge_recovery_ready(ticket.request.source, self.tick)?;
         self.npcs.handins.remove(&receipt.operation);
-        Ok(())
+        Ok(self.finish_handin_motion(receipt.operation))
     }
     pub fn reject_npc_handin(&mut self, ticket: &NpcHandInTicket) -> Result<(), E> {
         if self.npcs.handins.get(&ticket.inventory.operation) != Some(&(ticket.clone(), false)) {
@@ -292,6 +333,7 @@ impl Kernel {
         self.inventory
             .reject(ticket.inventory.operation)
             .map_err(|_| E::Conflict)?;
+        self.finish_inventory_equipment(ticket.inventory.operation, false);
         self.release_inventory_registries(ticket.inventory.operation)
             .map_err(|_| E::Conflict)?;
         self.npcs.handins.remove(&ticket.inventory.operation);

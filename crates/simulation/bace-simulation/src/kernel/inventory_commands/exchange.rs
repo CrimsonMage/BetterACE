@@ -2,6 +2,7 @@
 //! journal owns the atomic write, the simulation owns offers and both bags.
 mod approach;
 mod dequip;
+pub(super) use dequip::HandInGear;
 mod feedback;
 mod ownership;
 use super::*;

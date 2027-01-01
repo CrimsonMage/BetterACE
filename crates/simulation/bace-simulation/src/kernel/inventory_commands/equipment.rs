@@ -529,7 +529,11 @@ impl Kernel {
             return Err(E::InvalidState);
         }
         if !prepared.item_scripts.is_empty() {
-            if prepared.item_scripts.len() > 32 || self.npcs.reserved(value.binding.actor) {
+            if prepared.item_scripts.len() > 32
+                || self
+                    .npcs
+                    .reserved_except_handin(value.binding.actor, Some(value.ticket.operation))
+            {
                 return Err(E::Busy);
             }
             let mut remaining = value.equipment_triggers();
@@ -814,6 +818,13 @@ impl Kernel {
         {
             return self.preflight_exchange_dequips(operation);
         }
+        if self
+            .inventory_commands
+            .handin_equipment
+            .contains_key(&operation)
+        {
+            return self.preflight_handin_equipment(operation);
+        }
         let Some(value) = self
             .inventory_commands
             .pending
@@ -844,6 +855,14 @@ impl Kernel {
             .contains_key(&operation)
         {
             self.finish_exchange_dequips(operation, committed);
+            return;
+        }
+        if self
+            .inventory_commands
+            .handin_equipment
+            .contains_key(&operation)
+        {
+            self.finish_handin_equipment(operation, committed);
             return;
         }
         let Some(value) = self

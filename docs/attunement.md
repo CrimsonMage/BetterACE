@@ -122,3 +122,26 @@ that require a refusal use the NPC feedback path, and housing checks the
 live recipient again before changing ownership. See `passive_pets.rs`
 and the runtime `deed_cowering_and_scripts_take_precedence_over_abandonment`
 test. These checks do not add walking to the special feeding or deed paths.
+
+### Giving worn gear to an NPC
+
+Pinned ACE `Player_Inventory.cs` lines 3417–3440, 3555–3606 and 396–450
+distinguish partial stacks from whole equipped items. Partial consumption
+leaves the remainder equipped. Whole-item hand-ins remove the equipment,
+its active effects and the wearer's attachment. An NPC receives the
+containment event without an intermediate move to the giver's bag.
+
+BetterACE holds the NPC checkpoint, item revisions and wearer together.
+The cold preparation uses the accepted equipment, DATs and spell definitions.
+Only the receipt releases the equipment and publishes the revised appearance,
+unwield sound, effects and vitals. An NPC source retry after inventory adoption
+must match the original item revisions and cannot consume the item twice.
+`Creature_Equipment.cs` lines 471–485 require a missile launcher and missile
+mode to display the remaining ammunition as a child.
+
+- Simulation `exchange/dequip/tests.rs` covers partial and final units with
+  active mana, rejection and exact receipt matching during checkpoint retry.
+- Runtime `npc_worn_wand_handin_preserves_equipment_on_rollback_and_retires_on_success`
+  uses authenticated UDP, the accepted pack and approved DATs. It forces
+  the save limit below the operation size, checks the original equipped row,
+  then retries and checks the pickup, containment and receipt sound.

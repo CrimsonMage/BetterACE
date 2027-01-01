@@ -12,6 +12,8 @@ use std::time::Instant;
 mod approach;
 mod contents;
 mod gear;
+pub(in crate::game_runtime) use gear::Sources;
+pub(in crate::game_runtime) use output::unwield;
 mod output;
 mod save;
 

@@ -1,5 +1,6 @@
 //! Authenticated item hand-in. Inventory output and the resident Give
 //! continuation follow the same confirmed inventory operation.
+mod equipment;
 mod feedback;
 use super::*;
 use crate::npc_persistence::{
@@ -31,6 +32,8 @@ fn player_context(
 enum Phase {
     Preparing,
     Approaching,
+    Effects,
+    Physical,
     Ready,
     Saving,
     Delivering,
@@ -49,6 +52,7 @@ pub(super) struct HandIn {
     key: SessionKey,
     phase: Phase,
     ticket: Option<NpcHandInTicket>,
+    gear: Option<Box<equipment::Gear>>,
     pub capture: Option<u64>,
     pub snapshot: Option<(Arc<PlayerReadSnapshot>, u64)>,
     pending: Option<PendingNpcHandIn>,
@@ -89,7 +93,28 @@ pub(super) fn accept(
                 work.rejection = Some(*reason);
                 work.phase = Phase::Output;
             }
-            Ok(R::Applied) if work.phase == Phase::Delivering => {
+            Ok(R::HandInEffects(operation)) if work.phase == Phase::Effects => {
+                work.gear.as_mut().expect("wearer").operation = Some(operation.clone());
+                work.phase = Phase::Ready;
+            }
+            Ok(R::HandInPrepared(operation)) if work.phase == Phase::Physical => {
+                let gear = work.gear.as_mut().expect("wearer");
+                gear.operation = Some(operation.clone());
+                gear.prepared = true;
+                work.phase = Phase::Ready;
+            }
+            Err(error) if matches!(work.phase, Phase::Effects | Phase::Physical) => {
+                work.gear.as_mut().expect("wearer").rejection =
+                    Some(format!("NPC equipment rejected: {error:?}"));
+                work.phase = Phase::Ready;
+            }
+            Ok(result @ (R::Applied | R::HandInMotion(_))) if work.phase == Phase::Delivering => {
+                if let R::HandInMotion(motion) = result {
+                    let Some(gear) = work.gear.as_mut() else {
+                        return Err(("unexpected hand-in motion".into(), event));
+                    };
+                    gear.motion = Some(*motion);
+                }
                 if work.critical {
                     let result = if work.committed {
                         online.finish_critical_for(&[work.binding.actor.0], &work.rows)
@@ -316,6 +341,7 @@ impl GameRuntime {
                         key,
                         phase: Phase::Preparing,
                         ticket: None,
+                        gear: None,
                         capture: None,
                         snapshot: None,
                         pending: None,
@@ -506,7 +532,7 @@ impl GameRuntime {
                     }
                     continue;
                 }
-                if let Err(error) = self.prepare_handin_write(source) {
+                if let Err(error) = self.poll_handin_wearer(source) {
                     // This branch is reachable only before a PendingNpcHandIn
                     // is transferred to the coordinator. A submitted or
                     // uncertain operation stays on its exact receipt path.
@@ -543,27 +569,36 @@ impl GameRuntime {
             .online_saves
             .baseline(actor)
             .ok_or("NPC hand-in baseline missing")?;
-        let player = crate::player_saves::freeze_player_operation_baseline(
-            baseline,
-            snapshot,
-            PlayerSnapshotOperation::NpcHandIn {
-                operation: ticket.inventory.operation,
-            },
-            ticket.character_revision,
-            *unix,
-        )
-        .map_err(|e| e.to_string())?;
-        let mut others = self.online_saves.operation_inventory_changes(snapshot)?;
-        others.retain(|s| {
-            !ticket
-                .inventory
-                .proposal
-                .changes
-                .iter()
-                .any(|c| c.after.id.0 == s.object_id)
-        });
-        others.extend(self.online_saves.inventory_operation_player_row(&player)?);
-        let items = self.online_saves.operation_inventory_baselines(snapshot)?;
+        let (items, others) = if work.gear.is_some() {
+            work.freeze_wearer(
+                self.bootstrap.world_owner.epoch(),
+                &self.online_saves,
+                lease,
+            )?
+        } else {
+            let player = crate::player_saves::freeze_player_operation_baseline(
+                baseline,
+                snapshot,
+                PlayerSnapshotOperation::NpcHandIn {
+                    operation: ticket.inventory.operation,
+                },
+                ticket.character_revision,
+                *unix,
+            )
+            .map_err(|e| e.to_string())?;
+            let mut others = self.online_saves.operation_inventory_changes(snapshot)?;
+            others.retain(|s| {
+                !ticket
+                    .inventory
+                    .proposal
+                    .changes
+                    .iter()
+                    .any(|c| c.after.id.0 == s.object_id)
+            });
+            others.extend(self.online_saves.inventory_operation_player_row(&player)?);
+            let items = self.online_saves.operation_inventory_baselines(snapshot)?;
+            (items, others)
+        };
         work.offer = items
             .iter()
             .find(|row| row.entity.object_id == work.request.item.0)
@@ -714,6 +749,11 @@ impl GameRuntime {
             if self.network_output.len() == self.limits.messages {
                 break;
             }
+            if !self.publish_handin_wearer(source)?
+                || self.network_output.len() >= self.limits.messages
+            {
+                break;
+            }
             let work = &self.npc.handins[&source];
             let mut steps = Vec::new();
             let mut removed = Vec::new();
@@ -758,7 +798,9 @@ impl GameRuntime {
                     .ok_or("committed hand-in root missing")?;
                 let item = &root.after;
                 if item.place == bace_inventory::ItemPlace::Removed {
-                    steps.push(P::Remove(item.id));
+                    if work.gear.is_none() {
+                        steps.push(P::Remove(item.id));
+                    }
                     removed.extend(
                         proposal
                             .changes

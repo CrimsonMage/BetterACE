@@ -631,7 +631,7 @@ impl GameRuntime {
         Ok(())
     }
 
-    pub(super) fn equipment_physical_job(
+    pub(in crate::game_runtime) fn equipment_physical_job(
         &self,
         work: &crate::inventory_service::InventoryWork,
         snapshot: &Arc<PlayerReadSnapshot>,
@@ -646,7 +646,10 @@ impl GameRuntime {
         let player = crate::player_saves::freeze_player_operation_baseline(
             baseline,
             snapshot,
-            bace_simulation::PlayerSnapshotOperation::Inventory(work.operation.ticket.operation),
+            crate::inventory_service::wearer_snapshot_operation(
+                snapshot,
+                work.operation.ticket.operation,
+            )?,
             work.operation.actor_revision,
             unix,
         )
@@ -702,6 +705,20 @@ impl GameRuntime {
                 .iter_mut()
                 .find(|i| i.entity.object_id == change.after.id.0)
                 .ok_or("equipment proposal item missing")?;
+            if change.after.place == ItemPlace::Removed
+                && matches!(
+                    snapshot.operation(),
+                    Some((
+                        bace_simulation::PlayerSnapshotOperation::NpcHandIn { .. },
+                        _
+                    ))
+                )
+            {
+                // Keep the immutable source available to Unwield scripts below.
+                // Exclude it from the resulting physical equipment profile.
+                source.placement = None;
+                continue;
+            }
             let ItemPlace::Contained {
                 container,
                 slot,
@@ -783,6 +800,11 @@ impl GameRuntime {
         }
         let items = items
             .into_iter()
+            .filter(|i| {
+                !work.operation.ticket.proposal.changes.iter().any(|c| {
+                    c.after.id.0 == i.entity.object_id && c.after.place == ItemPlace::Removed
+                })
+            })
             .map(|i| {
                 Ok(bace_storage_codec::ItemSaveV4 {
                     previous: bace_storage_codec::ItemSaveV3 {

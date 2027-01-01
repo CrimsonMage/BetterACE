@@ -241,8 +241,11 @@ impl InventoryOperation {
                             Some(ItemPlace::World) | None => false,
                             Some(ItemPlace::Removed) => return None,
                         };
-                        let ItemPlace::Contained { equipped, .. } = change.after.place else {
-                            return None;
+                        let equipped = match change.after.place {
+                            ItemPlace::Contained { equipped, .. } => equipped,
+                            // ACE RemoveItemForGive unwields before the NPC consumes it.
+                            ItemPlace::Removed => 0,
+                            ItemPlace::World => return None,
                         };
                         (was != (equipped != 0) && was == (trigger == ItemTrigger::Unwield))
                             .then_some((change.after.id, change.after.template, trigger))

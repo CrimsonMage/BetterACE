@@ -27,8 +27,9 @@ pub(super) struct Wearer {
     pub sources: Sources,
     pub work: Option<InventoryWork>,
 }
-pub(super) struct Sources {
-    effects: PreparedEquipmentEffectInputs,
+pub(in crate::game_runtime) struct Sources {
+    pub effects: PreparedEquipmentEffectInputs,
+    pub unwield_source: Option<bace_content::WeenieV1>,
     pub dat: Arc<crate::player_assets::PreparedAvatarDat>,
     pub appearance: crate::player_entry::PreparedEntryAppearanceAssets,
 }
@@ -214,7 +215,13 @@ impl GameRuntime {
             if snapshot.binding() != binding {
                 return Err("exchange capture session mismatch".into());
             }
-            gear.cold = Some(self.exchange_gear_sources(gear, revision, snapshot, *unix)?);
+            gear.cold = Some(self.transfer_gear_sources(
+                PlayerSnapshotOperation::Inventory(gear.operation()),
+                &gear.transfers,
+                revision,
+                snapshot,
+                *unix,
+            )?);
         } else {
             let correlation = self.token()?;
             let request = Command::PlayerSnapshot(PlayerSnapshotRequest {
@@ -232,14 +239,14 @@ impl GameRuntime {
         }
         Ok(None)
     }
-    fn exchange_gear_sources(
+    pub(in crate::game_runtime) fn transfer_gear_sources(
         &self,
-        gear: &Gear,
+        operation: PlayerSnapshotOperation,
+        transfers: &[(EntityId, EntityId)],
         revision: u64,
         snapshot: &Arc<PlayerReadSnapshot>,
         unix: u64,
     ) -> Result<Job<Result<Sources, String>>, String> {
-        let operation = gear.operation();
         let actor = snapshot.binding().actor;
         let player = crate::player_saves::freeze_player_operation_baseline(
             self.online_saves
@@ -247,7 +254,7 @@ impl GameRuntime {
                 .ok_or("missing exchange actor")?
                 .0,
             snapshot,
-            PlayerSnapshotOperation::Inventory(operation),
+            operation,
             revision,
             unix,
         )
@@ -272,10 +279,19 @@ impl GameRuntime {
                 _ => None,
             })
             .collect();
-        let speeches = self.equipment_speeches(items.iter().filter(|item| {
-            gear.transfers
-                .contains(&(EntityId(item.entity.object_id), actor))
-        }))?;
+        let speeches = self.equipment_speeches(
+            items
+                .iter()
+                .filter(|item| transfers.contains(&(EntityId(item.entity.object_id), actor))),
+        )?;
+        let unwield_source = if matches!(operation, PlayerSnapshotOperation::NpcHandIn { .. }) {
+            items
+                .iter()
+                .find(|i| transfers.contains(&(EntityId(i.entity.object_id), actor)))
+                .map(|i| i.entity.state.clone())
+        } else {
+            None
+        };
         let experience = snapshot.item_experience().to_vec();
         let manifest = self.bootstrap.assets.clone();
         let rows = self.assets.spell_rows.clone();
@@ -305,6 +321,7 @@ impl GameRuntime {
                         .collect::<Vec<_>>(),
                 )?;
                 Ok(Sources {
+                    unwield_source,
                     effects,
                     dat,
                     appearance,

@@ -245,8 +245,13 @@ impl GameRuntime {
                         .as_ref()
                         .ok_or("missing accepted exchange equipment")?
                         .operation;
-                    visibility =
-                        self.equipment_visibility_for(op, key, None, &wearer.sources.appearance)?;
+                    visibility = self.equipment_visibility_for(
+                        op,
+                        key,
+                        None,
+                        &wearer.sources.appearance,
+                        wearer.snapshot.combat_mode(),
+                    )?;
                     match self
                         .visibility
                         .service
@@ -565,7 +570,7 @@ fn trade_failure_text(n: N, me: EntityId) -> Option<&'static str> {
     })
 }
 
-fn unwield<'a>(
+pub(in crate::game_runtime) fn unwield<'a>(
     steps: &mut Vec<P<'a>>,
     public: &mut Vec<usize>,
     actor: EntityId,

@@ -368,7 +368,7 @@ pub(in crate::game_runtime) fn contained_state(
     }
 }
 
-pub(super) fn object_limits(max: usize) -> ObjectCodecLimits {
+pub(in crate::game_runtime) fn object_limits(max: usize) -> ObjectCodecLimits {
     ObjectCodecLimits {
         max_message_bytes: max,
         max_model_entries: 255,
@@ -378,7 +378,7 @@ pub(super) fn object_limits(max: usize) -> ObjectCodecLimits {
         max_string_bytes: 1024,
     }
 }
-pub(super) fn batch_limits(max: usize) -> BatchLimits {
+pub(in crate::game_runtime) fn batch_limits(max: usize) -> BatchLimits {
     BatchLimits {
         max_messages: 4096,
         max_bytes: 64 * 1024 * 1024,

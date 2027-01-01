@@ -6,6 +6,8 @@ mod cold;
 mod equipment;
 mod equipment_output;
 mod exchange;
+pub(super) use equipment_output::project_force_motion;
+pub(super) use exchange::{Sources as TransferSources, unwield};
 pub(super) mod output;
 mod physical;
 mod popups;

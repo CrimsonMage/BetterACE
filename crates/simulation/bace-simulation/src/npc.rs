@@ -472,13 +472,16 @@ impl Npcs {
             || !self.proposals.is_empty()
     }
     pub(crate) fn reserved(&self, actor: EntityId) -> bool {
+        self.reserved_except_handin(actor, None)
+    }
+    pub(crate) fn reserved_except_handin(&self, actor: EntityId, operation: Option<u64>) -> bool {
         self.sources
             .get(&actor)
             .is_some_and(|s| s.journal_hold.is_some())
-            || self
-                .handins
-                .values()
-                .any(|(h, _)| h.request.context.actor == actor || h.request.source == actor)
+            || self.handins.values().any(|(h, _)| {
+                h.request.source == actor
+                    || h.request.context.actor == actor && Some(h.inventory.operation) != operation
+            })
             || self.pending.values().any(|p| {
                 !matches!(p.proposal.effect, NpcEffect::QueuedExperience { .. })
                     && (p.proposal.context.target == Some(actor)

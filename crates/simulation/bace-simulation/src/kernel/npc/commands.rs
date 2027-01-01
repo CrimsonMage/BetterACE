@@ -318,9 +318,20 @@ impl Kernel {
                     operation,
                     cancel,
                 } => handin_result(self.poll_npc_handin(actor, source, operation, cancel)),
+                A::PrepareHandInEffects { operation, inputs } => self
+                    .prepare_npc_handin_effects(operation, *inputs)
+                    .map_err(|_| bace_gameplay_api::NpcFailure::Conflict)
+                    .map(|v| R::HandInEffects(Box::new(v))),
+                A::PrepareHandInPhysical {
+                    operation,
+                    prepared,
+                } => self
+                    .prepare_npc_handin_physical(operation, *prepared)
+                    .map_err(|_| bace_gameplay_api::NpcFailure::Conflict)
+                    .map(|v| R::HandInPrepared(Box::new(v))),
                 A::CommitHandIn { ticket, receipt } => self
-                    .confirm_npc_handin_committed(&ticket, &receipt)
-                    .map(|()| R::Applied),
+                    .confirm_npc_handin_with_motion(&ticket, &receipt)
+                    .map(|motion| motion.map_or(R::Applied, R::HandInMotion)),
                 A::RejectHandIn { ticket } => self.reject_npc_handin(&ticket).map(|()| R::Applied),
                 A::PrepareInventory { proposal, item } => self
                     .prepare_npc_inventory(&proposal, item)

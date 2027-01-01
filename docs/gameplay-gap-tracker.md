@@ -73,7 +73,7 @@ inventory. The original coin 27435 has both properties set to 1.
   `tests/exchange.rs` covers direct, equipped and nested refusals.
   A gift or explicit bag offer changes ownership of the entire tree.
   The retail trade window sends individual item IDs for a loaded bag.
-  Equipped items must be put away first. Unrelated items in the same
+  Worn items use the same binding checks. Unrelated items in the same
   inventory remain transferable.
 - **Refusal feedback.** ACE `Player_Inventory.cs` 870, 1391, 2524 and
   3262 use AttunedItem (0x426) for external moves, drops, splits to
@@ -138,7 +138,8 @@ unchanged. Run `cargo test -p bace-runtime --test generator_enchantments`.
   manual interruption, Olthoi refusal, direct gifts of equipped gear and
   equipped trade offers. [NPC Give](attunement.md) also approaches the
   recipient. Pet and deed routes check Olthoi recipient eligibility.
-- NPC hand-ins of worn gear still need the full dequip transaction.
+- [Worn NPC hand-ins](attunement.md) cover a forced save rejection and
+  successful retry with an equipped wand. Simulation covers partial stacks.
 - Walking for special pet and automatic deed transfers, turning toward an
   already reachable NPC and exact retail animation timing remain unverified.
 - A two-player UDP replay covers player bag transfers. A retail-client

@@ -10,7 +10,7 @@ mod tests;
 /// ACE EmoteManager.cs:871 and Entity/Motion.SetForwardCommand. Even
 /// YawnStretch is a forward command here. MotionState contains no action
 /// sequence and the default speed (1) is omitted.
-pub(super) fn project_force_motion(
+pub(in crate::game_runtime) fn project_force_motion(
     motion: bace_simulation::InventoryMotion,
     properties: &mut bace_replication::Sequences,
     limits: &mut bace_replication::BatchLimits,
@@ -466,15 +466,16 @@ impl GameRuntime {
             .as_ref()
             .and_then(|p| p.appearance.as_ref())
             .ok_or("equipment appearance closure missing")?;
-        self.equipment_visibility_for(operation, p.key, Some(focus), appearance)
+        self.equipment_visibility_for(operation, p.key, Some(focus), appearance, None)
     }
 
-    pub(super) fn equipment_visibility_for(
+    pub(in crate::game_runtime) fn equipment_visibility_for(
         &mut self,
         operation: &bace_simulation::InventoryOperation,
         key: SessionKey,
         focus: Option<EntityId>,
         appearance: &crate::player_entry::PreparedEntryAppearanceAssets,
+        captured_mode: Option<u32>,
     ) -> Result<EquipmentVisibilityUpdate, String> {
         let actor = operation.binding.actor;
         let player = self
@@ -504,8 +505,11 @@ impl GameRuntime {
             .as_ref()
             .ok_or("equipment chargen missing")?;
         let assets = appearance.borrowed(chargen.char_gen());
+        // Creature_Equipment.cs:471–485 keeps ammunition visible with a
+        // missile launcher while the wearer remains in missile mode.
+        let missile = missile_attachments(captured_mode, operation.equipment_mode_after);
         let (children, attachments) =
-            crate::player_entry::prepare_entry_attachments(actor.0, &equipment, false)?;
+            crate::player_entry::prepare_entry_attachments(actor.0, &equipment, missile)?;
         let model = crate::player_entry::prepare_player_model(
             &player.player.entity.state,
             &equipment.iter().map(|(_, s, _)| *s).collect::<Vec<_>>(),
@@ -567,13 +571,13 @@ impl GameRuntime {
     }
 }
 
-pub(super) struct EquipmentMessages {
+pub(in crate::game_runtime) struct EquipmentMessages {
     updates: Vec<bace_wire::Enchantment>,
     removals: Vec<Vec<(u16, u16)>>,
     magic_order: Vec<(bool, usize)>,
 }
 impl GameRuntime {
-    pub(super) fn equipment_messages(
+    pub(in crate::game_runtime) fn equipment_messages(
         &self,
         operation: &bace_simulation::InventoryOperation,
         dat: &crate::player_assets::PreparedAvatarDat,
@@ -647,7 +651,7 @@ impl GameRuntime {
     }
 }
 impl EquipmentMessages {
-    pub(super) fn append<'a>(
+    pub(in crate::game_runtime) fn append<'a>(
         &'a self,
         operation: &'a bace_simulation::InventoryOperation,
         new: u32,
@@ -717,4 +721,8 @@ impl EquipmentMessages {
 
         Ok(())
     }
+}
+
+fn missile_attachments(captured_mode: Option<u32>, accepted_mode: Option<u32>) -> bool {
+    accepted_mode.or(captured_mode) == Some(4)
 }

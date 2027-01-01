@@ -244,3 +244,6 @@ async fn npc_pack_handin_removes_one_visible_bag_and_retires_contents() {
     }
     f.shutdown().await;
 }
+
+#[path = "handin_bag/worn.rs"]
+mod worn;

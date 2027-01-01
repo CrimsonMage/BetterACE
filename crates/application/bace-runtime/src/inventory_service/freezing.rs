@@ -4,6 +4,21 @@ use crate::game_inventory::{InventoryFreezeInput, freeze_generated_inventory, fr
 use bace_content::Position;
 use bace_storage_codec::{ItemPlacementV2, ItemSaveV5};
 use std::collections::{BTreeMap, BTreeSet};
+pub(crate) fn wearer_snapshot_operation(
+    snapshot: &PlayerReadSnapshot,
+    id: u64,
+) -> Result<PlayerSnapshotOperation, String> {
+    let (op, _) = snapshot.operation().ok_or("missing inventory capture")?;
+    match op {
+        PlayerSnapshotOperation::Inventory(operation)
+        | PlayerSnapshotOperation::NpcHandIn { operation }
+            if operation == id =>
+        {
+            Ok(op)
+        }
+        _ => Err("wearer capture identity".into()),
+    }
+}
 /// Freeze one actor's captured rows. An exchange joins both actors' rows
 /// under its original placement proposal and a single durable operation ID.
 pub(crate) fn freeze_participant(
@@ -29,7 +44,7 @@ pub(crate) fn freeze_participant(
     let mut player = crate::player_saves::freeze_player_operation_baseline(
         baseline,
         snapshot,
-        PlayerSnapshotOperation::Inventory(p.ticket.operation),
+        wearer_snapshot_operation(snapshot, p.ticket.operation)?,
         p.actor_revision,
         unix,
     )

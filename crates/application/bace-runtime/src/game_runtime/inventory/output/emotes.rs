@@ -103,7 +103,7 @@ impl GameRuntime {
         self.item_broadcasts(operation, item, source, category, limits)
     }
 
-    pub(in crate::game_runtime::inventory) fn item_broadcasts(
+    pub(in crate::game_runtime) fn item_broadcasts(
         &self,
         operation: &bace_simulation::InventoryOperation,
         item: EntityId,

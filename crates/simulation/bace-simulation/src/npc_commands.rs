@@ -197,6 +197,14 @@ pub enum NpcServiceAction {
         operation: u64,
         cancel: bool,
     },
+    PrepareHandInEffects {
+        operation: u64,
+        inputs: Box<crate::PreparedEquipmentEffectInputs>,
+    },
+    PrepareHandInPhysical {
+        operation: u64,
+        prepared: Box<crate::PreparedEquipmentPhysical>,
+    },
     CommitHandIn {
         ticket: crate::NpcHandInTicket,
         receipt: InventoryReceipt,
@@ -345,6 +353,9 @@ pub enum NpcServiceResult {
     Home(NpcDestination),
     SkillReset(crate::NpcSkillResetTicket),
     HandIn(crate::NpcHandInTicket),
+    HandInEffects(Box<crate::InventoryOperation>),
+    HandInPrepared(Box<crate::InventoryOperation>),
+    HandInMotion(crate::InventoryMotion),
     HandInRejected(crate::NpcHandInRejection),
     Signal {
         listeners: usize,
@@ -427,6 +438,28 @@ impl NpcServiceCommand {
                 operation,
                 ..
             } => actor.0 != 0 && source.0 != 0 && *operation != 0,
+            NpcServiceAction::PrepareHandInEffects { operation, inputs } => {
+                *operation != 0
+                    && inputs.actor.0 != 0
+                    && (1..=64).contains(&inputs.items.len())
+                    && inputs
+                        .items
+                        .iter()
+                        .all(|i| i.activations.len() <= 256 && i.removals.len() <= 256)
+            }
+            NpcServiceAction::PrepareHandInPhysical {
+                operation,
+                prepared,
+            } => {
+                *operation != 0
+                    && prepared.actor.0 != 0
+                    && prepared.motions.len() <= 128
+                    && prepared.locomotion_styles.len() <= 4
+                    && prepared.death_motions.len() <= 16
+                    && prepared.source.equipment.len() <= 64
+                    && prepared.source.qualities.len() <= 32768
+                    && prepared.item_scripts.len() <= 32
+            }
             NpcServiceAction::CommitHandIn { ticket, receipt } => {
                 ticket.inventory.proposal.changes.len() <= 1024
                     && ticket.inventory.proposal.participants.len() <= 1024

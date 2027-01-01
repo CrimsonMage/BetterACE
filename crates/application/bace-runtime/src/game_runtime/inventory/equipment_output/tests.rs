@@ -166,3 +166,29 @@ fn equipment_force_motion_rejects_partial_delayed_or_unsafe_chains() {
     source.properties.emotes[0].style = Some(123);
     assert_eq!(motion(&source), None);
 }
+
+// ACE 47edade3 Creature_Equipment.cs:471–485 and CombatMode.cs. The
+// remainder of a partial arrow gift stays attached only in missile stance.
+#[test]
+fn partial_ammunition_gift_keeps_the_launcher_child_until_stance_changes() {
+    let source = |weenie_type| bace_content::WeenieV1 {
+        schema_version: 1,
+        weenie_id: 1,
+        class_name: "equipment".into(),
+        weenie_type,
+        last_modified: None,
+        properties: Default::default(),
+    };
+    let bow = source(3);
+    let arrow = source(4);
+    let gear = [(1, &bow, 0x0040_0000), (2, &arrow, 0x0080_0000)];
+    for (captured, accepted, expected) in [(4, None, true), (4, Some(1), false), (1, None, false)] {
+        let (_, attachments) = crate::player_entry::prepare_entry_attachments(
+            0x5000_0001,
+            &gear,
+            missile_attachments(Some(captured), accepted),
+        )
+        .unwrap();
+        assert_eq!(attachments[1].parent.is_some(), expected);
+    }
+}

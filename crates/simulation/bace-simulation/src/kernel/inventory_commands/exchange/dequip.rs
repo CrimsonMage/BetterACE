@@ -5,12 +5,14 @@
 use super::super::equipment::{dequip_mode, token};
 use super::*;
 mod evidence;
+mod handin;
 use crate::{PreparedEquipmentEffectInputs, PreparedEquipmentPhysical};
 use bace_entity::EntityVital;
+pub(in crate::kernel::inventory_commands) use handin::HandInGear;
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub(super) struct Dequip {
+pub(in crate::kernel::inventory_commands) struct Dequip {
     view: InventoryOperation,
     mode: u32,
     epoch: u16,
@@ -100,23 +102,9 @@ impl Kernel {
                     } if container == peer && transfers.contains(&(before.id, actor)) => {
                         let location = worn(before.place, actor).ok_or(E::InvalidEquip)?;
                         // Trades require peace. A gift may change the active stance.
-                        if mode != 1 {
-                            let source = self
-                                .combat
-                                .physical_refresh_source(actor)
-                                .ok_or(E::InvalidState)?;
-                            let thrown = source.equipment.iter().any(|gear| {
-                                gear.location != location
-                                    && matches!(gear.location, 0x100000 | 0x400000 | 0x2000000)
-                                    && gear
-                                        .weenie
-                                        .properties
-                                        .ints
-                                        .iter()
-                                        .any(|p| p.id == 46 && p.value == 0x80)
-                            });
-                            mode_after = dequip_mode(location, mode, thrown).or(mode_after);
-                        }
+                        mode_after = self
+                            .dequip_mode_after(actor, location, mode)?
+                            .or(mode_after);
                     }
                     place
                         if place == before.place
@@ -176,8 +164,39 @@ impl Kernel {
         if wearers.is_empty() {
             return Ok(wearers);
         }
+        self.reserve_wearers(operation, &wearers)?;
+        Ok(wearers)
+    }
+
+    fn dequip_mode_after(
+        &self,
+        actor: EntityId,
+        location: u32,
+        mode: u32,
+    ) -> Result<Option<u32>, E> {
+        if mode == 1 {
+            return Ok(None);
+        }
+        let source = self
+            .combat
+            .physical_refresh_source(actor)
+            .ok_or(E::InvalidState)?;
+        let thrown = source.equipment.iter().any(|gear| {
+            gear.location != location
+                && matches!(gear.location, 0x100000 | 0x400000 | 0x2000000)
+                && gear
+                    .weenie
+                    .properties
+                    .ints
+                    .iter()
+                    .any(|p| p.id == 46 && p.value == 0x80)
+        });
+        Ok(dequip_mode(location, mode, thrown))
+    }
+
+    fn reserve_wearers(&mut self, operation: u64, wearers: &[Dequip]) -> Result<(), E> {
         let mut resources = Vec::new();
-        for d in &wearers {
+        for d in wearers {
             let actor = d.view.binding.actor;
             resources.extend(
                 [EntityVital::Health, EntityVital::Stamina, EntityVital::Mana].map(|v| (actor, v)),
@@ -200,7 +219,7 @@ impl Kernel {
                 return Err(E::DurabilityPending);
             }
         }
-        Ok(wearers)
+        Ok(())
     }
 
     fn exchange_dequips(
@@ -255,35 +274,49 @@ impl Kernel {
                 .iter()
                 .find(|i| i.actor == actor)
                 .ok_or(E::OwnershipMismatch)?;
-            if d.view.equipment.is_some()
-                || d.view.actor_revision != input.before_revision
-                || self.characters.equipment_operation(actor) != Some(operation)
-                || self.inventory.equipped_items(actor).count() != input.items.len()
-            {
-                return Err(E::StaleSnapshot);
-            }
-            let proposal = &d.view.ticket.proposal;
-            self.validate_dequip_sources(input, &d.view)?;
-            let effects = self.equipment_effects_for_placement(actor, proposal, input, true)?;
-            // Mana state may move to a reserved peer, never materialize on an
-            // unrelated actor after its transfer preflight has already run.
-            if effects
+            self.prepare_dequip_effects(d, input, true)?;
+        }
+        Ok(D::Effects(self.stage_exchange_dequips(operation, wearers)))
+    }
+
+    fn prepare_dequip_effects(
+        &self,
+        d: &mut Dequip,
+        input: &PreparedEquipmentEffectInputs,
+        transfer: bool,
+    ) -> Result<(), E> {
+        let actor = d.view.binding.actor;
+        let operation = d.view.ticket.operation;
+        if actor != input.actor
+            || d.view.equipment.is_some()
+            || d.view.actor_revision != input.before_revision
+            || self.characters.equipment_operation(actor) != Some(operation)
+            || self.inventory.equipped_items(actor).count() != input.items.len()
+        {
+            return Err(E::StaleSnapshot);
+        }
+        let proposal = &d.view.ticket.proposal;
+        self.validate_dequip_sources(input, &d.view)?;
+        let effects = self.equipment_effects_for_placement(actor, proposal, input, transfer)?;
+        // Mana state may move to a reserved peer, never materialize on an
+        // unrelated actor after its transfer preflight has already run.
+        if transfer
+            && effects
                 .mana
                 .iter()
                 .any(|(_, before, after)| before.is_some() != after.is_some())
-            {
-                return Err(E::StaleSnapshot);
-            }
-            self.validate_equipment_effects(&effects, proposal)?;
-            d.view.equipment_health_update = effects.properties.iter().any(|p| {
-                input
-                    .items
-                    .iter()
-                    .any(|i| i.item == p.item && i.gear_health.is_some())
-            });
-            d.view.equipment = Some(Arc::new(effects));
+        {
+            return Err(E::StaleSnapshot);
         }
-        Ok(D::Effects(self.stage_exchange_dequips(operation, wearers)))
+        self.validate_equipment_effects(&effects, proposal)?;
+        d.view.equipment_health_update = effects.properties.iter().any(|p| {
+            input
+                .items
+                .iter()
+                .any(|i| i.item == p.item && i.gear_health.is_some())
+        });
+        d.view.equipment = Some(Arc::new(effects));
+        Ok(())
     }
 
     pub(super) fn prepare_exchange_physical(
@@ -442,6 +475,29 @@ impl Kernel {
         self.preflight_wearers(&hold.dequips)
     }
 
+    fn finish_wearer(
+        &mut self,
+        operation: u64,
+        d: Dequip,
+        committed: bool,
+    ) -> Option<(EntityId, u16, u32)> {
+        let mut motion = None;
+        let actor = d.view.binding.actor;
+        if committed {
+            let prepared = d.prepared.expect("preflighted transfer profile");
+            self.adopt_equipment_candidate(&d.view, &prepared);
+            if let Some((_, changes)) = d.view.item_quests {
+                self.npcs.adopt_item_quests(actor, changes);
+            }
+            if let Some((_, _, _, command)) = prepared.item_motion {
+                motion = Some((actor, d.epoch, command));
+            }
+        }
+        self.characters
+            .finish_equipment(actor, operation, committed);
+        motion
+    }
+
     pub(in crate::kernel::inventory_commands) fn finish_exchange_dequips(
         &mut self,
         operation: u64,
@@ -454,19 +510,9 @@ impl Kernel {
             .expect("reserved exchange");
         let mut motions = Vec::new();
         for d in std::mem::take(&mut hold.dequips) {
-            let actor = d.view.binding.actor;
-            if committed {
-                let prepared = d.prepared.expect("preflighted transfer profile");
-                self.adopt_equipment_candidate(&d.view, &prepared);
-                if let Some((_, changes)) = d.view.item_quests {
-                    self.npcs.adopt_item_quests(actor, changes);
-                }
-                if let Some((_, _, _, command)) = prepared.item_motion {
-                    motions.push((actor, d.epoch, command));
-                }
+            if let Some(motion) = self.finish_wearer(operation, d, committed) {
+                motions.push(motion);
             }
-            self.characters
-                .finish_equipment(actor, operation, committed);
         }
         self.world.release_vitals(token(operation));
         self.inventory_commands

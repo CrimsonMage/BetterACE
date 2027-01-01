@@ -437,3 +437,251 @@ fn partial_gift_keeps_the_worn_remainder_and_its_spells() {
         10
     );
 }
+
+fn give_active_mana(k: &mut Kernel, input: &mut PreparedEquipmentEffectInputs) {
+    let row = &mut input.items[0];
+    let mana = crate::EquipmentManaItem {
+        item: row.item,
+        name: "Arrow".into(),
+        current: Some(12),
+        maximum: Some(50),
+        rate: Some(-1.),
+        affecting: Some(true),
+        removals: vec![(input.actor, 102), (row.item, 101)],
+        accumulator: 0.25,
+        warned: false,
+        removal_remaining: None,
+    };
+    row.current_mana = mana.current;
+    row.affecting = mana.affecting;
+    row.mana = Some(mana.clone());
+    k.equipment_mana.players.insert(
+        input.actor,
+        crate::equipment_mana::EquipmentManaPlayer {
+            entry_cleanup: false,
+            heartbeat: 5.,
+            rating: 0,
+            next: 1.,
+            items: BTreeMap::from([(row.item, mana)]),
+            removals: Default::default(),
+            changes: vec![],
+            due: vec![],
+        },
+    );
+}
+
+#[test]
+fn rejected_second_offer_does_not_publish_either_wearers_spells_or_mana() {
+    let (mut k, parties, mut inputs) = fixture();
+    for input in &mut inputs {
+        give_active_mana(&mut k, input);
+    }
+    let receipt = reserve(&mut k, parties, false);
+    let op = receipt.operation;
+    let mut missing = inputs.clone();
+    missing[1].items[0].removals.clear();
+    assert!(
+        k.prepare_exchange_effects(parties, op, missing.into())
+            .is_err()
+    );
+    let mut stale = inputs.clone();
+    stale[1].items[0].gear_health = None;
+    assert!(
+        k.prepare_exchange_effects(parties, op, stale.into())
+            .is_err()
+    );
+    let D::Effects(views) = k
+        .prepare_exchange_effects(parties, op, inputs.clone().into())
+        .unwrap()
+    else {
+        panic!("missing provisional effects");
+    };
+    for view in views {
+        let patch = view.equipment.as_ref().unwrap();
+        let (_, before, after) = &patch.mana[0];
+        assert_eq!(before.as_ref().unwrap().affecting, Some(true));
+        assert_eq!(after.as_ref().unwrap().affecting, None);
+    }
+    assert!(k.prepare_exchange_physical(parties, op, vec![]).is_err());
+    k.exchange_command(ExchangeCommand {
+        parties,
+        sequence: 0,
+        action: A::Reject(op),
+    })
+    .unwrap();
+    for input in inputs {
+        let row = &input.items[0];
+        assert_eq!(
+            k.equipment_mana_snapshot(input.actor).unwrap().items,
+            [row.mana.clone().unwrap()]
+        );
+        for id in [row.item, input.actor] {
+            assert_eq!(k.magic.registry(id).unwrap().entries().len(), 1);
+        }
+        assert!(k.inventory.owned(input.actor, row.item));
+    }
+}
+
+fn auto_handin(
+    k: &mut Kernel,
+    owner: CharacterBinding,
+    npc: CharacterBinding,
+    item: EntityId,
+    count: u32,
+) -> (crate::NpcHandInTicket, InventoryReceipt) {
+    use bace_entity::{EntityProperties, PropertyFamily, PropertyValue};
+    let mut flags = EntityProperties::new(100).unwrap();
+    let change = flags
+        .propose(PropertyFamily::Bool, 79, Some(PropertyValue::Bool(true)))
+        .unwrap();
+    flags.adopt(change).unwrap();
+    k.world.register_properties(npc.actor, flags).unwrap();
+    k.configure_npc_services(
+        Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+        1000,
+        vec![],
+        bace_world_events::Events::prepare(vec![], false).unwrap(),
+    )
+    .unwrap();
+    k.register_native_npc(
+        npc.actor,
+        Arc::new(
+            bace_emotes::NativeProgram::prepare(vec![], bace_emotes::NativeLimits::default())
+                .unwrap(),
+        ),
+        3.,
+    )
+    .unwrap();
+    let ticket = k
+        .prepare_npc_handin(crate::NpcHandInRequest {
+            context: bace_gameplay_api::ActionContext {
+                actor: owner.actor,
+                account: owner.account,
+                session: owner.session,
+                sequence: 1,
+            },
+            source: npc.actor,
+            item,
+            item_attunement: Some((1, 0)),
+            contents: Default::default(),
+            count,
+            event: [55; 16],
+            operation: 77,
+        })
+        .unwrap();
+    let operation = ticket.inventory.operation;
+    let receipt = InventoryReceipt {
+        operation,
+        revisions: ticket
+            .inventory
+            .proposal
+            .changes
+            .iter()
+            .map(|c| (c.after.id, c.after.revision))
+            .collect(),
+    };
+    (ticket, receipt)
+}
+
+// ACE 47edade3 Player_Inventory.cs:3417–3477,3555–3606. Auto-accept
+// consumes the selected count. No temporary bag slot or split GUID is needed.
+#[test]
+fn npc_accepted_worn_stack_deactivates_only_the_last_unit_and_waits_for_profile() {
+    for count in [9, 10] {
+        let (mut k, [owner, npc], [mut inputs, other]) = fixture();
+        give_active_mana(&mut k, &mut inputs);
+        let item = inputs.items[0].item;
+        let (ticket, receipt) = auto_handin(&mut k, owner, npc, item, count);
+        let operation = receipt.operation;
+        assert_eq!(ticket.accepted_count, count);
+        assert_eq!(
+            k.characters.equipment_operation(owner.actor),
+            Some(operation)
+        );
+        assert!(
+            k.read_player_operation_snapshot(
+                owner,
+                crate::PlayerSnapshotOperation::NpcHandIn { operation },
+                ticket.character_revision
+            )
+            .is_ok()
+        );
+        assert!(k.prepare_npc_handin_effects(operation, other).is_err());
+        let view = k
+            .prepare_npc_handin_effects(operation, inputs.clone())
+            .unwrap();
+        assert_eq!(view.ticket, ticket.inventory);
+        assert!(
+            matches!(view.request, InventoryRequest::Move { item:id, container, .. } if id == item && container == npc.actor)
+        );
+        let patch = view.equipment.as_ref().unwrap();
+        if count == 10 {
+            assert_eq!(
+                view.equipment_triggers().collect::<Vec<_>>(),
+                [(item, 100, bace_emotes::ItemTrigger::Unwield)]
+            );
+            assert_eq!(patch.registries.len(), 2);
+            assert!(patch.registries.iter().all(|r| r.after.is_empty()));
+            assert!(patch.mana[0].2.is_none());
+            assert!(patch.item_experience[0].after.is_none());
+            assert_eq!(patch.minimum_vital_maxima, Some([100; 3]));
+        } else {
+            assert_eq!(view.equipment_triggers().count(), 0);
+            assert_eq!(view.ticket.proposal.changes[0].after.stack, 1);
+            assert!(
+                patch.mana.is_empty() && patch.registries.is_empty() && patch.properties.is_empty()
+            );
+            assert!(patch.item_experience[0].after.is_some());
+        }
+        assert!(k.confirm_npc_handin_committed(&ticket, &receipt).is_err());
+        k.reject_npc_handin(&ticket).unwrap();
+        assert!(k.prepare_npc_handin_effects(operation, inputs).is_err());
+        assert!(!k.world.has_reserved_vitals(owner.actor));
+        assert!(!k.inventory.reserved(owner.actor));
+        assert_eq!(k.characters.equipment_operation(owner.actor), None);
+        assert_eq!(
+            k.inventory
+                .equipped_items(owner.actor)
+                .next()
+                .unwrap()
+                .stack,
+            10
+        );
+        assert_eq!(k.magic.registry(owner.actor).unwrap().entries().len(), 1);
+        assert_eq!(k.magic.registry(item).unwrap().entries().len(), 1);
+        assert_eq!(
+            k.equipment_mana_snapshot(owner.actor).unwrap().items[0].affecting,
+            Some(true)
+        );
+    }
+}
+
+#[test]
+fn npc_source_retry_requires_the_same_item_receipt_after_inventory_adoption() {
+    let (mut k, [owner, npc], [inputs, _]) = fixture();
+    let mut carried = k.inventory.item(inputs.items[0].item).unwrap().clone();
+    let item = EntityId(0x80000199);
+    carried.id = item;
+    carried.place = ItemPlace::Contained {
+        container: owner.actor,
+        slot: 0,
+        equipped: 0,
+    };
+    k.register_inventory_item(carried).unwrap();
+    let (ticket, receipt) = auto_handin(&mut k, owner, npc, item, 9);
+    // Pause at the source restoration boundary after the inventory
+    // reservation was consumed. Retrying must never consume a second time.
+    k.confirm_inventory_committed_inner(&receipt).unwrap();
+    k.npcs.handins.get_mut(&receipt.operation).unwrap().1 = true;
+    let mut wrong = receipt.clone();
+    wrong.revisions[0].1 += 1;
+    assert!(k.confirm_npc_handin_committed(&ticket, &wrong).is_err());
+    wrong.revisions.clear();
+    assert!(k.confirm_npc_handin_committed(&ticket, &wrong).is_err());
+    wrong.revisions.extend_from_slice(&receipt.revisions);
+    wrong.revisions.extend_from_slice(&receipt.revisions);
+    assert!(k.confirm_npc_handin_committed(&ticket, &wrong).is_err());
+    k.confirm_npc_handin_committed(&ticket, &receipt).unwrap();
+    assert_eq!(k.inventory.item(item).unwrap().stack, 1);
+    assert!(k.confirm_npc_handin_committed(&ticket, &receipt).is_err());
+}

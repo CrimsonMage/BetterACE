@@ -35,6 +35,7 @@ pub(super) struct InventoryCommands {
     writing: std::collections::BTreeSet<u64>,
     trades: bace_economy::trading::Trades,
     exchange_holds: BTreeMap<u64, exchange::Hold>,
+    handin_equipment: BTreeMap<u64, exchange::HandInGear>,
     gift_approaches: VecDeque<exchange::GiftApproach>,
     pending: BTreeMap<u64, InventoryOperation>,
     equipment: BTreeMap<u64, (std::sync::Arc<crate::PreparedEquipmentPhysical>, u16)>,
@@ -53,12 +54,14 @@ impl InventoryCommands {
     pub(super) fn owns(&self, operation: u64) -> bool {
         self.pending.contains_key(&operation)
             || self.exchange_holds.contains_key(&operation)
+            || self.handin_equipment.contains_key(&operation)
             || self.writing.contains(&operation)
     }
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             trades: Default::default(),
             exchange_holds: BTreeMap::new(),
+            handin_equipment: BTreeMap::new(),
             gift_approaches: VecDeque::new(),
             writing: Default::default(),
             pending: BTreeMap::new(),
@@ -92,6 +95,7 @@ impl Kernel {
     }
     pub fn has_inventory_command_state(&self) -> bool {
         !self.inventory_commands.exchange_holds.is_empty()
+            || !self.inventory_commands.handin_equipment.is_empty()
             || self
                 .inventory_commands
                 .gift_approaches

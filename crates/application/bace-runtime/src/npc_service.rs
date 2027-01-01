@@ -372,6 +372,59 @@ impl NpcCoordinator {
         Ok(())
     }
 
+    /// Before the Give stage is frozen, the character and the NPC still
+    /// belong to the exact preparation ticket. The VM and inventory have
+    /// independent operation counters. Only the latter owns equipment.
+    fn handin_equipment_owner(
+        &self,
+        ticket: &bace_simulation::NpcHandInTicket,
+        actor: EntityId,
+        revision: u64,
+    ) -> Result<(EntityId, u64), String> {
+        let request = &ticket.request;
+        if ticket.accepted_count == 0
+            || ticket.inventory.operation == 0
+            || ticket.inventory.actor != actor
+            || request.context.actor != actor
+            || ticket.character_revision != revision
+            || ticket.checkpoint.source != request.source
+            || ticket.checkpoint.active_operation != request.operation
+            || ticket.checkpoint.event_id != request.event
+            || !matches!(self.binding(request.source), Some((binding, 0)) if binding.invocation == request.event)
+        {
+            return Err("NPC equipment hand-in ticket mismatch".into());
+        }
+        Ok((request.source, ticket.inventory.operation))
+    }
+
+    pub(crate) fn enqueue_handin_effects(
+        &mut self,
+        ticket: &bace_simulation::NpcHandInTicket,
+        inputs: Box<bace_simulation::PreparedEquipmentEffectInputs>,
+    ) -> Result<(), String> {
+        let (source, operation) =
+            self.handin_equipment_owner(ticket, inputs.actor, inputs.before_revision)?;
+        self.enqueue(source, A::PrepareHandInEffects { operation, inputs })
+            .map_err(|_| "NPC equipment effects admission rejected".into())
+    }
+
+    pub(crate) fn enqueue_handin_physical(
+        &mut self,
+        ticket: &bace_simulation::NpcHandInTicket,
+        prepared: Box<bace_simulation::PreparedEquipmentPhysical>,
+    ) -> Result<(), String> {
+        let (source, operation) =
+            self.handin_equipment_owner(ticket, prepared.actor, prepared.before_revision)?;
+        self.enqueue(
+            source,
+            A::PrepareHandInPhysical {
+                operation,
+                prepared,
+            },
+        )
+        .map_err(|_| "NPC physical preparation admission rejected".into())
+    }
+
     pub(crate) fn enqueue_retained(&mut self, source: EntityId, action: A) -> Result<(), Box<A>> {
         self.enqueue(source, action)?;
         self.sources
