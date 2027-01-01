@@ -71,6 +71,7 @@ impl Kernel {
             | A::MapTeleport { context, .. }
             | A::PlayerTeleport { context, .. }
             | A::Teleport { context, .. }
+            | A::Barber { context, .. }
             | A::Inspect { context, .. }
             | A::Run { context, .. }
             | A::CastSpell { context, .. }
@@ -239,6 +240,7 @@ impl Kernel {
                     kind,
                     sudo,
                 } => self.staff_teleport(context, target, destination, expected_epoch, kind, sudo),
+                A::Barber { context, sudo } => self.authorize_staff(context, 4, sudo),
                 A::Inspect {
                     context,
                     target,

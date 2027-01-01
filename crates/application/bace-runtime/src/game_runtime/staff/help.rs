@@ -29,6 +29,7 @@ pub(super) fn live_in_world_name(name: &str) -> bool {
             | "acecommands"
             | "acehelp"
             | "myiid"
+            | "barbershop"
             | "whoami"
             | "pk"
             | "pktimer"
@@ -88,6 +89,7 @@ fn status(spec: &CommandSpec) -> String {
             "gps" => "native authoritative one-line Developer GPS route".into(),
             "pk" => "native Developer self PK status and level route".into(),
             "pktimer" => "native Developer self PK activity timer route".into(),
+            "barbershop" => "native private Developer barber window".into(),
             "whoami" => "native private Developer GUID inspection route".into(),
             "listplayers" => {
                 "native entered-session Developer listing; host Console route unavailable".into()
@@ -242,6 +244,7 @@ mod tests {
             ("boot", "native online-session boot route"),
             ("gamecast", "native route"),
             ("myiid", "native route"),
+            ("barbershop", "private Developer barber window"),
             ("whoami", "private Developer GUID inspection route"),
             ("listplayers", "entered-session Developer listing"),
             ("myloc", "three-line self-position route"),
@@ -262,6 +265,7 @@ mod tests {
         }
         for name in [
             "teleto",
+            "barbershop",
             "teletome",
             "telereturn",
             "telepoi",

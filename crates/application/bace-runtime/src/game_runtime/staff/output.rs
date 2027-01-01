@@ -119,13 +119,28 @@ impl GameRuntime {
                         .ok_or("staff outcome without retained request")?;
                     if *token != pending.token
                         || *actor != Some(pending.context.actor)
-                        || !matches!(pending.phase, Phase::Awaiting | Phase::AwaitingTeleport)
+                        || !matches!(
+                            pending.phase,
+                            Phase::Awaiting | Phase::AwaitingTeleport | Phase::AwaitingBarber
+                        )
                     {
                         return Err("staff outcome correlation".into());
                     }
                     let key = pending.key;
                     let sequence = pending.context.sequence;
                     let teleport = matches!(pending.phase, Phase::AwaitingTeleport);
+                    // ACE DeveloperCommands.BarberShop opens the caller's
+                    // own window. Keep this exact receipt until output fits.
+                    if matches!(pending.phase, Phase::AwaitingBarber) && result.is_ok() {
+                        let binding = bace_gameplay_api::CharacterBinding {
+                            session: pending.context.session,
+                            actor: pending.context.actor,
+                            account: pending.context.account,
+                        };
+                        if !self.start_barber(key, binding)? {
+                            break;
+                        }
+                    }
                     let gag_receipt = self.staff.gag.is_some();
                     if !self.finish_staff_book(*token, *result)?
                         || !self.finish_staff_gag(*token, *result)?

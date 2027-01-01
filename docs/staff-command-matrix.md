@@ -6,9 +6,9 @@ The [ACE pin](https://github.com/ACEmulator/ACE/tree/47edade3bd3f6044b676d4eb877
 |---|---:|---:|---:|---:|---:|---:|
 | Sentinel | 28 | 27 | 0 | 12 | 0 | 15 |
 | Envoy | 16 | 16 | 0 | 5 | 0 | 11 |
-| Developer | 189 | 187 | 6 | 16 | 0 | 165 |
+| Developer | 189 | 187 | 6 | 17 | 0 | 164 |
 | Admin | 66 | 66 | 0 | 9 | 0 | 57 |
-| Total | 299 | 296 | 6 | 42 | 0 | 248 |
+| Total | 299 | 296 | 6 | 43 | 0 | 247 |
 
 - **UDP** means an authenticated runtime test completed a successful command through SQLite and UDP using approved assets.
 - **Owner** means a positive test exercises the indicated implementation or output. These tests stop short of a complete client session.
@@ -109,7 +109,7 @@ For an authorized Developer account, `@sudo telepoi Holtburg` exercises the veri
 | `adminui` | World | 0 | No | [AdminCommands.HandleAdminui](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | ACE stub |
 | `animation` | World | 1 | No | [DeveloperCommands.Animation](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
 | `auditobjectmaint` | Either | 0 | No | [DeveloperCommands.HandleAuditObjectMaint](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
-| `barbershop` | World | – | No | [DeveloperCommands.BarberShop](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
+| `barbershop` | World | – | No | [DeveloperCommands.BarberShop](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Owner | Private window. `developer_barbershop_is_a_self_service_without_selection` and `barber_authorization_rechecks_current_role_and_action_sequence` |
 | `barrier-test` | World | – | No | [DeveloperCommands.HandleBarrierTest](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
 | `bumpvelocity` | World | – | No | [DeveloperCommands.HandleBumpVelocity](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Unsupported | No in-world dispatch |
 | `castspell` | World | 1 | No | [DeveloperCommands.HandleCastSpell](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/DeveloperCommands.cs) | Owner | [Targeted timed enchantment](../crates/simulation/bace-simulation/src/kernel/staff_magic.rs) [`staff_castspell_releases_only_at_the_accepted_target`](../crates/simulation/bace-simulation/tests/staff_magic.rs) |

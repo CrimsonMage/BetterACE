@@ -240,6 +240,10 @@ pub enum StaffAction {
         kind: StaffTeleportKind,
         sudo: bool,
     },
+    Barber {
+        context: ActionContext,
+        sudo: bool,
+    },
     Inspect {
         context: ActionContext,
         target: EntityId,

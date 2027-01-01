@@ -38,6 +38,7 @@ pub(super) enum Phase {
     Native(Box<native::NativePending>),
     Awaiting,
     AwaitingTeleport,
+    AwaitingBarber,
     Notice(String),
     Lookup(teleport::Lookup),
     Account(Box<account::AccountPending>),
@@ -235,7 +236,9 @@ impl GameRuntime {
         Some(match &pending.phase {
             Phase::Command(_) => "command",
             Phase::Native(_) => "native",
-            Phase::Awaiting | Phase::AwaitingTeleport => "awaiting simulation receipt",
+            Phase::Awaiting | Phase::AwaitingTeleport | Phase::AwaitingBarber => {
+                "awaiting simulation receipt"
+            }
             Phase::Notice(_) => "private response",
             Phase::Lookup(_) => "destination lookup",
             Phase::Account(_) => "account",
@@ -453,6 +456,8 @@ impl GameRuntime {
                             | StaffAction::MapTeleport { .. }
                     ) {
                         Phase::AwaitingTeleport
+                    } else if matches!(command.action, StaffAction::Barber { .. }) {
+                        Phase::AwaitingBarber
                     } else {
                         Phase::Awaiting
                     };
@@ -572,6 +577,7 @@ impl GameRuntime {
             | Phase::GagLookup(_)
             | Phase::Awaiting
             | Phase::AwaitingTeleport
+            | Phase::AwaitingBarber
             | Phase::Lookup(_)
             | Phase::Capturing { .. }
             | Phase::MapPreparing(_) => {}

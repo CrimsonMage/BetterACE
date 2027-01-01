@@ -102,6 +102,7 @@ pub enum StaffOperation {
     Help {
         filter: Option<String>,
     },
+    Barber,
     Inspect {
         target: StaffTarget,
         kind: Inspection,
@@ -275,6 +276,7 @@ pub fn prepare_staff_operation(
             target: StaffTarget::SelfActor,
             kind: Inspection::Identity,
         },
+        "barbershop" => StaffOperation::Barber,
         "whoami" => StaffOperation::Inspect {
             target: StaffTarget::SelfActor,
             kind: Inspection::WhoAmI,

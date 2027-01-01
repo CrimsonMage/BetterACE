@@ -113,3 +113,51 @@ fn heal_is_authorized_player_only_and_retains_output() {
     assert!(k.take_staff_event().is_some());
     assert!(k.take_staff_event().is_none());
 }
+
+#[test]
+fn barber_authorization_rechecks_current_role_and_action_sequence() {
+    use bace_gameplay_api::staff::{StaffAction, StaffCommand};
+    let mut k = kernel(8);
+    k.register_staff(registration(false)).unwrap();
+    let command = StaffCommand {
+        token: 20,
+        action: StaffAction::Barber {
+            context: context(1),
+            sudo: false,
+        },
+    };
+    k.apply_staff_command(command.clone()).unwrap();
+    assert!(matches!(
+        k.take_staff_event(),
+        Some(StaffEvent::Outcome {
+            token: 20,
+            result: Err(StaffError::NotAuthorized),
+            ..
+        })
+    ));
+    let mut dev = registration(false);
+    dev.privileges = StaffPrivileges {
+        account_access: 4,
+        developer: true,
+        ..Default::default()
+    };
+    k.refresh_staff(dev).unwrap();
+    k.apply_staff_command(command.clone()).unwrap();
+    assert!(matches!(
+        k.take_staff_event(),
+        Some(StaffEvent::Outcome {
+            token: 20,
+            result: Ok(()),
+            ..
+        })
+    ));
+    k.apply_staff_command(command).unwrap();
+    assert!(matches!(
+        k.take_staff_event(),
+        Some(StaffEvent::Outcome {
+            token: 20,
+            result: Err(StaffError::Stale),
+            ..
+        })
+    ));
+}

@@ -159,6 +159,7 @@ pub(crate) fn dispatch_staff_game_command(
             target_name: None,
             sudo,
         },
+        StaffOperation::Barber => StaffAction::Barber { context, sudo },
         StaffOperation::Inspect { target, kind } => StaffAction::Inspect {
             context,
             target: resolve(target)?,
@@ -408,6 +409,42 @@ mod tests {
                 target: context.actor,
                 kind: StaffInspection::Gps,
                 sudo: false,
+            }
+        );
+    }
+
+    #[test]
+    fn developer_barbershop_is_a_self_service_without_selection() {
+        let context = ActionContext {
+            actor: EntityId(0x5000_0001),
+            account: AccountId(7),
+            session: SessionId(9),
+            sequence: 11,
+        };
+        let prepared = prepare_staff_game_command(
+            StaffGameInput {
+                line: "@barbershop",
+                principal: StaffPrincipal {
+                    account_access: AccessLevel::Developer,
+                    character: CharacterPrivileges::from_account(AccessLevel::Developer),
+                    in_world: true,
+                },
+                context,
+                token: 43,
+                definitions: &[],
+                equipment: vec![],
+            },
+            |_| panic!("barbershop must not resolve a target"),
+        )
+        .unwrap();
+        let PreparedStaffGame::Simulation(command) = prepared else {
+            panic!("barbershop must reach simulation")
+        };
+        assert_eq!(
+            command.action,
+            StaffAction::Barber {
+                context,
+                sudo: false
             }
         );
     }
