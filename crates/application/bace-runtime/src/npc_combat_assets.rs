@@ -14,6 +14,7 @@ pub fn prepare_npc_combat_assets(
     physical: Arc<PhysicalCombatProfile>,
     equipment: &[PhysicalEquipmentSource],
     skills: &bace_dat::SkillTable,
+    vitals: &bace_dat::VitalTable,
     filter: &bace_dat::QualityFilter,
 ) -> Result<PreparedNpcCombatAssets, String> {
     source
@@ -210,6 +211,14 @@ pub fn prepare_npc_combat_assets(
             attribute_modifiers: [bace_simulation::PreparedAttributeModifier::default(); 6],
         },
         skills: skill_sources,
+        vital_formulas: [vitals.health, vitals.stamina, vitals.mana].map(|f| {
+            bace_character::VitalFormula {
+                enabled: f.x != 0,
+                divisor: f.z,
+                attribute1: f.attribute1,
+                attribute2: f.attribute2,
+            }
+        }),
         base_attributes,
     })
 }

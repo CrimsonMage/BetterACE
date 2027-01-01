@@ -60,10 +60,21 @@ are omitted when all nine comparisons are equal. The unenchanted
 attribute comparison also respects the minimum of one for zero-valued
 NPC attributes in `WorldObjects/Entity/CreatureAttribute.cs` lines 135–170.
 
-Static source-only NPCs retain authored properties. NPC combat assets
-lack the prepared live vital formulas used for player highlights. NPC
-vital colors, separate friendly alerts, complete armor and ratings,
-allegiance and fellowship fields remain open. Item-only appraisals
+For combat NPCs admission and loadout preparation retain the three portal
+DAT formulas from 0x0E000003. A successful assessment computes two maxima
+for each vital following ACE `Entity/AttributeFormula.cs` lines 31–70 and
+`CreatureVital.GetMaxValue`. Both add authored starting values and ranks.
+The plain projection uses base attributes. The active projection uses
+current attributes and applies the top-layer vital multipliers followed by
+additive effects from `WorldObjects/Managers/EnchantmentManager.cs` lines
+708–733. Both round and apply the ACE minimum. NPCs receive no player
+gear health, Enlightenment or Vitae adjustment. These projections only
+determine the colors. Spawn caps and the current and maximum numbers sent
+to the client still come from authoritative combat state.
+
+Static source-only NPCs retain authored properties. Separate friendly
+alerts, complete armor and ratings, allegiance and fellowship fields
+remain open. Item-only appraisals
 retain the separate owned-item path. Stock-client display is unverified.
 
 ## Verification
@@ -75,7 +86,12 @@ retain the separate owned-item path. Stock-client display is unverified.
   live skill selection, current vitals, option and squelch behavior, owner
   rejection, stale sequence rejection, recycled bodies, individual privacy
   bits and the ACE comparison with Vitae, Enlightenment, Endurance,
-  debuffed Stamina and enhanced Mana.
+  debuffed Stamina and enhanced Mana. The NPC vector checks the same
+  mask bits with depleted authored pools, indirect Health, direct Stamina
+  and multiplicative plus additive Mana. Invalid formulas and overflows
+  reject the projection.
+* `bace-runtime/tests/monster_magic.rs` checks the pinned portal formulas
+  at creature admission and again after loadout preparation.
 * `bace-runtime/src/game_runtime/appraisal/creatures.rs` tests self and peer
   filtering and the ACE `CreatureProfile.Write` bytes for masks 0x1C2 and
   0x142, including the high byte of Mana.

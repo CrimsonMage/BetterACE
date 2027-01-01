@@ -56,6 +56,18 @@ fn generated_monster_spellbooks_and_cast_motions() {
             .prepare_npc_loadout_motions(&source, &mut loadout, &[], &generation)
             .unwrap();
         let combat = loadout.combat_assets.unwrap();
+        // SecondaryAttributeTable 0x0e000003 in the pinned portal.
+        // Health uses Endurance / 2, Stamina Endurance and Mana Self.
+        assert_eq!(
+            combat.vital_formulas,
+            creature.combat_assets.as_ref().unwrap().vital_formulas
+        );
+        assert_eq!(
+            combat
+                .vital_formulas
+                .map(|f| (f.enabled, f.attribute1, f.attribute2, f.divisor)),
+            [(true, 2, 0, 2), (true, 2, 0, 1), (true, 6, 0, 1)]
+        );
         assert!(!combat.monster_cast_motions.is_empty());
         for motion in &combat.monster_cast_motions {
             assert_eq!((motion.motion, motion.speed), (0x400000d3, 2.));

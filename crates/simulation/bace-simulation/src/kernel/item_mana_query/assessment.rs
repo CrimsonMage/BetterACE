@@ -172,14 +172,35 @@ impl Kernel {
             ]);
             // CreatureVital.ModifierType compares maxima, independently of
             // current damage, exhaustion or mana expenditure.
-            let unenchanted = self
-                .project_unenchanted_maxima(target)
-                .map_err(|_| E::CompleteStateRequired)?;
-            let maxima = [
-                Some(view.maximum_health),
-                stamina.map(|v| v.maximum),
-                mana.map(|v| v.maximum),
-            ];
+            let (unenchanted, maxima) = if let Some(npc) = self.npc_combat_assets.get(&target) {
+                // Compare two ACE projections. The public numbers above still
+                // belong to the combatant, including any depleted pools.
+                let (plain, active) = npc_maxima(
+                    &npc.source.properties.secondary_attributes,
+                    npc.vital_formulas,
+                    base,
+                    current,
+                    self.magic.registry(target),
+                )?;
+                (
+                    Some(plain),
+                    [
+                        Some(active[0]),
+                        stamina.map(|_| active[1]),
+                        mana.map(|_| active[2]),
+                    ],
+                )
+            } else {
+                (
+                    self.project_unenchanted_maxima(target)
+                        .map_err(|_| E::CompleteStateRequired)?,
+                    [
+                        Some(view.maximum_health),
+                        stamina.map(|v| v.maximum),
+                        mana.map(|v| v.maximum),
+                    ],
+                )
+            };
             view.attribute_mask = modifier_mask(base, current, unenchanted, maxima);
         }
         if !player && let Ok(Some(wake)) = self.preview_npc_appraisal_wake(context, target) {
@@ -276,6 +297,45 @@ impl Kernel {
             .map_err(|_| RollError::InvalidRandom)?;
         crate::evaluate_appraisal_roll(check, Some(sample as f32 / 16777216.)).map(|r| r.success)
     }
+}
+
+// ACE 47edade3 CreatureVital.GetMaxValue and AttributeFormula.GetFormula.
+// Attribute.Base drives the plain formula. Current drives the enchanted one.
+// NPCs never receive the player-only GearMaxHealth, Enlightenment or Vitae.
+fn npc_maxima(
+    rows: &[bace_content::Property<bace_content::SecondaryAttribute>],
+    formulas: [bace_character::VitalFormula; 3],
+    base: [u32; 6],
+    current: [u32; 6],
+    registry: Option<&bace_magic::EnchantmentRegistry>,
+) -> Result<([u32; 3], [u32; 3]), E> {
+    let mut plain = [0; 3];
+    let mut active = [0; 3];
+    for (index, (key, formula)) in [1, 3, 5].into_iter().zip(formulas).enumerate() {
+        let (starting_value, ranks) = rows.iter().find(|row| row.id == key).map_or((0, 0), |row| {
+            (row.value.init_level, row.value.level_from_cp)
+        });
+        let project = |current_attributes, multiplier, additive| {
+            bace_character::project_vital_values(bace_character::VitalValueInputs {
+                formula,
+                starting_value,
+                ranks,
+                current_attributes,
+                base_bonus: 0,
+                multiplier,
+                vitae: 1.,
+                additive,
+            })
+            .map(|v| v.maximum)
+            .map_err(|_| E::CompleteStateRequired)
+        };
+        plain[index] = project(base, 1., 0.)?;
+        let (multiplier, additive) = registry.map_or((1., 0.), |r| {
+            crate::kernel::live_vitals::vital_modifiers(r, key)
+        });
+        active[index] = project(current, multiplier, additive)?;
+    }
+    Ok((plain, active))
 }
 
 // ACE 47edade3 Network/Enum/AttributeMask.cs. Bits 0..5 match AttributeId

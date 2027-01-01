@@ -104,11 +104,20 @@ impl VerifiedRegionAssets {
             &mut budget,
         )?)
         .map_err(|e| e.to_string())?;
+        // Loadout rebuilding may run on a different cold worker than the
+        // original creature admission. Reuse that worker's verified cache.
+        if self.vitals.is_none() {
+            self.vitals = Some(
+                bace_dat::VitalTable::decode(&read(&mut self.portal, 0x0e000003, &mut budget)?)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
         let mut combat_assets = crate::npc_combat_assets::prepare_npc_combat_assets(
             Arc::new(source.clone()),
             loadout.profile.clone(),
             equipment,
             &skills,
+            self.vitals.as_ref().ok_or("NPC vital table unavailable")?,
             &filter,
         )?;
         let spells = self

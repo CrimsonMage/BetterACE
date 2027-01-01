@@ -460,6 +460,7 @@ pub fn prepare_creature(
             profile.clone(),
             &[],
             assets.skills,
+            assets.vitals,
             assets.quality_filter,
         )?);
         let motion_assets = crate::physical_assets::PhysicalMotionAssets {

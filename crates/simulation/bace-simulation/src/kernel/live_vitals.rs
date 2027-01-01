@@ -116,13 +116,7 @@ fn project_maxima_with_enchantments(
             return Err(E::InvalidInput);
         };
         let (multiplier, additive) = if enchanted {
-            let multiplier = bace_magic::enchantment_modifiers(registry, 2 | 0x4000, key)
-                .iter()
-                .fold(1.0, |value, e| value * e.spec.value);
-            let additive = bace_magic::enchantment_modifiers(registry, 2 | 0x8000, key)
-                .iter()
-                .fold(0.0, |value, e| value + e.spec.value);
-            (multiplier, additive)
+            vital_modifiers(registry, key)
         } else {
             (1., 0.)
         };
@@ -148,4 +142,16 @@ fn project_maxima_with_enchantments(
         .maximum;
     }
     Ok(maxima)
+}
+
+// ACE 47edade3 EnchantmentManager.GetVitalMod_Multiplier and
+// GetVitalMod_Additives select top layers separately for each vital.
+pub(super) fn vital_modifiers(registry: &bace_magic::EnchantmentRegistry, key: u32) -> (f32, f32) {
+    let multiplier = bace_magic::enchantment_modifiers(registry, 2 | 0x4000, key)
+        .iter()
+        .fold(1.0, |value, e| value * e.spec.value);
+    let additive = bace_magic::enchantment_modifiers(registry, 2 | 0x8000, key)
+        .iter()
+        .fold(0.0, |value, e| value + e.spec.value);
+    (multiplier, additive)
 }

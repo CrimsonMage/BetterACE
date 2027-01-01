@@ -306,7 +306,7 @@ fn failed_assessment_notifies_the_target_unless_appraisal_is_squelched() {
 
 #[test]
 fn ace_vital_highlights_compare_enchanted_maxima_after_vitae_and_rounding() {
-    use bace_magic::{EnchantmentEntry, EnchantmentRegistry, EnchantmentSpec, MagicSchool};
+    use bace_magic::EnchantmentRegistry;
     let actor = EntityId(2);
     for (deceive, enchanted) in [(false, false), (false, true), (true, true)] {
         let mut k = kernel(deceive);
@@ -336,25 +336,8 @@ fn ace_vital_highlights_compare_enchanted_maxima_after_vitae_and_rounding() {
                 equipped_health: vec![],
             },
         );
-        let enchant = |spell, stat_type, stat_key, value| EnchantmentEntry {
-            spell,
-            caster: actor.0,
-            school: MagicSchool::Life,
-            spec: EnchantmentSpec {
-                category: spell as u16,
-                power: 1,
-                duration: -1.,
-                layer: 1,
-                stat_type,
-                stat_key,
-                value,
-                beneficial: value > 0.,
-                set_id: None,
-            },
-            start_time: 0.,
-            is_set_spell: false,
-            is_level8_aura: false,
-            metadata: Default::default(),
+        let enchant = |spell, stat_type, stat_key, value| {
+            vital_effect(actor, spell, stat_type, stat_key, value)
         };
         let mut effects = vec![enchant(666, 0, 0, 0.5)];
         if enchanted {
@@ -439,4 +422,114 @@ fn ace_attribute_minimum_does_not_color_unmodified_zero_npc_stats() {
         modifier_mask([0; 6], [1, 1, 1, 4, 1, 1], None, [Some(10), None, None]),
         Some((8, 8))
     );
+}
+
+fn vital_effect(
+    actor: EntityId,
+    spell: u32,
+    stat_type: u32,
+    stat_key: u32,
+    value: f32,
+) -> bace_magic::EnchantmentEntry {
+    use bace_magic::{EnchantmentEntry, EnchantmentSpec, MagicSchool};
+    EnchantmentEntry {
+        spell,
+        caster: actor.0,
+        school: MagicSchool::Life,
+        spec: EnchantmentSpec {
+            category: spell as u16,
+            power: 1,
+            duration: -1.,
+            layer: 1,
+            stat_type,
+            stat_key,
+            value,
+            beneficial: value > 0.,
+            set_id: None,
+        },
+        start_time: 0.,
+        is_set_spell: false,
+        is_level8_aura: false,
+        metadata: Default::default(),
+    }
+}
+
+#[test]
+fn ace_npc_vital_highlights_compare_two_maxima_without_player_bonuses() {
+    // ACE 47edade3 CreatureVital.GetMaxValue(false/true) with portal
+    // 0x0e000003. Depleted current levels and Vitae affect neither color.
+    let rows =
+        [(1, 80, 10), (3, 10, 0)].map(|(id, init_level, level_from_cp)| bace_content::Property {
+            id,
+            value: bace_content::SecondaryAttribute {
+                init_level,
+                level_from_cp,
+                current_level: 1,
+                ..Default::default()
+            },
+        });
+    let formulas = [(2, 2), (2, 1), (6, 1)].map(|(attribute1, divisor)| VitalFormula {
+        enabled: true,
+        attribute1,
+        attribute2: 0,
+        divisor,
+    });
+    let base = [10, 21, 30, 40, 50, 60];
+    let (plain, neutral) = npc_maxima(&rows, formulas, base, base, None).unwrap();
+    assert_eq!(plain, [101, 31, 60]);
+    assert_eq!(
+        modifier_mask(base, base, Some(plain), neutral.map(Some)),
+        None
+    );
+
+    let current = [10, 31, 30, 40, 50, 60];
+    let registry = bace_magic::EnchantmentRegistry::restore(
+        8,
+        1,
+        vec![
+            vital_effect(EntityId(2), 666, 0, 0, 0.5),
+            vital_effect(EntityId(2), 101, 0x9002, 3, -20.),
+            vital_effect(EntityId(2), 102, 0x5002, 5, 1.5),
+            vital_effect(EntityId(2), 103, 0x9002, 5, 4.),
+        ],
+    )
+    .unwrap();
+    let (plain, active) = npc_maxima(&rows, formulas, base, current, Some(&registry)).unwrap();
+    // Health 90 + round(31/2), Stamina 10 + 31 - 20, Mana 60 * 1.5 + 4.
+    assert_eq!(plain, [101, 31, 60]);
+    assert_eq!(active, [106, 21, 94]);
+    assert_eq!(
+        modifier_mask(base, current, Some(plain), active.map(Some)),
+        Some((0x1c2, 0x142))
+    );
+    assert_eq!(
+        modifier_mask(base, current, Some(plain), [Some(106), None, None]),
+        Some((0x42, 0x42))
+    );
+}
+
+#[test]
+fn npc_vital_assessment_rejects_invalid_formula_or_overflow() {
+    let mut formula = VitalFormula {
+        enabled: true,
+        attribute1: 2,
+        attribute2: 0,
+        divisor: 0,
+    };
+    assert!(matches!(
+        npc_maxima(&[], [formula; 3], [1; 6], [1; 6], None),
+        Err(E::CompleteStateRequired)
+    ));
+    formula.divisor = 1;
+    let row = bace_content::Property {
+        id: 1,
+        value: bace_content::SecondaryAttribute {
+            init_level: u32::MAX,
+            ..Default::default()
+        },
+    };
+    assert!(matches!(
+        npc_maxima(&[row], [formula; 3], [1; 6], [1; 6], None),
+        Err(E::CompleteStateRequired)
+    ));
 }

@@ -51,6 +51,8 @@ pub struct PreparedNpcCombatAssets {
     pub skill_inputs: crate::PreparedCharacterSkillInputs,
     pub skills: Vec<PreparedNpcSkill>,
     pub base_attributes: [u32; 6],
+    /// Portal DAT 0x0e000003, in maximum Health, Stamina, Mana order.
+    pub vital_formulas: [bace_character::VitalFormula; 3],
 }
 impl PreparedNpcCombatAssets {
     /// Native spellbook iteration order is significant. Passive NPC spellbooks
