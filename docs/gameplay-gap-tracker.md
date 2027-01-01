@@ -6,6 +6,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 
 | Work | Status | Owner or next check |
 |---|---|---|
+| Player physics | Focused tests | [Jump stamina](player-physics.md) matches indexed retail and GDLE fractional cost vectors. |
 | Melee, Missile and Magic Defense | Formula and simulation tests passed | [Extreme skill and equipment bonuses](combat-probabilities.md#defense-at-the-skill-storage-boundary) still allow hits. Explicit immunities and item resistance have separate rules. |
 | Ordinary chest view, loot and reset | Simulation tests passed | [Generation, exclusivity, quest timers and relock](chests-and-lockpicks.md). Checked 146 quest chest templates. Partial transfers and custom quest scripts remain unsupported. |
 | Lockpick skill and consumption | Focused tests passed | Charge, proficiency and failed roll rollback |

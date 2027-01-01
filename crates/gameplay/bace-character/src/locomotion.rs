@@ -111,12 +111,16 @@ pub fn jump_proposal(input: JumpInput) -> Result<JumpProposal, LocomotionError> 
         return Err(LocomotionError::InvalidInput);
     }
     let power = input.extent.clamp(0.0, 1.0);
+    // GDLE 353cbab5 PhatSDK/Movement.cpp:88–94 and indexed retail
+    // da50a013 MovementSystem.cpp:49–57 promote the f32 inputs before
+    // truncating a PK cost or rounding an ordinary cost upward.
+    let charge = f64::from(power);
     let raw_cost = if input.pk_timer_active {
-        ((power + 1.0) * 100.0).trunc()
+        ((charge + 1.0) * 100.0).trunc()
     } else {
-        ((input.burden + 0.5) * power * 8.0 + 2.0).ceil()
+        ((f64::from(input.burden) + 0.5) * charge * 8.0 + 2.0).ceil()
     };
-    if !raw_cost.is_finite() || raw_cost > i32::MAX as f32 {
+    if !raw_cost.is_finite() || raw_cost > f64::from(i32::MAX) {
         return Err(LocomotionError::Overflow);
     }
     let stamina_cost = raw_cost as u32;
