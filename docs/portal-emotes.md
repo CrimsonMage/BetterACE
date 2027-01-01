@@ -36,3 +36,12 @@ reliable UDP projection with authored WCID 12293 and
 37514 action sets on temporary test portals. The on-disk content and
 upstream checkouts are unchanged. This does not verify every downstream
 script action or retail-client playback.
+
+### Olthoi portal restrictions
+
+ACE 47edade3 `Player.cs` line 171 and `HeritageGroup.cs` lines 17–18
+identify Olthoi and OlthoiAcid by heritage 12 and 13. The login policy
+uses this same classification for `Portal.cs` lines 93 and 209–218,
+including Gateway 1955. The runtime test
+`login_heritage_controls_olthoi_portals_and_gateways` checks both masks,
+the gateway and an unrestricted portal for heritages 11 through 14.

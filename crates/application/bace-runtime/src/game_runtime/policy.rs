@@ -98,7 +98,7 @@ impl PlayerLoginPolicy {
                 level,
                 pk_status,
                 pk_recent: false,
-                olthoi: matches!(integer(188), Some(13 | 14)),
+                olthoi: integer(188).is_some_and(crate::player_assets::olthoi_heritage),
                 vitae: loaded.player.enchantments.iter().any(|e| e.spell_id == 666),
                 account_15_days: flag(127, false) || age,
                 // ACE's default_subscription_level is one.
@@ -119,6 +119,78 @@ impl PlayerLoginPolicy {
 mod tests {
     use super::PlayerLoginPolicy;
     use bace_auth::AccessLevel;
+
+    // ACE 47edade3 Player.cs:171, HeritageGroup.cs:17–18,
+    // PortalBitmask.cs:18–19 and Portal.cs:93,209–218.
+    #[tokio::test]
+    async fn login_heritage_controls_olthoi_portals_and_gateways() {
+        use crate::game_inventory::set;
+        use bace_interactions::{PortalError, PortalKind, PortalPosition, PortalTemplate};
+        let (_cluster, _directory, mut runtime, key, binding) =
+            crate::game_runtime::portals::tests::output_runtime().await;
+        let session = &runtime.sessions[&key];
+        let source = &session.loading.as_ref().unwrap().loaded;
+        let mut loaded = crate::game_login::LoadedPlayer {
+            key,
+            binding,
+            identity: source.identity,
+            lease: source.lease,
+            persisted_version: source.persisted_version,
+            player: source.player.clone(),
+            cached_experience: source.cached_experience,
+            inventory: vec![],
+            is_plussed: source.is_plussed,
+        };
+        let portal = |template, restrictions| PortalTemplate {
+            template,
+            original_template: None,
+            kind: PortalKind::Portal,
+            destination: Some(PortalPosition {
+                cell: 1,
+                origin: [0.; 3],
+                rotation: [1., 0., 0., 0.],
+            }),
+            minimum_level: 0,
+            maximum_level: 0,
+            restrictions,
+            no_tie: false,
+            ignore_pk_timer: false,
+            clears_recall_restriction: false,
+            account_requirement: 0,
+            advocate_only: false,
+            quest_restriction: None,
+            use_radius: 0.6,
+        };
+        // Invert CreatureType to ensure only HeritageGroup controls access.
+        for (heritage, creature, only, excluded) in [
+            (11, 1, Err(PortalError::OnlyOlthoi), Ok(())),
+            (12, 31, Ok(()), Err(PortalError::OlthoiRestricted)),
+            (13, 31, Ok(()), Err(PortalError::OlthoiRestricted)),
+            (14, 1, Err(PortalError::OnlyOlthoi), Ok(())),
+        ] {
+            let ints = &mut loaded.player.player.entity.state.properties.ints;
+            set(ints, 25, 1);
+            set(ints, 188, heritage);
+            set(ints, 2, creature);
+            let access = PlayerLoginPolicy::default()
+                .prepare(&loaded, &session.account, None, 0)
+                .unwrap()
+                .portal_access;
+            assert_eq!(portal(1, 0x40).check(access), only, "heritage {heritage}");
+            assert_eq!(
+                portal(1, 0x80).check(access),
+                excluded,
+                "heritage {heritage}"
+            );
+            assert_eq!(
+                portal(1955, 1).check(access),
+                excluded,
+                "heritage {heritage}"
+            );
+            assert_eq!(portal(1, 1).check(access), Ok(()));
+        }
+        runtime.quiesce(std::time::Duration::ZERO).unwrap();
+    }
 
     #[test]
     fn staff_pk_permissions_drop_stale_staff_flags_but_preserve_quest_advocates() {
