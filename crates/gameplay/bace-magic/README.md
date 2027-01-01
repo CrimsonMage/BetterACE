@@ -457,7 +457,7 @@ Avalanche's outdoor requirement. See `tests/native.rs`,
 `bace-runtime/tests/monster_magic.rs`.
 
 The approved monster spellbook scan tests preparation separately from combat.
-Spell 5370 remains unsupported. The DAT selects a projectile enchantment
-(meta type 15), but the approved row lacks both its duration and stat modifier.
-ACE `SpellProjectile` and GDLE `SpellProjectile.cpp` select the enchantment
-path. The row's base intensity cannot supply the missing enchantment.
+ACE `SpellId.TestStreakDoTMajor` (5370) shares its name and projectile
+with `NetherStreak8` (5348). Only 5348 deals direct damage. The reviewed
+5370 record uses ACE’s zero stats and expires on the next heartbeat.
+See the [source trace and tests](../../../docs/world-object-data-audit.md#nether-streak-5370).

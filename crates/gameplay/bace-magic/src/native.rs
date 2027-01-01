@@ -59,12 +59,42 @@ fn enchantment(
     header: NativeSpellHeader,
     row: &SpellRowV1,
 ) -> Result<(EnchantmentSpec, EnchantmentMetadata), E> {
-    let (duration, degrade_modifier, degrade_limit) = if header.meta_type == 15 {
+    // ACE 47edade3 SpellId.TestStreakDoTMajor, distinct from NetherStreak8
+    // (5348). SpellProperties and EnchantmentManager.BuildEntry use the DAT
+    // duration (zero) and zero stat fields. Do not synthesize a damage tick.
+    let empty_streak = header.id == 5370
+        && header.school == 5
+        && header.category == 246
+        && header.flags == 82051
+        && header.meta_type == 15
+        && header.enchantment.is_none()
+        && row.wcid == Some(43231)
+        && row.num_projectiles == Some(1)
+        && row.e_type == Some(1024)
+        && row.dot_duration.is_none()
+        && row.stat_mod_type.is_none()
+        && row.stat_mod_key.is_none()
+        && row.stat_mod_val.is_none();
+    let (duration, degrade_modifier, degrade_limit) = if empty_streak {
+        (0., 0., 0.)
+    } else if header.meta_type == 15 {
         (required(row.dot_duration, "dot_duration")? + 0.25, 0., 0.)
     } else {
         required(header.enchantment, "enchantment header")?
     };
-    let value = required(row.stat_mod_val, "stat_mod_val")?;
+    let (stat_type, stat_key, value) = if empty_streak {
+        (0, 0, 0.)
+    } else {
+        let value = required(row.stat_mod_val, "stat_mod_val")?;
+        let stat_type = required(row.stat_mod_type, "stat_mod_type")?;
+        // ACE SpellProperties.StatModKey defaults to zero. ArmorLevel
+        // (Imperil) applies to the armor stat family as a whole.
+        let stat_key = match (row.stat_mod_key, stat_type) {
+            (None, 0xa080) => 0,
+            (value, _) => required(value, "stat_mod_key")?,
+        };
+        (stat_type, stat_key, value)
+    };
     if !duration.is_finite()
         || duration < 0.0
         || !value.is_finite()
@@ -80,14 +110,8 @@ fn enchantment(
             power: header.power,
             duration,
             layer: 0,
-            stat_type: required(row.stat_mod_type, "stat_mod_type")?
-                | if beneficial { 0x02000000 } else { 0 },
-            // ACE SpellProperties.StatModKey defaults to zero. ArmorLevel
-            // (Imperil) applies to the armor stat family as a whole.
-            stat_key: match (row.stat_mod_key, row.stat_mod_type) {
-                (None, Some(0xa080)) => 0,
-                (value, _) => required(value, "stat_mod_key")?,
-            },
+            stat_type: stat_type | if beneficial { 0x02000000 } else { 0 },
+            stat_key,
             value,
             beneficial,
             set_id: None,

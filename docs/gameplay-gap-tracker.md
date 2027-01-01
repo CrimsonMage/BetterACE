@@ -45,7 +45,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Channel index and list | Focused tests passed | Authorized requests, role checks, generation and packet layouts. Live playback pending. |
 | Chess | Queued | GamePiece admission and match actions |
 | Compatible staff commands | Partial | [Command matrix](staff-command-matrix.md). Verified `@save`, `@home` and `@teletype` across the Academy and Holtburg with UDP and SQLite. Housing barrier toggle and other missing routes remain open. |
-| Four targeted items and spell 5370 | Pack and simulation tests | [Jester’s Baton, two Heartwood Wands and Rift Orb](world-object-data-audit.md#targeted-casters) have target handling. [Nether Streak 5370](world-object-data-audit.md#nether-streak-5370) lacks damage-over-time data and remains unsupported. |
+| Four targeted items and spell 5370 | Pack and simulation tests | [Jester’s Baton, two Heartwood Wands and Rift Orb](world-object-data-audit.md#targeted-casters) have target handling. [Nether Streak 5370](world-object-data-audit.md#nether-streak-5370) uses ACE’s zero-duration enchantment. All 1,140 eligible monster spells prepare. |
 | Missing region templates | Pack and DAT checks | [Eleven landblocks](world-object-data-audit.md#regional-factory-checks) checked individually. All eleven pass pack and catalog preparation. Ten pass regional geometry preparation. [C6A9 collision and individual creature errors](world-object-data-audit.md#geometry-follow-up) remain open. Retail entry unverified. |
 
 Excluded from the implementation queue are incompatible backends, upstream stubs and console-only commands. No change to ACE, GDLE or authored content is planned.

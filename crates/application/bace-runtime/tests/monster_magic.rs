@@ -30,7 +30,7 @@ fn generated_monster_spellbooks_and_cast_motions() {
     };
 
     let mut assets = VerifiedRegionAssets::open(&manifest).unwrap();
-    for wcid in [12, 23] {
+    for wcid in [12, 23, 44480, 88139] {
         let source = bace_content_tools::decode(record(1, wcid).bytes()).unwrap();
         let physical = assets.prepare_template(&source).unwrap();
         let creature = assets
@@ -62,6 +62,11 @@ fn generated_monster_spellbooks_and_cast_motions() {
             assert!(motion.stop_chain().is_some());
         }
         let mut book = combat.monster_spellbook().unwrap().unwrap();
+        let expected = match wcid {
+            12 => 28,
+            23 => 1239,
+            _ => 5370,
+        };
         if wcid == 12 {
             assert_eq!(book.entries().len(), 1);
             assert_eq!(book.select(1., &[0.039]).unwrap(), Some(28));
@@ -69,15 +74,19 @@ fn generated_monster_spellbooks_and_cast_motions() {
             assert_eq!(book.select(4., &[0.041]).unwrap(), None);
         } else {
             let mut draws = vec![1.; book.entries().len()];
-            draws[book.entries().iter().position(|e| e.spell == 1239).unwrap()] = 0.02;
-            assert_eq!(book.select(1., &draws).unwrap(), Some(1239));
+            draws[book
+                .entries()
+                .iter()
+                .position(|e| e.spell == expected)
+                .unwrap()] = 0.02;
+            assert_eq!(book.select(1., &draws).unwrap(), Some(expected));
         }
         assert!(
             combat
                 .server_magic
                 .definitions
                 .iter()
-                .any(|d| d.spell.spell.id == if wcid == 12 { 28 } else { 1239 })
+                .any(|d| d.spell.spell.id == expected)
         );
     }
 
@@ -139,6 +148,7 @@ fn generated_monster_spellbooks_and_cast_motions() {
                             1836 => (Strike, 12, [3, 3, 2], 16),
                             3931 => (Ring, 9, [9, 1, 1], 0),
                             4096 => (Group, 5, [1, 8, 1], 16),
+                            5370 => (Streak, 1, [1, 1, 1], 16),
                             _ => continue,
                         };
                         let bace_magic::SpellEffect::Projectile(p) = &spell.effect else {
@@ -154,17 +164,40 @@ fn generated_monster_spellbooks_and_cast_motions() {
             }
         }
     }
-    rejected.sort_unstable();
     assert_eq!(spells.len(), 1140);
-    assert_eq!(
-        rejected.iter().map(|r| r.0).collect::<Vec<_>>(),
-        [5370],
-        "{rejected:?}"
-    );
-    assert!(rejected[0].1.contains("dot_duration"));
-    // Both ACE SpellProjectile and GDLE SpellProjectile.cpp route a
-    // projectile enchantment to the enchantment path. Base damage in the
-    // row cannot substitute for the missing DoT metadata.
+    assert!(rejected.is_empty(), "{rejected:?}");
+    // Same display name and projectile, different ACE SpellId, category and
+    // impact routing. TestStreakDoTMajor must never borrow NetherStreak8.
+    for (id, min, max) in [(5348, 126, 162), (5370, 120, 154)] {
+        let prepared = server
+            .prepare(&ServerMagicWork {
+                token: 1,
+                actor: EntityId(2),
+                source_revision: 0,
+                source: Arc::new(bace_content_tools::decode(record(1, 44480).bytes()).unwrap()),
+                generation: generation.clone(),
+                spell: id,
+                instant: true,
+                motion: None,
+            })
+            .unwrap();
+        let definition = &prepared.spell.definition;
+        let bace_magic::SpellEffect::Projectile(p) = &definition.spell.spell.effect else {
+            panic!()
+        };
+        assert_eq!(
+            (p.template, p.minimum_damage, p.maximum_damage),
+            (43231, min, max)
+        );
+        assert_eq!(p.shape, bace_magic::ProjectileShape::Streak);
+        if id == 5348 {
+            assert!(p.enchantment.is_none());
+        } else {
+            let e = p.enchantment.as_ref().unwrap();
+            assert_eq!((e.category, e.power, e.duration), (246, 400, 0.));
+            assert_eq!((e.stat_type, e.stat_key, e.value), (0, 0, 0.));
+        }
+    }
     let spells = assets.prepare_world_spell_table().unwrap();
     assert_eq!(nether_sources, [(44480, 2.03), (88139, 2.05)]);
     let base = &spells.spells[&5370];

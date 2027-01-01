@@ -958,10 +958,11 @@ original placements, geometry and links, with unrelated generators excluded
 from the test index. The full-region gameplay replays also passed both
 interactions and durable logout, then held on unrelated generator work.
 
-The approved monster spell audit prepared 1,136 of 1,140 authored spell IDs.
-Avalanche, Dark Vortex and Flame Chain reject inconsistent projectile counts.
-Incantation of Nether Streak lacks the duration required by the current
-periodic-enchantment preparation. The pinned GDLE spellbook chance and cooldown
+The approved monster spell audit prepared all 1,140 eligible spell IDs.
+Avalanche, Dark Vortex and Flame Chain use bounded projectile grids.
+[Nether Streak 5370](world-object-data-audit.md#nether-streak-5370) applies
+an empty enchantment that expires on the next heartbeat.
+The pinned GDLE spellbook chance and cooldown
 oracle passed. Monster wake, target-change, wound and critical-hit emotes use
 the pinned ACE chance selector. Direct creature spell resistance feeds that
 same selector after an accepted defense roll. Focused tests cover chance and

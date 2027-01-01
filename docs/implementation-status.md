@@ -121,9 +121,9 @@ and simulation `tests/native_npc/luminance.rs`.
 
 The mana-cost fixtures cover 144 compiled ACE cases. Monster selection
 retains authored probabilities, including the chance of an unsupported
-cast. Runtime `tests/monster_magic.rs` prepares 1,139 of the 1,140 eligible
+cast. Runtime `tests/monster_magic.rs` prepares all 1,140 eligible
 monster spell IDs. Spells 1836, 3931 and 4096 use the authored projectile
-limit in ACE traversal order. Spell 5370 lacks required enchantment data.
+limit in ACE traversal order. Spell 5370 uses ACE’s zero-duration enchantment.
 Component debits use the caster's own available inventory. Optional
 component policy can still burn held stock. See simulation
 `tests/magic_extended.rs` and runtime `game_runtime/magic/resources.rs`

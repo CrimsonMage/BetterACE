@@ -155,3 +155,70 @@ fn beneficial_header_cannot_turn_projectile_damage_into_a_protection_bypass() {
     assert!(!magic.flying[&EntityId(90)].lifetime.exploded());
     assert_eq!(world.combatant(EntityId(1)).unwrap().health(), 100);
 }
+
+#[test]
+fn ace_test_streak_lands_without_vital_damage_and_expires_on_the_next_heartbeat() {
+    // ACE 47edade3 SpellProjectile.OnCollideObject, EnchantmentManager.HeartBeat.
+    let (mut magic, _) = fixture(false);
+    let mut world = super::periodic_tests::world(true, 100);
+    let target = EntityId(1);
+    magic
+        .register_registry(target, EnchantmentRegistry::new(8).unwrap(), true, 0.)
+        .unwrap();
+    magic
+        .register_damage_profile(target, bace_magic::MagicDamageProfile::neutral(true))
+        .unwrap();
+    magic.damage_spell_flags.insert(5370, 82051);
+    magic.enchantment_metadata.insert(
+        5370,
+        EnchantmentMetadata {
+            enchantment_category: 15,
+            ..Default::default()
+        },
+    );
+    let flying = magic.flying.get_mut(&EntityId(90)).unwrap();
+    let spell = &mut Arc::make_mut(&mut flying.spell).spell;
+    spell.id = 5370;
+    spell.school = bace_magic::MagicSchool::Void;
+    spell.power = 400;
+    let mut spec = super::periodic_tests::entry(5370, 246, 0, 0, 0., 0.).spec;
+    spec.power = 400;
+    spec.layer = 0;
+    spell.effect = SpellEffect::Projectile(bace_magic::ProjectileSpec {
+        template: 43231,
+        shape: bace_magic::ProjectileShape::Streak,
+        count: 1,
+        radius: 0.1,
+        speed: 1.,
+        gravity: 0.,
+        tracking: true,
+        perturbation: Vec3::ZERO,
+        lifetime: 30.,
+        spread_degrees: 0.,
+        padding: Vec3::ZERO,
+        offset: Vec3::ZERO,
+        dimensions: [1, 1, 1],
+        minimum_damage: 120,
+        maximum_damage: 154,
+        damage_type: 1024,
+        enchantment: Some(spec),
+    });
+    let policy = Combat::new(64);
+    for tick in 1..=30 {
+        magic.step_projectiles(&mut world, f64::from(tick) / 30., &policy);
+    }
+    let entries = magic.registry(target).unwrap().entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!((entries[0].spell, entries[0].caster), (5370, 2));
+    assert_eq!(world.combatant(target).unwrap().health(), 100);
+    magic.heartbeat(5.);
+    magic.drain_periodic(&mut world, &policy);
+    assert!(magic.registry(target).unwrap().entries().is_empty());
+    assert!(
+        magic.events.iter().any(
+            |e| matches!(e, MagicEvent::EnchantmentsRemoved { actor, .. } if *actor == target)
+        )
+    );
+    assert!(magic.combat.is_empty());
+    assert_eq!(world.combatant(target).unwrap().health(), 100);
+}

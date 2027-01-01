@@ -675,3 +675,59 @@ fn reviewed_partial_projectile_grids_emit_only_the_authored_origins() {
         assert_eq!(prepare_native_spell(h, &row, motion).unwrap_err(), invalid);
     }
 }
+
+#[test]
+fn ace_test_streak_defaults_only_for_the_reviewed_empty_projectile() {
+    // SpellId.TestStreakDoTMajor and SpellProperties at ACE 47edade3.
+    let mut base = header(15);
+    base.id = 5370;
+    base.school = 5;
+    base.category = 246;
+    base.flags = 82051;
+    base.power = 400;
+    let mut data = row();
+    data.id = base.id;
+    data.wcid = Some(43231);
+    data.num_projectiles = Some(1);
+    data.e_type = Some(1024);
+    data.base_intensity = Some(120);
+    data.variance = Some(34);
+    let motion = Some(NativeProjectileMotion {
+        template: 43231,
+        radius: 0.1,
+        speed: 22.,
+        gravity: 0.,
+    });
+    let definition = prepare_native_spell(base, &data, motion).unwrap();
+    assert_eq!(definition.metadata.unwrap().enchantment_category, 15);
+    let SpellEffect::Projectile(p) = definition.spell.effect else {
+        panic!()
+    };
+    let spec = p.enchantment.unwrap();
+    assert_eq!(
+        (spec.duration, spec.stat_type, spec.stat_key, spec.value),
+        (0., 0, 0, 0.)
+    );
+    assert!(!spec.beneficial);
+
+    let missing = Err(NativeSpellError::Missing("dot_duration"));
+    for variant in [
+        NativeSpellHeader {
+            category: 639,
+            ..base
+        },
+        NativeSpellHeader {
+            flags: 16515,
+            ..base
+        },
+        NativeSpellHeader { school: 1, ..base },
+    ] {
+        assert_eq!(prepare_native_spell(variant, &data, motion), missing);
+    }
+    data.stat_mod_key = Some(330);
+    assert_eq!(prepare_native_spell(base, &data, motion), missing);
+    data.stat_mod_key = None;
+    data.id = 6000;
+    base.id = data.id;
+    assert_eq!(prepare_native_spell(base, &data, motion), missing);
+}

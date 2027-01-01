@@ -132,7 +132,7 @@ encounters or later spawns will occur.
 The runtime's `generator_preparation::is_creature_template` accepts 9,327 templates comprising 7,831 creatures, 1,179 vendors, 17 cows, 12 game pieces, 29 pets and 259 combat pets. Of these, 4,625 meet the passive NPC property predicate. The remaining 4,702 include controllers and templates that may never spawn. The runtime separately handles zero-vital controllers. Among all 9,327 templates, 6,964 have emotes, 2,646 have spellbooks and 5,726 have create lists.
 
 * The portal DAT probe decoded collision setups for all 43,913 templates (3,909 unique setups) and every nonzero actor combat maneuver table (7,210 actors, 63 tables). The actor motion check failed for 43 creature templates. Four WCIDs 4262 through 4265 point to missing DAT record `0x09000085`. Another 39 lack a usable motion ID. Of the 43, 38 occur in the regional graph, including 27 direct roots. `region_activation.rs` requires motion data when preparing creatures. These checks leave individual animation chains, physical placement and geometry unverified.
-* Across the pack, 45,045 spellbook rows (2,356 distinct spells) and 3,907 nonzero SpellDID properties (2,736 spells) resolve in both DAT and server data. In the approved run of `bace-runtime/tests/monster_magic.rs::generated_monster_spellbooks_and_cast_motions`, 1,139 of 1,140 distinct type 10 spells with a book weight of at least 2 prepared. [Spell 5370](#nether-streak-5370) lacks required damage-over-time inputs. Lower weights are outside this preparation count. The test exercises selection and cast motions on two generated creatures.
+* Across the pack, 45,045 spellbook rows (2,356 distinct spells) and 3,907 nonzero SpellDID properties (2,736 spells) resolve in both DAT and server data. In the approved run of `bace-runtime/tests/monster_magic.rs::generated_monster_spellbooks_and_cast_motions`, all 1,140 distinct type 10 spells with a book weight of at least 2 prepared. The two [Nether Streak](#nether-streak-5370) IDs have distinct impact paths. Lower weights are outside this preparation count. The test exercises selection and cast motions on four generated creatures.
 * Of 7,723 templates with emotes, 7,720 pass `bace_emotes::NativeProgram::prepare` with default limits. Three have out-of-range probabilities. WCID 31290 has 100 in set 51651 (block 2581). WCIDs 48821 and 48822 have 8 and 16 in sets 62613 and 62614 (block 5863). The scan found 71,756 emote sets and 154,306 actions across 103 action codes. One of 7,392 positive action spell references fails the combined DAT and server check, spell 8185 on WCID 34952, action 174239, type 19 (block 0062). Successful program preparation leaves runtime triggers, target selection and individual action effects unproven.
 
 ### Nether Streak 5370
@@ -144,15 +144,28 @@ mask 16 and no enchantment payload. The world row provides a base intensity
 of 120 and variance of 34 but omits the damage duration and all three stat
 modifier fields.
 
-At ACE `47edade3`, [SpellProjectile.cs lines 311–318](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects/SpellProjectile.cs#L311-L318)
-route a successful impact through CreateEnchantment. [SpellProperties.cs](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Entity/SpellProperties.cs#L130-L161)
-returns zero ticks and zero damage per tick for a missing DotDuration.
-The missing stat key defaults to zero (line 247). It cannot select the damage
-property in `EnchantmentManager.HeartBeat_DamageOverTime`. BetterACE keeps
-5370 in the original selection order and reports an unsupported cast on
-selection. There is no verified replacement effect. The accepted-pack test
-`generated_monster_spellbooks_and_cast_motions` checks both source entries,
-the DAT metadata, the missing fields and the preparation failure.
+At ACE `47edade3`, [SpellId.cs](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Entity/Enum/SpellId.cs#L5354-L5379)
+calls 5370 `TestStreakDoTMajor`. The level VIII spell `NetherStreak8` is
+5348. They share the same display name and projectile WCID 43231. The
+level VIII spell uses category 639 and direct damage of 126–162. The
+test spell uses category 246 and meta type 15.
+
+[SpellProjectile.OnCollideObject](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects/SpellProjectile.cs#L309-L324)
+calls CreateEnchantment on a successful type 15 hit. `SpellBase.cs` lines
+75–85 leave the DAT duration at zero for this type. `SpellProperties.cs`
+lines 111–161 and 242–252 supply zero duration and stat fields when
+`DotDuration` and the modifiers are absent. `EnchantmentManager.cs`
+lines 210–268 and 1220–1267 create the entry and check its stat key on
+the heartbeat. Key zero supplies no damage. The first heartbeat removes
+the entry under `PropertiesEnchantmentRegistryExtensions.cs` lines 239–259.
+
+The native loader limits these defaults to the reviewed empty 5370 record.
+`generated_monster_spellbooks_and_cast_motions` checks both monsters,
+their spell selection, the two DAT and world definitions and the complete
+eligible spell set. `ace_test_streak_defaults_only_for_the_reviewed_empty_projectile`
+rejects incomplete lookalikes. The simulation regression
+`ace_test_streak_lands_without_vital_damage_and_expires_on_the_next_heartbeat`
+checks contact, caster attribution, unchanged health and expiry.
 
 ## Items
 

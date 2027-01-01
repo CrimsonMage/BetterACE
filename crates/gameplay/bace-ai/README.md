@@ -49,10 +49,8 @@ book order within BetterACE is preserved. Iteration order across different
 upstream container implementations and retail-client visuals are unverified.
 
 The ACE-World v0.9.295 audit in `bace-runtime/tests/monster_magic.rs`
-prepares 1,136 of 1,140 eligible creature spell IDs. Avalanche (1836),
-Dark Vortex (3931) and Flame Chain (4096) declare contradictory projectile
-counts and dimensions. Incantation of Nether Streak (5370) declares a
-projectile enchantment without its duration or stat payload. The cold loader
-retains these unsupported entries and reasons without granting another spell
-their probability. Missing mandatory pack rows or required equipment procs
-still reject admission.
+prepares all 1,140 eligible creature spell IDs. Avalanche (1836),
+Dark Vortex (3931) and Flame Chain (4096) use bounded projectile grids.
+Shadow’s Breath and Vicious Margul Roamer select 5370 with their original
+weights. See the [impact behavior](../../../docs/world-object-data-audit.md#nether-streak-5370).
+Missing mandatory pack rows or required equipment procs still reject admission.
