@@ -204,21 +204,14 @@ pub(crate) fn prepare(
     let mut checked = std::collections::BTreeSet::new();
     while let Some((&id, value)) = templates.iter().find(|(id, _)| !checked.contains(*id)) {
         checked.insert(id);
-        let value = prepared_death_source(generation, value)?;
-        let children: Vec<_> = value
+        let mut children: Vec<_> = value
             .properties
             .generators
             .iter()
             .filter(|g| g.where_create & 0x40 == 0)
             .map(|g| g.weenie_class_id)
-            .chain(
-                value
-                    .properties
-                    .create_list
-                    .iter()
-                    .map(|g| g.weenie_class_id),
-            )
             .collect();
+        create_dependencies(generation, value, &mut children)?;
         for child in children.into_iter().filter(|id| *id != 0 && *id != 3666) {
             template(generation, child, &mut templates, &mut budget)?;
         }
@@ -228,6 +221,39 @@ pub(crate) fn prepare(
     }
     region.templates = templates;
     Ok(region)
+}
+
+/// ACE 47edade3 Vendor.LoadInventoryItem and Creature.GenerateWieldList
+/// continue after a null factory result. Skip only absent Shop and plain
+/// Wield dependencies here. The actual source retains every row in order.
+/// A second use of the same WCID can still be a required dependency.
+pub(crate) fn create_dependencies(
+    generation: &PackGeneration,
+    source: &Arc<WeenieTemplate>,
+    children: &mut impl Extend<u32>,
+) -> Result<(), String> {
+    let prepared = prepared_death_source(generation, source)?;
+    for entry in &prepared.properties.create_list {
+        let id = entry.weenie_class_id;
+        if matches!(
+            (source.weenie_type, entry.destination_type),
+            (12, 4) | (10, 2)
+        ) {
+            match generation
+                .lookup(PackKey {
+                    namespace: 1,
+                    id: u64::from(id),
+                })
+                .map_err(|e| e.to_string())?
+            {
+                PackLookup::Missing => continue,
+                PackLookup::Tombstone => return Err(format!("removed create-list template {id}")),
+                PackLookup::Record(_) => {}
+            }
+        }
+        children.extend([id]);
+    }
+    Ok(())
 }
 
 /// ACE Creature_Death.GenerateTreasure selects before calling WorldObjectFactory.
@@ -404,13 +430,25 @@ mod tests {
         );
         assert!(rng.0.is_empty());
 
+        for (kind, destination) in [(10, 2), (12, 4)] {
+            let mut optional = object(101, kind);
+            optional.properties.create_list =
+                vec![row(1, destination, 0.), row(2, destination, 0.)];
+            let accepted = catalog(Arc::new(optional.clone())).unwrap();
+            assert!(!accepted.templates.contains_key(&1));
+            assert!(accepted.templates.contains_key(&2));
+            assert_eq!(&*accepted.templates[&101], &optional);
+            optional.properties.create_list.push(row(1, 1, 0.));
+            assert!(catalog(Arc::new(optional)).is_err());
+        }
+
         // A required reference to the same absent WCID must still reject admission.
         for (kind, destination, shade) in [
             (10, 9, 0.),
             (10, 9, 1.),
-            (10, 2, 0.),
+            (10, 4, 0.),
             (10, 10, 0.4),
-            (12, 4, 0.),
+            (12, 2, 0.),
             (20, 9, 0.4),
         ] {
             let mut required = (*source).clone();
@@ -465,5 +503,79 @@ mod tests {
         assert!(
             matches!(prepare(&generation, 0x00b7), Err(e) if e.contains("missing required template 39896"))
         );
+    }
+
+    #[test]
+    #[ignore = "requires accepted native world pack"]
+    fn missing_factory_rows_in_the_eleven_flagged_landblocks() {
+        let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+        let generation = bace_storage_codec::load_manifest(&path, Default::default())
+            .unwrap()
+            .open(path.parent().unwrap(), Default::default())
+            .unwrap();
+        for (block, source, missing) in [
+            (0x00a3, 36085, &[36576][..]),
+            (0x00d5, 36085, &[36576]),
+            (0x00db, 36085, &[36576]),
+            (0x00e9, 36085, &[36576]),
+            (
+                0x1a73,
+                35780,
+                &[47238, 47257, 47276, 47314, 47333, 47352, 47371, 47409],
+            ),
+            (0xc6a9, 45501, &[45498, 45499, 45500]),
+        ] {
+            let region = prepare(&generation, block).unwrap_or_else(|e| panic!("{block:x}: {e}"));
+            let catalog = crate::generator_catalog::prepare_generator_catalog(
+                &generation,
+                &region.templates,
+                Arc::new(TreasureAssets::default()),
+                1.0,
+            )
+            .unwrap_or_else(|e| panic!("{block:x}: {e}"));
+            let original = &region.templates[&source];
+            assert!(Arc::ptr_eq(original, &catalog.templates[&source]));
+            let mut actual: Vec<_> = original
+                .properties
+                .create_list
+                .iter()
+                .filter(|row| {
+                    !catalog.templates.contains_key(&row.weenie_class_id)
+                        && row.weenie_class_id != 0
+                })
+                .map(|row| row.weenie_class_id)
+                .collect();
+            actual.sort_unstable();
+            assert_eq!(actual, missing, "{block:x}");
+            if source == 45501 {
+                let stock =
+                    bace_loot::materialize_vendor_shop_create_list(original, &catalog.templates)
+                        .unwrap();
+                let ids: Vec<_> = stock
+                    .iter()
+                    .map(|tree| tree.items[0].source.weenie_id)
+                    .collect();
+                assert_eq!(ids, original.properties.create_list.iter().filter(|r| r.destination_type==4 && !missing.contains(&r.weenie_class_id)).map(|r|r.weenie_class_id).collect::<Vec<_>>());
+            }
+        }
+        // Static placements and generator children require independent
+        // evidence for links and spawn scheduling. Keep them fail-closed.
+        for (block, absent) in [
+            (0x00b7, &[39896][..]),
+            (0x00b8, &[39897]),
+            (0x00b9, &[39895]),
+            (0x8765, &[71372, 71375]),
+            (0x8966, &[71372, 71375]),
+        ] {
+            let Err(error) = prepare(&generation, block) else {
+                panic!("unexpected admission {block:x}")
+            };
+            assert!(
+                absent
+                    .iter()
+                    .any(|id| error.contains(&format!("missing required template {id};"))),
+                "{block:x} {error}"
+            );
+        }
     }
 }

@@ -355,9 +355,14 @@ pub fn generate_creature_equipment<R: TreasureRandom>(
         if row.weenie_class_id == 0 {
             continue;
         }
-        let template = templates
-            .get(&row.weenie_class_id)
-            .ok_or(TreasureError::MissingTemplate(row.weenie_class_id))?;
+        let Some(template) = templates.get(&row.weenie_class_id) else {
+            // ACE 47edade3 Creature_Equipment.cs:613–629 skips a failed
+            // factory lookup after selection. Keep WieldTreasure strict.
+            if source.weenie_type == 10 && row.destination_type == 2 {
+                continue;
+            }
+            return Err(TreasureError::MissingTemplate(row.weenie_class_id));
+        };
         add_tree(
             source,
             None,

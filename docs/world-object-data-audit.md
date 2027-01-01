@@ -39,7 +39,7 @@ The other 602,100 property rows were counted and structurally decoded. Field com
 
 A second pass reproduced the dependency walk in `bace-runtime/src/world_content.rs`. Group all 365,195 static placements and 165,465 encounters by landblock. For each block, follow create lists and generators recursively, excluding generators with `where_create & 0x40 != 0` and skipping child IDs 0 and 3666. Deduplicate WCIDs per block. The graph reached 29,366 distinct IDs from 19,362 distinct roots, with at most 1,570 IDs per block.
 
-**24 missing template IDs were reachable in 12,214 of 38,152 blocks.** Four are optional death trophies. The remaining 20 are required in 11 blocks under BetterACE's current admission rules. Block 1A73 occurs in both groups.
+**24 missing template IDs were reachable in 12,214 of 38,152 blocks.** Four are optional death trophies. The remaining 20 affected 11 blocks before the factory checks below. Block 1A73 occurs in both groups.
 
 | Absent WCIDs | Blocks in the dependency walk (hex) |
 | --- | --- |
@@ -64,9 +64,34 @@ The committed `bace-runtime/src/world_content.rs` tests exercise the default-rat
 
 The read-only probes invoked the actual `world_content::prepare` on the same accepted generation before and after the change. A systematic sample of every 61st affected block in ascending order (200 blocks) and a separate early-block sample (247 blocks) covered 443 distinct blocks. All 443 previously failed on 39107 and now pass this step. The full generator catalog also prepared for 0972, 0978, 0979, 097A and 097B using default treasure assets. These checks stop before DAT geometry, simulation admission and client entry.
 
-### Remaining failures
+### Regional factory checks
 
-The 11 blocks in the remaining table rows all reproduced a required-template failure after the trophy correction. Missing dependencies include three static placements (39896, 39897 and 39895), six vendor stock items, nine wielded items and two generator children. The pinned ACE factory skips missing direct placements, `WorldObjects/Vendor.cs::LoadInventoryItem` and `Creature_Equipment.cs::GenerateWieldList` skip null objects, and `Entity/GeneratorProfile.cs::Spawn` warns and returns null. BetterACE still fails closed for these paths. Changing them requires separate checks of links, stock identity, equipment and generator scheduling. The audit did not start every region or measure player traffic.
+The accepted pack test `missing_factory_rows_in_the_eleven_flagged_landblocks`
+checks all 11 blocks individually. The region and generator catalog now follow
+ACE `47edade3` for missing direct Shop entries on vendors and plain Wield entries
+on creatures. The original templates and row order remain intact. Tombstones,
+decode errors and required references to the same WCID still block preparation.
+
+| Blocks | Result |
+| --- | --- |
+| 00A3, 00D5, 00DB, 00E9 | Region and generator catalog prepare. Lord Haranue Amarand (36085) lacks equipment 36576. |
+| 1A73 | Region and generator catalog prepare with eight absent Wield entries on Ascendant Drudge (35780). |
+| C6A9 | Both prepare. Vendor 45501 skips the three absent Shop rows and keeps the other listings in order. |
+| 00B7, 00B8, 00B9 | Missing static placements 39896, 39897 and 39895 still block preparation before shop construction. |
+| 8765, 8966 | The night and day generators still require children 71372 and 71375. |
+
+ACE `WorldObjects/Vendor.cs` lines 133–155 skip a failed top-level factory
+lookup. `WorldObjects/Creature_Equipment.cs` lines 613–629 and 648–655
+select the equipment list before skipping a missing object. Plain Wield
+ignores Shade for probability. A separate equipment regression checks that
+an absent item leaves the following treasure group's draw intact.
+WieldTreasure, nested vendor contents and other required dependencies keep
+their existing checks.
+
+ACE `Factories/WorldObjectFactory.cs::CreateNewWorldObjects` and
+`Entity/GeneratorProfile.cs::Spawn` handle absent placements and generator
+children separately. Link and scheduler behavior needs additional verification.
+The pack checks stop before DAT geometry, simulation entry and retail playback.
 
 ## Monsters and NPCs
 

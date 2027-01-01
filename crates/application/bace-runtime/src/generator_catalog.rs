@@ -107,13 +107,7 @@ pub fn prepare_generator_catalog(
     let mut overloaded = BTreeSet::new();
     while let Some((&id, template)) = templates.iter().find(|(id, _)| !inspected.contains(*id)) {
         inspected.insert(id);
-        wanted.extend(
-            crate::world_content::prepared_death_source(generation, template)?
-                .properties
-                .create_list
-                .iter()
-                .map(|r| r.weenie_class_id),
-        );
+        crate::world_content::create_dependencies(generation, template, &mut wanted)?;
         for row in &template.properties.generators {
             if row.where_create & 0x40 != 0 {
                 overloaded.insert(row.weenie_class_id);

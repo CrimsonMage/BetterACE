@@ -343,3 +343,32 @@ fn original_death_drop_flags_and_destroy_bonded_filter() {
         );
     }
 }
+
+// ACE Creature_Equipment.cs:613–629, 648–655. Plain Wield does not
+// participate in the Treasure roll, even with a nonzero shade. Losing
+// its factory result must not change selection of the remaining group.
+#[test]
+fn missing_plain_wield_preserves_the_group_roll_and_subsequent_equipment() {
+    let mut source = item(100, 10);
+    source.properties.ints = vec![Property { id: 6, value: 4 }];
+    source.properties.create_list = vec![create(999, 2), create(20, 10), create(21, 10)];
+    source.properties.create_list[0].shade = 0.8;
+    source.properties.create_list[1].shade = 0.4;
+    source.properties.create_list[2].shade = 0.6;
+    let templates = [(20, Arc::new(item(20, 1))), (21, Arc::new(item(21, 1)))]
+        .into_iter()
+        .collect();
+    for (roll, expected) in [(0.25, vec![20]), (0.75, vec![21])] {
+        let mut random = Draw {
+            roll,
+            count: 0,
+            floats: 0,
+        };
+        let result =
+            generate_creature_equipment(&source, &templates, None, &[], false, &mut random)
+                .unwrap();
+        let ids: Vec<_> = result.iter().map(|i| i.source.weenie_id).collect();
+        assert_eq!(ids, expected);
+        assert_eq!(random.floats, 1);
+    }
+}
