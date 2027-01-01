@@ -1,6 +1,6 @@
 //! Pinned ACE Player.OnAppraisal and Monster_Awareness.WakeUp owner state.
-//! Live Identify stays unsupported until the response profile, these ordered
-//! emotes, and AlertFriendly have one retained completion path.
+//! The retained Identify outcome owns the private response. The monster
+//! awareness queue binds ordered wake triggers to both current bodies.
 use super::*;
 use bace_gameplay_api::selection::TargetSelection;
 
@@ -64,8 +64,7 @@ pub struct AppraisalRoll {
 /// multiplication uses the source's default single-precision 0.03f factor
 /// before `Math.Exp` receives a double. Valid creature skills and attributes
 /// are small nonnegative values; wider arithmetic avoids ACE's unchecked
-/// integer overflow on malformed extremes. No runtime owner calls this until
-/// the complete Identify response and authored NPC wake can be retained together.
+/// integer overflow on malformed extremes.
 pub fn evaluate_appraisal_roll(
     target: AppraisalTargetCheck,
     draw: Option<f32>,
@@ -152,79 +151,89 @@ pub fn select_appraisal(
     draw: Option<f32>,
 ) -> Result<AppraisalSelectionResult, AppraisalSelectionError> {
     use AppraisalSelectionError as E;
-    if !now.is_finite()
-        || now < 0.0
-        || !selection.appraisal_requested_at.is_finite()
-        || selection.appraisal_requested_at < 0.0
-    {
-        return Err(E::InvalidTime);
-    }
-    let mut next = selection;
-    if target.0 == 0 {
-        if draw.is_some() {
+    let result = AppraisalSelectionResult::select_with_roll(selection, target, known, now, || {
+        let draw = draw.ok_or(E::InvalidRandom)?;
+        if !draw.is_finite()
+            || !(0.0..1.0).contains(&draw)
+            || !chance.is_finite()
+            || !(0.0..=1.0).contains(&chance)
+        {
             return Err(E::InvalidRandom);
         }
-        next.requested_appraisal = None;
-        next.current_appraisal = None;
-        return Ok(AppraisalSelectionResult {
-            next,
-            response: AppraisalResponseKind::None,
-            consumed_draw: false,
-        });
-    }
-    if !known {
-        if draw.is_some() {
-            return Err(E::InvalidRandom);
-        }
-        return Ok(AppraisalSelectionResult {
-            next,
-            response: AppraisalResponseKind::Empty,
-            consumed_draw: false,
-        });
-    }
-    if selection.requested_appraisal == Some(target) {
-        if selection.current_appraisal == Some(target) {
-            if draw.is_some() {
-                return Err(E::InvalidRandom);
-            }
-            return Ok(AppraisalSelectionResult {
-                next,
-                response: AppraisalResponseKind::Object { success: true },
-                consumed_draw: false,
-            });
-        }
-        if now < selection.appraisal_requested_at + 5.0 {
-            if draw.is_some() {
-                return Err(E::InvalidRandom);
-            }
-            return Ok(AppraisalSelectionResult {
-                next,
-                response: AppraisalResponseKind::Object { success: false },
-                consumed_draw: false,
-            });
-        }
-    }
-    let draw = draw.ok_or(E::InvalidRandom)?;
-    if !draw.is_finite()
-        || !(0.0..1.0).contains(&draw)
-        || !chance.is_finite()
-        || !(0.0..=1.0).contains(&chance)
-    {
+        Ok(chance > draw)
+    })?;
+    if result.consumed_draw != draw.is_some() {
         return Err(E::InvalidRandom);
     }
-    let success = chance > draw;
-    next.requested_appraisal = Some(target);
-    next.appraisal_requested_at = now;
-    if success {
-        next.current_appraisal = Some(target);
-    }
-    Ok(AppraisalSelectionResult {
-        next,
-        response: AppraisalResponseKind::Object { success },
-        consumed_draw: true,
-    })
+    Ok(result)
 }
 
+impl AppraisalSelectionResult {
+    pub(crate) fn select_with_roll(
+        selection: TargetSelection,
+        target: EntityId,
+        known: bool,
+        now: f64,
+        roll: impl FnOnce() -> Result<bool, AppraisalSelectionError>,
+    ) -> Result<AppraisalSelectionResult, AppraisalSelectionError> {
+        use AppraisalSelectionError as E;
+        if !now.is_finite()
+            || now < 0.0
+            || !selection.appraisal_requested_at.is_finite()
+            || selection.appraisal_requested_at < 0.0
+        {
+            return Err(E::InvalidTime);
+        }
+        let mut next = selection;
+        if target.0 == 0 {
+            next.requested_appraisal = None;
+            next.current_appraisal = None;
+            next.requested_body = None;
+            next.current_body = None;
+            return Ok(AppraisalSelectionResult {
+                next,
+                response: AppraisalResponseKind::None,
+                consumed_draw: false,
+            });
+        }
+        if !known {
+            return Ok(AppraisalSelectionResult {
+                next,
+                response: AppraisalResponseKind::Empty,
+                consumed_draw: false,
+            });
+        }
+        if selection.requested_appraisal == Some(target) {
+            if selection.current_appraisal == Some(target) {
+                return Ok(AppraisalSelectionResult {
+                    next,
+                    response: AppraisalResponseKind::Object { success: true },
+                    consumed_draw: false,
+                });
+            }
+            if now < selection.appraisal_requested_at + 5.0 {
+                return Ok(AppraisalSelectionResult {
+                    next,
+                    response: AppraisalResponseKind::Object { success: false },
+                    consumed_draw: false,
+                });
+            }
+        }
+        let success = roll()?;
+        next.requested_appraisal = Some(target);
+        next.requested_body = None;
+        next.appraisal_requested_at = now;
+        if success {
+            next.current_appraisal = Some(target);
+            next.current_body = None;
+        }
+        Ok(AppraisalSelectionResult {
+            next,
+            response: AppraisalResponseKind::Object { success },
+            consumed_draw: true,
+        })
+    }
+}
 /// Source WakeUp calls OnWakeUp (Scream=18), then OnNewEnemy (17).
 /// This is an obligation for the authored NPC emote owner, not a packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,12 +285,23 @@ impl Population {
         {
             return Err(PveError::InvalidReceipt);
         }
+        if !self.monster_emotes.room() {
+            return Err(PveError::Capacity);
+        }
         let npc = self
             .npcs
             .get_mut(&expected.creature)
             .expect("previewed creature still in owner");
         npc.target = Some(expected.examiner);
         npc.awake = true;
+        npc.returning_since = None;
+        npc.next_think = 0;
+        self.monster_emotes.record(
+            world,
+            expected.creature,
+            expected.examiner,
+            MonsterEmoteCue::Wake,
+        );
         Ok(())
     }
 }
@@ -516,6 +536,10 @@ mod tests {
             population.preview_appraisal_wake(npc, examiner, &world),
             Ok(None)
         );
+        let signal = population.take_monster_emote().unwrap();
+        assert!(signal.still_live(&world));
+        assert_eq!(signal.cue.triggers().map(|v| v.unwrap().category), [18, 17]);
+        assert!(population.take_monster_emote().is_none());
         population.think(&mut world, &mut combat, 1, |_| false);
         assert_eq!(population.npcs[&npc].target, Some(examiner));
     }

@@ -551,7 +551,7 @@ impl Kernel {
         Ok(())
     }
 }
-fn npc_values(
+pub(super) fn npc_values(
     input: &PreparedNpcCombatAssets,
     registry: Option<&bace_magic::EnchantmentRegistry>,
 ) -> Result<(Vec<bace_character::SkillValues>, [u32; 6]), E> {

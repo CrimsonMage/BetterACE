@@ -1243,11 +1243,10 @@ tests pass. Live Identify ingress now sends a bounded queue-9 response for the
 character, owned items and already known world objects. It uses the pinned
 assessment-property allowlists and immutable spell IDs; missing targets get an
 empty failure response. Clothing includes the pinned eight-field authored
-ArmorProfile; live bane enchantments are not applied. The complete
-source-filtered AppraiseInfo, friendly
-alerts, authored emote completion and reliable output retention are not yet
-one complete action, so this is scaffolded live identification rather than
-ACE appraisal parity.
+ArmorProfile; live bane enchantments are not applied. The [live assessment owner](creature-assessment.md)
+reads Assess Person, Assess Creature and Deception, retains the private
+response and queues the wake emotes. Friendly alerts, complete armor
+and rating information, and other social details remain incomplete.
 The approved-DAT/PostgreSQL/real-UDP entry regression now covers IdentifyObject,
 QueryHealth and GetAndWieldItem in sequence. It exposed a staff ban poll that
 discarded a non-ban query phase and held later inventory input indefinitely;
@@ -1257,17 +1256,14 @@ The appraisal foundation now also has the pinned 176 numeric assessment-property
 IDs across six source families and an explicit owner cache decision for missing,
 cleared, repeated success and the five-second failed-attempt boundary. It takes
 the roll and time as inputs; the focused source extraction and cache tests pass.
-Connected effective AssessCreature/Deception and modified profiles, FindObject membership,
-friendly alerts, authored emote completion and reliable publication still gate
-complete Identify.
+Player and monster assessments bind cached results to the physical body.
 The prepared appraisal roll now follows pinned `Player.Examine` and
 `SkillCheck.GetSkillChance` for AssessCreature/AssessPerson versus Deception,
 untrained creature Focus/Self modification, one source draw, resist and final
 Pet/CombatPet override. An oracle checks exact pinned source hashes and method
 order and emits 16 fixed source-derived vectors; it did not execute C#.
-The focused evaluator test and strict simulation Clippy pass. Authoritative
-profile collection, FindObject, friendly alerts, emotes and reliable response
-retention still gate complete live Identify behavior.
+The live handler uses the default unmodified creature formula. It preserves
+title privacy and respects the target's appraisal squelch settings.
 The isolated implementation checkpoint passed
 `cargo fmt --all -- --check`, strict workspace all-target Clippy,
 `cargo test --workspace` (498 suites, 1,908 passed, 61 ignored, including

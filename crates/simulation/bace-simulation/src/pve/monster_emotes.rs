@@ -80,6 +80,10 @@ pub(super) struct MonsterEmoteSignals {
 }
 
 impl MonsterEmoteSignals {
+    pub(super) fn room(&self) -> bool {
+        self.queue.len() < self.capacity
+    }
+
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             queue: VecDeque::new(),

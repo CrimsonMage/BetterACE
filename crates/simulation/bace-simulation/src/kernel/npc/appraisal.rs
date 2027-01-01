@@ -1,5 +1,5 @@
-//! NPC appraisal wake owner. Live Identify must still supply the complete
-//! source-filtered profile and retained private/emote output before adoption.
+//! NPC appraisal wake owner. Live Identify shares the population transition
+//! with this explicit preview/adopt API and authorizes its sequence once.
 use super::*;
 
 impl Kernel {

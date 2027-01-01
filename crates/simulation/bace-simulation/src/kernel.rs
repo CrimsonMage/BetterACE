@@ -47,7 +47,8 @@ mod equipment_mana;
 mod fall_damage;
 mod item_mana_query;
 pub use item_mana_query::{
-    ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues, WeaponAppraisalModifiers,
+    CreatureAssessment, ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues,
+    WeaponAppraisalModifiers,
 };
 mod healing_kits;
 mod housing;
@@ -104,6 +105,12 @@ pub enum Command {
     AdmitResidentRegion(crate::RegionAdmissionRequest),
     PlayerSnapshot(crate::PlayerSnapshotRequest),
     ItemManaQuery(crate::ItemManaQueryRequest),
+    Appraise {
+        context: ActionContext,
+        target: EntityId,
+        expected_player: Option<CharacterBinding>,
+        correlation: u64,
+    },
     Visibility(Box<bace_gameplay_api::visibility::VisibilityRequest>),
     ObjectView(Box<bace_gameplay_api::visibility::ObjectViewRequest>),
     Locomotion(bace_gameplay_api::locomotion::LocomotionCommand),

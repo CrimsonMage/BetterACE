@@ -17,7 +17,8 @@ pub use characters::CharacterRegistrationError;
 pub use combat::{CombatEvent, DeathBlow};
 pub use kernel::{Command, Kernel, SimulationError};
 pub use kernel::{
-    ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues, WeaponAppraisalModifiers,
+    CreatureAssessment, ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues,
+    WeaponAppraisalModifiers,
 };
 pub use kernel::{VendorBuyError, VendorBuyReceipt, VendorBuyReservation, VendorBuySource};
 pub use player_death::{

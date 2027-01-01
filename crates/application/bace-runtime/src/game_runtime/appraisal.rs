@@ -1,7 +1,8 @@
 //! Bounded IdentifyObject ingress and private source-property response.
-//! The full ACE dynamic assessment, creature roll and wake remain separate work.
+//! Creature skills, cooldowns, wake and live vitals stay in simulation.
 #[cfg(test)]
 mod authored_descriptions;
+mod creatures;
 #[cfg(test)]
 mod shield_tests;
 mod weapon;
@@ -28,6 +29,7 @@ struct PendingAppraisal {
     binding: bace_gameplay_api::CharacterBinding,
     target: EntityId,
     owner: bace_gameplay_api::CharacterBinding,
+    assessment: Option<creatures::PendingCreature>,
 }
 
 impl AppraisalRuntime {
@@ -66,19 +68,26 @@ impl GameRuntime {
         if !self.players.entered(binding.actor) {
             return Ok(I::Blocked);
         }
-        // ACE Player.HandleActionIdentifyObject clears selection without output.
-        if request.target == 0 {
-            return Ok(I::Accepted);
-        }
         if self.network_output.len() >= self.limits.messages {
             return Ok(I::Blocked);
         }
         let target = EntityId(request.target);
         let visible = self.visibility.service.knows(key, target);
+        if target.0 == 0 || target == binding.actor || (visible && self.players.entered(target)) {
+            return self.begin_assessment(key, binding, target, message.sequence);
+        }
         let item = self
             .online_saves
             .item_baseline(target.0)
             .filter(|(owner, _)| *owner == binding.actor.0 || visible);
+        if visible
+            && item.is_none()
+            && self
+                .appraisal_world_source(target)
+                .is_none_or(|s| matches!(s.weenie_type, 10 | 69 | 71))
+        {
+            return self.begin_assessment(key, binding, target, message.sequence);
+        }
         let live_owner = item
             .filter(|(owner, item)| {
                 weapon::applies(&item.entity.state)
@@ -90,32 +99,11 @@ impl GameRuntime {
         let (profile, found) = if live_owner.is_some() {
             // Defer all property-table allocation until the live read returns.
             (AppraisalProfile::default(), true)
-        } else if (target == binding.actor || visible)
-            && self.players.entered(target)
-            && let Some(replica) = self.players.replication(target)
-            && let Some((saved, _, _)) = self.online_saves.baseline(target.0)
-        {
-            // A visible peer exposes only the title fields. Never project a
-            // peer's private saved record through the self-appraisal path.
-            let mut profile = if target == binding.actor {
-                source_profile(&saved.player.entity.state)
-            } else {
-                AppraisalProfile::default()
-            };
-            let (title, count) = self.progression.title_view(replica.key, saved)?;
-            overlay_titles(&mut profile, title, count);
-            (profile, true)
         } else {
-            let source = if target == binding.actor {
-                Some(&loading.loaded.player.player.entity.state)
-            } else if let Some((_, item)) = item {
+            let source = if let Some((_, item)) = item {
                 Some(&item.entity.state)
             } else if visible {
-                self.npc.appraisal_source(target).or_else(|| {
-                    self.world
-                        .as_ref()
-                        .and_then(|world| world.regions.appraisal_source(target))
-                })
+                self.appraisal_world_source(target)
             } else {
                 None
             };
@@ -157,6 +145,7 @@ impl GameRuntime {
                             binding,
                             target,
                             owner,
+                            assessment: None,
                         },
                     );
                     self.appraisal.by_session.insert(key, token);
@@ -195,7 +184,8 @@ impl GameRuntime {
                         .as_ref()
                         .is_none_or(|loading| loading.loaded.binding != pending.binding)
             });
-            if !detached && self.network_output.len() >= self.limits.messages {
+            let need = 1 + usize::from(outcome.assessment.is_some_and(|a| a.notify_failure));
+            if !detached && self.network_output.len().saturating_add(need) > self.limits.messages {
                 self.appraisal.retained = Some(outcome);
                 break;
             }
@@ -214,6 +204,10 @@ impl GameRuntime {
                         pending.target.0
                     ),
                 );
+                continue;
+            }
+            if let Some(assessment) = pending.assessment {
+                self.complete_assessment(&pending, assessment, outcome)?;
                 continue;
             }
             let private = pending.owner == pending.binding;

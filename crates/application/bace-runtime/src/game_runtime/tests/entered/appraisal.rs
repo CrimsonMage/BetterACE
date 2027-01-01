@@ -36,6 +36,11 @@ async fn identify_and_wield_cross_real_udp() {
         .unwrap();
     assert_eq!(response.bytes.get(4..8), Some(&actor.to_le_bytes()[..]));
     assert_eq!(response.bytes.get(24..28), Some(&1u32.to_le_bytes()[..]));
+    // ACE CreatureProfileFlags.ShowAttributes = 8, AppraiseInfo creature bit = 0x100.
+    assert_eq!(
+        u32::from_le_bytes(response.bytes[20..24].try_into().unwrap()) & 0x100,
+        0x100
+    );
     let mut stamps: Vec<_> = fixture
         .client
         .messages

@@ -7,6 +7,9 @@ pub struct TargetSelection {
     pub mana: Option<EntityId>,
     pub requested_appraisal: Option<EntityId>,
     pub current_appraisal: Option<EntityId>,
+    /// Fence repeat assessments against a reused client-visible identifier.
+    pub requested_body: Option<bace_types::ObjectGuid>,
+    pub current_body: Option<bace_types::ObjectGuid>,
     pub appraisal_requested_at: f64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

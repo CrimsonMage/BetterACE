@@ -728,24 +728,23 @@ binding and accepted pool through output pressure. `oracle/target_query` runs th
 original Player query and Creature subscription/callback methods: 84 query cases,
 42 admitted-positive-health cases compared by the owner, and two original
 intermediate callback outputs. Zero-health-maximum objects remain inadmissible;
-the wire oracle separately preserves source IEEE-754 payloads. This does not
-implement appraisal/IdentifyObject or claim complete selected-command coverage.
+the wire oracle separately preserves source IEEE-754 payloads. Selected-command coverage remains partial.
 
 The NPC population owner now freezes authored Tolerance Int67 at admission.
 An Idle creature that permits Appraise wake can preview then adopt one
 examiner-targeted wake, retaining source Scream and NewEnemy obligations in
 order and the examiner target across the next AI scan. Focused owner tests
-cover tolerance exclusion, single wake and target retention. Live Identify
-remains unsupported until its filtered profile, friendly alerts, authored
-emotes and reliable publication form one retained action.
+cover tolerance exclusion, single wake and target retention. Live Identify uses this wake and the bounded monster emote queue.
+Friendly alerts remain separate work.
 The prepared appraisal evaluator now follows pinned `Player.Examine` and
 `SkillCheck.GetSkillChance` for AssessCreature/AssessPerson versus Deception,
 including the modified untrained creature skill, one draw, resistance and final
 Pet/CombatPet override. `oracle/appraisal_roll.py` checks exact pinned source
 hashes and operation order and emits 16 source-derived fixed vectors; set
 `BACE_ACE_SOURCE` when the pinned ACE checkout is not beside BetterACE. No C#
-runtime was executed. This evaluator is not wired to Identify ingress while
-accepted profile inputs and the full output obligations remain incomplete.
+runtime was executed. The [live assessment owner](../../../docs/creature-assessment.md)
+connects the evaluator to Identify ingress and rechecks peer binding, live
+attributes and body identity before publishing a public response.
 
 Targeted caster use checks the authenticated binding, sequence, combat mode,
 source template and revision, activation requirements, ownership and wield

@@ -89,8 +89,9 @@ checks the display fields, and `kernel/item_mana_query.rs` checks ownership
 and wield state. For shields, the item registry contributes armor enchantments
 to Int 28. The client displays the base and applies the current Shield skill cap
 to the effective level. See [shield tests](../../../docs/shield-and-armor-review.md).
-World items still use source values. Full dynamic armor
-and creature appraisal, wake behavior and full peer profiles remain unsupported.
+World items still use source values. [Creature assessment](../../../docs/creature-assessment.md)
+uses the simulation's current skills, cached results, public vitals and
+monster wake. Full armor, ratings and peer social profiles remain incomplete.
 The ordered UI event stream starts at stamp 1, matching pinned ACE
 `Session.InitSessionForWorldLogin`. Retail inspection covered the shield and
 armor penetration panels documented in the shield review.

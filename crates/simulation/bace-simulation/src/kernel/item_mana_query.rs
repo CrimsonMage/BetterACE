@@ -1,6 +1,8 @@
 //! Small read projection of current item mana and weapon enchantments for
 //! IdentifyObject. The simulation owns both live registries and the wield slot.
 use super::*;
+mod assessment;
+pub use assessment::CreatureAssessment;
 mod weapon;
 pub use weapon::WeaponAppraisalModifiers;
 
@@ -23,6 +25,7 @@ pub struct ItemManaQueryRequest {
 pub struct ItemManaQueryOutcome {
     pub correlation: u64,
     pub result: Result<Option<ItemManaValues>, CharacterRegistrationError>,
+    pub assessment: Option<CreatureAssessment>,
     pub item_revision: u64,
     pub shield: Option<bace_gameplay_api::weapon_combat::PhysicalQuality>,
     pub item: WeaponAppraisalModifiers,
@@ -40,10 +43,12 @@ impl Kernel {
 
     pub fn has_item_mana_query_work(&self) -> bool {
         !self.item_mana_query_outcomes.is_empty()
-            || self
-                .commands
-                .iter()
-                .any(|command| matches!(command, Command::ItemManaQuery(_)))
+            || self.commands.iter().any(|command| {
+                matches!(
+                    command,
+                    Command::ItemManaQuery(_) | Command::Appraise { .. }
+                )
+            })
     }
 
     pub(super) fn handle_item_mana_query(&mut self, request: ItemManaQueryRequest) {
@@ -60,6 +65,7 @@ impl Kernel {
         let mut outcome = ItemManaQueryOutcome {
             correlation: request.correlation,
             result,
+            assessment: None,
             item_revision: 0,
             shield: None,
             item: Default::default(),
@@ -317,6 +323,7 @@ mod tests {
             }),
             ItemManaQueryOutcome {
                 correlation: 77,
+                assessment: None,
                 item_revision: 1,
                 shield: None,
                 item: Default::default(),

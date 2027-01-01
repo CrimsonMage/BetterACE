@@ -422,8 +422,10 @@ impl Kernel {
             {
                 break;
             }
-            if matches!(self.commands.front(), Some(Command::ItemManaQuery(_)))
-                && self.item_mana_query_outcomes.len() >= self.outcome_capacity
+            if matches!(
+                self.commands.front(),
+                Some(Command::ItemManaQuery(_) | Command::Appraise { .. })
+            ) && self.item_mana_query_outcomes.len() >= self.outcome_capacity
             {
                 break;
             }
@@ -657,6 +659,15 @@ impl Kernel {
                 }
                 Command::PlayerSnapshot(request) => {
                     self.handle_player_snapshot(request);
+                    Ok(())
+                }
+                Command::Appraise {
+                    context,
+                    target,
+                    expected_player,
+                    correlation,
+                } => {
+                    self.handle_appraisal(context, target, expected_player, correlation);
                     Ok(())
                 }
                 Command::ItemManaQuery(request) => {
