@@ -125,3 +125,14 @@ no direct acknowledgement.
   receipts, partner disconnection, and the native blank book WCID 364 across
   page changes and an inscription. They inspect actual SQLite snapshots.
   These are synthetic UDP sessions. Stock client playback remains unverified.
+
+## Login balances and default-stock purchases
+
+ACE Player.cs lines 123–126 loads possessions before UpdateCoinValue.
+Container.cs lines 167–191 and Creature_Equipment.cs line 42 add carried
+and equipped burden. BetterACE counts each loaded inventory row once,
+including items inside packs. Player_Commerce.cs lines 319–333 sums Value
+on Coin objects. A default-stock purchase checks that sum against the
+actual debit even when the previous player save predates a transfer.
+See the SQLite reload in bace-runtime/tests/game_login.rs and the stale
+balance test in game_runtime/vendors/buy_freezing.rs.

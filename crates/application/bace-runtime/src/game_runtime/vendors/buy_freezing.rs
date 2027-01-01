@@ -208,7 +208,9 @@ pub(super) fn freeze(input: BuyFreezeInput<'_>) -> Result<VendorStockOperation, 
     }
     let mut player = input.player_before.clone();
     let cost = i32::try_from(ticket.quote.total_cost).map_err(|_| "vendor Buy cost range")?;
-    let old_coin = int(&player.player.entity.state, 20).ok_or("vendor Buy CoinValue missing")?;
+    let (_, old_coin) =
+        crate::game_inventory::carried_totals(input.owned.iter().map(|row| &row.entity.state))
+            .map_err(|e| e.to_string())?;
     let new_coin = old_coin
         .checked_sub(cost)
         .filter(|value| *value >= 0)
@@ -542,7 +544,7 @@ pub(super) mod tests {
         .unwrap();
         let coin = saved(
             COIN,
-            state(273, 14, &[(5, 0), (12, 10), (19, 10)]),
+            state(273, 9, &[(5, 0), (12, 10), (19, 10)]),
             ItemPlacementV2::Contained {
                 container: ACTOR,
                 slot: 0,
@@ -681,6 +683,35 @@ pub(super) mod tests {
             persisted_version: 1,
         }];
         (ticket, player, owned, vec![fresh], state)
+    }
+
+    #[test]
+    fn vendor_buy_uses_received_coins_even_when_player_snapshot_predates_the_transfer() {
+        let (ticket, mut player, owned, fresh, state) = fixture();
+        set(&mut player.player.entity.state.properties.ints, 20, 0);
+        let op = freeze(BuyFreezeInput {
+            ticket: &ticket,
+            player_before: &player,
+            player_expected_version: 1,
+            lease: CharacterLease {
+                character_id: ACTOR,
+                epoch: 1,
+                state: OwnershipState::Online,
+            },
+            owned: &owned,
+            fresh: &fresh,
+            vendor_state: &state,
+            world_epoch: 2,
+        })
+        .unwrap();
+        let row = op
+            .inventory
+            .snapshots
+            .iter()
+            .find(|r| r.object_id == ACTOR)
+            .unwrap();
+        let saved = PlayerSaveV6::decode(&row.bytes).unwrap();
+        assert_eq!(int(&saved.player.entity.state, 20), Some(8));
     }
 
     #[test]

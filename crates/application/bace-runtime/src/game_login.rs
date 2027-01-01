@@ -473,7 +473,7 @@ impl GameLoginService {
         load: bace_persistence::CharacterLoad,
     ) -> Result<LoadedPlayer, GameLoginError> {
         let session = self.sessions.get(key)?;
-        let player = bace_storage_codec::PlayerSaveV6::decode_or_migrate(&load.snapshot.bytes)?;
+        let mut player = bace_storage_codec::PlayerSaveV6::decode_or_migrate(&load.snapshot.bytes)?;
         if player.player.account_id != session.account.0
             || player.player.entity.object_id != load.lease.character_id
             || load.snapshot.object_id != load.lease.character_id
@@ -520,6 +520,16 @@ impl GameLoginService {
                 placement: saved.previous.previous.previous.placement,
                 enchantments: saved.previous.previous.enchantments,
             });
+        }
+        // ACE Player.cs restores inventory and equipment before updating CoinValue.
+        // A placement-only transaction can leave the previous player totals stale.
+        let (burden, coins) =
+            crate::game_inventory::carried_totals(inventory.iter().map(|i| &i.entity.state))?;
+        let ints = &mut player.player.entity.state.properties.ints;
+        for (id, value) in [(5, burden), (20, coins)] {
+            if value != 0 || ints.iter().any(|p| p.id == id) {
+                crate::game_inventory::set(ints, id, value);
+            }
         }
         Ok(LoadedPlayer {
             is_plussed: retry_login_contention(|| {

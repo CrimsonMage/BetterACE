@@ -152,10 +152,20 @@ async fn roster_creation_ownership_fenced_load_abort_admission_and_durable_logou
         Err(GameLoginError::InvalidPreparation)
     ));
     prepared.account_id = account.id.0;
-    let item = EntitySaveV1 {
+    let mut item = EntitySaveV1 {
         object_id: 0x80000001,
         ..prepared.entity.clone()
     };
+    // Player.cs:123–126 and Player_Commerce.cs:319–333. A stale player
+    // aggregate must not override the actual stack at login or relogin.
+    item.state.weenie_type = 9;
+    item.state.weenie_id = 273;
+    item.state.properties.ints = [(5, 12), (12, 6), (13, 2), (19, 6)]
+        .map(|(id, value)| bace_content::Property { id, value })
+        .into();
+    prepared.entity.state.properties.ints = [(5, 1), (20, 100)]
+        .map(|(id, value)| bace_content::Property { id, value })
+        .into();
     let items = [(item.clone(), 0)];
     let result = service
         .create_prepared(
@@ -193,7 +203,10 @@ async fn roster_creation_ownership_fenced_load_abort_admission_and_durable_logou
         Err(GameLoginError::NotOwned)
     ));
     let loaded = service.load_character(key, id).await.unwrap();
-    assert_eq!(loaded.player.player, prepared);
+    let mut expected = prepared.clone();
+    expected.entity.state.properties.ints[0].value = 12;
+    expected.entity.state.properties.ints[1].value = 6;
+    assert_eq!(loaded.player.player, expected);
     assert_eq!(loaded.inventory.len(), 1);
     assert_eq!(loaded.inventory[0].entity, item);
     assert_eq!(service.phase(key).unwrap(), GameLoginPhase::AwaitingWorld);
@@ -242,6 +255,10 @@ async fn roster_creation_ownership_fenced_load_abort_admission_and_durable_logou
     ));
     let loaded = service.load_character(next, id).await.unwrap();
     assert_eq!(loaded.player.player.entity.mutation_revision, 2);
+    assert_eq!(
+        loaded.player.player.entity.state.properties.ints,
+        expected.entity.state.properties.ints
+    );
     service.abort_loading(next).await.unwrap();
     assert_eq!(
         store
