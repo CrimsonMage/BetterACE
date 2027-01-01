@@ -29,7 +29,9 @@ fn item() -> InventoryItem {
     }
 }
 fn take_kernel() -> Kernel {
-    let mut k = xp_kernel();
+    install_take(xp_kernel())
+}
+fn install_take(mut k: Kernel) -> Kernel {
     k.register_inventory_item(item()).unwrap();
     install(
         &mut k,
@@ -386,4 +388,40 @@ fn create_treasure_cannot_be_fulfilled_by_an_arbitrary_give_item() {
     ));
     assert!(k.inventory_item(EntityId(0x80000001)).is_none());
     assert!(k.take_inventory_proposal().is_none());
+}
+
+#[test]
+fn npc_take_items_ignores_unrelated_loaded_containers() {
+    let mut k = kernel(2048);
+    // The per-operation graph admits 1024 containers. Register a full
+    // unrelated graph and one more root for the customer.
+    for id in std::iter::once(1).chain(1000..2024) {
+        k.register_inventory_container(bace_inventory::InventoryContainer {
+            id: EntityId(id),
+            revision: 0,
+            root_owner: Some(EntityId(id)),
+            slots: 8,
+            pack_slots: 2,
+            burden_limit: 1000,
+            accessible: true,
+            open: false,
+            generation: 0,
+        })
+        .unwrap();
+    }
+    let mut other = item();
+    other.id = EntityId(11);
+    other.place = ItemPlace::Contained {
+        container: EntityId(1000),
+        slot: 0,
+        equipped: 0,
+    };
+    k.register_inventory_item(other).unwrap();
+    let mut k = install_take(k);
+    let npc = k.take_npc_proposal().unwrap();
+    let ticket = k.prepare_npc_inventory(&npc, None).unwrap();
+    k.confirm_npc_inventory_committed(&ticket, &receipt(&ticket))
+        .unwrap();
+    assert_eq!(k.inventory_item(EntityId(10)).unwrap().stack, 7);
+    assert_eq!(k.inventory_item(EntityId(11)).unwrap().stack, 10);
 }

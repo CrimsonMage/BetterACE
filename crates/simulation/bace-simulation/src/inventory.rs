@@ -504,8 +504,9 @@ impl Inventory {
         template: u32,
         count: Option<u32>,
     ) -> Result<u64, Error> {
-        let items: Vec<_> = self.items.values().cloned().collect();
-        let containers: Vec<_> = self.containers.values().copied().collect();
+        // A paid NPC service draws only from this actor. Other loaded
+        // landblocks and players must not consume the per-view capacity.
+        let (items, containers) = self.carried_graph(actor)?;
         let proposal = bace_inventory::propose_take_template(
             actor,
             template,
