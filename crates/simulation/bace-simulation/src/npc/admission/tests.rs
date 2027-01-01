@@ -9,6 +9,7 @@ fn staged() -> Npcs {
             pulse: Default::default(),
             admission_hold: None,
             activation_target: None,
+            activation_ready_at: 0,
             admission_bound: false,
             admission: Some(NpcScriptIdentity {
                 template: 10,

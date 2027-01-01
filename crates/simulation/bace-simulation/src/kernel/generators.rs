@@ -128,6 +128,17 @@ impl Kernel {
         identity: GeneratorIdentity,
         control: GeneratorControl,
     ) -> Result<(), GeneratorServiceError> {
+        let (machine, transition) = self.preview_generator_control(identity, control)?;
+        self.generators.adopt(identity.entity, machine, transition)
+    }
+
+    /// A compound activation must preflight generation before scheduling a
+    /// script. No other command runs between this preview and its adoption.
+    pub(super) fn preview_generator_control(
+        &mut self,
+        identity: GeneratorIdentity,
+        control: GeneratorControl,
+    ) -> Result<(GeneratorMachine, GeneratorTransition), GeneratorServiceError> {
         if self.generator_inventory_busy(identity) {
             return Err(GeneratorServiceError::Busy);
         }
@@ -174,7 +185,10 @@ impl Kernel {
             GeneratorControl::Destroy => machine.destroy(clock)?,
             GeneratorControl::Unload => machine.unload(clock)?,
         };
-        self.generators.adopt(identity.entity, machine, transition)
+        if transition.effects.len() > self.generators.capacity - self.generators.effects.len() {
+            return Err(GeneratorServiceError::Capacity);
+        }
+        Ok((machine, transition))
     }
     pub fn notify_generated_entity(
         &mut self,

@@ -67,6 +67,7 @@ impl Npcs {
             Source {
                 pulse: Default::default(),
                 activation_target: None,
+                activation_ready_at: 0,
                 admission_bound: false,
                 admission_hold: None,
                 admission: None,

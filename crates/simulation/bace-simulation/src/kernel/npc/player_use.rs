@@ -128,22 +128,7 @@ impl Kernel {
         event: [u8; 16],
         operation: u64,
     ) -> Result<bool, NpcFailure> {
-        self.start_npc_emote(
-            source,
-            Some(actor),
-            bace_emotes::NativeTrigger {
-                category: 7,
-                ..Default::default()
-            },
-            event,
-            operation,
-            true,
-        )
-        .map_err(|error| match error {
-            bace_emotes::NativeError::Owner(error) => error,
-            bace_emotes::NativeError::Busy => NpcFailure::DurabilityPending,
-            _ => NpcFailure::InvalidInput,
-        })
+        self.activate_scripted_object(source, actor, operation, Some(event))
     }
 
     pub(in crate::kernel) fn finish_player_npc_approach(&mut self, approach: &Approach) {

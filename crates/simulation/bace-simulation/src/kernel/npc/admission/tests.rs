@@ -1,3 +1,4 @@
+mod compound;
 use super::*;
 use bace_entity::{Actor, Combatant, CombatantProfile, EntityProperties};
 use bace_geometry::{Aabb, Vec3};

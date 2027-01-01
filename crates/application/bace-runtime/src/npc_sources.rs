@@ -152,7 +152,17 @@ pub fn requires_source(source: &bace_content::WeenieV1) -> bool {
     // Pinned ACE WorldObjectFactory constructs every WeenieType.Vendor as a
     // Vendor, including Shops without authored emotes or Bool79. Their cold
     // source is needed by the admitted Shop Use/Buy owner.
+    // A lever or plate can have Talk/Generate with no Emote rows at all.
+    // Admit its exact activation properties through the same source holder.
+    // Chests and doors have separate activation and private output owners.
+    let responds = matches!(source.weenie_type, 1 | 24 | 26)
+        && source
+            .properties
+            .ints
+            .iter()
+            .any(|p| p.id == 83 && p.value & (0x10000 | 0x10) != 0);
     source.weenie_type == 12
+        || responds
         || !source.properties.emotes.is_empty()
         || source
             .properties

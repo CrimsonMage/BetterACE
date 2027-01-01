@@ -1,5 +1,6 @@
 //! Native NPC orchestration on the simulation owner. Owner proposals remain
 //! reserved until exact durable adoption; packet/service work is bounded output.
+mod activation;
 mod admission;
 mod archive;
 mod drop_stamp;
@@ -198,6 +199,7 @@ struct Pending {
 struct Source {
     pulse: pulse::Pulse,
     activation_target: Option<EntityId>,
+    activation_ready_at: u64,
     admission_bound: bool,
     admission_hold: Option<bace_world::WorldNpcAdmissionHold>,
     admission: Option<NpcScriptIdentity>,
@@ -413,6 +415,7 @@ impl Npcs {
             Source {
                 pulse: pulse::Pulse::new(&manager),
                 activation_target: None,
+                activation_ready_at: 0,
                 admission_bound: false,
                 admission_hold: None,
                 admission: None,
@@ -616,7 +619,26 @@ impl Npcs {
                 tick,
                 services,
             };
-            source.manager.trigger(&trigger, context, now, &mut host)
+            // ACE OnActivate attempts Activation first. Its successful selection
+            // makes the source busy, so a simultaneous Use is considered only
+            // after a miss. Both draws belong to this invocation's stream.
+            let also_use = trigger.category == 8
+                && matches!(host.world.properties(actor).and_then(|p| p.get(bace_entity::PropertyFamily::Int,83)),
+                    Some(bace_entity::PropertyValue::Int(flags)) if flags & 2 != 0);
+            let started = source.manager.trigger(&trigger, context, now, &mut host)?;
+            if !started && also_use {
+                source.manager.trigger(
+                    &NativeTrigger {
+                        category: 7,
+                        ..Default::default()
+                    },
+                    context,
+                    now,
+                    &mut host,
+                )
+            } else {
+                Ok(started)
+            }
         })();
         self.sources.insert(actor, source);
         result
