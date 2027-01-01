@@ -182,6 +182,7 @@ impl Npcs {
         }
         self.archives.remove(&source).ok_or(NpcFailure::Conflict)?;
         self.durable_dirty.remove(&source);
+        self.listeners.remove(&source);
         self.sources.remove(&source);
         self.source_order.retain(|id| *id != source);
         self.quests.remove(&source);

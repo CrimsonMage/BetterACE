@@ -70,6 +70,26 @@ impl EventSequencer {
                     }
                 }
             }
+            SocialEvent::NpcQuestion {
+                binding: recipient,
+                token,
+                text,
+            } => {
+                if recipient != &binding {
+                    return Err(SessionProjectionError::WrongBinding);
+                }
+                match text {
+                    Some(text) => GroupEvent::Confirmation {
+                        kind: 7,
+                        token: *token,
+                        text,
+                    },
+                    None => GroupEvent::ConfirmationDone {
+                        kind: 7,
+                        token: *token,
+                    },
+                }
+            }
             SocialEvent::Confirmation {
                 recipient,
                 kind,
@@ -110,6 +130,15 @@ impl EventSequencer {
             let done = GroupEvent::AllegianceDone(0).encode(binding.actor.0, next, wire_limits)?;
             crate::session_output::push(&mut messages, &mut total, 9, done, limits)?;
             next = next.wrapping_add(1);
+        }
+        if matches!(event, GroupEvent::ConfirmationDone { kind: 7, .. }) {
+            // ConfirmationManager.EnqueueAbort follows the dismissal with SendMessage.
+            let message = bace_wire::ChatMessage::System {
+                text: "You waited too long to answer the question!",
+                chat_type: 0,
+            }
+            .encode()?;
+            crate::session_output::push(&mut messages, &mut total, 9, message, limits)?;
         }
         self.next = next;
         Ok(SessionBatch { binding, messages })

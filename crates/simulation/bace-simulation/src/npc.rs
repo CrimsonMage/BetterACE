@@ -11,6 +11,7 @@ pub use enlightenment::NpcEnlightenmentSnapshot;
 mod idle;
 mod inventory_snapshot;
 mod portal_quest;
+mod prompts;
 pub use archive::{NpcSourceArchive, NpcSourceLocation};
 pub use inventory_snapshot::NpcSourceInventorySnapshot;
 mod signals;
@@ -223,6 +224,8 @@ pub(crate) struct Npcs {
         BTreeMap<u64, (NpcProposal, EntityId, u16, bace_motion::MotionToken)>,
     pub(crate) motion_completions: BTreeMap<u64, bace_world::WorldMotionEvent>,
     pub(crate) shared_experience: bool,
+    pub(crate) listeners: std::collections::BTreeSet<EntityId>,
+    pub(crate) prompts: prompts::Prompts,
     sources: BTreeMap<EntityId, Source>,
     quests: BTreeMap<EntityId, QuestRegistry>,
     definitions: BTreeMap<String, QuestDefinition>,
@@ -304,6 +307,8 @@ impl Npcs {
             motion_services: BTreeMap::new(),
             motion_completions: BTreeMap::new(),
             shared_experience: false,
+            listeners: Default::default(),
+            prompts: Default::default(),
             sources: BTreeMap::new(),
             quests: BTreeMap::new(),
             definitions: BTreeMap::new(),
@@ -370,13 +375,17 @@ impl Npcs {
         {
             return Err(NpcFailure::Capacity);
         }
+        let manager = NativeEmoteManager::new(program);
+        if manager.has_category(24) {
+            self.listeners.insert(actor);
+        }
         self.sources.insert(
             actor,
             Source {
                 admission_bound: false,
                 admission_hold: None,
                 admission: None,
-                manager: NativeEmoteManager::new(program),
+                manager,
                 random: None,
                 use_radius,
                 clock_offset: 0.0,

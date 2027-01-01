@@ -139,7 +139,7 @@ fn setup_with_fellow(entered: bool) -> Kernel {
     k.fellowships.register(fellows).unwrap();
     k
 }
-fn stage(k: &mut Kernel, xp: i32, suppressed: bool) -> crate::DeathProposal {
+fn spawn_creature(k: &mut Kernel, xp: i32) -> EntityId {
     let victim = EntityId(5);
     k.spawn_npc(
         victim,
@@ -163,6 +163,10 @@ fn stage(k: &mut Kernel, xp: i32, suppressed: bool) -> crate::DeathProposal {
         },
     )
     .unwrap();
+    victim
+}
+fn stage(k: &mut Kernel, xp: i32, suppressed: bool) -> crate::DeathProposal {
+    let victim = spawn_creature(k, xp);
     quality(k, victim, 332, 202);
     k.supply_loot_random(&[0.5]).unwrap();
     let target = k.world.combatant_mut(victim).unwrap();
@@ -680,4 +684,194 @@ fn npc_fellowship_stamp_is_shared_and_lock_updates_all_members() {
     assert!(k.take_social_event().is_none());
     k.fellowships.disband(1).unwrap();
     assert!(k.fellowships.quests.is_empty());
+}
+
+// ACE 47edade3 EmoteManager.InqYesNo and Confirmation_YesNo.ProcessConfirmation.
+#[test]
+fn npc_question_is_bound_to_one_player_and_restarts_the_keyed_branch_once() {
+    use bace_content::{Emote, EmoteAction};
+    use bace_emotes::{NativeProgram, NativeTrigger};
+    use bace_gameplay_api::social::{SocialError, SocialEvent};
+    for answer in [Some(true), Some(false), None] {
+        let mut k = setup();
+        k.seed_npc_ticket_epoch(1).unwrap();
+        k.configure_npc_services_without_catalogs(
+            Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+            1000,
+        )
+        .unwrap();
+        let branch = |category, stamp: &str| Emote {
+            category,
+            quest: Some("choice".into()),
+            probability: 1.,
+            actions: vec![EmoteAction {
+                r#type: 61,
+                message: Some(stamp.into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let ask = Emote {
+            category: 7,
+            probability: 1.,
+            actions: vec![EmoteAction {
+                r#type: 75,
+                message: Some("choice".into()),
+                test_string: Some("Accept?".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        k.register_native_npc(
+            EntityId(2),
+            Arc::new(
+                NativeProgram::prepare(
+                    vec![ask, branch(22, "yes"), branch(23, "no")],
+                    Default::default(),
+                )
+                .unwrap(),
+            ),
+            3.,
+        )
+        .unwrap();
+        let actor = EntityId(1);
+        assert!(
+            k.start_npc_emote(
+                EntityId(2),
+                Some(actor),
+                NativeTrigger {
+                    category: 7,
+                    ..Default::default()
+                },
+                [9; 16],
+                1,
+                false
+            )
+            .unwrap()
+        );
+        for _ in 0..3 {
+            assert!(k.step_native_npcs().is_empty());
+        }
+        let Some(SocialEvent::NpcQuestion {
+            binding,
+            token,
+            text: Some(text),
+        }) = k.take_social_event()
+        else {
+            panic!("missing prompt")
+        };
+        assert_eq!(binding.actor, actor);
+        assert_eq!(text, "Accept?");
+        assert!(k.take_npc_proposal().is_none());
+        assert_eq!(
+            k.answer_npc_question(EntityId(4), token, true),
+            Err(SocialError::Stale)
+        );
+        assert_eq!(
+            k.answer_npc_question(actor, token + 1, true),
+            Err(SocialError::Stale)
+        );
+        if let Some(accept) = answer {
+            k.answer_npc_question(actor, token, accept).unwrap();
+            for _ in 0..3 {
+                assert!(k.step_native_npcs().is_empty());
+            }
+        } else {
+            k.tick += 900;
+            k.flush_npc_questions();
+            assert_eq!(
+                k.take_social_event(),
+                Some(SocialEvent::NpcQuestion {
+                    binding,
+                    token,
+                    text: None
+                })
+            );
+        }
+        assert_eq!(
+            k.answer_npc_question(actor, token, true),
+            Err(SocialError::Stale)
+        );
+        let registry = &k.fellowships.quests[&1];
+        assert_eq!(registry.get("yes").is_some(), answer == Some(true));
+        assert_eq!(registry.get("no").is_some(), answer == Some(false));
+    }
+}
+
+#[test]
+fn accepted_speech_and_direct_tell_select_only_the_matching_npc_set() {
+    use bace_content::{Emote, EmoteAction};
+    use bace_emotes::NativeProgram;
+    use bace_gameplay_api::social::{SocialEvent, SocialRequest};
+    let mut k = setup();
+    k.seed_npc_ticket_epoch(1).unwrap();
+    k.configure_npc_services_without_catalogs(
+        Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+        1000,
+    )
+    .unwrap();
+    let source = spawn_creature(&mut k, 1);
+    let actor = EntityId(1);
+    let branch = |category, stamp: &str| Emote {
+        category,
+        quest: Some("hello".into()),
+        probability: 1.,
+        actions: vec![EmoteAction {
+            r#type: 61,
+            message: Some(stamp.into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut props = EntityProperties::new(8).unwrap();
+    props
+        .adopt(
+            props
+                .propose(
+                    PropertyFamily::String,
+                    1,
+                    Some(PropertyValue::String("Mira".into())),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+    k.register_native_npc_with_properties(
+        source,
+        Arc::new(
+            NativeProgram::prepare(
+                vec![branch(24, "heard"), branch(38, "direct")],
+                Default::default(),
+            )
+            .unwrap(),
+        ),
+        3.,
+        props,
+    )
+    .unwrap();
+    let say = |text: &str| SocialRequest::Talk(text.into());
+    k.apply_social(actor, say("other")).unwrap();
+    assert!(k.step_native_npcs().is_empty());
+    assert!(k.fellowships.quests[&1].get("heard").is_none());
+    k.apply_social(actor, say("HELLO")).unwrap();
+    for _ in 0..3 {
+        assert!(k.step_native_npcs().is_empty());
+    }
+    assert!(k.fellowships.quests[&1].get("heard").is_some());
+    assert!(k.fellowships.quests[&1].get("direct").is_none());
+    k.apply_social(
+        actor,
+        SocialRequest::TalkDirect {
+            text: "Hello".into(),
+            target: source,
+        },
+    )
+    .unwrap();
+    for _ in 0..3 {
+        assert!(k.step_native_npcs().is_empty());
+    }
+    assert_eq!(
+        k.fellowships.quests[&1].get("direct").unwrap().completions,
+        1
+    );
+    assert!(k.social.events.iter().any(|event|matches!(event,SocialEvent::System{recipient,chat_type:4,text} if *recipient==actor && text=="You tell Mira, \"Hello\"")));
 }

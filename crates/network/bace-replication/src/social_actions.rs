@@ -21,6 +21,7 @@ impl EventSequencer {
             SocialEvent::Fellowship { .. }
                 | SocialEvent::FellowshipLeft { .. }
                 | SocialEvent::Allegiance { .. }
+                | SocialEvent::NpcQuestion { .. }
                 | SocialEvent::Confirmation { .. }
         ) {
             return self.project_group_event(binding, event, limits);

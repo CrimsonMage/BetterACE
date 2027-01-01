@@ -315,3 +315,56 @@ fn channel_directory_preserves_count_padding_and_generation() {
         assert_eq!(batch.messages[0].bytes, bytes);
     }
 }
+
+// ACE 47edade3 GameEventConfirmationRequest, GameEventConfirmationDone,
+// ConfirmationType.Yes_No. Kind, context and aligned prompt follow the header.
+#[test]
+fn npc_questions_preserve_context_and_session_for_open_and_close() {
+    let b = binding();
+    let mut events = EventSequencer::new(b, 9);
+    let mut seq = Sequences::new(8).unwrap();
+    for (text, expected) in [
+        (
+            Some("OK?".to_owned()),
+            &[
+                0x74, 2, 0, 0, 7, 0, 0, 0, 99, 0, 0, 0, 3, 0, b'O', b'K', b'?', 0, 0, 0,
+            ][..],
+        ),
+        (None, &[0x76, 2, 0, 0, 7, 0, 0, 0, 99, 0, 0, 0][..]),
+    ] {
+        let event = SocialEvent::NpcQuestion {
+            binding: b,
+            token: 99,
+            text,
+        };
+        let closing = matches!(event, SocialEvent::NpcQuestion { text: None, .. });
+        let batch = events
+            .project_social_event(b, &event, &mut seq, limits())
+            .unwrap();
+        assert_eq!(batch.messages.len(), if closing { 2 } else { 1 });
+        if closing {
+            let text = b"You waited too long to answer the question!";
+            assert!(
+                batch.messages[1]
+                    .bytes
+                    .windows(text.len())
+                    .any(|w| w == text)
+            );
+        }
+        assert_eq!(&batch.messages[0].bytes[12..], expected);
+    }
+    let event = SocialEvent::NpcQuestion {
+        binding: CharacterBinding {
+            session: SessionId(999),
+            ..b
+        },
+        token: 99,
+        text: None,
+    };
+    assert!(
+        events
+            .project_social_event(b, &event, &mut seq, limits())
+            .is_err()
+    );
+    assert_eq!(events.next_sequence(), 11);
+}

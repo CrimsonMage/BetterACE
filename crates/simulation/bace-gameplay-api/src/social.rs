@@ -29,6 +29,10 @@ pub struct AcceptedChat {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SocialRequest {
+    AnswerNpc {
+        token: u32,
+        accepted: bool,
+    },
     ChannelIndex,
     ChannelList(u32),
     Talk(String),
@@ -174,6 +178,12 @@ pub struct SocialSquelch {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum SocialEvent {
+    /// None closes a prompt that timed out.
+    NpcQuestion {
+        binding: crate::CharacterBinding,
+        token: u32,
+        text: Option<String>,
+    },
     ChannelIndex {
         binding: crate::CharacterBinding,
         lists: Vec<Vec<String>>,

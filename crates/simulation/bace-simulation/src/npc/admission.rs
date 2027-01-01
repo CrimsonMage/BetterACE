@@ -133,6 +133,7 @@ impl Npcs {
         {
             return Err(NpcFailure::Conflict);
         }
+        self.listeners.remove(&actor);
         self.sources.remove(&actor);
         self.source_order.retain(|id| *id != actor);
         if self

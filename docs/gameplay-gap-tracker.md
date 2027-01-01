@@ -15,7 +15,8 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Vendor bags and single-service purchases | Focused tests passed | Backpack 136 and Strength Other with UDP and SQLite. Mixed service carts and casting animations remain unsupported. |
 | Unique resale and equipped vendor sales | Queued | Need retained vendor ownership and equipment removal receipts |
 | NPC fellowship locks and shared quest stamps | Focused tests passed | Two-member shared stamp, quest branches, named relocks, rejoin cutoff, delayed group refresh and packet ordering |
-| Emote dispatch audit | Active | Trace actions and triggers through host mutation, save, output and failure branches |
+| Emote dispatch audit | Active | [Catalog and execution findings](emote-behavior-audit.md) |
+| NPC local speech, direct tells and yes/no prompts | Focused tests passed | Case matching, branch identity, expiry, replay and wire bytes |
 | Monster targeting | Queued | Threat, tactics, pets, faction and cell visibility |
 | Assess Person and Assess Creature | Queued | Contest, cooldown, wake and public profile |
 | Books and inscriptions | Verified in UDP | Owned blank book, edit permissions and SQLite saves. See [scope](player-exchange-and-books.md). |

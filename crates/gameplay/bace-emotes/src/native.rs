@@ -132,7 +132,9 @@ impl NativeProgram {
             }
             if !(0..=38).contains(&set.category)
                 || !set.probability.is_finite()
-                || !(0.0..=1.0).contains(&set.probability)
+                // ACE GetEmoteSet orders thresholds greater than the draw.
+                // Preserve above-one values such as WCIDs 31290, 48821 and 48822.
+                || set.probability < 0.0
                 || set.quest.as_ref().is_some_and(|q| q.len() > 4096)
             {
                 return Err(NativeError::InvalidContent);

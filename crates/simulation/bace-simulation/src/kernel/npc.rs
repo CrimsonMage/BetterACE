@@ -14,6 +14,7 @@ mod generators;
 mod handin;
 mod inventory;
 mod monster_emotes;
+mod prompts;
 mod motion;
 mod movement;
 pub(super) mod player_use;

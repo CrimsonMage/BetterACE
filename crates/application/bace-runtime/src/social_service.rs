@@ -213,7 +213,9 @@ pub fn project_social_for_session(
 }
 fn recipients(event: &SocialEvent) -> Vec<EntityId> {
     match event {
-        SocialEvent::ChannelList { binding, .. } | SocialEvent::ChannelIndex { binding, .. } => {
+        SocialEvent::NpcQuestion { binding, .. }
+        | SocialEvent::ChannelList { binding, .. }
+        | SocialEvent::ChannelIndex { binding, .. } => {
             vec![binding.actor]
         }
         SocialEvent::Chat { recipients, .. }

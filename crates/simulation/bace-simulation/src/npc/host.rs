@@ -365,6 +365,7 @@ impl NativeEmoteHost for Host<'_> {
     ) -> Result<NpcCompletion, NpcFailure> {
         let completed = NpcCompletion::Applied { post_delay: 0.0 };
         match operation {
+            NpcOperation::Confirm { key, text } => self.ask(c, key, text),
             NpcOperation::Reward {
                 kind: NpcRewardKind::Title,
                 amount,

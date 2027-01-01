@@ -166,8 +166,12 @@ fn group(input: G) -> Result<SocialDispatch, DispatchError> {
             token,
             accepted,
         } => SocialDispatch::Allegiance(A::Confirm { token, accepted }),
-        // ACE ConfirmationType: 2/3/5/6/7 belong to skill, attribute, craft and
-        // yes-no owners; the cascade must continue to them, not fail the session.
+        G::Confirm {
+            kind: 7,
+            token,
+            accepted,
+        } => SocialDispatch::Social(SocialRequest::AnswerNpc { token, accepted }),
+        // ACE types 2/3/5/6 belong to skill, attribute, craft and augmentation owners.
         G::Confirm { .. } => {
             return Err(DispatchError::UnsupportedAction(
                 bace_wire::opcode::GameActionType::ConfirmationResponse.0,

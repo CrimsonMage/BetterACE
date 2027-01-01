@@ -1,5 +1,6 @@
 //! Authenticated bounded social routing, with accepted output retained until delivery.
 mod directory;
+mod emotes;
 use super::Kernel;
 use bace_gameplay_api::{
     ActionContext,
@@ -138,6 +139,7 @@ impl Kernel {
                 }
             }
         });
+        self.npcs.prompts.remove(actor);
         self.social.chat_eligibility.remove(&actor);
         self.fellowships.panels.remove(&actor);
         self.allegiances.listeners.remove(&actor);
@@ -231,6 +233,9 @@ impl Kernel {
             return Err(E::Gagged);
         }
         match request {
+            SocialRequest::AnswerNpc { token, accepted } => {
+                self.answer_npc_question(actor, token, accepted)
+            }
             SocialRequest::ChannelList(channel) => {
                 self.request_channel_directory(actor, Some(channel))
             }
@@ -687,6 +692,13 @@ impl Kernel {
             self.emit_chat_error(actor, 0x52b, None);
             return Err(E::Offline);
         }
+        if direct
+            && let Some(id) = target
+            && self.npcs.has_source(id)
+            && self.characters.get(id).is_none()
+        {
+            return self.direct_npc_message(actor, id, text);
+        }
         let now = self.social_now()?;
         let candidates = match self.social_candidates(actor, channel, target, now) {
             Ok(candidates) => candidates,
@@ -822,6 +834,9 @@ impl Kernel {
                 recipients: patron.recipients,
             });
         }
+        if channel == ChatChannel::Local {
+            self.local_npc_listeners(actor, &delivery.accepted.text);
+        }
         self.social.events.push_back(SocialEvent::Chat {
             accepted: delivery.accepted,
             wire,
@@ -940,23 +955,6 @@ impl Kernel {
                 .collect()),
             _ => Ok(self.social.directory.online().collect()),
         }
-    }
-    pub(in crate::kernel) fn social_in_range(&self, a: EntityId, b: EntityId, range: f32) -> bool {
-        let (Ok((ac, ap)), Ok((bc, bp))) = (self.world.actor_state(a), self.world.actor_state(b))
-        else {
-            return false;
-        };
-        let ai = ac.0 & 0xffff >= 0x100;
-        let bi = bc.0 & 0xffff >= 0x100;
-        if ai != bi || ai && ac.0 >> 16 != bc.0 >> 16 {
-            return false;
-        }
-        let mut d = ap.position() - bp.position();
-        if !ai {
-            d.x += (((ac.0 >> 24) & 255) as f32 - ((bc.0 >> 24) & 255) as f32) * 192.0;
-            d.y += (((ac.0 >> 16) & 255) as f32 - ((bc.0 >> 16) & 255) as f32) * 192.0;
-        }
-        d.length_squared() <= range * range
     }
 }
 fn legacy_channel(channel: u32) -> Result<ChatChannel, E> {

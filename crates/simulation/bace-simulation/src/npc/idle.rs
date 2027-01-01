@@ -62,6 +62,7 @@ impl Npcs {
             return Err(NpcFailure::DurabilityPending);
         }
         if self.sources.remove(&actor).is_some() {
+            self.listeners.remove(&actor);
             self.source_order.retain(|id| *id != actor);
             self.quests.remove(&actor);
         }
@@ -144,6 +145,8 @@ impl Npcs {
         {
             return Err(NpcFailure::DurabilityPending);
         }
+        self.listeners.clear();
+        self.prompts = Default::default();
         self.sources.clear();
         self.source_order.clear();
         self.quests.clear();

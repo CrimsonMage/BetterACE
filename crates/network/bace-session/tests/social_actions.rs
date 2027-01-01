@@ -28,6 +28,17 @@ fn social_dispatch_retains_server_identity_and_never_routes_other_confirmation_t
             accepted: true
         })
     );
+    let mut question = bytes.clone();
+    question[12..16].copy_from_slice(&7u32.to_le_bytes());
+    assert_eq!(
+        decode_social_action(SessionState::WorldConnected, binding, &question, 128, 64)
+            .unwrap()
+            .request,
+        SocialDispatch::Social(bace_gameplay_api::social::SocialRequest::AnswerNpc {
+            token: 99,
+            accepted: true
+        })
+    );
     let mut wrong = bytes.clone();
     wrong[12..16].copy_from_slice(&5u32.to_le_bytes());
     assert!(decode_social_action(SessionState::WorldConnected, binding, &wrong, 128, 64).is_err());

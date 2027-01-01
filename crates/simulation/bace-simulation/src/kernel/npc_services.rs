@@ -137,6 +137,7 @@ impl Kernel {
             &services,
         );
         self.flush_fellowship_locks();
+        self.flush_npc_questions();
         failures
     }
 }

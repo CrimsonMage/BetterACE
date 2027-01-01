@@ -1,0 +1,52 @@
+# NPC emote behavior audit
+
+ACE-World 0.9.295 contains 7,723 templates with 71,756 emote sets, 154,306
+actions and 103 distinct action codes. Run the following with
+`BACE_WORLD_MANIFEST` pointing at the approved generation to print all category
+and action counts and test program admission.
+
+```sh
+cargo test -p bace-runtime --test emote_catalog -- --ignored --nocapture
+```
+
+The first run rejected WCIDs 31290, 48821 and 48822. ACE
+`EmoteManager.GetEmoteSet` at lines 1547–1553 sorts qualifying thresholds.
+The three templates use 100, 8 and 16. BetterACE preserves their order even
+when thresholds exceed one. Negative and nonfinite values still fail admission.
+
+Admission checks the native table limits and row structure. To verify gameplay,
+trace each trigger to the simulation, confirm the state change or response,
+then test delivery and persistence where applicable. Counts below describe the
+authored surface. They do not measure how often the affected scripts run.
+
+## Findings
+
+| Authored path | Observations and evidence |
+|---|---|
+| 27 HearChat and 88 ReceiveTalkDirect sets | Connected to accepted speech and direct tells. The simulation test `accepted_speech_and_direct_tell_select_only_the_matching_npc_set` exercises case, matching and selection. The speaker must be in local range for HearChat. |
+| 453 InqYesNo actions | Previously reached a missing service. One live question per player, an authenticated token, a 30-second deadline and a check on the original NPC incarnation now guard the test branch. Duplicate prompts take TestFailure. Timeout closes the prompt and reports expiry. Late answers are rejected. |
+| 174 InqFellowQuest, 1 UpdateFellowQuest, 65 StampFellowQuest and 27 LockFellow | See [the simulation report](../crates/simulation/bace-simulation/README.md#npc-audiences-and-fellowship-actions) and the lock packet tests. |
+| Act, World, Admin, FellowTell, FellowBroadcast | The simulation audience and runtime channel tests cover the five routes. Live playback remains open. |
+| 631 AwardSkillXP, 179 AwardSkillPoints, 57 AwardLevelProportionalSkillXP, 16 InflictVitaePenalty | The initial audit found missing runtime service paths. Verify XP caps, skill transitions, enchantments and exact player receipts. |
+| 280 Activate and 187 Activation sets | Action and trigger are separate. Verify instance targets, flags and linked generators. |
+| 53 CreateTreasure, 4 barber starts | Missing named services. Verify receipt-backed item grants and the appearance completion request. |
+| 14,233 HeartBeat, 754 Generation, 61 Portal, 36 Homesick sets | Check live trigger scheduling, retirement and motion selection. Program admission alone cannot establish execution. |
+| 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | Check the item owner after committed transfers and equipment changes. |
+| 5 door Use sets | Check local text against successful transitions, resets and no-op uses. |
+
+The remaining categories need individual runtime review. The catalog test does
+not establish every branch, delayed action, checkpoint or retail interaction.
+
+## References and regression boundaries
+
+- ACE 47edade3 `WorldObjects/Player.cs` OnTalk, `Network/GameAction/Actions/GameActionTalkDirect.cs`
+  and `WorldObjects/Managers/EmoteManager.cs` define the category and text filters.
+- ACE `WorldObjects/Managers/ConfirmationManager.cs`, `Entity/Confirmation.cs`
+  and `ACE.Entity/Enum/ConfirmationType.cs` define the prompt lifecycle.
+  BetterACE expires the server token even if the client never responds to
+  ConfirmationDone. Expiry cannot authorize a quest branch. The simulation test
+  `npc_question_is_bound_to_one_player_and_restarts_the_keyed_branch_once`
+  covers both replies, wrong player, wrong token, replay and expiry.
+- The session and replication `social_actions` suites check type 7 routing,
+  request and dismissal bytes, event sequence and replacement sessions.
+  A disconnected player loses the prompt. No prompt is persisted as a reward.
