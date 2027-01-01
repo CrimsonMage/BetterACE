@@ -76,3 +76,23 @@ async fn developer_telexyz_places_decimal_cell_and_xyzw_orientation() {
 async fn developer_teledungeon_places_the_authored_portal_destination() {
     staff_holtburg(DUNGEON).await;
 }
+
+#[test]
+fn ace_position_commands_use_the_source_prefixes_and_enum_slots() {
+    use bace_gameplay_api::staff::StaffPositionKind::{Home, Save, TeleType};
+    // AdminCommands.HandleSave and HandleHome inspect one character.
+    // DeveloperCommands.HandleTeleType takes the first three characters.
+    for (line, kind, slot) in [
+        ("@save", Save, Some(4)),
+        ("@home 0", Home, Some(4)),
+        ("@home", Home, Some(4)),
+        ("@save 12", Save, Some(17)),
+        ("@home 9 more", Home, Some(25)),
+        ("@save -1", Save, None),
+        ("@home á", Home, None),
+        ("@teletype 0179", TeleType, Some(17)),
+        ("@teletype 27", TeleType, Some(27)),
+    ] {
+        assert_eq!(travel(line), TeleportOperation::Position(kind, slot));
+    }
+}

@@ -443,3 +443,71 @@ fn facility_portal_cannot_commit_a_partial_or_stale_receipt() {
     assert!(freeze_portal_service(4, &t, &[input(&stale)]).is_err());
     assert!(previous.player.quests.is_empty() && previous.enchantments.is_empty());
 }
+
+#[test]
+fn sentinel_quick_slots_survive_checkpoint_reload_and_reject_the_wrong_owner() {
+    use bace_gameplay_api::{ActionContext, SessionId, staff::StaffPositionKind};
+    use bace_interactions::{PortalLinkMutation, PortalPosition};
+    use bace_types::AccountId;
+    let actor = saved();
+    let issuer = ActionContext {
+        account: AccountId(1),
+        actor: ACTOR,
+        session: SessionId(3),
+        sequence: 4,
+    };
+    let mut t = ticket();
+    t.cast = 0;
+    t.mana.as_mut().unwrap().after = 100;
+    let position = PortalPosition {
+        cell: 0x860201ad,
+        origin: [12., -28., 0.005],
+        rotation: [1., 0., 0., 0.],
+    };
+    t.effect = PortalServiceEffect::Link(PortalLinkMutation {
+        before_revision: 0,
+        after_revision: 1,
+        position_slot: 25,
+        before: None,
+        after: position,
+        data_id: None,
+        tied_summoned: false,
+    });
+    t.origin = PortalServiceOrigin::StaffPosition {
+        issuer,
+        kind: StaffPositionKind::Save,
+        slot: 25,
+    };
+    let checkpoint = freeze_portal_service(4, &t, &[input(&actor)]).unwrap();
+    let parsed = PlayerSaveV6::decode(&checkpoint.operation.snapshots[0].bytes).unwrap();
+    let links =
+        bace_runtime::portal_preparation::prepare_portal_links(&parsed.player.entity.state, 8)
+            .unwrap();
+    assert_eq!(links.position(25), Some(position));
+    assert_eq!(links.position(4), None);
+    assert_eq!(links.position(27), None);
+    for origin in [
+        PortalServiceOrigin::Staff(issuer),
+        PortalServiceOrigin::StaffPosition {
+            issuer,
+            kind: StaffPositionKind::Home,
+            slot: 25,
+        },
+        PortalServiceOrigin::StaffPosition {
+            issuer,
+            kind: StaffPositionKind::Save,
+            slot: 24,
+        },
+        PortalServiceOrigin::StaffPosition {
+            issuer: ActionContext {
+                actor: EntityId(ACTOR.0 + 1),
+                ..issuer
+            },
+            kind: StaffPositionKind::Save,
+            slot: 25,
+        },
+    ] {
+        t.origin = origin;
+        assert!(freeze_portal_service(4, &t, &[input(&actor)]).is_err());
+    }
+}

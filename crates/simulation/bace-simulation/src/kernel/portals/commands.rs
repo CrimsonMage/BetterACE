@@ -40,6 +40,22 @@ impl Kernel {
         stamina_before: u32,
         stamina_after: u32,
     ) -> Result<u64, bace_interactions::RecallError> {
+        self.stage_sanctuary(
+            actor,
+            destination,
+            stamina_before,
+            stamina_after,
+            PortalServiceOrigin::Binding,
+        )
+    }
+    pub(in crate::kernel) fn stage_sanctuary(
+        &mut self,
+        actor: EntityId,
+        destination: PortalPosition,
+        stamina_before: u32,
+        stamina_after: u32,
+        origin: PortalServiceOrigin,
+    ) -> Result<u64, bace_interactions::RecallError> {
         use bace_interactions::RecallError as E;
         self.prepare_inventory_time().map_err(|_| E::Busy)?;
         let links = self.portal_links(actor).ok_or(E::MissingAssets)?;
@@ -87,7 +103,7 @@ impl Kernel {
             actor,
             epoch,
             0,
-            PortalServiceOrigin::Binding,
+            origin,
             0,
             PortalServiceEffect::Sanctuary {
                 link,

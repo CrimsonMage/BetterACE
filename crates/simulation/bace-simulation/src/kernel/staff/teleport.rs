@@ -104,6 +104,7 @@ impl Kernel {
         &self,
         issuer: ActionContext,
         movement: &bace_world::WorldTeleport,
+        destination: Option<(bace_gameplay_api::staff::StaffPositionKind, u16)>,
     ) -> Result<(Vec<SocialEvent>, SocialEvent), StaffError> {
         if self.social.events.len().saturating_add(2) > self.social.capacity {
             return Err(StaffError::Capacity);
@@ -122,11 +123,23 @@ impl Kernel {
         );
         let audit =
             self.prepare_staff_audit(issuer, vec![format!("{name} teleported to {location}.")])?;
+        use bace_gameplay_api::staff::StaffPositionKind;
+        let text = match destination {
+            Some((StaffPositionKind::Home, 4)) => "Recalling to Sanctuary".into(),
+            Some((StaffPositionKind::Home, slot @ 17..=25)) => {
+                format!("Recalling to Save{}", slot - 16)
+            }
+            Some((StaffPositionKind::TeleType, _)) => format!(
+                "Location {:08X} [{} {} {}]",
+                movement.destination.0, p.x, p.y, p.z
+            ),
+            _ => format!("Teleported to {location}."),
+        };
         Ok((
             audit,
             SocialEvent::System {
                 recipient: issuer.actor,
-                text: format!("Teleported to {location}."),
+                text,
                 chat_type: 0,
             },
         ))

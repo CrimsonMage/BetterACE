@@ -57,6 +57,37 @@ pub fn freeze_portal_service(
             return Err(invalid());
         }
     }
+    if let PortalServiceOrigin::StaffPosition { issuer, kind, slot } = ticket.origin {
+        use bace_gameplay_api::staff::StaffPositionKind as Kind;
+        let valid = match (kind, &ticket.effect) {
+            (Kind::Save, PortalServiceEffect::Sanctuary { link, stamina, .. }) => {
+                slot == 4
+                    && link.position_slot == 4
+                    && stamina.actor == ticket.actor
+                    && stamina.before == stamina.after
+            }
+            (Kind::Save, PortalServiceEffect::Link(link)) => {
+                slot == link.position_slot
+                    && (matches!(slot, 17..=25) || (slot == 4 && link.before == Some(link.after)))
+            }
+            (Kind::Home | Kind::TeleType, PortalServiceEffect::Teleport(moves)) => {
+                (kind == Kind::TeleType || matches!(slot, 4 | 17..=25))
+                    && matches!(moves.as_slice(), [movement] if movement.actor == issuer.actor)
+            }
+            _ => false,
+        };
+        if !valid
+            || players.len() != 1
+            || issuer.actor != ticket.actor
+            || ticket.cast_actor != ticket.actor
+            || ticket.mana.is_some_and(|mana| mana.before != mana.after)
+        {
+            return Err(invalid());
+        }
+    } else if matches!(&ticket.effect, PortalServiceEffect::Link(link) if matches!(link.position_slot, 17..=25))
+    {
+        return Err(invalid());
+    }
     if let PortalServiceOrigin::StaffMove { issuer, target, .. } = ticket.origin
         && (issuer.actor != ticket.cast_actor
             || ticket.actor != issuer.actor

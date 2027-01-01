@@ -451,7 +451,8 @@ impl GameRuntime {
                     use bace_gameplay_api::staff::StaffAction;
                     p.phase = if matches!(
                         command.action,
-                        StaffAction::Teleport { .. }
+                        StaffAction::Position { .. }
+                            | StaffAction::Teleport { .. }
                             | StaffAction::PlayerTeleport { .. }
                             | StaffAction::MapTeleport { .. }
                     ) {

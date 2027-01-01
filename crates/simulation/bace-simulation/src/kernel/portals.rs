@@ -42,6 +42,11 @@ pub enum PortalServiceOrigin {
     },
     HouseBoot(ActionContext),
     Staff(ActionContext),
+    StaffPosition {
+        issuer: ActionContext,
+        kind: bace_gameplay_api::staff::StaffPositionKind,
+        slot: u16,
+    },
     StaffMove {
         issuer: ActionContext,
         target: EntityId,

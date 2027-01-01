@@ -69,6 +69,7 @@ impl Kernel {
             | A::GrantExperience { context, .. }
             | A::GrantLuminance { context, .. }
             | A::MapTeleport { context, .. }
+            | A::Position { context, .. }
             | A::PlayerTeleport { context, .. }
             | A::Teleport { context, .. }
             | A::Barber { context, .. }
@@ -225,6 +226,13 @@ impl Kernel {
                     request,
                     prepared,
                 } => self.staff_map_teleport(context, request, prepared),
+                A::Position {
+                    context,
+                    kind,
+                    slot,
+                    expected_epoch,
+                    sudo,
+                } => self.staff_position(context, kind, slot, expected_epoch, sudo),
                 A::PlayerTeleport {
                     context,
                     other,

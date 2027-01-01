@@ -32,7 +32,7 @@ pub fn prepare_portal_links(player: &WeenieV1, revision: u64) -> Result<PortalLi
         .properties
         .positions
         .iter()
-        .filter(|p| matches!(p.id, 4 | 8 | 9 | 15 | 16 | 27))
+        .filter(|p| matches!(p.id, 4 | 8 | 9 | 15..=25 | 27))
         .map(|p| (p.id as u16, position(&p.value)))
         .collect();
     let templates: Vec<_> = player
@@ -83,7 +83,7 @@ pub fn freeze_portal_links(
     links: &PortalLinks,
 ) -> Result<WeenieV1, PortalError> {
     let mut after = player.clone();
-    for slot in [4, 8, 9, 15, 16, 27] {
+    for slot in [4, 8, 9].into_iter().chain(15..=25).chain([27]) {
         let value = links.position(slot);
         if let Some(value) = value {
             value.validate()?;

@@ -3,7 +3,9 @@
 //! owner must both admit it before the client receives a relocation.
 use super::*;
 use bace_admin::TeleportOperation;
-use bace_gameplay_api::staff::{StaffAction, StaffDestination, StaffTeleportKind};
+use bace_gameplay_api::staff::{
+    StaffAction, StaffDestination, StaffPositionKind, StaffTeleportKind,
+};
 
 pub(in crate::game_runtime) struct Lookup {
     expected_epoch: u16,
@@ -42,6 +44,49 @@ impl GameRuntime {
         sudo: bool,
     ) -> Phase {
         match operation {
+            TeleportOperation::Position(kind, slot) => {
+                const MISSING: &str = "Could not find a valid recall position.";
+                let Some(slot) = *slot else {
+                    return Phase::Notice(if *kind == StaffPositionKind::Save {
+                        "Could not determine the correct PositionType. Please use an integer value from 1 to 9; or omit the parmeter entirely."
+                    } else {
+                        MISSING
+                    }.into());
+                };
+                let command = Box::new(StaffCommand {
+                    token: pending.token,
+                    action: StaffAction::Position {
+                        context: pending.context,
+                        kind: *kind,
+                        slot,
+                        expected_epoch: snapshot.entry_physics().epoch(),
+                        sudo,
+                    },
+                });
+                if *kind == StaffPositionKind::Save || slot == 1 {
+                    return Phase::Command(command);
+                }
+                // This snapshot is only for preloading. The owner re-reads the
+                // slot and validates the actor and destination at execution.
+                let Some(position) = snapshot
+                    .portal_links()
+                    .and_then(|links| links.position(slot))
+                else {
+                    return Phase::Notice(if *kind == StaffPositionKind::Home {
+                        MISSING.into()
+                    } else {
+                        format!(
+                            "Error finding saved character position: {}",
+                            position_name(slot)
+                        )
+                    });
+                };
+                Phase::MapRegion {
+                    block: (position.cell >> 16) as u16,
+                    command,
+                    requested: None,
+                }
+            }
             TeleportOperation::Location(destination) => location(
                 pending,
                 *destination,
@@ -161,4 +206,42 @@ fn location(p: &Pending, destination: StaffDestination, expected_epoch: u16, sud
         }),
         requested: None,
     }
+}
+
+// ACE.Entity Enum/Properties/PositionType.cs, default Enum.ToString for
+// undefined values is the decimal number.
+fn position_name(slot: u16) -> String {
+    const NAMES: [&str; 28] = [
+        "Undef",
+        "Location",
+        "Destination",
+        "Instantiation",
+        "Sanctuary",
+        "Home",
+        "ActivationMove",
+        "Target",
+        "LinkedPortalOne",
+        "LastPortal",
+        "PortalStorm",
+        "CrashAndTurn",
+        "PortalSummonLoc",
+        "HouseBoot",
+        "LastOutsideDeath",
+        "LinkedLifestone",
+        "LinkedPortalTwo",
+        "Save1",
+        "Save2",
+        "Save3",
+        "Save4",
+        "Save5",
+        "Save6",
+        "Save7",
+        "Save8",
+        "Save9",
+        "RelativeDestination",
+        "TeleportedCharacter",
+    ];
+    NAMES
+        .get(usize::from(slot))
+        .map_or_else(|| slot.to_string(), |name| (*name).into())
 }

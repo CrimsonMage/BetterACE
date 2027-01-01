@@ -481,10 +481,26 @@ async fn developer_teleloc_uses_admitted_holtburg_and_durable_placement() {
     staff_holtburg("@teleloc 0xA9B40019 [84 7.1 94.0] 0.996917 0 0 -0.078459").await;
 }
 
-pub(super) async fn staff_holtburg(line: &str) {
+mod positions;
+
+fn travel_packet(
+    sequence: u32,
+    action: bace_wire::opcode::GameActionType,
+    payload: &[u8],
+) -> Vec<u8> {
+    bace_wire::GameActionEnvelope {
+        sequence,
+        action,
+        payload,
+    }
+    .encode(1024)
+    .unwrap()
+}
+
+async fn entered_traveler(sudo: bool) -> crate::game_runtime::tests::entered::EnteredFixture {
     use crate::game_runtime::tests::entered::{fixture, poll_until};
     use bace_gameplay_api::staff::{StaffAction, StaffPrivileges, StaffRegistration};
-    use bace_wire::opcode::{GameActionType, GameMessageOpcode};
+    use bace_wire::opcode::GameActionType;
     let mut world = Box::pin(fixture()).await;
     let binding = world.binding;
     let actor = binding.actor;
@@ -494,20 +510,11 @@ pub(super) async fn staff_holtburg(line: &str) {
         session: binding.session,
         sequence: 1,
     };
-    let send = |sequence, action, payload: &[u8]| {
-        bace_wire::GameActionEnvelope {
-            sequence,
-            action,
-            payload,
-        }
-        .encode(1024)
-        .unwrap()
-    };
     world.client.send_message_on_queue(
         &world.runtime,
         world.key,
         3,
-        &send(1, GameActionType::LoginComplete, &[]),
+        &travel_packet(1, GameActionType::LoginComplete, &[]),
     );
     poll_until(&mut world.runtime, &mut world.client, |runtime, _| {
         runtime
@@ -528,7 +535,7 @@ pub(super) async fn staff_holtburg(line: &str) {
                 binding,
                 privileges: StaffPrivileges {
                     account_access: 4,
-                    developer: !line.starts_with("@sudo "),
+                    developer: !sudo,
                     ..Default::default()
                 },
             }),
@@ -538,6 +545,14 @@ pub(super) async fn staff_holtburg(line: &str) {
         !runtime.staff.has_pending()
     })
     .await;
+    world
+}
+
+pub(super) async fn staff_holtburg(line: &str) {
+    use crate::game_runtime::tests::entered::poll_until;
+    use bace_wire::opcode::{GameActionType, GameMessageOpcode};
+    let mut world = Box::pin(entered_traveler(line.starts_with("@sudo "))).await;
+    let actor = world.binding.actor;
     let start = world.client.messages.len();
     let mut input = bace_wire::Writer::new();
     input.string16(line).unwrap();
@@ -545,7 +560,7 @@ pub(super) async fn staff_holtburg(line: &str) {
         &world.runtime,
         world.key,
         3,
-        &send(2, GameActionType::Talk, &input.into_bytes()),
+        &travel_packet(2, GameActionType::Talk, &input.into_bytes()),
     );
     poll_until(&mut world.runtime, &mut world.client, |runtime, client| {
         assert_eq!(runtime.staff_failure(), None);
@@ -584,7 +599,7 @@ pub(super) async fn staff_holtburg(line: &str) {
         &world.runtime,
         world.key,
         3,
-        &send(3, GameActionType::LoginComplete, &[]),
+        &travel_packet(3, GameActionType::LoginComplete, &[]),
     );
     // Pinned ACE GameMessageSystemChat, PlayerManager.BroadcastToChannel
     // and GameEventChannelBroadcast. The issuer receives an empty sender.

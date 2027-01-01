@@ -1,4 +1,5 @@
 //! Staff handlers execute on the existing world owner after privilege checks.
+mod positions;
 mod teleport;
 use super::*;
 use bace_gameplay_api::staff::{

@@ -12,6 +12,9 @@ pub(super) fn live_in_world_name(name: &str) -> bool {
     matches!(
         name,
         "time"
+            | "home"
+            | "save"
+            | "teletype"
             | "teleto"
             | "teletome"
             | "telereturn"
@@ -74,7 +77,11 @@ fn status(spec: &CommandSpec) -> String {
         }
         CommandCompatibility::NativeOwnerRequired => match spec.name {
             "teledist" => "parsed only; live owner route unavailable".into(),
-            "teleto" | "teletome" | "telereturn" | "teleloc" | "telexyz" | "telepoi"
+            "save" => "native durable Sanctuary and Save1 through Save9".into(),
+            "teletype" => {
+                "native Location, Sanctuary, portal links, quick saves and staff return".into()
+            }
+            "home" | "teleto" | "teletome" | "telereturn" | "teleloc" | "telexyz" | "telepoi"
             | "teledungeon" => "native authorized teleport through the portal service".into(),
             "regen" => {
                 "native selected-generator route; generator lifecycle retains effects".into()
@@ -264,6 +271,9 @@ mod tests {
             assert!(!live_in_world_name(name), "{name}");
         }
         for name in [
+            "home",
+            "save",
+            "teletype",
             "teleto",
             "barbershop",
             "teletome",

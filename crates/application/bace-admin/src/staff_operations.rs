@@ -2,7 +2,7 @@
 //! durable owner receipts, asset preparation and target resolution remain required.
 use crate::{AuthorizedCommand, CommandError};
 use bace_auth::AccessLevel;
-use bace_gameplay_api::staff::{StaffDestination, StaffPkMode};
+use bace_gameplay_api::staff::{StaffDestination, StaffPkMode, StaffPositionKind};
 #[derive(Clone)]
 pub struct SecretArgument(String);
 impl SecretArgument {
@@ -60,6 +60,7 @@ pub enum AccountOperation {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum TeleportOperation {
+    Position(StaffPositionKind, Option<u16>),
     ToPlayer(String),
     BringPlayer(String),
     ReturnPlayer(String),
@@ -308,6 +309,35 @@ pub fn prepare_staff_operation(
         "heal" => StaffOperation::Heal {
             target: StaffTarget::SelectedOrSelf,
         },
+        // ACE AdminCommands.HandleSave and HandleHome use the first character
+        // of the first argument. They share Sanctuary and nine quick slots.
+        "save" | "home" => {
+            let digit = args
+                .first()
+                .map_or(Some(0), |arg| arg.chars().next()?.to_digit(10));
+            let slot = digit.map(|n| if n == 0 { 4 } else { 16 + n as u16 });
+            let kind = if command.spec.name == "save" {
+                StaffPositionKind::Save
+            } else {
+                StaffPositionKind::Home
+            };
+            StaffOperation::Teleport(TeleportOperation::Position(kind, slot))
+        }
+        "teletype" => {
+            // DeveloperCommands.HandleTeleType truncates to three characters
+            // before Enum.TryParse. PositionType has no names this short.
+            let slot = argument(args, 0)?
+                .chars()
+                .take(3)
+                .collect::<String>()
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| CommandError::InvalidParameterCount)?;
+            StaffOperation::Teleport(TeleportOperation::Position(
+                StaffPositionKind::TeleType,
+                Some(slot),
+            ))
+        }
         "teleto" => StaffOperation::Teleport(TeleportOperation::ToPlayer(args.join(" "))),
         "teletome" => StaffOperation::Teleport(TeleportOperation::BringPlayer(args.join(" "))),
         "telereturn" => StaffOperation::Teleport(TeleportOperation::ReturnPlayer(args.join(" "))),

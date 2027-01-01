@@ -162,6 +162,10 @@ def routes():
     sim("grantluminance", "staff_rewards", "Direct luminance receipt",
         "developer_luminance_waits_for_exact_receipt_and_never_shares_or_awards_xp",
         KERNEL / "allegiances/tests/rewards.rs")
+    add("barbershop", STAFF / "output.rs", "Private window with role and sequence checks",
+        (SIM / "tests/staff.rs", "barber_authorization_rechecks_current_role_and_action_sequence"))
+    add("home save teletype", KERNEL / "staff/positions.rs", "Sanctuary, Save1, Save9 and Audit across regions",
+        (STAFF / "tests/positions.rs", "developer_saves_recalls_and_reads_quick_slots_across_regions"), udp=True)
     sim("teleto", "staff/teleport", "Online target and accepted pose",
         "sentinel_teleto_reads_online_pose_and_cannot_inject_an_arbitrary_destination",
         SIM / "tests/staff/teleports.rs")
@@ -255,13 +259,30 @@ def render(repo):
         "the pinned global audience. The [ACE command manager](https://github.com/ACEmulator/ACE/blob/"
         f"{PIN}/Source/ACE.Server/Command/CommandManager.cs) treats `sudo` as an account-access wrapper. "
         "Prefixes and case variants do not create extra commands. A comment in `AdminCommands.cs` calls "
-        "`@recall` an alias of `@home`, but the pinned attributes register only `home`. Neither spelling "
-        "has an in-world handler here.",
+        "`@recall` an alias of `@home`, but the pinned attributes register only `home`. BetterACE dispatches the registered spelling.",
         "",
         "Three duplicate names account for the extra attributes. BetterACE selects the implemented "
         "`DeveloperCommands.HandleKnownObjs` over the empty handler in AdminCommands, the one-argument "
         "content `nudge` over the zero-argument world version, and the two-argument `deaf` stub over "
         "the one-argument stub. No duplicate adds a separate live route.",
+        "",
+        "## Saved positions",
+        "",
+        "Pinned `AdminCommands.HandleSave` and `HandleHome` use the first character of the first argument. "
+        "Omitting it or passing 0 selects Sanctuary (position 4). Digits 1 through 9 select Save1 through Save9 "
+        "(positions 17 through 25 in `ACE.Entity/Enum/Properties/PositionType.cs`). The simulation captures "
+        "the accepted pose. A failed save leaves the previous slot and Sanctuary in place. Recalling a slot "
+        "uses ordinary destination admission. Private success and travel Audit follow the durable receipt.",
+        "",
+        "Pinned `DeveloperCommands.HandleTeleType` takes the first three characters. BetterACE resolves "
+        "Location from accepted physics and reads Sanctuary, quick slots, portal and lifestone links, "
+        "LastPortal and TeleportedCharacter from the live position owner. Other position types are unavailable. "
+        "The `Player_Location.TeleToPosition` dungeon adjustment and exact float string formatting remain unverified.",
+        "",
+        "The UDP test travels between the Academy and Holtburg, checks missing-slot replies, "
+        "the saved SQLite positions and one Audit message per teleport. "
+        "[Simulation tests](../crates/simulation/bace-simulation/tests/staff/teleports.rs) exercise "
+        "the Sentinel role, rejected writes, repeated Sanctuary saves and the Developer access check.",
         "",
         "## Reproduction",
         "",
@@ -280,6 +301,7 @@ def render(repo):
         "cargo test -p bace-runtime --test staff_commands --test staff_compatibility --test staff_magic_assets",
         "cargo test -p bace-runtime --lib -- staff shard",
         "# With approved DATs and full native world and creation manifests",
+        "cargo test -p bace-runtime --lib developer_saves_recalls_and_reads_quick_slots_across_regions -- --ignored",
         "cargo test -p bace-runtime --lib -- --ignored --test-threads=1 game_runtime::staff::tests::developer_ game_runtime::staff::destinations::travel::developer_",
         "```",
         "",

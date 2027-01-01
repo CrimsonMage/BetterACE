@@ -525,19 +525,38 @@ impl GameRuntime {
             .tickets
             .get(&operation)
             .expect("validated link");
-        let bace_simulation::PortalServiceEffect::Link(change) = &ticket.effect else {
-            return Err("portal link effect mismatch".into());
+        use bace_simulation::{PortalServiceEffect as Effect, PortalServiceOrigin as Origin};
+        let change = match &ticket.effect {
+            Effect::Link(link) | Effect::Sanctuary { link, .. } => link,
+            _ => return Err("portal link effect mismatch".into()),
         };
-        // Pinned ACE HandleCastSpell_PortalLink sends the lifestone line for
-        // LifestoneTie1. That spell writes LinkedLifestone (slot 15); slot 4
-        // belongs to the separate durable binding sanctuary operation.
-        let text = match (ticket.origin, change.position_slot) {
-            (bace_simulation::PortalServiceOrigin::Spell, 15) => {
-                "You have successfully linked with the life stone."
+        let saved_notice;
+        let (text, chat_type) = match (ticket.origin, change.position_slot) {
+            (
+                Origin::StaffPosition {
+                    issuer,
+                    kind: bace_gameplay_api::staff::StaffPositionKind::Save,
+                    slot,
+                },
+                actual,
+            ) if issuer.actor == actor && slot == actual && matches!(slot, 4 | 17..=25) => {
+                // ACE AdminCommands.HandleSave / Position.ToString. The response
+                // belongs to the captured session after the durable link receipt.
+                let label = if slot == 4 {
+                    "Sanctuary".into()
+                } else {
+                    format!("Save{}", slot - 16)
+                };
+                let [x, y, z] = change.after.origin;
+                saved_notice = format!(
+                    "Set: {label} to Loc: {:08X} [{x} {y} {z}]",
+                    change.after.cell
+                );
+                (saved_notice.as_str(), 0)
             }
-            (bace_simulation::PortalServiceOrigin::Spell, 8 | 16) => {
-                "You have successfully linked with the portal."
-            }
+            // HandleCastSpell_PortalLink writes LinkedLifestone (15), not Sanctuary (4).
+            (Origin::Spell, 15) => ("You have successfully linked with the life stone.", 7),
+            (Origin::Spell, 8 | 16) => ("You have successfully linked with the portal.", 7),
             _ => return Err("portal link source slot/origin mismatch; retained".into()),
         };
         let LinkRecipient::Live(key) = recipient else {
@@ -557,7 +576,7 @@ impl GameRuntime {
             .events
             .project_inventory_with_actor(
                 r.binding,
-                &[P::System { text, chat_type: 7 }],
+                &[P::System { text, chat_type }],
                 &mut r.item_properties,
                 Some(&mut r.properties),
                 bace_wire::ObjectCodecLimits {

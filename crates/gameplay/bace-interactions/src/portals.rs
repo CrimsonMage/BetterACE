@@ -164,7 +164,7 @@ impl PortalLinks {
         positions: &[(u16, PortalPosition)],
         templates: &[(u16, u32)],
     ) -> Result<Self, PortalError> {
-        if positions.len() > 6 || templates.len() > 3 {
+        if positions.len() > 15 || templates.len() > 3 {
             return Err(PortalError::Capacity);
         }
         let mut result = Self {
@@ -175,7 +175,7 @@ impl PortalLinks {
             summoned_presence: BTreeSet::new(),
         };
         for &(slot, value) in positions {
-            if !matches!(slot, 4 | 8 | 9 | 15 | 16 | 27)
+            if !matches!(slot, 4 | 8 | 9 | 15..=25 | 27)
                 || result.positions.insert(slot, value).is_some()
             {
                 return Err(PortalError::Invalid);
@@ -308,7 +308,7 @@ impl PortalLinks {
     }
     pub fn adopt(&mut self, change: &PortalLinkMutation) -> Result<(), PortalError> {
         let valid_did = match change.position_slot {
-            4 | 15 => change.data_id.is_none(),
+            4 | 15 | 17..=25 => change.data_id.is_none(),
             8 => change
                 .data_id
                 .is_some_and(|(slot, _, value)| slot == 31 && value != 0),

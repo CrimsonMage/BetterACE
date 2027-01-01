@@ -249,9 +249,15 @@ impl Kernel {
                 continue;
             }
             let notice_result = match (&pending.ticket.origin, &pending.ticket.effect) {
-                (PortalServiceOrigin::Staff(issuer), PortalServiceEffect::Teleport(moves)) => {
-                    moves.first().map(|m| self.staff_travel_notices(*issuer, m))
-                }
+                (PortalServiceOrigin::Staff(issuer), PortalServiceEffect::Teleport(moves)) => moves
+                    .first()
+                    .map(|m| self.staff_travel_notices(*issuer, m, None)),
+                (
+                    PortalServiceOrigin::StaffPosition { issuer, kind, slot },
+                    PortalServiceEffect::Teleport(moves),
+                ) => moves
+                    .first()
+                    .map(|m| self.staff_travel_notices(*issuer, m, Some((*kind, *slot)))),
                 (
                     PortalServiceOrigin::StaffMove {
                         issuer,

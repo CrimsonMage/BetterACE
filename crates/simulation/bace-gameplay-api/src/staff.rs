@@ -225,6 +225,15 @@ pub enum StaffAction {
         request: MapTeleportRequest,
         prepared: PreparedMapTeleport,
     },
+    /// The owner reads the accepted pose or saved slot itself. No caller-supplied
+    /// coordinates can enter a Sentinel save or recall.
+    Position {
+        context: ActionContext,
+        kind: StaffPositionKind,
+        slot: u16,
+        expected_epoch: u16,
+        sudo: bool,
+    },
     PlayerTeleport {
         context: ActionContext,
         other: CharacterBinding,
@@ -270,6 +279,13 @@ pub enum StaffAction {
         sudo: bool,
     },
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaffPositionKind {
+    Save,
+    Home,
+    TeleType,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StaffTeleportKind {
     ToPlayer,

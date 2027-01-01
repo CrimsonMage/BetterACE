@@ -304,3 +304,148 @@ fn sentinel_teleto_reads_online_pose_and_cannot_inject_an_arbitrary_destination(
     );
     assert!(k.portal_links(EntityId(1)).unwrap().position(27).is_none());
 }
+
+fn position_request(
+    k: &mut Kernel,
+    sequence: u32,
+    kind: bace_gameplay_api::staff::StaffPositionKind,
+    slot: u16,
+) -> Result<(), StaffError> {
+    k.apply_staff_command(StaffCommand {
+        token: sequence.into(),
+        action: StaffAction::Position {
+            context: context(sequence),
+            kind,
+            slot,
+            expected_epoch: k.world().actor_state(EntityId(1)).unwrap().1.epoch(),
+            sudo: false,
+        },
+    })
+    .unwrap();
+    let Some(StaffEvent::Outcome { result, .. }) = k.take_staff_event() else {
+        panic!("missing action result")
+    };
+    result
+}
+
+fn commit_save(k: &mut Kernel, slot: u16) {
+    use bace_simulation::PortalServiceEffect;
+    let ticket = k.take_portal_proposal().unwrap();
+    let link = match &ticket.effect {
+        PortalServiceEffect::Link(link) => link,
+        PortalServiceEffect::Sanctuary { link, stamina, .. } => {
+            assert_eq!(stamina.before, stamina.after);
+            link
+        }
+        _ => panic!("save must never move the caller"),
+    };
+    assert_eq!(link.position_slot, slot);
+    assert_eq!(link.after.cell, 1);
+    assert_eq!(link.after.origin, [0., 0., 0.5]);
+    assert_eq!(
+        k.portal_links(EntityId(1)).unwrap().position(slot),
+        link.before
+    );
+    assert!(k.take_social_event().is_none());
+    k.confirm_portal_committed(&bace_simulation::PortalServiceReceipt {
+        operation: ticket.operation,
+        actor: ticket.actor,
+        after_revision: ticket.after_revision,
+        revisions: vec![(ticket.actor, ticket.after_revision)],
+    })
+    .unwrap();
+    k.step().unwrap();
+    assert_eq!(
+        k.portal_links(EntityId(1)).unwrap().position(slot),
+        Some(link.after)
+    );
+}
+
+#[test]
+fn sentinel_quick_saves_are_receipt_gated_and_separate_from_staff_return() {
+    use bace_gameplay_api::staff::StaffPositionKind::{Home, Save, TeleType};
+    let mut k = pair();
+    assert_eq!(
+        position_request(&mut k, 1, Home, 25),
+        Err(StaffError::MissingTarget)
+    );
+    assert_eq!(
+        position_request(&mut k, 2, Save, 27),
+        Err(StaffError::Invalid)
+    );
+    assert_eq!(
+        position_request(&mut k, 3, Home, 1),
+        Err(StaffError::Invalid)
+    );
+    assert_eq!(
+        position_request(&mut k, 4, TeleType, 1),
+        Err(StaffError::NotAuthorized)
+    );
+    position_request(&mut k, 5, Save, 25).unwrap();
+    let failed = k.take_portal_proposal().unwrap();
+    k.reject_portal_proposal(failed.operation).unwrap();
+    assert!(k.portal_links(EntityId(1)).unwrap().position(25).is_none());
+    position_request(&mut k, 6, Save, 25).unwrap();
+    commit_save(&mut k, 25);
+    request(&mut k, 7, Kind::ToPlayer, player(2)).unwrap();
+    finish(&mut k, 1, 8);
+    assert_eq!(
+        k.world().actor_state(EntityId(1)).unwrap().1.position().y,
+        5.
+    );
+    while k.take_social_event().is_some() {}
+    position_request(&mut k, 9, Home, 25).unwrap();
+    assert!(k.take_social_event().is_none());
+    finish(&mut k, 1, 10);
+    assert_eq!(
+        k.world().actor_state(EntityId(1)).unwrap().1.position().y,
+        0.
+    );
+    assert!(
+        matches!(k.take_social_event(), Some(SocialEvent::System {text, chat_type:0,..}) if text=="Recalling to Save9")
+    );
+    assert!(
+        matches!(k.take_social_event(),Some(SocialEvent::Chat{accepted,..}) if accepted.text.starts_with("Sentinel teleported to "))
+    );
+    let links = k.portal_links(EntityId(1)).unwrap();
+    assert!(links.position(25).is_some());
+    assert!(links.position(4).is_none());
+    assert!(links.position(27).is_none());
+}
+
+#[test]
+fn staff_save_without_a_number_sets_sanctuary_once_and_developer_can_read_it() {
+    use bace_gameplay_api::staff::StaffPositionKind::{Save, TeleType};
+    let mut k = pair();
+    k.register_npc_character_services(
+        EntityId(1),
+        bace_character::CharacterServiceState {
+            level: 1,
+            total_experience: 0,
+            titles: vec![],
+            enlightenment: 0,
+            sanctuary: None,
+            total_skill_credits: None,
+        },
+        bace_quests::ContractRegistry::restore(vec![]).unwrap(),
+    )
+    .unwrap();
+    for sequence in 1..=2 {
+        position_request(&mut k, sequence, Save, 4).unwrap();
+        commit_save(&mut k, 4);
+    }
+    assert_eq!(
+        k.npc_character_services(EntityId(1))
+            .unwrap()
+            .sanctuary
+            .unwrap()
+            .cell,
+        Some(CellId(1))
+    );
+    k.refresh_staff(registration(true)).unwrap();
+    position_request(&mut k, 3, TeleType, 4).unwrap();
+    finish(&mut k, 1, 4);
+    assert!(
+        matches!(k.take_social_event(), Some(SocialEvent::System {text, chat_type:0,..}) if text.starts_with("Location 00000001 [0 0 "))
+    );
+}
