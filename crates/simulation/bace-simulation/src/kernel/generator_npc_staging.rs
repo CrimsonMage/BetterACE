@@ -81,7 +81,8 @@ impl Kernel {
                     .to_le_bytes(),
             );
         }
-        for location in self.generator_placement_candidates(intent, ordinal)? {
+        let mut search = super::generators::PlacementSearch::new();
+        for mut location in self.generator_placement_candidates(intent, ordinal)? {
             let q = location.rotation;
             let norm = q.iter().map(|v| v * v).sum::<f32>();
             if !norm.is_finite()
@@ -105,17 +106,38 @@ impl Kernel {
                 profile: intent.key.profile_id,
                 child_incarnation: intent.key.occurrence,
             };
-            match self.population.spawn_generated(
-                entity,
-                template.blueprint.clone(),
-                crate::pve::PreparedNpcPhysical {
-                    geometry: template.geometry.clone(),
-                    resources: template.resources,
-                },
-                origin,
-                &mut self.world,
-                self.tick,
-            ) {
+            let spawn = |kernel: &mut Self, position| {
+                let mut blueprint = template.blueprint.clone();
+                blueprint.position = position;
+                kernel.population.spawn_generated(
+                    entity,
+                    blueprint,
+                    crate::pve::PreparedNpcPhysical {
+                        geometry: template.geometry.clone(),
+                        resources: template.resources,
+                    },
+                    origin,
+                    &mut kernel.world,
+                    kernel.tick,
+                )
+            };
+            let mut result = spawn(self, template.blueprint.position);
+            // Keep the common path to a single admission. On overlap, test
+            // alternate positions without staging inventory, loot or combat.
+            if result == Err(crate::pve::PveError::MissingGeometry)
+                && let Some(body) = search.prepare(
+                    &self.world,
+                    location.cell,
+                    template.blueprint.position,
+                    &template.geometry.shape,
+                    template.geometry.heading,
+                )
+            {
+                let shifted = body.accepted().position();
+                result = spawn(self, shifted);
+                location.origin = [shifted.x, shifted.y, shifted.z];
+            }
+            match result {
                 Ok(()) => {
                     if !template.death_motions.is_empty() {
                         self.world

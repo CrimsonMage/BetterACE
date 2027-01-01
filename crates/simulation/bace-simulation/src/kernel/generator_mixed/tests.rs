@@ -3,6 +3,8 @@ use super::*;
 pub(in crate::kernel) mod definition;
 #[path = "fixture.rs"]
 mod fixture;
+#[path = "placement_tests.rs"]
+mod placement_tests;
 #[path = "profile.rs"]
 mod profile;
 #[path = "reservation_tests.rs"]
@@ -15,6 +17,12 @@ fn setup() -> (Kernel, GeneratorSpawnKey, Arc<bace_physics::CollisionShape>) {
 }
 fn setup_with_births(
     production: bool,
+) -> (Kernel, GeneratorSpawnKey, Arc<bace_physics::CollisionShape>) {
+    setup_destination(production, 66)
+}
+fn setup_destination(
+    production: bool,
+    flags: u32,
 ) -> (Kernel, GeneratorSpawnKey, Arc<bace_physics::CollisionShape>) {
     let (_, world, blueprint, geometry, _) = fixture::physical_fixture();
     let shape = geometry.shape.clone();
@@ -31,7 +39,7 @@ fn setup_with_births(
     let mut def = definition::definition();
     def.location.cell = 0x12340100;
     def.location.origin = [10., 10., 0.];
-    def.profiles[0].where_create = 66;
+    def.profiles[0].where_create = flags;
     def.radius = 5.;
     def.profiles[0].weenie_class_id = 999;
     k.register_generator(Arc::new(def)).unwrap();

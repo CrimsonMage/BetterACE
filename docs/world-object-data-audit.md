@@ -133,6 +133,25 @@ Creatures 35748, 87348 and 87352 in 1A73 also fail collision preparation.
 These counts cover the dependency graph. They do not establish which
 encounters or later spawns will occur.
 
+### Crowded spawns
+
+ACE `47edade3` in `Physics/PhysicsObj.cs` lines 2408–2435 enables sliding.
+`Physics/Common/ObjCell.cs` lines 150–158 distinguishes environmental
+blocking from object overlap. `Physics/Transition.cs` lines 336–447 and
+`Physics/Animation/AFrame.cs` lines 154–191 define the radial samples.
+A generated item or creature tries its original point first. Only an
+actor overlap after static validation can start a search. The first
+candidate on each circle is north. Subsequent samples run clockwise.
+The search reaches 4 m, or 2 m for radii below 0.125 m.
+
+BetterACE retains its own placement checks. The search stays in the
+admitted cell, sweeps each sphere against static geometry and validates
+the candidate against current actors. There are at most 320 alternate
+probes per root, shared across scatter attempts. The tests in
+`kernel/generator_mixed/placement_tests.rs` check three mixed spawns,
+the actual positions in birth events, an invalid starting point and
+a walled enclosure with free space outside.
+
 ## Monsters and NPCs
 
 The runtime's `generator_preparation::is_creature_template` accepts 9,327 templates comprising 7,831 creatures, 1,179 vendors, 17 cows, 12 game pieces, 29 pets and 259 combat pets. Of these, 4,625 meet the passive NPC property predicate. The remaining 4,702 include controllers and templates that may never spawn. The runtime separately handles zero-vital controllers. Among all 9,327 templates, 6,964 have emotes, 2,646 have spellbooks and 5,726 have create lists.

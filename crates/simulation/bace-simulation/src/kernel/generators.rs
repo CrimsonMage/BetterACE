@@ -6,6 +6,9 @@ mod equipment;
 mod lifecycle;
 #[path = "generator_nested.rs"]
 mod nested;
+#[path = "generator_placement.rs"]
+mod placement;
+pub(super) use placement::PlacementSearch;
 #[path = "generator_region.rs"]
 mod region;
 use crate::generators::*;
@@ -658,6 +661,7 @@ impl Kernel {
             .filter(|r| r.entities.contains(&entity) && self.generators.submitted.contains(&key))
             .ok_or(GeneratorServiceError::Stale)?;
         let locations = self.generator_placement_candidates(&request.intent, ordinal)?;
+        let mut search = PlacementSearch::new();
         for location in locations {
             let q = location.rotation;
             let norm = q.iter().map(|v| v * v).sum::<f32>();
@@ -668,24 +672,17 @@ impl Kernel {
             {
                 return Err(GeneratorServiceError::Geometry);
             }
-            if let Ok(body) = self
-                .world
-                .prepare_geometry_body(bace_physics::GeometrySpawn {
-                    cell: location.cell,
-                    position: bace_geometry::Vec3::new(
-                        location.origin[0],
-                        location.origin[1],
-                        location.origin[2],
-                    ),
-                    shape: shape.clone(),
-                    capabilities: bace_motion::Capabilities {
-                        speed: 0.0,
-                        jump_impulse: 0.0,
-                    },
-                    heading: 2.0 * q[2].atan2(q[3]),
-                    maximum_turn_rate: 0.0,
-                })
-            {
+            if let Some(body) = search.prepare(
+                &self.world,
+                location.cell,
+                bace_geometry::Vec3::new(
+                    location.origin[0],
+                    location.origin[1],
+                    location.origin[2],
+                ),
+                &shape,
+                2.0 * q[2].atan2(q[3]),
+            ) {
                 let actor = bace_entity::Actor {
                     id: entity,
                     cell: bace_types::CellId(location.cell),
