@@ -24,14 +24,32 @@ pub fn prepare_motion_chain(
     animations: &BTreeMap<u32, Animation>,
     request: MotionChainRequest<'_>,
 ) -> Result<std::sync::Arc<bace_motion::PreparedMotionChain>, String> {
-    prepare_motion_chain_inner(table, animations, request, true)
+    prepare_motion_chain_inner(table, animations, request, ChainPurpose::Required)?
+        .ok_or_else(|| "required motion unavailable".into())
 }
+
+// ACE 47edade3 EmoteManager, EmoteType.Motion. The source can decline
+// a gesture and continue its script. A missing DAT record is still an error.
+pub(crate) fn prepare_npc_gesture(
+    table: &MotionTable,
+    animations: &BTreeMap<u32, Animation>,
+    request: MotionChainRequest<'_>,
+) -> Result<Option<std::sync::Arc<bace_motion::PreparedMotionChain>>, String> {
+    prepare_motion_chain_inner(table, animations, request, ChainPurpose::Gesture)
+}
+
+enum ChainPurpose {
+    Gesture,
+    Required,
+    Stop,
+}
+
 fn prepare_motion_chain_inner(
     table: &MotionTable,
     animations: &BTreeMap<u32, Animation>,
     request: MotionChainRequest<'_>,
-    attach_stop: bool,
-) -> Result<std::sync::Arc<bace_motion::PreparedMotionChain>, String> {
+    purpose: ChainPurpose,
+) -> Result<Option<std::sync::Arc<bace_motion::PreparedMotionChain>>, String> {
     use bace_motion::{ExecutionClip, MotionPhysics, PreparedMotionChain, RootFrame};
     let MotionChainRequest {
         style,
@@ -58,7 +76,7 @@ fn prepare_motion_chain_inner(
         return Err("invalid motion chain request".into());
     }
     let source = DatMotionSource(table);
-    let resolved = bace_motion::resolve_sequence(
+    let resolved = match bace_motion::resolve_sequence(
         &source,
         bace_motion::ActionChainRequest {
             style,
@@ -67,8 +85,19 @@ fn prepare_motion_chain_inner(
             action,
             action_speed,
         },
-    )
-    .map_err(|e| format!("motion chain lookup: {e:?} (style {style:#010x}, current {current_motion:#010x}, action {action:#010x})"))?;
+    ) {
+        Ok(resolved) => resolved,
+        Err(bace_motion::ActionChainError::MissingLink)
+            if matches!(purpose, ChainPurpose::Gesture) && action >> 28 == 1 =>
+        {
+            return Ok(None);
+        }
+        Err(e) => {
+            return Err(format!(
+                "motion chain lookup: {e:?} (style {style:#010x}, current {current_motion:#010x}, action {action:#010x})"
+            ));
+        }
+    };
     let cycle = resolved.cycle;
     let cycle_speed = resolved.final_speed;
     let cycle_rate = resolved.cycle_rate;
@@ -217,7 +246,7 @@ fn prepare_motion_chain_inner(
         })
     })
     .map_err(|e| format!("invalid prepared motion chain: {e:?}"))?;
-    if attach_stop {
+    if !matches!(purpose, ChainPurpose::Stop) {
         let ready = table
             .style_defaults
             .get(&transition.after.style)
@@ -235,13 +264,14 @@ fn prepare_motion_chain_inner(
                 modifiers: &[],
                 ..request
             },
-            false,
-        )?;
+            ChainPurpose::Stop,
+        )?
+        .ok_or("missing stop chain")?;
         prepared = prepared
             .with_stop_chain(stop)
             .map_err(|e| format!("invalid stop chain: {e:?}"))?;
     }
-    Ok(std::sync::Arc::new(prepared))
+    Ok(Some(std::sync::Arc::new(prepared)))
 }
 struct DatMotionSource<'a>(&'a MotionTable);
 impl bace_motion::MotionTableSource for DatMotionSource<'_> {

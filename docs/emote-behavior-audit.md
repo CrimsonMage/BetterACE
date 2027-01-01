@@ -99,3 +99,14 @@ golem case exposed a shutdown stall when a different NPC was mid-motion.
 The world now cancels unfinished nonplayer interactions on dormancy. The
 simulation also drains the exact Ready callback after normal completion.
 Neither path bypasses pending durable work to unload a region.
+
+## Optional NPC gestures
+
+ACE `47edade3` EmoteManager.cs line 879 checks motion availability.
+Holtburg NPCs requested actions 0x10000051 and 0x10000053 from standing
+in noncombat with no corresponding link. BetterACE advances an unlinked
+self gesture through its durable skipped-motion completion. A missing
+asset, invalid style or cycle, required stop or target motion still fails
+closed. The regression `missing_npc_gesture_link_can_skip_but_required_assets_cannot`
+checks that boundary. The paid barber UDP test also reached orderly
+shutdown with these ambient scripts active.

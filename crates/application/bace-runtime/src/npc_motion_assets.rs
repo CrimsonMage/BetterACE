@@ -22,7 +22,8 @@ pub struct NpcMotionWork {
 }
 pub struct NpcMotionResult {
     pub work: Arc<NpcMotionWork>,
-    pub result: Result<Arc<bace_motion::PreparedMotionChain>, String>,
+    /// Only an unlinked self gesture can return Ok(None).
+    pub result: Result<Option<Arc<bace_motion::PreparedMotionChain>>, String>,
 }
 pub struct NpcMotionWorker {
     pending: std::cell::Cell<usize>,

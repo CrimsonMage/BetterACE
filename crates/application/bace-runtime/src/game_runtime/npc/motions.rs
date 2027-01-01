@@ -189,7 +189,10 @@ impl GameRuntime {
                 return Err("NPC motion result ticket mismatch".into());
             }
             work.motion = Some(match result.result {
-                Ok(chain) => Motion::Ready {
+                // No animation started. Use the normal durable skipped-action
+                // checkpoint, without synthesizing a completion or pose.
+                Ok(None) => Motion::Skip,
+                Ok(Some(chain)) => Motion::Ready {
                     work: result.work,
                     chain,
                 },
