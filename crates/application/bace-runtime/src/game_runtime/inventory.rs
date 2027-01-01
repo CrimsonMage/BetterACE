@@ -899,6 +899,7 @@ impl GameRuntime {
                 return self.project_inventory(lane);
             }
             let goto_draw = self.item_transition_draw(p.correlation, p.item, 32)?;
+            let speech_draw = self.item_transition_draw(p.correlation, p.item, 0x100)?;
             let evidence = *lane
                 .pending
                 .as_mut()
@@ -914,6 +915,8 @@ impl GameRuntime {
                 physical::Inspection {
                     evidence,
                     goto_draw,
+                    speech_draw,
+                    spells: self.assets.spell_rows.clone(),
                 },
                 metadata,
                 owned,

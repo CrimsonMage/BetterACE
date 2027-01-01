@@ -48,7 +48,18 @@ pub enum InventoryCommandKind {
     },
 }
 #[derive(Clone, Debug)]
+pub struct ItemSpeechChange {
+    pub item: EntityId,
+    pub program: bace_emotes::ItemSpeech,
+    pub registry: Option<(
+        crate::NpcAggregateFence,
+        crate::ItemExperienceRegistryChange,
+    )>,
+}
+
+#[derive(Clone, Debug)]
 pub struct InventoryOperation {
+    pub speech: Option<std::sync::Arc<ItemSpeechChange>>,
     /// Adopt with the world placement receipt, never at movement admission.
     pub item_scripts: Vec<(EntityId, bace_emotes::ItemQuestProgram)>,
     pub item_quests: Option<(crate::NpcAggregateFence, Vec<bace_quests::QuestChange>)>,
@@ -113,6 +124,7 @@ impl InventoryCommand {
                 InventoryCommandKind::InspectLive { context, .. } => context.actor.0 != 0,
                 InventoryCommandKind::ProposeLive(p) => {
                     p.evidence.context.actor.0 != 0
+                        && p.speech.as_ref().is_none_or(|(program,_)|program.say.len()<=1024 && !matches!(&program.continuation,Some(bace_emotes::ItemContinuation::Direct(text)) if text.len()>1024))
                         && p.evidence.rows.len() <= 1024
                         && p.request.context == p.evidence.context
                         && p.request.request == p.evidence.request
@@ -176,6 +188,10 @@ pub struct InventoryInspection {
     pub rows: Vec<bace_inventory::InventoryItem>,
 }
 pub struct InventoryLivePrepared {
+    pub speech: Option<(
+        bace_emotes::ItemSpeech,
+        Option<crate::PreparedGeneratorEnchantment>,
+    )>,
     /// Derived from the immutable instance before approach.
     pub item_quests: Option<bace_emotes::ItemQuestProgram>,
     pub evidence: InventoryInspection,

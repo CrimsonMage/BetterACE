@@ -19,6 +19,7 @@ use bace_simulation::{
     PlayerSnapshotOperation, PlayerSnapshotOutcome, PlayerSnapshotRequest,
 };
 pub use output::project_inventory_completion;
+pub(crate) use output::project_with_effects;
 pub use preparation::{SplitPreparationInput, prepare_split_request};
 use std::{
     collections::BTreeSet,

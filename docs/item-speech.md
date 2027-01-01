@@ -33,3 +33,26 @@ the random alternatives to exercise spell 2150 and the direct response
 on consecutive changes to a starter wand. It checks the saved caster,
 positive duration and persistence after removal. The native parser
 tests reject unsupported tails without admitting the Say prefix.
+
+## Ownership changes
+
+For ground and external storage transfers, the simulation checks the
+ownership transition and reserves the actor's registry with the item.
+Freezing reselects the exact script from the held source using the
+original draws. The saved item, caster, actor revision and timed spell
+share the same receipt. An internal rearrangement or split has no such
+trigger. A storage deposit or pickup has no world speaker. After a
+ground drop, the owner and nearby observers can hear the item itself.
+
+ACE `Network/GameMessages/Messages/GameMessageHearSpeech.cs` writes
+text, speaker, object ID and chat type to the UI queue. The private UDP
+test `sword_6385_drop_speaks_from_ground_item_and_saves_the_same_cast`
+checks opcode 0x02BB, item ID, Emote chat type, saved spell 2150 and
+placement on a starter item with the real test sword script. Pickup
+must leave the item silent. The simulation regression
+`rejected_or_changed_drop_receipt_cannot_publish_a_timed_item_spell`
+exercises a mismatched receipt followed by rejection. These are
+protocol and storage checks without a running retail client.
+
+Run each ignored UDP fixture in its own test process because startup
+installs the ACE treasure tables once per process.

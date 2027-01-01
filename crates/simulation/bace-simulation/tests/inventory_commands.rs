@@ -454,6 +454,17 @@ fn start_live_drop(
     k: &mut Kernel,
     item_quests: Option<bace_emotes::ItemQuestProgram>,
 ) -> InventoryOperation {
+    start_live_drop_effect(k, item_quests, None)
+}
+
+fn start_live_drop_effect(
+    k: &mut Kernel,
+    item_quests: Option<bace_emotes::ItemQuestProgram>,
+    speech: Option<(
+        bace_emotes::ItemSpeech,
+        Option<bace_simulation::PreparedGeneratorEnchantment>,
+    )>,
+) -> InventoryOperation {
     let request = bace_gameplay_api::InventoryRequest::Drop { item: SOURCE };
     let evidence = inspect(k, 1, request);
     // Repeating the same authenticated sequence is legal until actual proposal admission.
@@ -462,6 +473,7 @@ fn start_live_drop(
     k.try_enqueue(Command::Inventory(Box::new(InventoryCommand {
         correlation: 2,
         kind: InventoryCommandKind::ProposeLive(Box::new(bace_simulation::InventoryLivePrepared {
+            speech,
             evidence,
             request: InventoryPreparedRequest {
                 context: context(1),
@@ -631,6 +643,7 @@ fn live_pickup_moves_authoritatively_then_adopts_only_after_receipt() {
     k.try_enqueue(Command::Inventory(Box::new(InventoryCommand {
         correlation: 4,
         kind: InventoryCommandKind::ProposeLive(Box::new(bace_simulation::InventoryLivePrepared {
+            speech: None,
             evidence,
             request: InventoryPreparedRequest {
                 context: context(3),
@@ -686,6 +699,7 @@ fn teleport_during_pickup_cancels_without_consuming_action_sequence() {
     k.try_enqueue(Command::Inventory(Box::new(InventoryCommand {
         correlation: 2,
         kind: InventoryCommandKind::ProposeLive(Box::new(bace_simulation::InventoryLivePrepared {
+            speech: None,
             evidence,
             request: InventoryPreparedRequest {
                 context: context(1),

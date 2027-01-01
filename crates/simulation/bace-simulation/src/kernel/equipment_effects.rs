@@ -9,6 +9,44 @@ use std::collections::{BTreeMap, BTreeSet};
 mod registries;
 use registries::*;
 impl Kernel {
+    pub(super) fn prepare_item_continuation(
+        &self,
+        actor: EntityId,
+        id: EntityId,
+        speech: &bace_emotes::ItemSpeech,
+        cast: Option<&crate::PreparedGeneratorEnchantment>,
+        registries: &mut Vec<crate::ItemExperienceRegistryChange>,
+    ) -> Result<Option<String>, E> {
+        use bace_emotes::ItemContinuation;
+        match (&speech.continuation, cast) {
+            (Some(ItemContinuation::Cast(spell)), Some(entry))
+                if *spell == entry.entry.spell
+                    && entry.target == actor
+                    && entry.entry.caster == id.0
+                    && entry.entry.school == bace_magic::MagicSchool::Life
+                    && entry.entry.spec.beneficial
+                    && entry.entry.spec.duration > 0.
+                    && entry.entry.spec.set_id.is_none() =>
+            {
+                add_entry(
+                    &self.magic,
+                    registries,
+                    entry,
+                    self.tick as f64 / 30.,
+                    false,
+                )?;
+            }
+            (Some(ItemContinuation::Direct(message)), None)
+                if !message.is_empty() && message.len() <= 1024 =>
+            {
+                return Ok(Some(message.clone()));
+            }
+            (None, None) => (),
+            _ => return Err(E::InvalidState),
+        }
+        Ok(None)
+    }
+
     pub fn prepare_equipment_effects(
         &self,
         actor: EntityId,
@@ -207,7 +245,7 @@ impl Kernel {
             // follows removal of permanent gear entries. Carried objects have no
             // physics/landblock for Say, but Goto still executes.
             if let Some((speech, cast)) = &input.speech {
-                use bace_emotes::{ItemContinuation, ItemTrigger};
+                use bace_emotes::ItemTrigger;
                 let expected = if new == 0 {
                     ItemTrigger::Unwield
                 } else {
@@ -216,31 +254,14 @@ impl Kernel {
                 if speech.template != change.after.template || speech.trigger != expected {
                     return Err(E::InvalidState);
                 }
-                match (&speech.continuation, cast) {
-                    (Some(ItemContinuation::Cast(spell)), Some(entry))
-                        if *spell == entry.entry.spell
-                            && entry.target == actor
-                            && entry.entry.caster == id.0
-                            && entry.entry.school == bace_magic::MagicSchool::Life
-                            && entry.entry.spec.beneficial
-                            && entry.entry.spec.duration > 0.
-                            && entry.entry.spec.set_id.is_none() =>
-                    {
-                        add_entry(
-                            &self.magic,
-                            &mut patch.registries,
-                            entry,
-                            self.tick as f64 / 30.,
-                            false,
-                        )?;
-                    }
-                    (Some(ItemContinuation::Direct(message)), None)
-                        if !message.is_empty() && message.len() <= 1024 =>
-                    {
-                        patch.item_broadcasts.push(message.clone());
-                    }
-                    (None, None) => (),
-                    _ => return Err(E::InvalidState),
+                if let Some(text) = self.prepare_item_continuation(
+                    actor,
+                    id,
+                    speech,
+                    cast.as_ref(),
+                    &mut patch.registries,
+                )? {
+                    patch.item_broadcasts.push(text);
                 }
             }
             let mut metadata = owned_after.then(|| input.experience.clone());

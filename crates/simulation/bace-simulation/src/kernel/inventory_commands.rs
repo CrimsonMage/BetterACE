@@ -43,6 +43,12 @@ pub(super) struct InventoryCommands {
     capacity: usize,
 }
 impl InventoryCommands {
+    pub(super) fn speech(
+        &self,
+        operation: u64,
+    ) -> Option<std::sync::Arc<crate::inventory_commands::ItemSpeechChange>> {
+        self.pending.get(&operation)?.speech.clone()
+    }
     pub(super) fn owns(&self, operation: u64) -> bool {
         self.pending.contains_key(&operation)
             || self.exchange_holds.contains_key(&operation)
@@ -498,6 +504,7 @@ impl Kernel {
             None
         };
         Ok(InventoryOperation {
+            speech: None,
             item_scripts: Vec::new(),
             item_quests: None,
             storage_fence,

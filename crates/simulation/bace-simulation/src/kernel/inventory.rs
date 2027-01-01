@@ -324,10 +324,29 @@ impl Kernel {
         let generators = self.prepare_generated_inventory_transition(receipt)?;
         self.preflight_inventory_placement(receipt.operation)?;
         self.preflight_inventory_equipment(receipt.operation)?;
+        let speech = self.inventory_commands.speech(receipt.operation);
+        if let Some((fence, change)) = speech.as_ref().and_then(|p| p.registry.as_ref()) {
+            self.characters
+                .validate_npc_aggregate(change.actor, *fence)
+                .map_err(|_| bace_gameplay_api::InventoryRejection::InvalidState)?;
+            self.magic
+                .validate_equipment_registries(std::slice::from_ref(change))
+                .map_err(|_| bace_gameplay_api::InventoryRejection::InvalidState)?;
+        }
         let ticket = self.inventory.confirm(receipt)?;
         self.inventory
             .install_grant_containers(ticket.actor, containers);
         self.finish_inventory_equipment(receipt.operation, true);
+        if let Some((fence, change)) = speech.as_ref().and_then(|p| p.registry.as_ref()) {
+            self.magic
+                .adopt_equipment_registries(std::slice::from_ref(change));
+            self.registry_revisions
+                .insert(change.actor, change.after_revision);
+            self.physical_refresh_dirty.insert(change.actor);
+            self.characters
+                .adopt_npc_aggregate(change.actor, *fence)
+                .expect("validated item spell revision");
+        }
         self.finish_inventory_placement(receipt.operation, true);
         if let Some((actor, change)) = debit {
             self.adopt_item_debit(actor, change);

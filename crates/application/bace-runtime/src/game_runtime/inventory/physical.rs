@@ -14,6 +14,8 @@ use bace_storage_codec::{PackGeneration, PackKey, PackLookup};
 pub(super) struct Inspection {
     pub evidence: InventoryInspection,
     pub goto_draw: f64,
+    pub speech_draw: f64,
+    pub spells: Arc<BTreeMap<u32, bace_content::SpellRowV1>>,
 }
 
 pub(super) async fn prepare(
@@ -24,6 +26,8 @@ pub(super) async fn prepare(
     Inspection {
         evidence,
         goto_draw,
+        speech_draw,
+        spells,
     }: Inspection,
     mut metadata: BTreeMap<u32, FrozenInventoryItem>,
     owned: std::collections::BTreeSet<u32>,
@@ -283,7 +287,28 @@ pub(super) async fn prepare(
         };
         let item_quests = trigger
             .and_then(|trigger| ItemQuestProgram::prepare_transition(source, trigger, goto_draw));
+        let speech = if let Some(program) =
+            trigger.and_then(|t| bace_emotes::ItemSpeech::select(source, t, speech_draw, goto_draw))
+        {
+            let cast =
+                if let Some(bace_emotes::ItemContinuation::Cast(spell)) = program.continuation {
+                    Some(crate::generator_enchantments::item_instant_cast(
+                        evidence.context.actor,
+                        item_id(evidence.request),
+                        source,
+                        &avatar.spells,
+                        &spells,
+                        spell,
+                    )?)
+                } else {
+                    None
+                };
+            Some((program, cast))
+        } else {
+            None
+        };
         let command = InventoryCommandKind::ProposeLive(Box::new(InventoryLivePrepared {
+            speech,
             item_quests,
             evidence,
             request,

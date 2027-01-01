@@ -133,6 +133,7 @@ fn carried_move_cannot_credit_stack_units_or_adopt_a_replayed_proposal() {
         },
     };
     let operation = InventoryOperation {
+        speech: None,
         item_scripts: Vec::new(),
         item_quests: None,
         storage_fence: None,

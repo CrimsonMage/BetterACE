@@ -3,7 +3,7 @@
 mod emotes;
 use super::*;
 use crate::{
-    inventory_service::project_inventory_completion,
+    inventory_service::project_with_effects,
     player_entry::{EntryObjectState, prepare_entry_object, prepare_item_model},
 };
 use bace_inventory::ItemPlace;
@@ -149,6 +149,51 @@ impl GameRuntime {
             public.push(sound.clone());
             broadcasts.push(sound);
         }
+        let mut spell = crate::game_runtime::healing_kits::food_magic::Output::default();
+        let mut effects = Vec::new();
+        if let Some(speech) = &completion.work.operation.speech {
+            // WorldObject_Networking.EnqueueBroadcast requires a landblock
+            // and physics. Only a committed ground root has both.
+            if completion
+                .work
+                .operation
+                .world_placement
+                .is_some_and(|pose| pose.item == speech.item)
+            {
+                let bytes = bace_wire::ChatMessage::Speech {
+                    text: &speech.program.say,
+                    sender_name: &speech.program.speaker,
+                    sender_id: speech.item.0,
+                    chat_type: bace_wire::ChatMessageType::Emote as u32,
+                }
+                .encode()
+                .map_err(|e| e.to_string())?;
+                if bytes.len() > limits.max_message_bytes {
+                    return Err("item speech length".into());
+                }
+                limits.max_messages = limits
+                    .max_messages
+                    .checked_sub(1)
+                    .ok_or("item speech count")?;
+                limits.max_bytes = limits
+                    .max_bytes
+                    .checked_sub(bytes.len())
+                    .ok_or("item speech budget")?;
+                let message = ReplicationMessage { queue: 9, bytes };
+                public.push(message.clone());
+                broadcasts.push(message);
+            }
+            if let Some((_, change)) = &speech.registry {
+                spell.append_registry(binding.actor, change, &mut effects)?;
+            } else if let Some(bace_emotes::ItemContinuation::Direct(text)) =
+                &speech.program.continuation
+            {
+                effects.push(bace_replication::InventoryProjection::System {
+                    text,
+                    chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+                });
+            }
+        }
         if !public.is_empty() && !self.observer_room(1, public.iter().map(|m| m.bytes.len()).sum())
         {
             return Ok(());
@@ -232,13 +277,14 @@ impl GameRuntime {
         for (id, sequences) in fresh_sequences {
             replica.item_properties.insert(id, sequences);
         }
-        let projected = project_inventory_completion(
+        let projected = project_with_effects(
             completion,
             &mut replica.events,
             &mut replica.item_properties,
             &created,
             objects,
             limits,
+            effects,
         );
         let batch = match projected {
             Ok(Some(batch)) => batch,

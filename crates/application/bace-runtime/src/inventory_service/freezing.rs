@@ -134,10 +134,113 @@ pub(super) fn freeze(
             }
         }
     }
-    if let Some((fence, changes)) = &p.item_quests {
-        use bace_emotes::{ItemQuestAction, ItemQuestProgram, ItemTrigger};
+    let placement_trigger = || -> Result<_, String> {
+        use bace_emotes::ItemTrigger;
         use bace_gameplay_api::InventoryRequest;
         use bace_inventory::ItemPlace;
+        let item = match p.request {
+            InventoryRequest::Move { item, .. } | InventoryRequest::Drop { item } => item,
+            _ => return Err("invalid item trigger request".into()),
+        };
+        let external = work.external.iter().any(|i| i.entity.object_id == item.0);
+        let row = p
+            .ticket
+            .proposal
+            .changes
+            .iter()
+            .find(|c| c.after.id == item)
+            .ok_or("missing item trigger placement")?;
+        let trigger = match (p.request, row.after.place) {
+            (InventoryRequest::Drop { .. }, ItemPlace::World)
+                if !external && p.world_placement.is_some_and(|pose| pose.item == item) =>
+            {
+                ItemTrigger::Drop
+            }
+            (
+                InventoryRequest::Move { container, .. },
+                ItemPlace::Contained {
+                    container: to,
+                    equipped: 0,
+                    ..
+                },
+            ) if container == to && external => ItemTrigger::Pickup,
+            (
+                InventoryRequest::Move { container, .. },
+                ItemPlace::Contained {
+                    container: to,
+                    equipped: 0,
+                    ..
+                },
+            ) if container == to
+                && (p.storage_fence.is_some()
+                    || work
+                        .external
+                        .iter()
+                        .any(|e| e.entity.object_id == container.0)) =>
+            {
+                ItemTrigger::Drop
+            }
+            _ => return Err("item trigger placement mismatch".into()),
+        };
+
+        Ok((item, trigger))
+    };
+    if let Some(speech) = &p.speech {
+        let (item, trigger) = placement_trigger()?;
+        let source = items
+            .iter()
+            .find(|i| i.entity.object_id == item.0)
+            .ok_or("missing speech source")?;
+        if p.item_quests.is_some()
+            || p.equipment.is_some()
+            || speech.item != item
+            || speech.program.trigger != trigger
+            || !speech.program.matches_source(&source.entity.state)
+        {
+            return Err("item speech placement or source mismatch".into());
+        }
+        let cast = match speech.program.continuation {
+            Some(bace_emotes::ItemContinuation::Cast(id)) => Some(id),
+            _ => None,
+        };
+        if cast.is_some() != speech.registry.is_some() {
+            return Err("item spell result missing or unexpected".into());
+        }
+        if let Some((fence, change)) = &speech.registry {
+            let [bace_simulation::MagicEvent::Enchantment { actor, entry }] =
+                change.events.as_slice()
+            else {
+                return Err("invalid item spell event".into());
+            };
+            if *actor != change.actor
+                || entry.caster != item.0
+                || Some(entry.spell) != cast
+                || entry.spec.duration <= 0.
+                || !change.after.contains(entry)
+                || change.before_revision.checked_add(1) != Some(change.after_revision)
+            {
+                return Err("invalid item spell change".into());
+            }
+            let frozen = |entries: &[bace_magic::EnchantmentEntry]| {
+                entries
+                    .iter()
+                    .map(crate::enchantment_saves::freeze_enchantment)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())
+            };
+            if change.actor != p.binding.actor
+                || fence.before_revision != p.actor_revision
+                || fence.before_revision.checked_add(1) != Some(fence.after_revision)
+                || player.enchantments != frozen(&change.before)?
+            {
+                return Err("item spell registry mismatch".into());
+            }
+            player.enchantments = frozen(&change.after)?;
+            player.player.entity.mutation_revision = fence.after_revision;
+        }
+    }
+    if let Some((fence, changes)) = &p.item_quests {
+        use bace_emotes::{ItemQuestAction, ItemQuestProgram};
         let mut actions = Vec::new();
         if p.equipment.is_some() {
             let mut transitions = p.equipment_triggers();
@@ -156,50 +259,7 @@ pub(super) fn freeze(
                 actions.extend_from_slice(script.actions());
             }
         } else {
-            let item = match p.request {
-                InventoryRequest::Move { item, .. } | InventoryRequest::Drop { item } => item,
-                _ => return Err("invalid inventory quest request".into()),
-            };
-            let external = work.external.iter().any(|i| i.entity.object_id == item.0);
-            let row = p
-                .ticket
-                .proposal
-                .changes
-                .iter()
-                .find(|c| c.after.id == item)
-                .ok_or("missing item trigger placement")?;
-            let trigger = match (p.request, row.after.place) {
-                (InventoryRequest::Drop { .. }, ItemPlace::World)
-                    if !external && p.world_placement.is_some_and(|pose| pose.item == item) =>
-                {
-                    ItemTrigger::Drop
-                }
-                (
-                    InventoryRequest::Move { container, .. },
-                    ItemPlace::Contained {
-                        container: to,
-                        equipped: 0,
-                        ..
-                    },
-                ) if container == to && external => ItemTrigger::Pickup,
-                (
-                    InventoryRequest::Move { container, .. },
-                    ItemPlace::Contained {
-                        container: to,
-                        equipped: 0,
-                        ..
-                    },
-                ) if container == to
-                    && (p.storage_fence.is_some()
-                        || work
-                            .external
-                            .iter()
-                            .any(|e| e.entity.object_id == container.0)) =>
-                {
-                    ItemTrigger::Drop
-                }
-                _ => return Err("item quest placement mismatch".into()),
-            };
+            let (item, trigger) = placement_trigger()?;
             let [(id, script)] = p.item_scripts.as_slice() else {
                 return Err("missing inventory quest program".into());
             };

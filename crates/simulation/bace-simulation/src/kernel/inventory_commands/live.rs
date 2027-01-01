@@ -215,7 +215,13 @@ impl Kernel {
         {
             return Err(E::MissingGeometry);
         }
-        if let Some(program) = &prepared.item_quests {
+        let program = match (&prepared.item_quests, &prepared.speech) {
+            (Some(script), None) => Some((script.template(), script.trigger())),
+            (None, Some((speech, _))) => Some((speech.template, speech.trigger)),
+            (None, None) => None,
+            _ => return Err(E::InvalidState),
+        };
+        if let Some((template, expected)) = program {
             use bace_emotes::ItemTrigger;
             let (item, trigger) = match current.request {
                 InventoryRequest::Drop { item } => (item, ItemTrigger::Drop),
@@ -229,11 +235,11 @@ impl Kernel {
                 }
                 _ => return Err(E::InvalidState),
             };
-            if trigger != program.trigger()
+            if trigger != expected
                 || !current
                     .rows
                     .iter()
-                    .any(|row| row.id == item && row.template == program.template())
+                    .any(|row| row.id == item && row.template == template)
             {
                 return Err(E::InvalidState);
             }
@@ -457,6 +463,40 @@ impl Kernel {
                 }
                 // ACE Player_Inventory runs the trigger only on a successful
                 // ownership change. Stage every quest edit in the same receipt.
+                let speech = if let Some((program, cast)) = &live.prepared.speech {
+                    let item = ids(live.prepared.request.request).0;
+                    let mut entries = Vec::new();
+                    self.prepare_item_continuation(
+                        actor,
+                        item,
+                        program,
+                        cast.as_ref(),
+                        &mut entries,
+                    )?;
+                    let registry = if let Some(change) = entries.pop() {
+                        let before_revision =
+                            self.characters.get(actor).ok_or(E::NotBound)?.revision();
+                        let after_revision = before_revision.checked_add(1).ok_or(E::Capacity)?;
+                        Some((
+                            crate::NpcAggregateFence {
+                                before_revision,
+                                after_revision,
+                            },
+                            change,
+                        ))
+                    } else {
+                        None
+                    };
+                    Some(std::sync::Arc::new(
+                        crate::inventory_commands::ItemSpeechChange {
+                            item,
+                            program: program.clone(),
+                            registry,
+                        },
+                    ))
+                } else {
+                    None
+                };
                 let quest_batch = if let Some(script) = &live.prepared.item_quests {
                     let changes = self.npcs.propose_item_quests(actor, [script], self.tick)?;
                     let before_revision = self.characters.get(actor).ok_or(E::NotBound)?.revision();
@@ -512,6 +552,15 @@ impl Kernel {
                 } else {
                     self.prepare_inventory_operation(request)?
                 };
+                if let Some(speech) = speech {
+                    let held = self
+                        .inventory_commands
+                        .pending
+                        .get_mut(&operation.ticket.operation)
+                        .expect("claimed live transfer");
+                    held.speech = Some(speech.clone());
+                    operation.speech = Some(speech);
+                }
                 if let Some(batch) = quest_batch {
                     let held = self
                         .inventory_commands

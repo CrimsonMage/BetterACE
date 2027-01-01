@@ -18,6 +18,26 @@ pub fn project_inventory_completion(
     objects: ObjectCodecLimits,
     limits: BatchLimits,
 ) -> Result<Option<SessionBatch>, SessionProjectionError> {
+    project_with_effects(
+        completion,
+        sequencer,
+        item_sequences,
+        created,
+        objects,
+        limits,
+        Vec::new(),
+    )
+}
+
+pub(crate) fn project_with_effects(
+    completion: &InventoryCompletion,
+    sequencer: &mut EventSequencer,
+    item_sequences: &mut BTreeMap<EntityId, Sequences>,
+    created: &BTreeMap<EntityId, ObjectDescription>,
+    objects: ObjectCodecLimits,
+    limits: BatchLimits,
+    effects: Vec<InventoryProjection<'_>>,
+) -> Result<Option<SessionBatch>, SessionProjectionError> {
     if !completion.committed {
         return Ok(None);
     }
@@ -221,6 +241,7 @@ pub fn project_inventory_completion(
             });
         }
     }
+    steps.extend(effects);
     sequencer
         .project_inventory(
             completion.work.binding,

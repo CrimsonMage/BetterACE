@@ -61,6 +61,7 @@ fn owned(sequence: u32, request: Request, fresh: Option<EntityId>) -> InventoryC
 }
 fn live(evidence: InventoryInspection, fresh: Option<EntityId>) -> InventoryCommandKind {
     InventoryCommandKind::ProposeLive(Box::new(InventoryLivePrepared {
+        speech: None,
         request: prepared(evidence.context.sequence, evidence.request, fresh),
         evidence,
         motions: pickup_chains(),

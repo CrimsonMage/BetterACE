@@ -11,9 +11,11 @@ pub enum ItemContinuation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ItemSpeech {
+    draws: [u64; 2],
     pub template: u32,
     pub trigger: ItemTrigger,
     pub say: String,
+    pub speaker: String,
     pub continuation: Option<ItemContinuation>,
 }
 
@@ -47,6 +49,10 @@ fn select(sets: &[Emote], category: u32, quest: Option<String>, draw: f64) -> Op
 }
 
 impl ItemSpeech {
+    pub fn matches_source(&self, source: &WeenieV1) -> bool {
+        let [draw, goto] = self.draws.map(f64::from_bits);
+        Self::select(source, self.trigger, draw, goto).as_ref() == Some(self)
+    }
     pub fn select(
         source: &WeenieV1,
         trigger: ItemTrigger,
@@ -62,6 +68,16 @@ impl ItemSpeech {
             return None;
         }
         let say = literal(speech)?.to_owned();
+        let speaker = source
+            .properties
+            .strings
+            .iter()
+            .find(|p| p.id == 1)?
+            .value
+            .as_str();
+        if speaker.is_empty() || speaker.len() > 256 || speaker.contains('\0') {
+            return None;
+        }
         let continuation = match tail {
             [] => None,
             [goto] if goto.r#type == 67 => {
@@ -82,9 +98,11 @@ impl ItemSpeech {
             _ => return None,
         };
         Some(Self {
+            draws: [draw.to_bits(), goto_draw.to_bits()],
             template: source.weenie_id,
             trigger,
             say,
+            speaker: speaker.to_owned(),
             continuation,
         })
     }
@@ -103,6 +121,10 @@ mod tests {
             last_modified: None,
             properties: Default::default(),
         };
+        item.properties.strings.push(bace_content::Property {
+            id: 1,
+            value: "Sword".into(),
+        });
         item.properties.emotes.push(Emote {
             category: 25,
             probability: 1.,
@@ -133,7 +155,12 @@ mod tests {
             }],
             ..Default::default()
         });
-        assert_eq!(pick(&item).unwrap().continuation, None);
+        let program = pick(&item).unwrap();
+        assert_eq!(program.continuation, None);
+        assert!(program.matches_source(&item));
+        item.properties.strings[0].value = "Changed".into();
+        assert!(!program.matches_source(&item));
+        item.properties.strings[0].value = "Sword".into();
         item.properties.emotes[1].actions[0].amount = Some(5);
         assert!(pick(&item).is_none());
         item.properties.emotes[1].actions[0] = EmoteAction {
@@ -144,6 +171,7 @@ mod tests {
         };
         assert!(pick(&item).is_none());
         item.properties.emotes[1].actions[0].delay = 0.;
+        assert!(!program.matches_source(&item));
         assert_eq!(
             pick(&item).unwrap().continuation,
             Some(ItemContinuation::Cast(2150))
