@@ -8,6 +8,7 @@ mod equipment_output;
 mod exchange;
 pub(super) mod output;
 mod physical;
+mod popups;
 mod registration;
 #[cfg(test)]
 mod tests;
@@ -145,6 +146,7 @@ impl InventoryLane {
 }
 
 pub(super) struct InventoryRuntime {
+    popups: BTreeMap<(Duration, u64), popups::Popup>,
     writing: Option<Box<books::Writing>>,
     exchange: exchange::Runtime,
     world: InventoryLane,
@@ -160,6 +162,7 @@ impl InventoryRuntime {
     pub(super) fn new() -> Self {
         Self {
             world: InventoryLane::default(),
+            popups: BTreeMap::new(),
             exchange: Default::default(),
             writing: None,
             equipment_lanes: Default::default(),
@@ -182,6 +185,7 @@ impl InventoryRuntime {
 
     pub(super) fn has_pending(&self) -> bool {
         self.carried.has_pending()
+            || !self.popups.is_empty()
             || self.exchange.active()
             || self.writing.is_some()
             || !self.equipment_queue.is_empty()
@@ -556,6 +560,7 @@ impl GameRuntime {
         });
     }
     pub(super) fn poll_inventory(&mut self) -> Result<(), String> {
+        self.poll_pickup_popups()?;
         let received = self.poll_inventory_outcomes();
         let world = self.with_inventory_lane(LaneOwner::World, Self::poll_inventory_lane);
         let carried = self.poll_carried_inventory();

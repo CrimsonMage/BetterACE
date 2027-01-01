@@ -138,6 +138,10 @@ impl GameRuntime {
         let key = pending.key;
         let binding = pending.binding;
         let mut limits = batch_limits(self.limits.message_bytes);
+        let popup = self.prepare_pickup_popup(completion, key);
+        if popup.is_some() && self.inventory.popups.len() >= self.limits.messages {
+            return Ok(());
+        }
         let broadcasts = self.committed_item_broadcasts(completion, pending.item, &mut limits)?;
         self.sessions
             .get(&key)
@@ -237,6 +241,9 @@ impl GameRuntime {
         };
         // Encoding validated the complete batch before advancing any counter.
         // Queue capacity was reserved above; no fallible work follows adoption.
+        if let Some((id, popup)) = popup {
+            self.inventory.popups.insert(id, popup);
+        }
         for id in removals {
             replica.item_properties.remove(&id);
         }

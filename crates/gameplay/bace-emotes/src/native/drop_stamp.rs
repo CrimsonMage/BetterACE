@@ -91,6 +91,42 @@ impl ItemQuestProgram {
     }
 }
 
+impl super::NativeProgram {
+    /// ACE OnPickup → PopUp. Mixed programs need a shared action timeline.
+    pub fn pickup_popup(source: &bace_content::WeenieV1) -> Option<(std::time::Duration, &str)> {
+        let mut rows = source.properties.emotes.iter().filter(|e| e.category == 10);
+        let row = rows.next()?;
+        if rows.next().is_some()
+            || row.probability != 1.
+            || row.quest.is_some()
+            || row.vendor_type.is_some()
+            || row.weenie_class_id.is_some()
+            || row.style.is_some()
+            || row.substyle.is_some()
+            || row.min_health.is_some()
+            || row.max_health.is_some()
+        {
+            return None;
+        }
+        let [action] = row.actions.as_slice() else {
+            return None;
+        };
+        let message = action.message.as_deref()?;
+        if action.r#type != 68
+            || !(0.0..=60.0).contains(&action.delay)
+            || message.is_empty()
+            || message.len() > 1024
+            || message.contains(['%', '\0'])
+        {
+            return None;
+        }
+        Some((
+            std::time::Duration::from_secs_f64(f64::from(action.delay)),
+            message,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

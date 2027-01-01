@@ -190,3 +190,121 @@ async fn memory_game_drop_stamps_once_alongside_the_persisted_ground_item() {
     verify(None).await;
     fixture.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "requires approved retail DATs and accepted world pack"]
+async fn academy_pickup_popup_follows_committed_placement_once() {
+    let path = PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = bace_storage_codec::load_manifest(&path, Default::default())
+        .unwrap()
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    let mut record = memory_game_item();
+    let mut item = bace_content_tools::decode(record.value.as_ref().unwrap()).unwrap();
+    for id in [12710, 13089, 13239, 13240, 13241, 29336, 12709] {
+        let PackLookup::Record(row) = generation.lookup(PackKey { namespace: 1, id }).unwrap()
+        else {
+            panic!("missing {id}")
+        };
+        let template = bace_content_tools::decode(row.bytes()).unwrap();
+        let popup = template
+            .properties
+            .emotes
+            .into_iter()
+            .find(|row| row.category == 10)
+            .unwrap();
+        assert_eq!(popup.actions.len(), 1);
+        assert_eq!(popup.actions[0].r#type, 68);
+        item.properties.emotes = vec![popup];
+    }
+    let expected = item.properties.emotes[0].actions[0]
+        .message
+        .clone()
+        .unwrap();
+    record.value = Some(bace_content_tools::compile_template(&item).unwrap());
+    let mut fixture = Box::pin(fixture_with_start_area(vec![record], 0)).await;
+    let key = fixture.key;
+    let actor = fixture.binding.actor;
+    let item = StarterInventory::load(&fixture.runtime, key).wand;
+    send(&mut fixture, 1, GameActionType::LoginComplete, &[]);
+    poll_until(&mut fixture.runtime, &mut fixture.client, |r, c| {
+        c.has_create(item, 0)
+            && r.visibility
+                .service
+                .test_accepted_view(actor)
+                .is_some_and(|v| v.grounded && !v.held)
+    })
+    .await;
+    send(
+        &mut fixture,
+        2,
+        GameActionType::DropItem,
+        &item.to_le_bytes(),
+    );
+    poll_until(&mut fixture.runtime, &mut fixture.client, |r, _| {
+        assert_eq!(r.inventory_failure(key), None);
+        r.saves().item_baseline(item).is_none()
+    })
+    .await;
+    let ready = std::time::Instant::now() + Duration::from_secs(2);
+    poll_until(&mut fixture.runtime, &mut fixture.client, |_, _| {
+        std::time::Instant::now() >= ready
+    })
+    .await;
+    let start = fixture.client.messages.len();
+    let payload = [
+        item.to_le_bytes(),
+        actor.0.to_le_bytes(),
+        0u32.to_le_bytes(),
+    ]
+    .concat();
+    send(
+        &mut fixture,
+        3,
+        GameActionType::PutItemInContainer,
+        &payload,
+    );
+    let placement = std::cell::Cell::new(None);
+    let received = std::cell::Cell::new(None);
+    tokio::time::timeout(
+        Duration::from_secs(35),
+        poll_until(&mut fixture.runtime, &mut fixture.client, |r, c| {
+            assert_eq!(r.inventory_failure(key), None);
+            let mut count = 0;
+            for message in &c.messages[start..] {
+                let Ok(event) = bace_wire::GameEventEnvelope::decode(&message.bytes, 4096) else {
+                    continue;
+                };
+                if event.event == GameEventType::InventoryPutObjInContainer
+                    && event.payload.starts_with(&item.to_le_bytes())
+                {
+                    placement.set(placement.get().or(Some(r.last_elapsed)));
+                }
+                if event.event == GameEventType::PopupString
+                    && event
+                        .payload
+                        .windows(expected.len())
+                        .any(|w| w == expected.as_bytes())
+                {
+                    assert!(placement.get().is_some());
+                    received.set(received.get().or(Some(r.last_elapsed)));
+                    count += 1;
+                }
+            }
+            assert!(count <= 1);
+            received
+                .get()
+                .is_some_and(|when| r.last_elapsed.saturating_sub(when) >= Duration::from_secs(1))
+        }),
+    )
+    .await
+    .expect("academy pickup delivered the delayed popup");
+    assert!(
+        received
+            .get()
+            .unwrap()
+            .saturating_sub(placement.get().unwrap())
+            >= Duration::from_millis(650)
+    );
+    fixture.shutdown().await;
+}
