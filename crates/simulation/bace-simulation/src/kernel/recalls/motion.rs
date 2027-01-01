@@ -175,6 +175,9 @@ impl Kernel {
             if let Some(binding) = self.recalls.pending_bindings.get_mut(&event.actor)
                 && event.token.owner == binding.motion_owner
             {
+                if binding.gem.is_some() && binding.completed == Some(false) {
+                    continue;
+                }
                 match event.event {
                     MotionExecutionEvent::Completed
                         if event.token.sequence == binding.action_sequence =>

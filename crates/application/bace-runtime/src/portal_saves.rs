@@ -72,6 +72,25 @@ pub fn freeze_portal_service(
     {
         return Err(invalid());
     }
+    if let PortalServiceOrigin::FacilityHub { item, revision } = ticket.origin {
+        if players.len() != 1
+            || item.0 == 0
+            || item == ticket.actor
+            || revision == 0
+            || ticket.cast_actor != ticket.actor
+            || !matches!(ticket.mana,Some(mana) if mana.actor==ticket.actor && mana.before==mana.after)
+            || !matches!(&ticket.effect, PortalServiceEffect::Teleport(targets)
+                if targets.len()==1 && targets[0].actor==ticket.actor)
+            || ticket
+                .gem
+                .as_ref()
+                .is_none_or(|gem| gem.cooldown().caster != item.0)
+        {
+            return Err(invalid());
+        }
+    } else if ticket.gem.is_some() {
+        return Err(invalid());
+    }
     let mut seen = BTreeSet::new();
     let mut snapshots = Vec::with_capacity(players.len());
     let mut frozen = Vec::with_capacity(players.len());
@@ -97,7 +116,34 @@ pub fn freeze_portal_service(
         {
             return Err(invalid());
         }
-        let mut next = input.saved.clone();
+        // UnlimitedUse leaves the source untouched. The first quest stamp (or
+        // its unchanged before-image), cooldown and landing advance one revision.
+        let mut next = if let Some(gem) = &ticket.gem {
+            let mut player = crate::npc_persistence::freeze_player_effect(
+                input.saved,
+                &bace_simulation::NpcEffect::Quest {
+                    actor: ticket.actor,
+                    aggregate: Some(bace_simulation::NpcAggregateFence {
+                        before_revision: *before,
+                        after_revision: *after,
+                    }),
+                    change: gem.quest().clone(),
+                },
+            )?;
+            let cooldown = crate::enchantment_saves::freeze_enchantment(gem.cooldown())
+                .map_err(|_| invalid())?;
+            if player
+                .enchantments
+                .iter()
+                .any(|e| e.spell_id == cooldown.spell_id)
+            {
+                return Err(invalid());
+            }
+            player.enchantments.push(cooldown);
+            player
+        } else {
+            input.saved.clone()
+        };
         if let Some(mana) = ticket.mana.filter(|m| m.actor.0 == id) {
             apply_vital(&mut next, mana)?;
         }

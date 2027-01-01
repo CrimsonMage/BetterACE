@@ -17,6 +17,7 @@ mod comparison;
 #[path = "entered/door_switches.rs"]
 mod door_switches;
 mod exchange;
+mod facility_hub;
 mod flight;
 #[path = "entered/healing.rs"]
 mod healing;

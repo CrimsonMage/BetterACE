@@ -24,6 +24,7 @@ fn original_ace_portal_flags_and_conditional_broadcasts() {
 #[test]
 fn output_view_order_and_capacity_are_checked_before_canonical_projection() {
     let view = bace_simulation::PortalAcceptedView {
+        restored_mode: None,
         actor: EntityId(1),
         position: bace_interactions::PortalPosition {
             cell: 1,
@@ -49,6 +50,7 @@ fn link_ticket(operation: u64, actor: EntityId, slot: u16) -> bace_simulation::P
         rotation: [1., 0., 0., 0.],
     };
     bace_simulation::PortalServiceTicket {
+        gem: None,
         origin: bace_simulation::PortalServiceOrigin::Spell,
         operation,
         cast: operation + 100,

@@ -28,7 +28,7 @@ in the selected set can finish. “Partial” identifies a narrower path.
 | 4 | Portal | 61 | Partial in `kernel/portals/traversal.rs`. Distinct from category 7 on the same portal. |
 | 5 | HeartBeat | 14,233 | Routed in `npc/pulse.rs`, with motion, interval and idle checks. Includes 25 pet sets and 59 vendor sets. |
 | 6 | Give | 10,259 | Routed by `npc/handin.rs` and `kernel/npc/handin.rs` on a matching gift |
-| 7 | Use | 3,358 | Partial. NPC approach, door prompts, [item use](item-use-triggers.md), [gem signals](signal-gems.md) and hidden hooks follow object-specific paths. |
+| 7 | Use | 3,358 | Partial. NPC approach, door prompts, [item use](item-use-triggers.md), [gem signals](signal-gems.md), [Facility Hub gem](facility-hub-gem.md) and hidden hooks follow object-specific paths. |
 | 8 | Activation | 187 | Partial. [Compound responses](compound-emotes.md) require admitted targets and supported response flags. |
 | 9 | Generation | 754 | Partial for newly generated creatures through both `kernel/generator_npc_staging.rs` and `kernel/generator_scripts.rs`. Type 10 accounts for 532 sets. Other types account for 222. |
 | 10 | PickUp | 50 | [Committed acquisition](interaction-emotes.md) covers private broadcasts, flag edits, seven Academy popups and the eight Color Puzzle choices. Direct ground wield runs Wield before PickUp. External container wield remains unsupported. |

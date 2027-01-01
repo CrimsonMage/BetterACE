@@ -159,8 +159,8 @@ pub use npc::NpcInvocationCheckpoint;
 pub use npc::NpcAggregateFence;
 
 pub use kernel::{
-    PortalAcceptedView, PortalServiceEffect, PortalServiceEvent, PortalServiceOrigin,
-    PortalServiceReceipt, PortalServiceTicket,
+    PortalAcceptedView, PortalGemReceipt, PortalServiceEffect, PortalServiceEvent,
+    PortalServiceOrigin, PortalServiceReceipt, PortalServiceTicket,
 };
 
 mod player_world;
@@ -192,8 +192,8 @@ pub use staff::StaffState;
 
 mod recalls;
 pub use recalls::{
-    PreparedBindingObject, PreparedDwellingRecall, PreparedRecallHouse, PreparedRecallLocations,
-    RecallCommand, RecallEvent,
+    FacilityHubError, PreparedBindingObject, PreparedDwellingRecall, PreparedFacilityHubGem,
+    PreparedRecallHouse, PreparedRecallLocations, RecallCommand, RecallEvent,
 };
 mod allegiances;
 mod fellowships;

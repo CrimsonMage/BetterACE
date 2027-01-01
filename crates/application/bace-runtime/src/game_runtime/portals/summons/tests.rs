@@ -147,6 +147,7 @@ async fn summoned_gateway_create_and_lifetime_removal_wait_for_observer_receipts
         rotation: [1., 0., 0., 0.],
     };
     let ticket = PortalServiceTicket {
+        gem: None,
         origin: bace_simulation::PortalServiceOrigin::Spell,
         operation,
         cast: 78,

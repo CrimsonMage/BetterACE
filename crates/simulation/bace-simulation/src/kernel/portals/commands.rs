@@ -152,6 +152,7 @@ impl Kernel {
         self.portals.awaiting.insert(
             actor,
             PortalCompletion {
+                gem_stance: None,
                 operation,
                 epoch,
                 from_portal: false,

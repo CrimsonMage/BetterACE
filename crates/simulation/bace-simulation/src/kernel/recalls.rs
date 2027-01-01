@@ -1,5 +1,6 @@
 mod bindings;
 mod die;
+mod facility_hub;
 mod motion;
 mod pk;
 use super::*;
@@ -262,6 +263,25 @@ impl Kernel {
                         .events
                         .push_back(RecallEvent::Rejected { context, error });
                 }
+                Ok(())
+            }
+            RecallCommand::UseFacilityHub {
+                context,
+                object,
+                before_revision,
+                animation_seconds,
+                style,
+                motion,
+                gem,
+            } => {
+                self.start_facility_hub(
+                    context,
+                    object,
+                    before_revision,
+                    animation_seconds,
+                    (style, motion),
+                    gem,
+                );
                 Ok(())
             }
             RecallCommand::UseBinding {

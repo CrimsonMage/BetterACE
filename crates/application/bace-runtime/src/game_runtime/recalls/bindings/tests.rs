@@ -516,6 +516,9 @@ async fn native_entered_lifestone_use_keeps_stone_stationary_and_commits_sanctua
         .pending
         .get(&fixture.key)
         .map(|p| match &p.phase {
+            BindingPhase::GemPrepare => "GemPrepare",
+            BindingPhase::GemPreparing => "GemPreparing",
+            BindingPhase::GemRegion => "GemRegion",
             BindingPhase::Capture => "Capture",
             BindingPhase::Capturing(_) => "Capturing",
             BindingPhase::Captured(..) => "Captured",
@@ -668,4 +671,38 @@ async fn native_entered_lifestone_use_keeps_stone_stationary_and_commits_sanctua
         stamina_after
     );
     fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn facility_hub_rejection_retains_one_private_result_through_backpressure() {
+    let (_cluster, _dir, mut runtime, key, _, _) = admitted_binding().await;
+    let p = runtime.recalls.bindings.pending.get_mut(&key).unwrap();
+    p.gem = Some(facility_hub::Source {
+        revision: 1,
+        program: None,
+    });
+    p.phase = BindingPhase::Submitted;
+    runtime.recalls.event = Some(RecallEvent::FacilityHubResult {
+        context: p.context,
+        result: Err(bace_simulation::FacilityHubError::Level),
+    });
+    let room = runtime.limits.messages;
+    runtime.limits.messages = 0;
+    runtime.project_recall_output().unwrap();
+    assert!(runtime.recalls.event.is_some());
+    assert!(runtime.recalls.bindings.pending.contains_key(&key));
+    assert!(runtime.network_output.is_empty());
+    runtime.limits.messages = room;
+    runtime.project_recall_output().unwrap();
+    runtime.project_recall_output().unwrap();
+    let Some(NetworkCommand::SendOrderedBatch { key: to, messages }) =
+        runtime.network_output.pop_front()
+    else {
+        panic!("missing retained rejection")
+    };
+    assert_eq!(to, key);
+    assert_eq!(messages.len(), 2);
+    assert!(runtime.network_output.is_empty());
+    assert!(runtime.pending_reward_observers().is_none());
+    assert!(!runtime.recalls.bindings.pending.contains_key(&key));
 }

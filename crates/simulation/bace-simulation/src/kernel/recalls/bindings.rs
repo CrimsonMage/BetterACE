@@ -190,6 +190,25 @@ impl Kernel {
             }
         }
         let motion = motion.ok_or(RecallError::MissingAssets)?;
+        self.begin_sanctuary_action(
+            context,
+            object,
+            animation_seconds,
+            (style, motion),
+            lite,
+            None,
+        )
+    }
+
+    pub(super) fn begin_sanctuary_action(
+        &mut self,
+        context: ActionContext,
+        object: EntityId,
+        animation_seconds: f64,
+        (style, motion): crate::recalls::PreparedRecallChains,
+        lite: bool,
+        gem: Option<crate::recalls::PendingGem>,
+    ) -> Result<(), RecallError> {
         let delay =
             bace_interactions::recall_delay_ticks(RecallKind::Lifestone, animation_seconds)?;
         let due = self.tick.checked_add(delay).ok_or(RecallError::Invalid)?;
@@ -216,6 +235,7 @@ impl Kernel {
         self.recalls.pending_bindings.insert(
             context.actor,
             PendingBinding {
+                gem,
                 context,
                 object,
                 due,
@@ -297,22 +317,30 @@ impl Kernel {
     }
     pub(super) fn step_bindings(&mut self) {
         self.recalls.scratch.clear();
-        self.recalls.scratch.extend(
-            self.recalls
-                .pending_bindings
-                .iter()
-                .filter_map(|(&id, p)| {
-                    (p.due <= self.tick
-                        || p.completed == Some(false)
-                        || p.action_started && !p.action_announced
-                        || !self
-                            .world
-                            .actor_state(id)
-                            .is_ok_and(|(_, state)| state.epoch() == p.start_epoch))
-                    .then_some(id)
+        // Interruptions are edge-triggered. Even when delivery is saturated,
+        // latch movement for every pending gem before the next controls arrive.
+        for (&id, p) in &mut self.recalls.pending_bindings {
+            if p.gem.is_some()
+                && self.world.body(id).is_ok_and(|body| {
+                    body.has_manual_translation()
+                        || body.jump_pending()
+                        || !body.accepted().grounded()
                 })
-                .take(32),
-        );
+            {
+                p.completed = Some(false);
+            }
+            if self.recalls.scratch.len() < 32
+                && (p.due <= self.tick
+                    || p.completed == Some(false)
+                    || p.action_started && !p.action_announced
+                    || !self
+                        .world
+                        .actor_state(id)
+                        .is_ok_and(|(_, state)| state.epoch() == p.start_epoch))
+            {
+                self.recalls.scratch.push(id);
+            }
+        }
         for i in 0..self.recalls.scratch.len() {
             if self.recalls.events.len() >= self.recalls.capacity {
                 break;
@@ -321,7 +349,12 @@ impl Kernel {
             let p = &self.recalls.pending_bindings[&actor];
             let (context, object, action_ready) =
                 (p.context, p.object, p.action_started && !p.action_announced);
-            if action_ready {
+            let cancelled = p.completed == Some(false)
+                || !self
+                    .world
+                    .actor_state(actor)
+                    .is_ok_and(|(_, state)| state.epoch() == p.start_epoch);
+            if action_ready && !(cancelled && p.gem.is_some()) {
                 self.recalls
                     .events
                     .push_back(RecallEvent::BindingActionStarted { context, object });
@@ -335,15 +368,14 @@ impl Kernel {
                 }
             }
             let p = &self.recalls.pending_bindings[&actor];
-            let cancelled = p.completed == Some(false)
-                || !self
-                    .world
-                    .actor_state(actor)
-                    .is_ok_and(|(_, state)| state.epoch() == p.start_epoch);
             if !cancelled && p.due > self.tick {
                 continue;
             }
             let pk = p.pk;
+            let gem = p.gem;
+            if !cancelled && gem.is_some() && p.completed != Some(true) {
+                continue;
+            }
             if !cancelled
                 && pk == Some(bace_interactions::bindings::PkResponse::EnteredLite)
                 && p.completed != Some(true)
@@ -357,6 +389,15 @@ impl Kernel {
                 self.recalls
                     .events
                     .push_back(RecallEvent::Cancelled { context });
+                self.recalls.pending_bindings.remove(&actor);
+                continue;
+            }
+            if let Some(pending) = gem {
+                let result =
+                    self.finish_facility_hub(context, object, pending.program, pending.start);
+                self.recalls
+                    .events
+                    .push_back(RecallEvent::FacilityHubResult { context, result });
                 self.recalls.pending_bindings.remove(&actor);
                 continue;
             }

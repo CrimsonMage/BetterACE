@@ -8,6 +8,7 @@ fn pending() -> (PortalRuntime, PortalDisconnectHandoff) {
         session: bace_gameplay_api::SessionId(11),
     };
     let view = bace_simulation::PortalAcceptedView {
+        restored_mode: None,
         actor: binding.actor,
         position: bace_interactions::PortalPosition {
             cell: 0x1234_0001,

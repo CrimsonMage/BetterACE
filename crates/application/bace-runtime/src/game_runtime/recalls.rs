@@ -152,10 +152,13 @@ impl GameRuntime {
         let Some(key) = self.recalls.regions.remove(&correlation) else {
             return false;
         };
-        if let Err(e) = result
-            && let Some(p) = self.recalls.pending.get_mut(&key)
-        {
-            p.phase = Phase::Failed(format!("recall region request: {e:?}"));
+        if let Err(e) = result {
+            let reason = format!("recall region request: {e:?}");
+            if !self.recalls.bindings.gem_region_failed(key, &reason)
+                && let Some(p) = self.recalls.pending.get_mut(&key)
+            {
+                p.phase = Phase::Failed(reason);
+            }
         }
         true
     }

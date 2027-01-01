@@ -160,6 +160,21 @@ impl GameRuntime {
                         if !self.project_travel_result(*binding, Some(error), false)? {
                             break;
                         }
+                    } else if matches!(
+                        completion.work.ticket.origin,
+                        bace_simulation::PortalServiceOrigin::FacilityHub { .. }
+                    ) {
+                        let [binding] = completion.work.bindings.as_slice() else {
+                            return Err("portal gem completion binding count".into());
+                        };
+                        let result = if committed && !aborted {
+                            Ok(())
+                        } else {
+                            Err(bace_simulation::FacilityHubError::Invalid)
+                        };
+                        if !self.publish_hub_result(*binding, result)? {
+                            break;
+                        }
                     } else if let bace_simulation::PortalServiceOrigin::Traversal {
                         explicit_use,
                         ..
@@ -325,7 +340,31 @@ impl GameRuntime {
                 },
             )
             .map_err(|e| format!("portal projection: {e:?}"))?;
-            if phase == PortalPhase::Materialize
+            if phase == PortalPhase::Hide
+                && self.portals.tickets.get(&operation).is_some_and(|ticket| {
+                    matches!(
+                        ticket.origin,
+                        bace_simulation::PortalServiceOrigin::FacilityHub { .. }
+                    )
+                })
+            {
+                // ACE WorldObject_Magic.DoSpellEffects broadcasts the gem's
+                // target effect before the queued DoPreTeleportHide. Spell
+                // 5175 starts with a copper scarab (SpellFormula.Scale 0.4).
+                let effect = bace_replication::ReplicationMessage {
+                    queue: 10,
+                    bytes: bace_wire::CombatEffect::Script {
+                        object_id: view.actor.0,
+                        script_id: 16,
+                        speed: 0.4,
+                    }
+                    .encode(4096, self.limits.message_bytes)
+                    .map_err(|e| e.to_string())?,
+                };
+                batch.owner.messages.insert(0, effect.clone());
+                batch.observers.insert(0, effect);
+            }
+            let private_update = if phase == PortalPhase::Materialize
                 && operation == 0
                 && self.portals.initial_materialized.get(&key) != Some(&binding)
                 && !self.assets.policy.require_spell_components
@@ -333,14 +372,24 @@ impl GameRuntime {
                 // Pinned ACE guards this first-entry override with
                 // FirstEnterWorldDone in GameActionLoginComplete. Keep it in
                 // the materialization's reliable owner batch once per session.
+                Some(P::PrivateProperty {
+                    property: 68,
+                    value: bace_wire::PropertyValue::Bool(false),
+                })
+            } else if phase == PortalPhase::Materialize && operation != 0 {
+                view.restored_mode.map(|mode| P::PrivateProperty {
+                    property: 40,
+                    value: bace_wire::PropertyValue::Int(mode as i32),
+                })
+            } else {
+                None
+            };
+            if let Some(update) = private_update {
                 let override_batch = r
                     .events
                     .project_inventory_with_actor(
                         r.binding,
-                        &[P::PrivateProperty {
-                            property: 68,
-                            value: bace_wire::PropertyValue::Bool(false),
-                        }],
+                        &[update],
                         &mut r.item_properties,
                         Some(&mut r.properties),
                         bace_wire::ObjectCodecLimits {
@@ -358,7 +407,7 @@ impl GameRuntime {
                             max_string_bytes: 4096,
                         },
                     )
-                    .map_err(|e| format!("initial portal override: {e:?}"))?;
+                    .map_err(|e| format!("private portal update: {e:?}"))?;
                 batch.owner.messages.extend(override_batch.messages);
             }
             let reset = batch.reset_visibility;

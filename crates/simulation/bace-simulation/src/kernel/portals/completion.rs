@@ -240,6 +240,14 @@ impl Kernel {
                 self.portals.pending.insert(operation, pending);
                 continue;
             }
+            // A matching commit covers the quest, cooldown and position. Delay
+            // application if the registry output queue cannot accept the change.
+            if let Some(gem) = pending.ticket.gem.as_ref()
+                && !self.can_adopt_portal_gem_receipt(pending.ticket.actor, gem)
+            {
+                self.portals.pending.insert(operation, pending);
+                continue;
+            }
             let notice_result = match (&pending.ticket.origin, &pending.ticket.effect) {
                 (PortalServiceOrigin::Staff(issuer), PortalServiceEffect::Teleport(moves)) => {
                     moves.first().map(|m| self.staff_travel_notices(*issuer, m))
@@ -479,6 +487,11 @@ impl Kernel {
                 return;
             }
         }
+        // Death after durable acceptance cancels travel, not the committed
+        // stamp or cooldown. The extra dirty revision below reconciles the pose.
+        if let Some(gem) = pending.ticket.gem.take() {
+            self.adopt_portal_gem_receipt(pending.ticket.actor, *gem);
+        }
         self.characters
             .release_portal(operation, &pending.ticket.participants);
         let success_teleport =
@@ -501,6 +514,7 @@ impl Kernel {
                         self.portals.awaiting.insert(
                             movement.actor,
                             PortalCompletion {
+                                gem_stance: pending.gem_stance,
                                 operation,
                                 epoch: state.epoch(),
                                 from_portal,
@@ -665,7 +679,13 @@ impl Kernel {
                 continue;
             }
             if self.world.finish_portal_transit(actor, operation).is_ok() {
-                self.portals.awaiting.remove(&actor);
+                let stance = self
+                    .portals
+                    .awaiting
+                    .remove(&actor)
+                    .and_then(|p| p.gem_stance);
+                let mut view = self.accepted_portal_view(actor);
+                view.restored_mode = stance.and_then(|stance| self.restore_gem_stance(stance));
                 if from_portal {
                     self.portals.last_crossing.insert(actor, self.tick);
                 }
@@ -674,7 +694,7 @@ impl Kernel {
                     .push_back(PortalServiceEvent::Materialized {
                         operation,
                         actor,
-                        view: self.accepted_portal_view(actor),
+                        view,
                     });
             }
         }

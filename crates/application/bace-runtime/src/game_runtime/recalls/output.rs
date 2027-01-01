@@ -22,12 +22,13 @@ impl GameRuntime {
                 continue;
             }
             if self.recalls.bindings.matches_event(&event) {
-                if self.recalls.bindings.is_pk_event(&event) {
-                    if !self.project_pk_binding_event(&event)? {
-                        break;
-                    }
+                let projected = if self.recalls.bindings.is_pk_event(&event) {
+                    self.project_pk_binding_event(&event)?
                 } else {
-                    self.project_binding_event(event)?;
+                    self.project_binding_event(event)?
+                };
+                if !projected {
+                    break;
                 }
                 self.recalls.event = None;
                 continue;

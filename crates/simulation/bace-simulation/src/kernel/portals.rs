@@ -1,6 +1,8 @@
 //! Portal services own links and bounded durable proposals; World alone owns the
 //! stationary portal bodies and accepted destination changes.
 mod commands;
+mod gem_receipt;
+pub use gem_receipt::PortalGemReceipt;
 mod completion;
 mod preparation;
 mod traversal;
@@ -34,6 +36,10 @@ pub enum PortalServiceEffect {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PortalServiceOrigin {
+    FacilityHub {
+        item: EntityId,
+        revision: u64,
+    },
     HouseBoot(ActionContext),
     Staff(ActionContext),
     StaffMove {
@@ -62,6 +68,7 @@ pub enum PortalServiceOrigin {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PortalServiceTicket {
     pub origin: PortalServiceOrigin,
+    pub gem: Option<Box<PortalGemReceipt>>,
     pub operation: u64,
     pub cast: u64,
     pub actor: EntityId,
@@ -179,6 +186,7 @@ impl PortalServices {
 }
 
 struct PortalCompletion {
+    gem_stance: Option<crate::recalls::GemStance>,
     operation: u64,
     epoch: u16,
     from_portal: bool,
@@ -186,6 +194,7 @@ struct PortalCompletion {
     destination_ready: bool,
 }
 struct PendingPortalService {
+    gem_stance: Option<crate::recalls::GemStance>,
     /// Created only by an accepted authored traversal. Rejection or death cancels it.
     on_portal: Option<crate::npc::NativeInvocation>,
     ticket: PortalServiceTicket,
@@ -201,6 +210,7 @@ struct PendingPortalService {
 /// Output must never substitute a later read of the moving actor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PortalAcceptedView {
+    pub restored_mode: Option<u32>,
     pub actor: EntityId,
     pub position: PortalPosition,
     pub velocity: [f32; 3],
@@ -259,6 +269,7 @@ impl Kernel {
             .expect("accepted portal actor");
         let velocity = state.velocity();
         PortalAcceptedView {
+            restored_mode: None,
             actor,
             position: self
                 .accepted_portal_position(actor)

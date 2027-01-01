@@ -522,8 +522,8 @@ mod npc_services;
 
 mod portals;
 pub use portals::{
-    PortalAcceptedView, PortalServiceEffect, PortalServiceEvent, PortalServiceOrigin,
-    PortalServiceReceipt, PortalServiceTicket,
+    PortalAcceptedView, PortalGemReceipt, PortalServiceEffect, PortalServiceEvent,
+    PortalServiceOrigin, PortalServiceReceipt, PortalServiceTicket,
 };
 
 mod player_world;

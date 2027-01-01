@@ -9,9 +9,13 @@ use bace_replication::{BatchLimits, InventoryProjection as P};
 use bace_types::EntityId;
 use bace_wire::{GameActionEnvelope, InventoryAction, InventoryRequest};
 
+mod facility_hub;
 mod pk;
 
 enum BindingPhase {
+    GemPrepare,
+    GemPreparing,
+    GemRegion,
     Capture,
     Capturing(u64),
     Captured(Arc<bace_simulation::PlayerReadSnapshot>, u64),
@@ -33,13 +37,16 @@ pub(super) struct BindingPending {
     name: String,
     binding: CharacterBinding,
     object: EntityId,
+    /// The gem and lifestone share a DAT Sanctuary motion only.
     kind: BindingKind,
+    gem: Option<facility_hub::Source>,
     phase: BindingPhase,
     prepared: Option<BindingPrepared>,
     staged: Option<(u64, bool, Arc<str>, Option<u32>)>,
     cancelling: bool,
 }
 pub(super) struct BindingRuntime {
+    gem_job: Option<facility_hub::Preparation>,
     pub(super) pending: BTreeMap<SessionKey, BindingPending>,
     objects: BTreeMap<EntityId, BindingKind>,
     unmatched: Option<BindingMotionPreparationCompletion>,
@@ -50,6 +57,7 @@ impl BindingRuntime {
     pub(super) fn new() -> Self {
         Self {
             pending: BTreeMap::new(),
+            gem_job: None,
             objects: BTreeMap::new(),
             unmatched: None,
             completions: BTreeMap::new(),
@@ -57,7 +65,10 @@ impl BindingRuntime {
         }
     }
     pub(super) fn has_pending(&self) -> bool {
-        !self.pending.is_empty() || self.unmatched.is_some() || !self.completions.is_empty()
+        !self.pending.is_empty()
+            || self.gem_job.is_some()
+            || self.unmatched.is_some()
+            || !self.completions.is_empty()
     }
     pub(super) fn output_pending(&self) -> bool {
         self.pending.values().any(|p| {
@@ -99,6 +110,7 @@ impl BindingRuntime {
             RecallEvent::AltarMotion { .. }
                 | RecallEvent::PkFinished { .. }
                 | RecallEvent::BindingStarted { .. }
+                | RecallEvent::FacilityHubResult { .. }
                 | RecallEvent::BindingActionStarted { .. }
                 | RecallEvent::BindingStaged { .. }
         ) {
@@ -180,7 +192,7 @@ impl GameRuntime {
         let Some(p) = self.recalls.bindings.pending.get_mut(&key) else {
             return false;
         };
-        if !matches!(p.phase, BindingPhase::Failed(_)) {
+        if p.gem.is_some() || !matches!(p.phase, BindingPhase::Failed(_)) {
             return false;
         }
         p.phase = BindingPhase::Capture;
@@ -268,38 +280,53 @@ impl GameRuntime {
         };
         // ACE GameActionEnterPkLite (0x028F) reads no payload. Never use a
         // client-supplied target or interpret a malformed suffix as an altar.
-        let (object, kind) = if envelope.action == bace_wire::opcode::GameActionType::EnterPkLite {
-            if !envelope.payload.is_empty() {
-                return Ok(ProgressionIngress::Accepted);
-            }
-            (binding.actor, BindingKind::PkLite)
-        } else {
-            if envelope.action != bace_wire::opcode::GameActionType::Use {
-                return Ok(ProgressionIngress::Unsupported);
-            }
-            let request = InventoryRequest::decode(
-                envelope.action,
-                envelope.payload,
-                self.limits.message_bytes,
-                0,
-            )
-            .map_err(|error| format!("binding Use: {error:?}"))?;
-            let InventoryAction::Use(raw) = request.action else {
-                return Ok(ProgressionIngress::Unsupported);
-            };
-            let object = EntityId(raw);
-            let Some(&kind) = self.recalls.bindings.objects.get(&object) else {
-                if self
-                    .world
-                    .as_ref()
-                    .is_some_and(|world| world.regions.binding_notice_pending(object))
-                {
-                    return Ok(ProgressionIngress::Blocked);
+        let (object, kind, gem) =
+            if envelope.action == bace_wire::opcode::GameActionType::EnterPkLite {
+                if !envelope.payload.is_empty() {
+                    return Ok(ProgressionIngress::Accepted);
                 }
-                return Ok(ProgressionIngress::Unsupported);
+                (binding.actor, BindingKind::PkLite, None)
+            } else {
+                if envelope.action != bace_wire::opcode::GameActionType::Use {
+                    return Ok(ProgressionIngress::Unsupported);
+                }
+                let request = InventoryRequest::decode(
+                    envelope.action,
+                    envelope.payload,
+                    self.limits.message_bytes,
+                    0,
+                )
+                .map_err(|error| format!("binding Use: {error:?}"))?;
+                let InventoryAction::Use(raw) = request.action else {
+                    return Ok(ProgressionIngress::Unsupported);
+                };
+                let object = EntityId(raw);
+                if let Some(item) = self
+                    .online_saves
+                    .inventory_baseline(binding.actor.0, raw)
+                    .filter(|item| item.entity.state.weenie_id == 49563)
+                {
+                    (
+                        object,
+                        BindingKind::Lifestone,
+                        Some(facility_hub::Source {
+                            revision: item.entity.mutation_revision,
+                            program: None,
+                        }),
+                    )
+                } else if let Some(&kind) = self.recalls.bindings.objects.get(&object) {
+                    (object, kind, None)
+                } else {
+                    if self
+                        .world
+                        .as_ref()
+                        .is_some_and(|world| world.regions.binding_notice_pending(object))
+                    {
+                        return Ok(ProgressionIngress::Blocked);
+                    }
+                    return Ok(ProgressionIngress::Unsupported);
+                }
             };
-            (object, kind)
-        };
         if binding.account != session.account.id || binding.session.0 != key.generation {
             return Err("binding authenticated owner mismatch".into());
         }
@@ -322,11 +349,14 @@ impl GameRuntime {
                 binding,
                 object,
                 kind,
-                phase: if kind == BindingKind::PkAltar {
+                phase: if gem.is_some() {
+                    BindingPhase::GemPrepare
+                } else if kind == BindingKind::PkAltar {
                     BindingPhase::Ready
                 } else {
                     BindingPhase::Capture
                 },
+                gem,
                 prepared: None,
                 staged: None,
                 cancelling: false,
@@ -335,6 +365,7 @@ impl GameRuntime {
         Ok(ProgressionIngress::Accepted)
     }
     pub(super) fn poll_bindings(&mut self) -> Result<(), String> {
+        self.recalls.bindings.receive_gem()?;
         self.recalls
             .bindings
             .failures
@@ -355,7 +386,9 @@ impl GameRuntime {
                 let phase = &self.recalls.bindings.pending[&key].phase;
                 if matches!(
                     phase,
-                    BindingPhase::Capture
+                    BindingPhase::GemPrepare
+                        | BindingPhase::GemRegion
+                        | BindingPhase::Capture
                         | BindingPhase::Captured(..)
                         | BindingPhase::Ready
                         | BindingPhase::Failed(_)
@@ -388,7 +421,17 @@ impl GameRuntime {
                 }
                 continue;
             }
-            self.advance_binding(key)?;
+            let p = &self.recalls.bindings.pending[&key];
+            if p.gem.is_some()
+                && matches!(
+                    p.phase,
+                    BindingPhase::GemPrepare | BindingPhase::GemRegion | BindingPhase::Failed(_)
+                )
+            {
+                self.advance_hub_gem(key)?;
+            } else {
+                self.advance_binding(key)?;
+            }
         }
         self.project_completed_bindings()?;
         Ok(())
@@ -453,14 +496,26 @@ impl GameRuntime {
                     })
                 } else {
                     let prepared = p.prepared.as_ref().ok_or("binding motion missing")?;
-                    Command::Recall(RecallCommand::UseBinding {
-                        context: p.context,
-                        object: p.object,
-                        before_revision: prepared.revision,
-                        animation_seconds: prepared.seconds,
-                        style: prepared.style.clone(),
-                        motion: prepared.motion.clone(),
-                    })
+                    if let Some(source) = p.gem.as_ref() {
+                        Command::Recall(RecallCommand::UseFacilityHub {
+                            context: p.context,
+                            object: p.object,
+                            before_revision: prepared.revision,
+                            animation_seconds: prepared.seconds,
+                            style: prepared.style.clone(),
+                            motion: prepared.motion.clone(),
+                            gem: source.program.ok_or("missing prepared Facility Hub gem")?,
+                        })
+                    } else {
+                        Command::Recall(RecallCommand::UseBinding {
+                            context: p.context,
+                            object: p.object,
+                            before_revision: prepared.revision,
+                            animation_seconds: prepared.seconds,
+                            style: prepared.style.clone(),
+                            motion: prepared.motion.clone(),
+                        })
+                    }
                 };
                 match self.simulation.input().try_submit(command) {
                     Ok(()) => p.phase = BindingPhase::Submitted,
@@ -479,10 +534,11 @@ impl GameRuntime {
             .get(&key)
             .is_none_or(|s| s.terminated || s.disconnected)
     }
-    pub(super) fn project_binding_event(&mut self, event: RecallEvent) -> Result<(), String> {
+    pub(super) fn project_binding_event(&mut self, event: RecallEvent) -> Result<bool, String> {
         let context = match &event {
             RecallEvent::Retry { context }
             | RecallEvent::BindingStarted { context, .. }
+            | RecallEvent::FacilityHubResult { context, .. }
             | RecallEvent::BindingActionStarted { context, .. }
             | RecallEvent::BindingStaged { context, .. }
             | RecallEvent::Rejected { context, .. }
@@ -514,7 +570,7 @@ impl GameRuntime {
                 }
                 if closing {
                     self.recalls.bindings.pending.remove(&key);
-                    return Ok(());
+                    return Ok(true);
                 }
                 let p = self
                     .recalls
@@ -524,14 +580,20 @@ impl GameRuntime {
                     .expect("matched binding");
                 p.phase = BindingPhase::Capture;
                 p.prepared = None;
-                return Ok(());
+                return Ok(true);
             }
             RecallEvent::BindingStarted { object, .. } => {
                 if *object != p.object || !matches!(p.phase, BindingPhase::Submitted) {
                     return Err("binding start identity".into());
                 }
                 action_started = p.prepared.as_ref().is_some_and(|v| v.style.is_none());
-                if action_started && p.kind == BindingKind::Lifestone {
+                if !action_started && p.gem.is_some() {
+                    steps.push(P::PrivateProperty {
+                        property: 40,
+                        value: bace_wire::PropertyValue::Int(1),
+                    });
+                }
+                if action_started && p.kind == BindingKind::Lifestone && p.gem.is_none() {
                     steps.push(P::Effect(bace_wire::CombatEffect::Sound {
                         object_id: context.actor.0,
                         sound_id: 0x51,
@@ -547,7 +609,7 @@ impl GameRuntime {
                 {
                     return Err("binding delayed action identity".into());
                 }
-                if p.kind == BindingKind::Lifestone {
+                if p.kind == BindingKind::Lifestone && p.gem.is_none() {
                     steps.push(P::Effect(bace_wire::CombatEffect::Sound {
                         object_id: context.actor.0,
                         sound_id: 0x51,
@@ -580,12 +642,12 @@ impl GameRuntime {
                     .expect("matched binding");
                 p.staged = Some((*operation, *allegiance, use_message.clone(), *stamina_after));
                 p.phase = BindingPhase::Staged;
-                return Ok(());
+                return Ok(true);
             }
             RecallEvent::Rejected { error, .. } => {
                 if *error == RecallError::Stale || closing {
                     self.recalls.bindings.pending.remove(&key);
-                    return Ok(());
+                    return Ok(true);
                 }
                 let code = match error {
                     RecallError::NoAllegiance => 0x414,
@@ -600,7 +662,19 @@ impl GameRuntime {
                 steps.push(P::Simple(bace_wire::SimpleGameEvent::WeenieError(code)));
                 terminal = true;
             }
-            RecallEvent::Cancelled { .. } => terminal = true,
+            RecallEvent::FacilityHubResult { result, .. } if p.gem.is_some() => {
+                // The portal receipt owns successful travel output.
+                if result.is_err() {
+                    steps.extend(facility_hub::result_steps(*result));
+                }
+                terminal = true;
+            }
+            RecallEvent::Cancelled { .. } => {
+                if p.gem.is_some() {
+                    steps.push(P::Simple(bace_wire::SimpleGameEvent::UseDone(0)));
+                }
+                terminal = true;
+            }
             _ => unreachable!(),
         }
         if (!steps.is_empty() || started) && !closing {
@@ -613,7 +687,9 @@ impl GameRuntime {
                 || self.network_output.len() >= self.limits.messages
                 || !self.observer_room(observer_count, 16 * 1024)
             {
-                return Err("binding output pressure retained".into());
+                // Hold the unprojected event until visibility and both output
+                // lanes have capacity. No sequence was allocated yet.
+                return Ok(false);
             }
             let (kind, object, style) = (
                 p.kind,
@@ -638,7 +714,7 @@ impl GameRuntime {
                         binding_limits(self.limits.message_bytes),
                     )
                     .map_err(|error| format!("binding projection: {error:?}"))?;
-                if started {
+                if started && p.gem.is_none() {
                     actor_observers.extend(batch.messages.iter().cloned());
                 }
                 messages.extend(batch.messages.into_iter().map(|m| (m.queue, m.bytes)));
@@ -695,7 +771,7 @@ impl GameRuntime {
                 .expect("matched binding")
                 .phase = BindingPhase::Running;
         }
-        Ok(())
+        Ok(true)
     }
     fn project_completed_bindings(&mut self) -> Result<(), String> {
         let ready = self.recalls.bindings.pending.iter().find_map(|(key, p)| {

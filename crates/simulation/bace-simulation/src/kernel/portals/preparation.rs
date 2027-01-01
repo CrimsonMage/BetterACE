@@ -399,6 +399,19 @@ impl Kernel {
                 reserved.push(id);
             }
         }
+        let gem = if let PortalServiceOrigin::FacilityHub { item, .. } = origin {
+            match self.prepare_portal_gem_receipt(actor, item) {
+                Ok(receipt) => Some(Box::new(receipt)),
+                Err(error) => {
+                    for old in reserved {
+                        let _ = self.magic.reserve_registry(old, false, now);
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let mana_token = bace_world::VitalReservationToken {
             domain: bace_world::VitalReservationDomain::Portal,
             operation,
@@ -446,6 +459,7 @@ impl Kernel {
             self.portals.ids.pop_front();
         }
         let ticket = PortalServiceTicket {
+            gem,
             origin,
             operation,
             cast,
@@ -463,6 +477,14 @@ impl Kernel {
         self.portals.pending.insert(
             operation,
             PendingPortalService {
+                gem_stance: if matches!(origin, PortalServiceOrigin::FacilityHub { .. }) {
+                    self.recalls
+                        .pending_bindings
+                        .get(&actor)
+                        .and_then(|binding| binding.gem?.stance)
+                } else {
+                    None
+                },
                 on_portal: None,
                 ticket,
                 committed: false,

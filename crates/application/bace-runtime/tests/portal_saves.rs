@@ -41,6 +41,7 @@ fn saved() -> PlayerSaveV6 {
 fn ticket() -> PortalServiceTicket {
     PortalServiceTicket {
         origin: PortalServiceOrigin::Spell,
+        gem: None,
         operation: 11,
         cast: 12,
         actor: ACTOR,
@@ -288,4 +289,157 @@ fn only_an_authored_academy_exit_clears_recalls_disabled_in_the_teleport_checkpo
                 .any(|p| p.id == 1 && p.value.obj_cell_id == 0x12340001)
         );
     }
+}
+
+// ACE-World 0.9.295 gem 49563 and spell 5175. The quest spelling is authored.
+const FACILITY_QUEST: &str = "FaciltyHubFound_1111";
+const GEM: EntityId = EntityId(0x8000_0001);
+fn gem_ticket(
+    item: EntityId,
+    revision: u64,
+    registry: &bace_magic::EnchantmentRegistry,
+    quests: &bace_quests::QuestRegistry,
+    now: u32,
+) -> Result<PortalServiceTicket, bace_interactions::PortalError> {
+    let mut t = ticket();
+    t.cast = 0;
+    t.origin = PortalServiceOrigin::FacilityHub { item, revision: 1 };
+    t.gem = Some(Box::new(bace_simulation::PortalGemReceipt::prepare(
+        item,
+        registry,
+        quests,
+        &bace_quests::QuestDefinition::new(FACILITY_QUEST, 0, 1),
+        now,
+    )?));
+    t.before_revision = revision;
+    t.after_revision = revision + 1;
+    t.participants = vec![(ACTOR, revision, revision + 1)];
+    t.operation = revision + 4;
+    t.mana.as_mut().unwrap().after = 100;
+    let PortalServiceEffect::Teleport(ref mut moves) = t.effect else {
+        panic!()
+    };
+    moves[0].destination = CellId(0x8a020212);
+    moves[0].position = bace_geometry::Vec3::new(58.6391, -89.9231, 6.005);
+    Ok(t)
+}
+
+#[test]
+fn facility_portal_quest_and_cooldown_survive_recovery_without_stamping_again() {
+    use bace_magic::EnchantmentRegistry;
+    use bace_runtime::enchantment_saves::{freeze_enchantment, restore_enchantment};
+    let mut previous = saved();
+    let quests = bace_quests::QuestRegistry::new(8).unwrap();
+    let mut registry = EnchantmentRegistry::new(8).unwrap();
+    let unrelated = registry.propose_cooldown(80, 0x8000_00af, 90.).unwrap();
+    let other = registry.adopt(unrelated).unwrap();
+    previous
+        .enchantments
+        .push(freeze_enchantment(&other.entry).unwrap());
+    let t = gem_ticket(GEM, 7, &registry, &quests, 5000).unwrap();
+    let result = freeze_portal_service(4, &t, &[input(&previous)]).unwrap();
+    assert_eq!(result.operation.snapshots.len(), 1);
+    assert_eq!(result.receipt.revisions, vec![(ACTOR, 8)]);
+    let mut restored = PlayerSaveV6::decode(&result.operation.snapshots[0].bytes).unwrap();
+    assert_eq!(restored.player.entity.mutation_revision, 8);
+    assert_eq!(
+        restored.player.entity.state.properties.positions[0]
+            .value
+            .obj_cell_id,
+        0x8a020212
+    );
+    assert_eq!(
+        restored.player.entity.state.properties.secondary_attributes[0]
+            .value
+            .current_level,
+        100
+    );
+    assert_eq!(restored.player.quests.len(), 1);
+    let q = &restored.player.quests[0];
+    assert!(q.name.eq_ignore_ascii_case(FACILITY_QUEST));
+    assert_eq!((q.completions, q.last_completed), (1, 5000));
+    assert_eq!(restored.enchantments.len(), 2);
+    assert_eq!(restored.enchantments[0], previous.enchantments[0]);
+    let cooldown = &restored.enchantments[1];
+    assert_eq!(
+        (
+            cooldown.spell_id,
+            cooldown.caster_object_id,
+            cooldown.duration
+        ),
+        (0x80dd, GEM.0, 30.)
+    );
+    assert!(freeze_portal_service(4, &t, &[input(&restored)]).is_err());
+    let quests = bace_quests::QuestRegistry::restore_snapshot(
+        0,
+        vec![(
+            bace_quests::quest_key(&q.name).unwrap(),
+            bace_quests::QuestProgress {
+                completions: i32::try_from(q.completions).unwrap(),
+                last_completed_seconds: u32::try_from(q.last_completed).unwrap(),
+            },
+        )],
+    )
+    .unwrap();
+    let entries = restored
+        .enchantments
+        .iter()
+        .map(|e| restore_enchantment(e, None).unwrap())
+        .collect();
+    let mut registry = EnchantmentRegistry::restore(8, 0, entries).unwrap();
+    let second = EntityId(0x8000_0002);
+    let mut expired = Vec::with_capacity(2);
+    registry.heartbeat(29., &mut expired).unwrap();
+    assert!(matches!(
+        gem_ticket(second, 8, &registry, &quests, 5029),
+        Err(bace_interactions::PortalError::RecentTeleport)
+    ));
+    registry.heartbeat(1., &mut expired).unwrap();
+    assert_eq!(expired, vec![(0x80dd, 1)]);
+    restored.enchantments = registry
+        .entries()
+        .iter()
+        .map(|e| freeze_enchantment(e).unwrap())
+        .collect();
+    let retry = gem_ticket(second, 8, &registry, &quests, 5030).unwrap();
+    let result = freeze_portal_service(4, &retry, &[input(&restored)]).unwrap();
+    let again = PlayerSaveV6::decode(&result.operation.snapshots[0].bytes).unwrap();
+    assert_eq!(again.player.quests, restored.player.quests);
+    assert_eq!(again.enchantments[1].caster_object_id, second.0);
+    assert_eq!(again.player.entity.mutation_revision, 9);
+}
+
+#[test]
+fn facility_portal_cannot_commit_a_partial_or_stale_receipt() {
+    let previous = saved();
+    let registry = bace_magic::EnchantmentRegistry::new(8).unwrap();
+    let quests = bace_quests::QuestRegistry::new(8).unwrap();
+    let t = gem_ticket(GEM, 7, &registry, &quests, 5000).unwrap();
+    let rejected = |t: &PortalServiceTicket| {
+        assert!(freeze_portal_service(4, t, &[input(&previous)]).is_err())
+    };
+    let mut malformed = t.clone();
+    malformed.gem = None;
+    rejected(&malformed);
+    malformed = t.clone();
+    malformed.origin = PortalServiceOrigin::Binding;
+    rejected(&malformed);
+    malformed = t.clone();
+    malformed.origin = PortalServiceOrigin::FacilityHub {
+        item: EntityId(42),
+        revision: 1,
+    };
+    rejected(&malformed);
+    malformed = t.clone();
+    malformed.mana.as_mut().unwrap().after = 0;
+    rejected(&malformed);
+    let checkpoint = freeze_portal_service(4, &t, &[input(&previous)]).unwrap();
+    let mut stale = checkpoint.players[0].clone();
+    stale.player.entity.mutation_revision = 7;
+    stale.enchantments.clear();
+    assert!(freeze_portal_service(4, &t, &[input(&stale)]).is_err());
+    stale.player.quests.clear();
+    stale.enchantments = checkpoint.players[0].enchantments.clone();
+    assert!(freeze_portal_service(4, &t, &[input(&stale)]).is_err());
+    assert!(previous.player.quests.is_empty() && previous.enchantments.is_empty());
 }

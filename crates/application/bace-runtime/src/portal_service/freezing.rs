@@ -23,6 +23,32 @@ pub(super) fn freeze(
             .find(|(id, _, _)| *id == binding.actor)
             .ok_or("portal participant missing")?
             .1;
+        if let PortalServiceOrigin::FacilityHub { item, revision } = work.ticket.origin {
+            let receipt = work
+                .ticket
+                .gem
+                .as_ref()
+                .ok_or("missing portal gem receipt")?;
+            if snapshot
+                .enchantments()
+                .is_none_or(|r| r.revision() != receipt.registry_revision())
+            {
+                return Err("stale portal gem registry".into());
+            }
+            let source = online
+                .inventory_baseline(binding.actor.0, item.0)
+                .ok_or("missing portal gem")?;
+            if source.entity.mutation_revision != revision
+                || source.entity.state.weenie_id != 49563
+                || source.entity.state.weenie_type != 38
+                || !matches!(
+                    source.placement,
+                    bace_storage_codec::ItemPlacementV2::Contained { equipped: 0, .. }
+                )
+            {
+                return Err("stale portal gem source".into());
+            }
+        }
         let saved = crate::player_saves::freeze_player_operation_baseline(
             baseline,
             snapshot,

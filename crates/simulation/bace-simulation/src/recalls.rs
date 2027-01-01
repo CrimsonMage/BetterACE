@@ -3,6 +3,8 @@
 use bace_gameplay_api::ActionContext;
 use bace_interactions::{PortalPosition, RecallError, RecallKind};
 use bace_types::EntityId;
+mod facility_hub;
+pub use facility_hub::{FacilityHubError, PreparedFacilityHubGem};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
@@ -56,6 +58,15 @@ pub enum RecallCommand {
         context: ActionContext,
         object: EntityId,
     },
+    UseFacilityHub {
+        context: ActionContext,
+        object: EntityId,
+        before_revision: u64,
+        animation_seconds: f64,
+        style: Option<Arc<bace_motion::PreparedMotionChain>>,
+        motion: Arc<bace_motion::PreparedMotionChain>,
+        gem: PreparedFacilityHubGem,
+    },
     UseBinding {
         context: ActionContext,
         object: EntityId,
@@ -90,6 +101,10 @@ pub enum RecallEvent {
         context: ActionContext,
         response: bace_interactions::bindings::PkResponse,
         text: Option<Arc<str>>,
+    },
+    FacilityHubResult {
+        context: ActionContext,
+        result: Result<(), FacilityHubError>,
     },
     BindingStarted {
         context: ActionContext,
@@ -151,7 +166,22 @@ pub struct PreparedBindingObject {
     pub altar: Option<Arc<bace_interactions::bindings::PkAltar>>,
     pub use_message: Arc<str>,
 }
+#[derive(Clone, Copy)]
+pub(crate) struct GemStance {
+    pub binding: bace_gameplay_api::CharacterBinding,
+    pub incarnation: bace_types::ObjectGuid,
+    pub profile_revision: u64,
+    pub mode: u32,
+    pub style: u32,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct PendingGem {
+    pub program: PreparedFacilityHubGem,
+    pub start: PortalPosition,
+    pub stance: Option<GemStance>,
+}
 pub(crate) struct PendingBinding {
+    pub gem: Option<PendingGem>,
     pub context: ActionContext,
     pub object: EntityId,
     pub due: u64,

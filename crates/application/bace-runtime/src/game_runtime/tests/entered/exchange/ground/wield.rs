@@ -12,7 +12,7 @@ fn broadcasts(c: &client::Client, start: usize) -> Vec<usize> {
         "A small green snake which is coiled around the coin grips it covetously and flicks its tongue at you.",
         r#""My coin will not fulfill the ache of wretched greed. My curse on those who take my coin and mistake that ache with need.""#,
     ].map(|text| bace_wire::ChatMessage::System {
-        text: text.into(),
+        text,
         chat_type: bace_wire::ChatMessageType::Broadcast as u32,
     }.encode().unwrap());
     c.messages[start..]

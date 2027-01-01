@@ -665,6 +665,9 @@ async fn approved_dat_relocated_bindstone_use_commits_copied_allegiance_sanctuar
         .pending
         .get(&fixture.key)
         .map(|p| match &p.phase {
+            BindingPhase::GemPrepare => "GemPrepare",
+            BindingPhase::GemPreparing => "GemPreparing",
+            BindingPhase::GemRegion => "GemRegion",
             BindingPhase::Capture => "Capture",
             BindingPhase::Capturing(_) => "Capturing",
             BindingPhase::Captured(..) => "Captured",

@@ -206,6 +206,7 @@ async fn retained_recall_and_portal_owners_publish_one_ordered_transcript() {
     assert!(runtime.network_output.is_empty());
 
     let accepted = bace_simulation::PortalAcceptedView {
+        restored_mode: None,
         actor,
         position: bace_interactions::PortalPosition {
             cell: 0x1234_0001,

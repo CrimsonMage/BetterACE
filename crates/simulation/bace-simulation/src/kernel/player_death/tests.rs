@@ -210,6 +210,7 @@ fn pending_recall_blocks_crafting_and_skill_device_before_sequence_admission() {
     k.recalls.pending_bindings.insert(
         ACTOR,
         crate::recalls::PendingBinding {
+            gem: None,
             pk: None,
             context,
             object: EntityId(99),

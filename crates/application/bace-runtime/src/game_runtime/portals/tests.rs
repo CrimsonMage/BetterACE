@@ -16,6 +16,7 @@ fn transcript_limits() -> BatchLimits {
 
 fn transcript_view(actor: EntityId) -> bace_simulation::PortalAcceptedView {
     bace_simulation::PortalAcceptedView {
+        restored_mode: None,
         actor,
         position: bace_interactions::PortalPosition {
             cell: 0x1234_0001,
@@ -250,6 +251,7 @@ async fn rejected_portal_completion_requires_exact_ticket_and_never_projects_lin
         rotation: [1., 0., 0., 0.],
     };
     let ticket = PortalServiceTicket {
+        gem: None,
         origin: bace_simulation::PortalServiceOrigin::Spell,
         operation: 70,
         cast: 77,

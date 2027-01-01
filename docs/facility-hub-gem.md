@@ -1,9 +1,9 @@
 # Facility Hub Portal Gem
 
-**Direct Use is unsupported in the reviewed BetterACE revision `314b002`.**
-Receiving the gem from an NPC and using it are separate operations. The
-gem needs a delayed item action and a durable teleport with two player
-state changes.
+Use an owned Facility Hub Portal Gem at level 10 or higher with at least
+10 current Arcane Lore. The gem stays in inventory. A successful use
+starts the 30-second shared cooldown and records the discovery quest
+once. Using it again after the cooldown still sends the player to the hub.
 
 ## Verified content
 
@@ -12,7 +12,7 @@ spell identity. The quest key intentionally retains the spelling in the pack.
 
 | Source | Decoded evidence |
 | --- | --- |
-| Template 49563, namespace 1 | Gem, type 38. UnlimitedUse (bool 63) is true. UseRequiresLevel (int 369) is 10. SharedCooldown (int 280) is 221 and CooldownDuration (float 167) is 30 seconds. |
+| Template 49563, namespace 1 | Gem, type 38. UnlimitedUse (bool 63) is true. ItemDifficulty (int 109) and UseRequiresLevel (int 369) are both 10. SharedCooldown (int 280) is 221 and CooldownDuration (float 167) is 30 seconds. |
 | Template data IDs | UseUserAnimation (27) is Sanctuary `0x10000057`. Spell (28) is 5175. |
 | Template emote rows 86072 and 86073 | Use (7) runs InqQuest (21). QuestFailure (13) runs StampQuest (22). Both name `FaciltyHubFound_1111`, with probability 1 and zero action delay. |
 | Quest 2746, namespace 23 | `FaciltyHubFound_1111` has a solve limit of one and minimum interval zero. |
@@ -26,7 +26,7 @@ Sources below are relative to `Source/ACE.Server/WorldObjects` in
 [the pinned ACE revision](https://github.com/ACEmulator/ACE/tree/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects).
 
 1. `Player_Use.cs` lines 176–240 and `WorldObject_Use.cs` lines 84–124,
-   289–295 and 327–337 check the item, trade state, level and shared
+   204–209, 289–295 and 327–337 check the item, trade, Arcane Lore, level and shared
    cooldown. ACE starts the cooldown and dispatches OnUse before ActOnUse.
    `Managers/EnchantmentManager.cs` lines 284–311 records the item as caster
    and sends the player an enchantment update.
@@ -42,43 +42,70 @@ Sources below are relative to `Source/ACE.Server/WorldObjects` in
    On success ACE hides the player, adjusts the dungeon position,
    teleports and sends the magic travel message. The two-second delay
    there is commented out. The item motion still takes time.
+5. `WorldObject_Magic.cs` lines 347–365 and
+   `../Entity/SpellFormula.cs` lines 15–23 and 293–313 supply the target
+   script and its scale. Formula component 3 is copper, giving scale 0.4.
+   `Player_Location.cs` lines 772–780 send the gem user the private Magic
+   message “You have been teleported.”
 
-## Remaining BetterACE work
+## BetterACE execution and hardening
 
-- Route an owned gem through authenticated Use. The runtime's
-  `game_runtime/portals/traversal.rs` recognizes world portals and summons.
-  The signal gem handler emits a signal. Neither owns this spell callback.
-  Prepare the item, spell, motion and destination region through bounded
-  work tied to the current session. Handle region completion and failure
-  in `game_runtime/world.rs`. Validate the destination against loaded
-  geometry before reserving transit.
-- In simulation, check ownership, item revision, trade, level, cooldown,
-  grounded state and action availability. Revalidate the binding, item,
-  life and PK eligibility at motion completion. Preserve cancellation and
-  stance restoration. The binding motion code in `kernel/recalls` currently
-  expects a registered world object. The emote crate's `ItemQuestProgram`
-  handles pickup, drop and equipment transitions without this Use inquiry.
-- Extend `PortalServiceTicket`, `portal_service/freezing.rs` and
-  `portal_saves.rs` to commit the conditional quest change, cooldown and
-  destination in one revision-checked operation. Registry reservation in
-  `kernel/portals/preparation.rs` alone does not save a new cooldown.
-  Define how death during the post-commit interval in
-  `kernel/portals/completion.rs` reconciles the durable and live outcomes.
-  Adopt each change once on the matching receipt and resolve uncertain
-  commits before retrying. Withholding both state changes on rejected
-  activation would be deliberate BetterACE hardening relative to ACE's
-  early cooldown and OnUse dispatch.
+The runtime attaches the authenticated Use sequence to the inventory
+object and its saved revision. One bounded job resolves the current gem
+program and spell against the accepted pack and DAT. The normal region
+request service prepares the destination. The binding motion service
+provides the DAT Sanctuary action and any transition to peace mode. This
+path issues no stone sound and changes neither the player's bind point
+nor the last portal.
 
-## Verification boundary
+A combat user enters peace for Sanctuary. Restoration waits for the
+destination and client acknowledgments for that exact teleport. The
+normal combat driver rechecks the character binding, body incarnation,
+physical profile revision, equipment and DAT style before changing mode.
+Death, recent PK combat, stale travel or cancellation discard the
+pending return. Mode updates are private and the normal motion stream
+carries the style change to observers.
 
-Read-only probes used the pack lookup and world-record decoders and the
-retail SpellTable, EnvCell and Environment decoders. They verified the
-records above. They did not exercise collision acceptance, a live gem use,
-client feedback or restart recovery.
+Simulation checks the entered session, ownership, item revision, trade
+state, activation requirements, life, ground contact, busy state and
+recent PK combat. It waits for both the timer and the action completion
+callback. A stale motion or interrupted action cannot start a teleport.
+Every tick records manual translation, jump requests and loss of ground
+contact even if cancellation output is waiting behind a full batch. The
+callback rechecks the gem, actor, accepted cell and movement epoch. A pose
+delta alone cannot distinguish player movement from the authored DAT
+transition. For example, animation `0x03000449` moves the avatar 9.25 cm
+when leaving HandCombat. Geometry validation and transit use the portal
+owner.
 
-Regression coverage should include levels 9 and 10, a second gem sharing
-group 221, repeat use after expiry, an existing stamp, movement interruption,
-trade or item transfer during animation, PK combat, missing destination
-assets, death, replay, rollback and restart. Check the retained item,
-single quest solve, remaining cooldown, accepted landing, enchantment
-update, travel message and exactly one UseDone.
+BetterACE defers the stamp and cooldown until the portal receipt arrives.
+This differs from ACE's early OnUse and cooldown dispatch. A rejected
+operation leaves the stamp, cooldown and gem unchanged. The portal save
+includes the destination, conditional quest change and registry change
+under one player revision. The gem is the cooldown caster. There is no
+spell mana or component debit. Death after a durable commit retains the
+paid effects and marks the actual position dirty again. A successful
+cast publishes the target effect and hide script to the owner and known
+observers. Travel feedback and UseDone stay private.
+
+## Regression coverage
+
+- Runtime `recalls::bindings::facility_hub` checks the approved item and
+  spell, altered scripts, missing properties and the private response
+  codes. The content test uses `BACE_WORLD_MANIFEST` and
+  `BACE_DAT_DIRECTORY`.
+- Simulation `kernel::recalls::facility_hub` covers stale sessions and
+  revisions, a trade hold, interrupted motion and a due timer without a
+  callback. The interruption tests include manual movement, a jump,
+  cancellation beyond the 32-event limit, disconnect and a superseding
+  server teleport. `kernel::portals::gem_receipt` covers rollback, retry, replay
+  and death after durable acceptance.
+- `bace-runtime/tests/portal_saves.rs` checks recovery of the quest and
+  cooldown, repeat use after expiry, unrelated registry entries, stale
+  quest changes and incomplete receipts.
+- The authenticated UDP fixtures in
+  `game_runtime/tests/entered/facility_hub.rs` exercise the level boundary,
+  destination, retained gem, shared cooldown, quest stamp and user
+  feedback. The melee and magic cases verify peace mode for Sanctuary
+  and a return to the original stance after materialization. These fixtures use a protocol client.
+  A stock-client visual check remains outstanding.

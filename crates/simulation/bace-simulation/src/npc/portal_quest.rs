@@ -23,4 +23,13 @@ impl Npcs {
                 .map_err(|_| NpcFailure::InvalidInput)?;
         Ok(eligibility != bace_quests::QuestEligibility::Ready)
     }
+
+    pub(crate) fn portal_gem_quest(
+        &self,
+        actor: EntityId,
+        name: &str,
+    ) -> Option<(&bace_quests::QuestRegistry, &bace_quests::QuestDefinition)> {
+        let key = bace_quests::quest_key(name).ok()?;
+        Some((self.quests.get(&actor)?, self.definitions.get(&key)?))
+    }
 }

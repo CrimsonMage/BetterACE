@@ -93,6 +93,7 @@ impl Kernel {
         self.recalls.pending_bindings.insert(
             context.actor,
             PendingBinding {
+                gem: None,
                 context,
                 object: object.entity,
                 due,

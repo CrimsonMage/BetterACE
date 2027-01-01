@@ -81,11 +81,12 @@ The ignored `authenticated_attunement_activation_stamps_once` checks the
 private tracker and durable character and item rows. Run authenticated
 fixtures in separate processes for the process-wide startup catalogs.
 
-## Remaining Use programs
+## Gem Use programs
 
 The 16 player-origin signals are documented in [Signal gems](signal-gems.md).
-The [Facility Hub portal gem](facility-hub-gem.md) (49563) has unlimited uses. It needs a level
-check, cooldown 221, an inquiry and conditional stamp for
-`FaciltyHubFound_1111` and spell 5175 through the authoritative portal
-transition. That program remains unsupported here. This audit does not
-verify a retail client session or every receiver quest.
+The [Facility Hub portal gem](facility-hub-gem.md) (49563) has unlimited
+uses. It checks Arcane Lore and level, then casts spell 5175 through the
+portal service. The same save records the landing, cooldown group 221 and
+first completion of `FaciltyHubFound_1111`. The UDP tests cover a player at
+each side of the level threshold. Retail visual playback and unrelated
+receiver quests remain unverified.
