@@ -18,6 +18,7 @@ mod keys;
 mod patient;
 #[cfg(test)]
 mod proficiency_tests;
+mod redeem;
 mod scroll;
 mod signal_gem;
 
@@ -49,7 +50,8 @@ impl Kernel {
     pub(super) fn apply_healing_kit_command(&mut self, command: C) -> HealingKitOutcome {
         let correlation = command.correlation();
         let context = match &command {
-            C::CraftToolSound { context, .. }
+            C::Redeem { context, .. }
+            | C::CraftToolSound { context, .. }
             | C::SignalGem { context, .. }
             | C::FeedPet { context, .. }
             | C::Use { context, .. }
@@ -57,6 +59,17 @@ impl Kernel {
             _ => None,
         };
         let result = match command {
+            C::Redeem {
+                context,
+                item,
+                item_revision,
+                template,
+                reward,
+                gem,
+                ..
+            } => self
+                .propose_item_reward(context, item, item_revision, template, &reward, gem)
+                .map(D::Proposed),
             C::CraftToolSound {
                 context,
                 item,

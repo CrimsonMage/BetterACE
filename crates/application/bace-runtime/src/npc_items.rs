@@ -197,7 +197,7 @@ fn plan_treasure(
     Ok(result)
 }
 
-fn plan(
+pub(crate) fn plan(
     generation: &PackGeneration,
     template: u32,
     count: u32,
@@ -261,7 +261,7 @@ fn plan(
         shade,
     })
 }
-fn build(
+pub(crate) fn build(
     assets: &mut VerifiedRegionAssets,
     actor: EntityId,
     plan: &NpcGivePlan,

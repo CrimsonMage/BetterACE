@@ -83,6 +83,16 @@ pub struct PreparedSignalGem {
 
 #[derive(Clone, Debug)]
 pub enum HealingKitCommand {
+    /// A complete Give and consumption program selected on the cold owner.
+    Redeem {
+        correlation: u64,
+        context: ActionContext,
+        item: EntityId,
+        item_revision: u64,
+        template: u32,
+        reward: Box<bace_inventory::InventoryItem>,
+        gem: bool,
+    },
     CraftToolSound {
         correlation: u64,
         context: ActionContext,
@@ -139,6 +149,27 @@ pub enum HealingKitCommand {
 impl HealingKitCommand {
     pub fn valid_bounds(&self) -> bool {
         match self {
+            Self::Redeem {
+                correlation,
+                context,
+                item,
+                item_revision,
+                template,
+                reward,
+                ..
+            } => {
+                *correlation != 0
+                    && context.actor.0 != 0
+                    && item.0 != 0
+                    && *item_revision != 0
+                    && *template != 0
+                    && reward.id != *item
+                    && (0x80000000..=0xffff_fffe).contains(&reward.id.0)
+                    && reward.template != 0
+                    && reward.revision == 1
+                    && reward.stack == 1
+                    && !reward.is_container
+            }
             Self::CraftToolSound {
                 correlation,
                 context,
@@ -260,6 +291,7 @@ impl HealingKitCommand {
         match self {
             Self::Use { correlation, .. }
             | Self::UseKey { correlation, .. }
+            | Self::Redeem { correlation, .. }
             | Self::CraftToolSound { correlation, .. }
             | Self::SignalGem { correlation, .. }
             | Self::FeedPet { correlation, .. }

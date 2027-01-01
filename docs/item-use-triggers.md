@@ -32,12 +32,41 @@ The separate split handlers beginning at line 2243 do not. Keep splits
 free of extra quest or speech triggers. Combined pickup and wield and
 the emote test sword (6385) remain separate cases.
 
-## Additional Use programs
+## Single item rewards
 
-The 16 player-origin signals are documented in
-[Signal gems](signal-gems.md). Further programs include the 12 stamped
-Silveran ingots, the holiday Present, Colored and Rotten Eggs, the Facility
-Hub portal gem (49563), four Ancient Tablets (44293–44296) and two Frozen
-Fortress attunement shards (51341 and 51370). Contract, quest and removal
-actions need an atomic operation. This audit does not verify a retail
-client session or every receiver quest.
+The 12 stamped Silveran ingots (41718–41729) and holiday Present (36897)
+select a Use row with Give followed by DeleteSelf. Present also has an
+authored private DirectBroadcast. Colored and Rotten Eggs (80098 and
+80099) use Goto to select an OpenEgg reward and take one unit through
+normal gem consumption. See `Managers/EmoteManager.cs` lines 313–331
+and 375–405, and `Gem.cs` lines 52–73 and 116–185. These items all
+suppress the routine Give announcement.
+
+BetterACE folds the selected immediate actions into one durable inventory
+exchange. A failed grant leaves the original item in place. The exchange
+checks the current session, ownership, source revision, use state, room
+and burden. It builds the new item's appearance and properties through
+the NPC Give materializer. Retries of the same pending operation retain
+the chosen reward and ID. A fresh request after a definitive rejection
+may roll again. The owner receives the text and inventory changes only
+after a matching receipt.
+
+The `redeem_items` tests cover overflow, rollback, retries, incomplete
+receipts and replay. With `BACE_WORLD_MANIFEST` and `BACE_DAT_DIRECTORY`,
+the ignored `approved_redeem_templates` test checks all 52 authored
+outcomes and `authenticated_silveran_redeem_commits_once` exercises the
+authenticated Use route and SQLite result using a private starter slot.
+
+## Remaining Use programs
+
+The 16 player-origin signals are documented in [Signal gems](signal-gems.md).
+Four Ancient Tablets (44293–44296) and two Frozen Fortress attunement
+shards (51341 and 51370) use ActivationResponse.Emote alone. Their
+Activation rows require AddContract, StampQuest and DeleteSelf, plus
+shared cooldown 100. They need a single character and inventory receipt,
+including the private tracker update after commit. The Facility Hub
+portal gem (49563) has unlimited uses. It needs a level check, cooldown
+221, an inquiry and conditional stamp for `FaciltyHubFound_1111` and
+spell 5175 through the authoritative portal transition. These programs
+remain unsupported here. This audit does not verify a retail client
+session or every receiver quest.

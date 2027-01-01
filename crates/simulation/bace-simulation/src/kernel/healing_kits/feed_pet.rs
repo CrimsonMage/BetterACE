@@ -81,49 +81,6 @@ impl Kernel {
         let operation = self
             .propose_item_take(actor, item, 1)
             .map_err(|_| E::Busy)?;
-        let proposed = (|| {
-            self.inventory.claim(operation).map_err(|_| E::Receipt)?;
-            let inventory = self
-                .inventory
-                .pending_ticket(operation)
-                .ok_or(E::Receipt)?
-                .clone();
-            let change = self
-                .prepare_registry_spell(actor, &definition, operation, pet, b"pet_give")?
-                .ok_or(E::Content)?;
-            let actor_revision = self
-                .characters
-                .reserve_healing_kit(actor, operation)
-                .map_err(|_| E::Busy)?;
-            Ok(HealingKitTicket {
-                operation,
-                context,
-                target: actor,
-                patient: None,
-                learned_spell: None,
-                unlock: None,
-                inventory: Some(inventory),
-                actor_revision,
-                spell_change: Some(change),
-                vitals: Vec::new(),
-                proficiency: None,
-                success: true,
-                critical: false,
-                heal_amount: 0,
-                stamina_cost: 0,
-            })
-        })();
-        match proposed {
-            Ok(ticket) => {
-                self.healing_kits.pending.insert(operation, ticket.clone());
-                Ok(ticket)
-            }
-            Err(error) => {
-                self.release_inventory_registries(operation)
-                    .map_err(|_| E::Receipt)?;
-                self.inventory.reject(operation).map_err(|_| E::Receipt)?;
-                Err(error)
-            }
-        }
+        self.claim_single_item_use(context, operation, Some((pet, &definition)))
     }
 }

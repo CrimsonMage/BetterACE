@@ -246,7 +246,7 @@ impl Inventory {
     pub(crate) fn can_accept(&self) -> bool {
         self.pending.len() < self.operation_capacity && self.outbox.len() < self.operation_capacity
     }
-    fn carried_graph(
+    pub(crate) fn carried_graph(
         &self,
         actor: EntityId,
     ) -> Result<(Vec<InventoryItem>, Vec<InventoryContainer>), Error> {

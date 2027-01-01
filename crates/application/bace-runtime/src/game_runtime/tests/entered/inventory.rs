@@ -772,3 +772,6 @@ async fn native_two_player_visibility_save_and_reconnect() {
 
 #[path = "inventory/drop_stamp.rs"]
 mod drop_stamp;
+
+#[path = "inventory/redeem.rs"]
+mod redeem;

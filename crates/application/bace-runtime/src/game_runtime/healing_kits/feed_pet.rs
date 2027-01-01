@@ -65,6 +65,7 @@ impl GameRuntime {
             food: None,
             scroll: None,
             pet_give: Some(message),
+            reward: None,
             revision,
             target: pet,
             correlation,

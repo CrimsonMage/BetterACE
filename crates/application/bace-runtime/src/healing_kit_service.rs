@@ -1,6 +1,7 @@
 //! One retained healing-kit operation. The kit, player vital and stamina are
 //! frozen in one revision-fenced durable placement before owner adoption.
 mod scroll;
+use crate::game_inventory::FrozenInventoryItem;
 use crate::{
     game_inventory::{InventoryFreezeInput, freeze_inventory},
     online_player_saves::OnlinePlayerSaveService,
@@ -42,6 +43,7 @@ enum Phase {
     },
 }
 struct Pending {
+    reward: Option<Arc<FrozenInventoryItem>>,
     identity: String,
     binding: CharacterBinding,
     ticket: HealingKitTicket,
@@ -92,6 +94,7 @@ impl HealingKitService {
         identity: [u8; 16],
         binding: CharacterBinding,
         ticket: HealingKitTicket,
+        reward: Option<Arc<FrozenInventoryItem>>,
     ) -> Result<(), Box<HealingKitTicket>> {
         if self.has_pending()
             || identity == [0; 16]
@@ -119,6 +122,7 @@ impl HealingKitService {
             write!(operation, "{byte:02x}").expect("String write");
         }
         self.pending = Some(Pending {
+            reward,
             identity: operation,
             actors: std::iter::once(binding.actor.0)
                 .chain(ticket.patient.map(|(b, _)| b.actor.0))
@@ -254,7 +258,14 @@ impl HealingKitService {
                 }
                 Phase::Capturing(_) => {}
                 Phase::Captured => {
-                    let save = freeze(&p.identity, p.binding, &p.ticket, &p.captures, online)?;
+                    let save = freeze(
+                        &p.identity,
+                        p.binding,
+                        &p.ticket,
+                        &p.captures,
+                        online,
+                        p.reward.as_deref(),
+                    )?;
                     p.captures.clear();
                     p.phase = Phase::Saving {
                         save: Box::new(save),
@@ -361,6 +372,7 @@ fn freeze(
     ticket: &HealingKitTicket,
     captures: &[(Arc<PlayerReadSnapshot>, u64)],
     online: &OnlinePlayerSaveService,
+    reward: Option<&FrozenInventoryItem>,
 ) -> Result<PendingPlacementSave, String> {
     let (snapshot, unix) = captures.first().ok_or("healing actor capture missing")?;
     let (baseline, version, lease) = online
@@ -438,7 +450,27 @@ fn freeze(
         leases.push(lease);
     }
     let mut operation = if let Some(inventory) = &ticket.inventory {
-        let items = online.operation_inventory_baselines(snapshot)?;
+        let mut items = online.operation_inventory_baselines(snapshot)?;
+        if let Some(fresh) = reward {
+            let mut creations = inventory
+                .proposal
+                .changes
+                .iter()
+                .filter(|c| c.before.is_none());
+            let change = creations.next().ok_or("reward grant missing")?;
+            if creations.next().is_some()
+                || change.after.template != fresh.entity.state.weenie_id
+                || change.after.id.0 != fresh.entity.object_id
+                || fresh.persisted_version != 0
+                || fresh.placement.is_some()
+                || items
+                    .iter()
+                    .any(|i| i.entity.object_id == fresh.entity.object_id)
+            {
+                return Err("reward creation mismatch".into());
+            }
+            items.push(fresh.clone());
+        }
         freeze_inventory(InventoryFreezeInput {
             operation_id: identity,
             proposal: &inventory.proposal,

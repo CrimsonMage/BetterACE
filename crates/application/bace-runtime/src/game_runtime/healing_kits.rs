@@ -5,6 +5,7 @@ pub(super) mod food_magic;
 mod keys;
 mod output;
 pub(in crate::game_runtime) mod preparation;
+mod redeem;
 mod scroll;
 mod signal_gem;
 use super::*;
@@ -27,6 +28,7 @@ type PreparedHealingResult = Result<
 >;
 
 enum PreparedUse {
+    Redemption(Box<redeem::Reward>),
     Animated(
         Box<bace_simulation::PreparedHealingKit>,
         Arc<bace_motion::PreparedMotionChain>,
@@ -61,6 +63,7 @@ struct Pending {
     weenie_type: u32,
     vital: Option<bace_entity::EntityVital>,
     pet_give: Option<Arc<str>>,
+    reward: Option<Box<redeem::Reward>>,
     food: Option<(u32, i32)>,
     scroll: Option<Arc<bace_simulation::PreparedScroll>>,
     revision: u64,
@@ -255,7 +258,9 @@ impl GameRuntime {
         let tool_sound = (kind == 18)
             .then(|| signal_gem::tool_sound(&saved.entity.state))
             .flatten();
-        if tool_sound.is_none()
+        let redemption = kind == 18 && redeem::candidate(&saved.entity.state);
+        if !redemption
+            && tool_sound.is_none()
             && !signal
             && !matches!(
                 (kind, saved.entity.state.weenie_type),
@@ -348,6 +353,7 @@ impl GameRuntime {
             weenie_type,
             vital: None,
             pet_give: None,
+            reward: None,
             food: None,
             scroll: None,
             revision,
@@ -485,7 +491,12 @@ impl GameRuntime {
                     };
                     self.healing_kits
                         .service
-                        .stage(identity, binding, ticket.clone())
+                        .stage(
+                            identity,
+                            binding,
+                            ticket.clone(),
+                            pending.reward.as_ref().map(|reward| reward.frozen.clone()),
+                        )
                         .map_err(|_| "healing-kit service busy".to_owned())?;
                     pending.ticket = Some(ticket);
                     pending.phase = Phase::Saving;
@@ -584,7 +595,13 @@ impl GameRuntime {
                     .ok_or("healing accepted motion state missing")?;
                 let generation = self.bootstrap.pack.generation.clone();
                 let manifest = self.bootstrap.assets.clone();
+                let store = self.bootstrap.store.clone();
                 self.healing_kits.cold = Some(Box::pin(async move {
+                    if matches!(source.weenie_type, 38 | 44) {
+                        return redeem::prepare(store, generation, manifest, actor, source)
+                            .await
+                            .map(PreparedUse::Redemption);
+                    }
                     tokio::task::spawn_blocking(move || {
                         if source.weenie_type == 34 {
                             let mut assets =
@@ -653,6 +670,18 @@ impl GameRuntime {
                 .as_mut()
                 .ok_or("healing cold request missing")?;
             match result {
+                Ok(PreparedUse::Redemption(reward)) => {
+                    p.phase = Phase::Ready(Box::new(Some(HealingKitCommand::Redeem {
+                        correlation: p.correlation,
+                        context: p.context,
+                        item: p.item,
+                        item_revision: p.revision,
+                        template: reward.source,
+                        gem: reward.gem,
+                        reward: Box::new(reward.item.clone()),
+                    })));
+                    p.reward = Some(reward);
+                }
                 Ok(PreparedUse::Key(profile)) => {
                     p.phase = Phase::Ready(Box::new(Some(HealingKitCommand::UseKey {
                         correlation: p.correlation,

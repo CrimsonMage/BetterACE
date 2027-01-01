@@ -126,7 +126,48 @@ impl GameRuntime {
         let mut text = String::new();
         let scroll_text;
         let mut steps = Vec::new();
+        let mut created = None;
+        let reward_description;
         match p.phase {
+            Phase::Finished if p.reward.is_some() => {
+                let reward = p.reward.as_ref().ok_or("redemption output missing")?;
+                let completion = p.completion.as_ref().ok_or("redemption receipt missing")?;
+                if completion.committed {
+                    let ticket = &completion.ticket;
+                    let (object, container) = reward.placed(ticket)?;
+                    reward_description = object;
+                    if let Some(message) = reward.message.as_deref() {
+                        steps.push(P::System {
+                            text: message,
+                            chat_type: 0,
+                        });
+                    }
+                    steps.push(P::Remove(p.item));
+                    steps.push(P::Create(&reward_description));
+                    steps.push(P::Event(bace_wire::InventoryEvent::PutInContainer {
+                        object_id: reward.item.id.0,
+                        container_id: container.0,
+                        placement: 0,
+                        container_type: if reward.item.pack_slot { 2 } else { 0 },
+                    }));
+                    let burden = ticket
+                        .inventory
+                        .as_ref()
+                        .ok_or("reward proposal missing")?
+                        .proposal
+                        .actor_burden;
+                    steps.push(P::PrivateProperty {
+                        property: 5,
+                        value: PropertyValue::Int(
+                            i32::try_from(burden).map_err(|_| "reward burden overflow")?,
+                        ),
+                    });
+                    created = Some(reward.item.id);
+                    use_done = true;
+                } else {
+                    steps.push(P::Simple(SimpleGameEvent::UseDone(0x0036)));
+                }
+            }
             Phase::Finished | Phase::Rejected(_) if p.pet_give.is_some() => {
                 if let Some(completion) = p.completion.as_ref().filter(|c| c.committed) {
                     let ticket = &completion.ticket;
@@ -425,6 +466,18 @@ impl GameRuntime {
             return Err("healing output binding mismatch".into());
         }
         let max = self.limits.message_bytes;
+        let fresh = created
+            .map(|id| {
+                if replica.item_properties.contains_key(&id)
+                    || !replica.item_properties.contains_key(&p.item)
+                {
+                    return Err("reward output sequence identity".to_string());
+                }
+                bace_replication::Sequences::new(256)
+                    .map(|seq| (id, seq))
+                    .map_err(|e| format!("reward sequences: {e:?}"))
+            })
+            .transpose()?;
         let mut batch = bace_replication::project_crafting_commit(
             &mut replica.events,
             binding,
@@ -437,6 +490,10 @@ impl GameRuntime {
             limits(max),
         )
         .map_err(|e| format!("healing output projection: {e:?}"))?;
+        if let Some((id, sequences)) = fresh {
+            replica.item_properties.remove(&p.item);
+            replica.item_properties.insert(id, sequences);
+        }
         if let Some(i) = effect_index {
             batch.observers.push(
                 batch

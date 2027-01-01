@@ -6,7 +6,7 @@ use bace_gameplay_api::CharacterBinding;
 use bace_inventory::ActivationFailure;
 
 impl Kernel {
-    fn validate_contained_use(
+    pub(super) fn validate_contained_use(
         &self,
         context: ActionContext,
         item: EntityId,
