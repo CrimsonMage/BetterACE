@@ -94,6 +94,16 @@ struct Work {
     sent: usize,
 }
 impl Work {
+    fn refuse_preparation(&mut self) {
+        if matches!(self.action, A::Add(_)) {
+            // Keep the original item for the private TradeFailure. Only the
+            // authenticated simulation owner may clear trade consent.
+            self.request = Some(A::RefuseAdd);
+        } else {
+            self.notice = Some(N::Refused(0x450));
+        }
+    }
+
     fn new(pair: Pair, sequence: u32, action: A, correlation: u64) -> Self {
         Self {
             pair,
@@ -267,7 +277,7 @@ impl GameRuntime {
                     },
                 );
             } else {
-                work.notice = Some(N::Refused(0x450));
+                work.refuse_preparation();
             }
         }
         self.inventory.exchange.pending = Some(Box::new(work));
@@ -329,7 +339,7 @@ impl GameRuntime {
             };
             if let Err(reason) = prepared.and_then(|p| self.exchange_model(w, p)) {
                 self.diagnostic("warn", "game.exchange_prepare", &reason);
-                w.notice = Some(N::Refused(0x450));
+                w.refuse_preparation();
             }
         }
         if let Some(outcome) = w.outcome.take() {

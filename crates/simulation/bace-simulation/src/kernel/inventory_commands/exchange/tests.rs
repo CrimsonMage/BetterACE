@@ -157,3 +157,180 @@ fn bag_and_stack_change_custody_only_after_complete_receipt() {
     assert_eq!(k.inventory.count(PEER, STACK.0), 10);
     assert_eq!(k.inventory.count(OWNER, STACK.0), 0);
 }
+
+fn set_metadata() -> crate::PreparedItemSet {
+    let entry = bace_magic::EnchantmentEntry {
+        spell: 2575,
+        caster: STACK.0,
+        school: bace_magic::MagicSchool::Creature,
+        spec: bace_magic::EnchantmentSpec {
+            category: 2575,
+            power: 100,
+            duration: 60.,
+            layer: 1,
+            stat_type: 4 | 0x8000,
+            stat_key: 1,
+            value: 1.,
+            beneficial: true,
+            set_id: Some(5),
+        },
+        start_time: 0.,
+        is_set_spell: true,
+        is_level8_aura: false,
+        metadata: bace_magic::EnchantmentMetadata {
+            has_spell_set_id: true,
+            spell_set_id: 5,
+            ..Default::default()
+        },
+    };
+    let entries = [OWNER, STACK].map(|target| crate::PreparedGeneratorEnchantment {
+        target,
+        entry: entry.clone(),
+    });
+    crate::PreparedItemSet {
+        id: 5,
+        tiers: BTreeMap::from([(2, entries.to_vec())]),
+    }
+}
+
+#[test]
+fn carried_bag_receipt_must_not_leave_previous_owner_item_metadata() {
+    let (mut k, parties, offer) = fixture();
+    // Put another pack at the receiver's first slot. Its placement must
+    // shift without changing any of its equipment metadata.
+    let existing = EntityId(PACK.0 + 100);
+    let mut pack = k.inventory.item(PACK).unwrap().clone();
+    pack.id = existing;
+    pack.place = ItemPlace::Contained {
+        container: PEER,
+        slot: 0,
+        equipped: 0,
+    };
+    let mut container = *k.inventory.container(PACK).unwrap();
+    container.id = existing;
+    container.root_owner = Some(PEER);
+    k.register_inventory_container(container).unwrap();
+    k.register_inventory_item(pack).unwrap();
+    for (actor, item, equipment_order) in [(OWNER, PACK, 1), (OWNER, STACK, 2), (PEER, existing, 2)]
+    {
+        k.register_item_experience(crate::PreparedItemExperience {
+            item,
+            actor,
+            name: "Probe".into(),
+            experience: (item == STACK).then_some(bace_character::ItemExperience {
+                total: 12,
+                base: 100,
+                maximum_level: 6,
+                style: bace_character::ItemExperienceStyle::Fixed,
+                revision: 1,
+            }),
+            set: (item == STACK).then(set_metadata),
+            set_uses_item_levels: false,
+            equipment_order,
+        })
+        .unwrap();
+    }
+    for actor in [OWNER, PEER] {
+        k.equipment_mana.players.insert(
+            actor,
+            crate::equipment_mana::EquipmentManaPlayer {
+                entry_cleanup: false,
+                heartbeat: 5.,
+                rating: 0,
+                next: 1.,
+                items: Default::default(),
+                removals: Default::default(),
+                changes: vec![],
+                due: vec![],
+            },
+        );
+    }
+    let mana = crate::EquipmentManaItem {
+        item: STACK,
+        name: "Probe".into(),
+        current: Some(12),
+        maximum: Some(50),
+        rate: Some(-1.0),
+        affecting: None,
+        removals: vec![(OWNER, 2575), (STACK, 2576)],
+        accumulator: 0.25,
+        warned: false,
+        removal_remaining: None,
+    };
+    k.equipment_mana
+        .players
+        .get_mut(&OWNER)
+        .unwrap()
+        .items
+        .insert(STACK, mana.clone());
+    let before = k.item_experience(existing).unwrap().clone();
+    let items = k.inventory.items().cloned().collect::<Vec<_>>();
+    let containers = k.inventory.containers().copied().collect::<Vec<_>>();
+    let plan = InventoryView {
+        items: &items,
+        containers: &containers,
+    }
+    .propose_exchange([OWNER, PEER], [&[offer], &[]], None)
+    .unwrap();
+    let reserve = |k: &mut Kernel| {
+        let hold = k
+            .prepare_exchange_ownership(parties, false, &plan.transfers)
+            .unwrap();
+        let operation = k
+            .stage_inventory(OWNER, |inventory| {
+                inventory.reserve(OWNER, plan.proposal.clone())
+            })
+            .unwrap();
+        k.inventory.claim(operation).unwrap();
+        k.inventory_commands.exchange_holds.insert(operation, hold);
+        operation
+    };
+    let command = |action| ExchangeCommand {
+        parties,
+        sequence: 0,
+        action,
+    };
+    let operation = reserve(&mut k);
+    assert!(matches!(
+        k.exchange_command(command(A::Reject(operation))),
+        Ok(D::Notice(N::RolledBack))
+    ));
+    assert_eq!(k.item_experience(STACK).unwrap().actor, OWNER);
+    let operation = reserve(&mut k);
+    let mut receipt = crate::InventoryReceipt {
+        operation,
+        revisions: vec![(PACK, 2), (STACK, 2)],
+    };
+    assert!(
+        k.exchange_command(command(A::Commit(receipt.clone())))
+            .is_err()
+    );
+    assert_eq!(k.item_experience(STACK).unwrap().actor, OWNER);
+    assert_eq!(
+        k.equipment_mana_snapshot(OWNER).unwrap().items,
+        [mana.clone()]
+    );
+    receipt.revisions.push((existing, 2));
+    assert!(matches!(
+        k.exchange_command(command(A::Commit(receipt))),
+        Ok(D::Notice(N::Committed))
+    ));
+    assert!(k.inventory.owned(PEER, STACK) && k.inventory.owned(PEER, PACK));
+    assert_eq!(k.item_experience(existing), Some(&before));
+    let mut orders = std::collections::BTreeSet::from([before.equipment_order]);
+    for id in [STACK, PACK] {
+        let meta = k.item_experience(id).unwrap();
+        assert_eq!(meta.actor, PEER);
+        assert!(orders.insert(meta.equipment_order));
+        meta.validate(k.inventory.item(id).unwrap()).unwrap();
+    }
+    let child = k.item_experience(STACK).unwrap();
+    let xp = child.experience.unwrap();
+    assert_eq!((xp.total, xp.revision), (12, 2));
+    let spells = &child.set.as_ref().unwrap().tiers[&2];
+    assert_eq!([spells[0].target, spells[1].target], [PEER, STACK]);
+    assert!(k.equipment_mana_snapshot(OWNER).unwrap().items.is_empty());
+    let mut expected = mana;
+    expected.removals[0].0 = PEER;
+    assert_eq!(k.equipment_mana_snapshot(PEER).unwrap().items, [expected]);
+}

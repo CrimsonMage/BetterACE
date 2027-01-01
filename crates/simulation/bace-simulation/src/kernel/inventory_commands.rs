@@ -34,7 +34,7 @@ enum ProposalScope<'a> {
 pub(super) struct InventoryCommands {
     writing: std::collections::BTreeSet<u64>,
     trades: bace_economy::trading::Trades,
-    exchange_holds: BTreeMap<u64, ([CharacterBinding; 2], bool)>,
+    exchange_holds: BTreeMap<u64, exchange::Hold>,
     pending: BTreeMap<u64, InventoryOperation>,
     equipment: BTreeMap<u64, (std::sync::Arc<crate::PreparedEquipmentPhysical>, u16)>,
     equipment_stances: BTreeMap<u64, EquipmentStance>,

@@ -367,7 +367,24 @@ async fn loaded_bag_gift_then_trade_back_preserves_children_and_private_views() 
     })
     .await;
     check_owners(runtime, other, me, bag, coins).await;
+
+    // Player_Trade.cs:121–138 clears both confirmations before lookup.
+    // The original owner still knows the bag ID but no longer owns it.
+    let failed = a.client.messages.len();
+    a.send(runtime, A::AddToTrade, &[bag, 1]);
+    poll_until_pair(runtime, a.client, b.client, |_, c, _| {
+        placed(c, failed, E::TradeFailure, bag)
+    })
+    .await;
+    let next = a.client.messages.len();
     b.send(runtime, A::AcceptTrade, &accept);
+    poll_until_pair(runtime, a.client, b.client, |_, c, _| {
+        assert!(event(c, next, E::ResetTrade).is_none());
+        event(c, next, E::AcceptTrade).is_some()
+    })
+    .await;
+    check_owners(runtime, other, me, bag, coins).await;
+    a.send(runtime, A::AcceptTrade, &accept);
     poll_until_pair(runtime, a.client, b.client, |_, c, d| {
         event(c, from, E::ResetTrade).is_some()
             && event(d, to, E::ResetTrade).is_some()
@@ -527,4 +544,94 @@ async fn with_login_writer<T>(
             Err(e) => panic!("test login transaction: {e}"),
         }
     }
+}
+
+// ACE Player_Inventory.cs:3329–3344 hands the recipient the same item.
+// Wield and log back in while the donor is still in the simulation.
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn gift_recipient_wields_packed_wand_then_reenters_with_donor_online() {
+    let (mut f, mut second, key, other, bag, coins) = Box::pin(loaded_bag()).await;
+    let me = f.binding.actor;
+    let runtime = &mut f.runtime;
+    let item = runtime
+        .online_saves
+        .inventory_baselines(me.0)
+        .into_iter()
+        .find(|row| row.entity.state.weenie_id == 12748)
+        .expect("training wand")
+        .entity
+        .object_id;
+    let mut a = Peer {
+        client: &mut f.client,
+        key: f.key,
+        actor: me,
+        sequence: 3,
+    };
+    let mut b = Peer {
+        client: &mut second,
+        key,
+        actor: other,
+        sequence: 2,
+    };
+    let start = a.client.messages.len();
+    b.send(runtime, A::SetSingleCharacterOption, &[6, 1]);
+    a.send(runtime, A::PutItemInContainer, &[item, bag, 1]);
+    poll_until_pair(runtime, a.client, b.client, |_, c, _| {
+        assert!(!placed(c, start, E::InventoryServerSaveFailed, item));
+        placed(c, start, E::InventoryPutObjInContainer, item)
+    })
+    .await;
+    let to = b.client.messages.len();
+    a.send(runtime, A::GiveObjectRequest, &[other.0, bag, 1]);
+    poll_until_pair(runtime, a.client, b.client, |_, c, d| {
+        assert!(!placed(c, start, E::InventoryServerSaveFailed, bag));
+        d.has_create(item, to) && placed(d, to, E::InventoryPutObjInContainer, bag)
+    })
+    .await;
+    check_owners(runtime, other, me, bag, coins).await;
+    let wield = b.client.messages.len();
+    b.send(runtime, A::GetAndWieldItem, &[item, 0x0100_0000]);
+    poll_until_pair(runtime, a.client, b.client, |r, c, d| {
+        assert!(
+            !placed(d, wield, E::InventoryServerSaveFailed, item),
+            "wield rejected {:?}",
+            r.inventory_failure(key)
+        );
+        placed(d, wield, E::WieldObject, item) && c.has_create(item, start)
+    })
+    .await;
+    let account = runtime.sessions[&key].account.name.clone();
+    let logout = b.client.messages.len();
+    b.client
+        .send_message(runtime, key, &M::CharacterLogOff.0.to_le_bytes());
+    poll_until_pair(runtime, a.client, b.client, |r, _, d| {
+        assert!(r.players.entered(me));
+        !r.players.entered(other)
+            && d.messages[logout..]
+                .iter()
+                .any(|m| m.bytes.starts_with(&M::CharacterList.0.to_le_bytes()))
+    })
+    .await;
+    let login = b.client.messages.len();
+    let mut enter = bace_wire::Writer::new();
+    enter.u32(M::CharacterEnterWorld.0);
+    enter.u32(other.0);
+    enter.string16(account.as_str()).unwrap();
+    b.client.send_message(runtime, key, &enter.into_bytes());
+    poll_until_pair(runtime, a.client, b.client, |r, _, d| {
+        assert!(r.players.entered(me));
+        r.players.entered(other) && [bag, coins, item].iter().all(|id| d.has_create(*id, login))
+    })
+    .await;
+    check_owners(runtime, other, me, bag, coins).await;
+    assert!(
+        matches!(saved(runtime, item).await.placement, ItemPlacementV2::Contained{container,equipped:0x0100_0000,..} if container == other.0)
+    );
+    b.client.disconnect(runtime, key);
+    poll_until_pair(runtime, a.client, b.client, |r, _, _| {
+        !r.sessions.contains_key(&key)
+    })
+    .await;
+    f.shutdown().await;
 }

@@ -21,6 +21,9 @@ pub enum ExchangeAction {
     },
     Open,
     Add(EntityId),
+    /// The adapter could not prepare this AddToTrade for a private preview.
+    /// Invalidate the pair's consent without authorizing an offer.
+    RefuseAdd,
     Accept,
     Decline,
     Reset,

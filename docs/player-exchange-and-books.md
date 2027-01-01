@@ -145,3 +145,14 @@ qualify to equip a carried weapon. WorldObject_Weapon.cs line 532 excludes
 ResistMagic of 9999 or higher before spending mana. The item target
 simulation tests cover both sides of this threshold, a carried item
 with a failed wield check, foreign items and mismatched target types.
+
+## Live registration after an exchange
+
+The placement receipt moves the same items described in ACE
+Player_Inventory.cs lines 3329–3344 and Player_Trade.cs lines 238–265.
+BetterACE transfers each existing equipment mana and progression record
+with its item, including set spell targets. It leaves unrelated slot
+changes with the original owner. The opt-in UDP replay
+`gift_recipient_wields_packed_wand_then_reenters_with_donor_online`
+checks the received wand through re-entry. The loaded bag trade replay
+also verifies that a refused stale addition cancels prior consent.

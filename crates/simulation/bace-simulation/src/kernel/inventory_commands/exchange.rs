@@ -1,9 +1,11 @@
 //! Session-fenced player gifts and negotiated trades. The shared placement
 //! journal owns the atomic write, the simulation owns offers and both bags.
+mod ownership;
 use super::*;
 use crate::{ExchangeAction as A, ExchangeCommand, ExchangeDecision as D, ExchangeNotice as N};
 use bace_economy::trading::TradeError;
 use bace_inventory::{ExchangeOffer, InventoryView};
+pub(super) use ownership::Hold;
 
 impl Kernel {
     fn reserve_offer(
@@ -97,22 +99,31 @@ impl Kernel {
             _ => None,
         };
         if let Some(id) = settling {
-            let &(held, trade) = self
+            let held = self
                 .inventory_commands
                 .exchange_holds
                 .get(&id)
                 .ok_or(E::InvalidState)?;
-            if held != parties || (trade && !self.inventory_commands.trades.paired(parties)) {
+            if held.parties != parties
+                || (held.trade && !self.inventory_commands.trades.paired(parties))
+            {
                 return Err(E::OwnershipMismatch);
             }
+            let trade = held.trade;
             let outcome = if let A::Commit(receipt) = action {
                 self.confirm_inventory_committed_inner(&receipt)?;
+                let hold = self
+                    .inventory_commands
+                    .exchange_holds
+                    .remove(&id)
+                    .expect("validated exchange");
+                self.adopt_exchange_ownership(hold);
                 N::Committed
             } else {
                 self.reject_inventory_inner(id)?;
+                self.inventory_commands.exchange_holds.remove(&id);
                 N::RolledBack
             };
-            self.inventory_commands.exchange_holds.remove(&id);
             if trade {
                 self.inventory_commands
                     .trades
@@ -125,7 +136,7 @@ impl Kernel {
             .inventory_commands
             .exchange_holds
             .values()
-            .any(|(pair, _)| pair.iter().any(|p| parties.contains(p)))
+            .any(|hold| hold.parties.iter().any(|p| parties.contains(p)))
         {
             return Err(E::DurabilityPending);
         }
@@ -190,6 +201,17 @@ impl Kernel {
                 true,
             )
             .map_err(|_| E::StaleSequence)?;
+        // ACE Player_Trade.cs:121–143 clears both confirmations even when
+        // the named item is absent. Busy and failed previews are refusals too.
+        if matches!(action, A::Add(_) | A::RefuseAdd) {
+            self.inventory_commands
+                .trades
+                .begin_offer(parties)
+                .map_err(|_| E::NotBound)?;
+            if matches!(action, A::RefuseAdd) {
+                return notice(N::Refused(0x450));
+            }
+        }
         let options = self
             .character_ui(recipient.actor)
             .ok_or(E::NotBound)?
@@ -292,10 +314,6 @@ impl Kernel {
                 )
             }
             A::Add(item) => {
-                self.inventory_commands
-                    .trades
-                    .begin_offer(parties)
-                    .map_err(|_| E::NotBound)?;
                 let offer = view.exchange_offer(actor, item, None)?;
                 view.check_exchange_uniques(peer, &offer)?;
                 self.reserve_offer(parties, offer)?;
@@ -331,12 +349,13 @@ impl Kernel {
         let result = view
             .propose_exchange([actor, peer], [&offers[0], &offers[1]], fresh)
             .and_then(|plan| {
+                let hold = self.prepare_exchange_ownership(parties, !is_gift, &plan.transfers)?;
                 let operation = self
                     .stage_inventory(actor, |inventory| inventory.reserve(actor, plan.proposal))?;
                 self.inventory.claim(operation)?;
                 self.inventory_commands
                     .exchange_holds
-                    .insert(operation, (parties, !is_gift));
+                    .insert(operation, hold);
                 let ticket = self
                     .inventory
                     .pending_ticket(operation)
