@@ -218,12 +218,8 @@ impl Kernel {
             .world
             .actor_state(actor)
             .map_err(|_| RecallError::Stale)?;
-        let Some(shape) = self
-            .world
-            .body(actor)
-            .map_err(|_| RecallError::Stale)?
-            .collision_shape()
-        else {
+        let body = self.world.body(actor).map_err(|_| RecallError::Stale)?;
+        let Some(shape) = body.collision_shape() else {
             return Ok(false);
         };
         for (&other, player) in &self.player_deaths.states {
@@ -239,15 +235,13 @@ impl Kernel {
             if other_cell != cell {
                 continue;
             }
-            let Some(other_shape) = self
-                .world
-                .body(other)
-                .map_err(|_| RecallError::Stale)?
-                .collision_shape()
-            else {
+            let other_body = self.world.body(other).map_err(|_| RecallError::Stale)?;
+            let Some(other_shape) = other_body.collision_shape() else {
                 continue;
             };
-            for (sphere, cylinder_height) in other_shape.movement_obstacles() {
+            for (sphere, cylinder_height) in
+                other_shape.movement_obstacles_at(other_body.collision_heading())
+            {
                 let obstacle = DynamicSphere {
                     object: other.0,
                     cell: cell.0,
@@ -258,7 +252,7 @@ impl Kernel {
                         radius: sphere.radius,
                     },
                 };
-                if shape.spheres().iter().any(|s| {
+                if shape.spheres_at(body.collision_heading()).any(|s| {
                     obstacle.overlaps(CollisionSphere {
                         center: state.position() + s.center,
                         radius: s.radius,

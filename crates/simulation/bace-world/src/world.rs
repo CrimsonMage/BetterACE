@@ -716,7 +716,10 @@ impl World {
                     {
                         dynamic_cursor += 1;
                     }
-                    for (offset, (sphere, _)) in shape.movement_obstacles().enumerate() {
+                    for (offset, (sphere, _)) in shape
+                        .movement_obstacles_at(actor.body.collision_heading())
+                        .enumerate()
+                    {
                         let index = dynamic_cursor + offset;
                         if self
                             .geometry_dynamic

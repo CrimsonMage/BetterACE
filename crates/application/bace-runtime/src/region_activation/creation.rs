@@ -244,7 +244,11 @@ impl VerifiedRegionAssets {
             .find(|p| p.id == 1)
             .ok_or("creation has no source location")?
             .value;
-        if position.rotation_x != 0. || position.rotation_y != 0. {
+        if position.rotation_x != 0.
+            || position.rotation_y != 0.
+            || !position.rotation_z.is_finite()
+            || !position.rotation_w.is_finite()
+        {
             return Err("unsupported created player root orientation".into());
         }
         let geometry = self.prepare_geometry((position.obj_cell_id >> 16) as u16)?;
@@ -265,17 +269,20 @@ impl VerifiedRegionAssets {
             .find(|p| p.id == 39)
             .map_or(1., |p| p.value) as f32;
         let shape = crate::world_admission::prepare_collision_shape(&setup, scale)?;
+        let heading =
+            (2. * position.rotation_z.atan2(position.rotation_w)).rem_euclid(std::f32::consts::TAU);
         geometry
-            .validate_placement(
+            .validate_placement_with_player_status(
                 position.obj_cell_id,
                 bace_geometry::Vec3::new(
                     position.position_x,
                     position.position_y,
                     position.position_z,
                 ),
-                &shape,
+                &shape.oriented(heading),
                 &[],
                 0,
+                None,
             )
             .map_err(|e| format!("creation collision admission: {e:?}"))?;
         Ok(geometry)

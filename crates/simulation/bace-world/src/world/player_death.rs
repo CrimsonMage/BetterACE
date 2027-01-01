@@ -47,7 +47,7 @@ impl World {
                     .validate_placement(
                         actor.cell.0,
                         actor.body.accepted().position(),
-                        shape,
+                        &shape.oriented(actor.body.collision_heading()),
                         &[],
                         actor.id.0,
                     )
@@ -110,7 +110,7 @@ impl World {
                     .validate_placement(
                         actor.cell.0,
                         actor.body.accepted().position(),
-                        shape,
+                        &shape.oriented(actor.body.collision_heading()),
                         &[],
                         actor.id.0,
                     )
@@ -178,7 +178,7 @@ impl World {
                 .validate_placement(
                     corpse.cell.0,
                     corpse.body.accepted().position(),
-                    shape,
+                    &shape.oriented(corpse.body.collision_heading()),
                     &[],
                     corpse.id.0,
                 )

@@ -327,3 +327,221 @@ fn ethereal_mobile_object_keeps_its_shape_but_cannot_push_or_block_other_actors(
     assert_eq!(shape.spheres().len(), 1);
     assert_eq!(shape.movement_obstacles().count(), 0);
 }
+
+// A setup with a local +X center. At +90 degrees a mobile's center lies
+// north of its origin. Stationary assets arrive in the world frame already.
+fn off_axis_actor(
+    region: &GeometryRegion,
+    id: u32,
+    position: Vec3,
+    offset_x: f32,
+    heading: f32,
+    stationary: bool,
+) -> Actor {
+    let shape = CollisionShape::prepare(
+        vec![CollisionSphere {
+            center: Vec3::new(offset_x, 0., 0.5),
+            radius: 0.2,
+        }],
+        0.,
+        0.,
+    )
+    .unwrap()
+    .with_cylinders(vec![bace_physics::CollisionCylinder {
+        base: Vec3::new(offset_x, 0., 0.),
+        radius: 0.2,
+        height: 1.,
+    }])
+    .unwrap();
+    let spawn = GeometrySpawn {
+        cell: CELL,
+        position,
+        shape: Arc::new(shape),
+        capabilities: Capabilities {
+            speed: 0.,
+            jump_impulse: 0.,
+        },
+        heading,
+        maximum_turn_rate: 0.,
+    };
+    let body = if stationary {
+        Body::spawn_authored_stationary_geometry(region, spawn)
+    } else {
+        Body::spawn_geometry(region, spawn)
+    }
+    .unwrap();
+    Actor {
+        id: EntityId(id),
+        cell: CellId(CELL),
+        body,
+    }
+}
+
+#[test]
+fn off_axis_mobile_and_stationary_contacts_use_distinct_frames() {
+    let region = terrain();
+    let origin = Vec3::new(8., 7., 0.5);
+    let north = Vec3::new(8., 8., 0.5);
+    let east = Vec3::new(9., 7., 0.5);
+    let mut world = World::default();
+    world.install_geometry(region.clone()).unwrap();
+    for (id, stationary) in [(1, false), (2, true)] {
+        world
+            .insert(off_axis_actor(
+                &region,
+                id,
+                origin,
+                1.,
+                std::f32::consts::FRAC_PI_2,
+                stationary,
+            ))
+            .unwrap();
+    }
+    world.install_geometry(terrain()).unwrap();
+    let probe = |position| off_axis_actor(&region, 3, position, 0., 0., false);
+    for (center, id) in [(north, 1), (east, 2)] {
+        assert!(matches!(
+            world.insert(probe(center)),
+            Err(bace_world::WorldError::ActorOverlap(other)) if other == EntityId(id)
+        ));
+        let hit = world
+            .sweep_projectile(
+                CellId(CELL),
+                center + Vec3::new(-0.5, 0., 0.5),
+                center + Vec3::new(0.5, 0., 0.5),
+                0.05,
+                EntityId(99),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.target, Some(id));
+    }
+    world.insert(probe(Vec3::new(4., 4., 0.5))).unwrap();
+    assert!(world.teleport(EntityId(3), CellId(CELL), north).is_err());
+}
+
+#[test]
+fn batch_teleport_checks_destination_facing_before_changing_any_actor() {
+    use bace_world::WorldTeleport;
+    let region = terrain();
+    let origin = Vec3::new(8., 7., 0.5);
+    let north = Vec3::new(8., 8., 0.5);
+    let turn = std::f32::consts::FRAC_PI_2;
+    let mut world = World::default();
+    world.install_geometry(region.clone()).unwrap();
+    world
+        .insert(off_axis_actor(&region, 1, north, 0., 0., false))
+        .unwrap();
+    assert!(matches!(
+        world.insert(off_axis_actor(&region, 2, origin, 1., turn, false)),
+        Err(bace_world::WorldError::ActorOverlap(EntityId(1)))
+    ));
+    world
+        .insert(off_axis_actor(&region, 2, origin, 1., 0., false))
+        .unwrap();
+    let rotate = WorldTeleport {
+        actor: EntityId(2),
+        expected_epoch: 0,
+        destination: CellId(CELL),
+        position: origin,
+        heading: turn,
+    };
+    let before = world.actor_state(EntityId(2)).unwrap();
+    assert!(world.teleport_batch(&[rotate]).is_err());
+    assert_eq!(world.actor_state(EntityId(2)).unwrap(), before);
+
+    // The first actor can move into the space vacated by the second's cylinder.
+    let swap = WorldTeleport {
+        actor: EntityId(1),
+        position: Vec3::new(9., 7., 0.5),
+        heading: 0.,
+        ..rotate
+    };
+    world.teleport_batch(&[swap, rotate]).unwrap();
+    assert_eq!(
+        world
+            .body(EntityId(2))
+            .unwrap()
+            .accepted()
+            .heading_radians(),
+        turn
+    );
+    assert!(world.teleport(EntityId(1), CellId(CELL), north).is_err());
+}
+
+#[test]
+fn blocked_turn_preserves_the_visible_and_colliding_facing() {
+    check_blocked_turn(Vec3::new(8., 8., 0.5));
+    // Endpoints and their direct chord clear this blocker. Only the
+    // intermediate arc of the offset sphere intersects it.
+    check_blocked_turn(Vec3::new(8.85, 7.85, 0.5));
+}
+
+fn check_blocked_turn(blocker: Vec3) {
+    let region = terrain();
+    let origin = Vec3::new(8., 7., 0.5);
+    let mut world = World::default();
+    world.install_geometry(region.clone()).unwrap();
+    world
+        .insert(off_axis_actor(&region, 1, origin, 1., 0., false))
+        .unwrap();
+    world
+        .insert(off_axis_actor(&region, 2, blocker, 0., 0., true))
+        .unwrap();
+    let turn = bace_motion::RootFrame {
+        translation: Vec3::ZERO,
+        heading: std::f32::consts::FRAC_PI_2,
+    };
+    let id = EntityId(1);
+    world.body_mut(id).unwrap().apply_motion_root(turn).unwrap();
+    world.tick().unwrap();
+    let body = world.body(id).unwrap();
+    assert_eq!(body.collision_heading(), 0.);
+    assert_eq!(body.accepted().heading_radians(), 0.);
+    assert!(world.remove(EntityId(2)).is_some());
+    world.body_mut(id).unwrap().apply_motion_root(turn).unwrap();
+    world.tick().unwrap();
+    let body = world.body(id).unwrap();
+    assert_eq!(body.collision_heading(), turn.heading);
+    assert_eq!(body.accepted().heading_radians(), turn.heading);
+}
+
+#[test]
+fn replacement_ocean_rejects_mobile_actors_but_keeps_stationary_roots() {
+    let region = terrain();
+    let mut cell = region.cell(CELL).unwrap().clone();
+    cell.faces[0].polygon = GdlePolygon::prepare_terrain(
+        [Vec3::ZERO, Vec3::new(24., 0., 0.), Vec3::new(0., 24., 0.)],
+        [true; 3],
+        true,
+        true,
+    )
+    .unwrap();
+    let ocean = Arc::new(GeometryRegion::prepare(vec![cell]).unwrap());
+    let mut world = World::default();
+    world.install_geometry(region.clone()).unwrap();
+    world
+        .insert(off_axis_actor(
+            &region,
+            1,
+            Vec3::new(8., 7., 0.5),
+            0.,
+            0.,
+            false,
+        ))
+        .unwrap();
+    world
+        .insert(off_axis_actor(
+            &region,
+            2,
+            Vec3::new(3., 3., 0.5),
+            0.,
+            0.,
+            true,
+        ))
+        .unwrap();
+    assert!(world.install_geometry(ocean.clone()).is_err());
+    assert!(Arc::ptr_eq(world.geometry().unwrap(), &region));
+    assert!(world.remove(EntityId(1)).is_some());
+    world.install_geometry(ocean).unwrap();
+}

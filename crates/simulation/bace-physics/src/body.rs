@@ -6,6 +6,7 @@ mod rest;
 mod server_move;
 use crate::SyntheticScene;
 use crate::dynamic_colliders::DynamicColliders;
+use crate::geometry_scene::Facing;
 use bace_geometry::Vec3;
 use bace_motion::{Capabilities, MotionError, MotionIntent, TurnControl, TurnIntent};
 
@@ -57,6 +58,7 @@ impl AcceptedState {
 pub struct Body {
     accepted: AcceptedState,
     geometry_shape: Option<std::sync::Arc<crate::CollisionShape>>,
+    facing: Option<Box<Facing>>,
     placement_mode: PlacementMode,
     animated: Option<std::sync::Arc<bace_motion::AnimatedLocomotion>>,
     stopped_locomotion: Option<(std::sync::Arc<bace_motion::AnimatedLocomotion>, f32)>,
@@ -124,6 +126,15 @@ impl Body {
     }
     pub fn collision_shape(&self) -> Option<&std::sync::Arc<crate::CollisionShape>> {
         self.geometry_shape.as_ref()
+    }
+    pub fn collision_heading(&self) -> f32 {
+        if self.is_authored_stationary() {
+            0.
+        } else {
+            self.facing
+                .as_ref()
+                .map_or(self.accepted.heading, |f| f.heading)
+        }
     }
     pub fn is_authored_static(&self) -> bool {
         self.placement_mode == PlacementMode::AuthoredTerrainEmbedded
@@ -193,10 +204,22 @@ impl Body {
         if placement_mode == PlacementMode::Mobile {
             region.validate_movement_terrain(cell, &shape)?;
         }
+        let heading = heading.rem_euclid(std::f32::consts::TAU);
+        let facing = if placement_mode == PlacementMode::Mobile {
+            Facing::new(&shape, heading)
+        } else {
+            None
+        };
         if placement_mode == PlacementMode::AuthoredTerrainEmbedded {
             region.validate_authored_static_placement(cell, position, &shape)?;
         } else {
-            region.validate_placement(cell, position, &shape, &[], 0)?;
+            region.validate_placement(
+                cell,
+                position,
+                facing.as_ref().map_or(&*shape, |f| &f.shape),
+                &[],
+                0,
+            )?;
         }
         let radius = shape.spheres().iter().map(|s| s.radius).fold(0.0, f32::max);
         Ok(Self {
@@ -205,12 +228,13 @@ impl Body {
                 velocity: Vec3::ZERO,
                 grounded: false,
                 epoch: 0,
-                heading: heading.rem_euclid(std::f32::consts::TAU),
+                heading,
             },
             momentum: Vec3::ZERO,
             support_normal: None,
             friction: shape.friction,
             geometry_shape: Some(shape),
+            facing,
             placement_mode,
             animated: None,
             stopped_locomotion: None,
@@ -338,20 +362,42 @@ impl Body {
         }
         let frame = self.integrate_motion(velocity, jumping.is_some());
         let velocity = frame.sweep;
+        let heading = (self.accepted.heading
+            + if self.server_turn.is_some() || self.turn != 0.0 {
+                self.turn * self.maximum_turn_rate * STEP_SECONDS
+            } else if self.client_facing && self.motion_root.is_none() {
+                // The client anchors yaw at each input. GDLE also keeps the
+                // interpreted turn modifier active between input samples.
+                self.animated
+                    .as_ref()
+                    .zip(self.locomotion)
+                    .map_or(0.0, |(profile, drive)| {
+                        profile.profile.turn.omega.z * drive.turn_rate * STEP_SECONDS
+                    })
+            } else {
+                root_turn.unwrap_or_else(|| {
+                    self.locomotion.map_or(0.0, |d| d.angular_velocity) * STEP_SECONDS
+                })
+            })
+        .rem_euclid(std::f32::consts::TAU);
+        let status = player_status_override.or_else(|| dynamics.player_status(actor));
         let step = crate::GeometryStep {
             cell,
             position: self.accepted.position,
             velocity,
             seconds: STEP_SECONDS,
-            shape,
+            shape: self.facing.as_ref().map_or(&**shape, |f| &f.shape),
             dynamics: dynamics.as_slice(),
             ignore: actor,
             was_grounded: self.accepted.grounded && jumping.is_none(),
             allowed_restrictions,
-            player_status: player_status_override.or_else(|| dynamics.player_status(actor)),
+            player_status: status,
         };
         let (next, landing_speed) =
             region.move_body_with_landing(step, dynamics, self.support_normal)?;
+        let heading = self.facing.as_mut().map_or(heading, |f| {
+            f.try_turn(region, shape, heading, &next, dynamics, actor, status)
+        });
         let final_velocity = frame.finish(self, next.velocity, next.grounded);
         self.support_normal = next.support_normal;
         let jump_takeoff_speed = jumping.map_or(self.jump_takeoff_speed, |v| v.z);
@@ -369,24 +415,7 @@ impl Body {
             velocity: final_velocity,
             grounded: next.grounded,
             epoch: self.accepted.epoch,
-            heading: (self.accepted.heading
-                + if self.server_turn.is_some() || self.turn != 0.0 {
-                    self.turn * self.maximum_turn_rate * STEP_SECONDS
-                } else if self.client_facing && self.motion_root.is_none() {
-                    // The client anchors yaw at each input. GDLE also keeps the
-                    // interpreted turn modifier active between input samples.
-                    self.animated
-                        .as_ref()
-                        .zip(self.locomotion)
-                        .map_or(0.0, |(profile, drive)| {
-                            profile.profile.turn.omega.z * drive.turn_rate * STEP_SECONDS
-                        })
-                } else {
-                    root_turn.unwrap_or_else(|| {
-                        self.locomotion.map_or(0.0, |d| d.angular_velocity) * STEP_SECONDS
-                    })
-                })
-            .rem_euclid(std::f32::consts::TAU),
+            heading,
         };
         self.root_cursor = root_cursor;
         if !next.grounded {
@@ -418,7 +447,21 @@ impl Body {
         if !self.is_authored_stationary() {
             region.validate_movement_terrain(cell, shape)?;
         }
-        region.validate_placement_with_colliders(cell, position, shape, dynamics, actor)?;
+        let heading = if self.is_authored_stationary() {
+            0.
+        } else {
+            self.accepted.heading
+        };
+        region.validate_placement_with_colliders(
+            cell,
+            position,
+            &shape.oriented(heading),
+            dynamics,
+            actor,
+        )?;
+        if let Some(facing) = &mut self.facing {
+            facing.set(shape, heading);
+        }
         self.momentum = Vec3::ZERO;
         self.support_normal = None;
         self.jump_takeoff_speed = 0.0;
@@ -471,6 +514,7 @@ impl Body {
             support_normal: None,
             friction: 0.95,
             geometry_shape: None,
+            facing: None,
             placement_mode: PlacementMode::Mobile,
             animated: None,
             stopped_locomotion: None,
@@ -667,6 +711,9 @@ impl Body {
     /// Reject an unsafe sweep while keeping a valid Ready drive for the next
     /// authenticated input. A previously stopped actor stays stopped.
     pub fn halt_at_geometry_boundary(&mut self) {
+        if let Some(facing) = &self.facing {
+            self.accepted.heading = facing.heading;
+        }
         self.momentum = Vec3::ZERO;
         self.accepted.velocity.x = 0.;
         self.accepted.velocity.y = 0.;

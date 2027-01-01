@@ -125,7 +125,7 @@ impl World {
                 path = Some((actor.cell, start + (end - start) * fraction));
             };
             if let Some(shape) = actor.body.collision_shape() {
-                for (sphere, height) in shape.obstacles() {
+                for (sphere, height) in shape.obstacles_at(actor.body.collision_heading()) {
                     check(sphere, height);
                 }
             } else {

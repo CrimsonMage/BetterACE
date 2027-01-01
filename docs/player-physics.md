@@ -82,3 +82,20 @@ input retains the component along the cliff. The previous support normal
 can constrain motion but cannot provide fresh ground contact. The
 walkable threshold remains 0.66417414. See `bace-physics/tests/steep.rs`
 for repeated contact, step clearance and airborne descent.
+
+## Mobile collision shapes
+
+Vitaeum `motion.rs:235–258` and `sphere_path.rs:244,341` transform local
+sphere offsets by body orientation. BetterACE sweeps translation at the
+last accepted collision heading, then checks the shortest turn at the new
+position. The turn uses bounded chord sweeps and a final placement check.
+A rejected turn keeps its previous heading. Bodies with off-axis spheres
+reuse their rotated shape. Stationary scenery keeps its authored frame.
+The conservative limit is 128 chords per sphere with a shared collision
+budget. The arc approximation targets the polygon tolerance of 0.0002 m.
+The server keeps the last facing if it cannot check the whole turn.
+
+`bace-world/tests/authored_static.rs` checks an obstacle at the endpoint,
+one partway through the arc, the unobstructed retry, projectile contact,
+geometry reload and atomic teleport validation. This sequential sweep
+can differ from a client interpolating simultaneous travel and rotation.

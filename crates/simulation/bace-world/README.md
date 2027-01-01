@@ -51,6 +51,11 @@ The physics tick advances through its object-ID-ordered buffer when refreshing
 accepted collider poses and updates cell membership immediately on crossing.
 Later actors' sweeps see earlier actors' accepted poses during the same tick.
 Projectile queries use those same accepted actor shapes and geometry.
+Following Vitaeum a8b6e6cf2 `vitaeum4-physics/src/motion.rs:235–263`, mobile
+sphere and cylinder offsets use the accepted collision heading. Stationary
+offsets keep their authored orientation. The `authored_static` tests exercise
+a quarter-turn with an offset cylinder beside a stationary obstacle, plus
+rejection and atomic exchange of facing-dependent teleport destinations.
 Missing geometry rejects the sweep at the last accepted pose and records the
 blocked actor through `take_geometry_blocked`. The actor keeps its admitted
 Ready stance so later controls can retreat through valid geometry. The old

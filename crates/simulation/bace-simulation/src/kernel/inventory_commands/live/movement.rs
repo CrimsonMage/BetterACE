@@ -171,7 +171,7 @@ impl Kernel {
                 position: accepted.position() + Vec3::new(0., 0., lift),
                 velocity: delta * 10.,
                 seconds: 0.1,
-                shape: &shape,
+                shape: &shape.oriented(accepted.heading_radians()),
                 dynamics: &[],
                 ignore: actor.0,
                 was_grounded: accepted.grounded(),

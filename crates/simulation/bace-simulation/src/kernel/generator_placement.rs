@@ -45,6 +45,7 @@ impl PlacementSearch {
         }
         let region = world.geometry()?;
         let primary = shape.spheres().first()?;
+        let facing = heading.rem_euclid(std::f32::consts::TAU);
         let (reach, stride) = if primary.radius < 0.125 {
             (2.0, primary.radius)
         } else {
@@ -67,11 +68,11 @@ impl PlacementSearch {
             for index in 0..count {
                 self.remaining = self.remaining.checked_sub(1)?;
                 // ACE AFrame.set_heading:179–191 starts north and turns clockwise.
-                let heading = f64::from(angle * index as f32).to_radians() as f32;
-                let (x, y) = heading.sin_cos();
+                let direction = f64::from(angle * index as f32).to_radians() as f32;
+                let (x, y) = direction.sin_cos();
                 let point = origin + Vec3::new(x, y, 0.) * distance;
                 // Never slide through a wall or leave the admitted cell.
-                if !shape.spheres().iter().all(|sphere| {
+                if !shape.spheres_at(facing).all(|sphere| {
                     region
                         .trace_sphere(
                             cell,

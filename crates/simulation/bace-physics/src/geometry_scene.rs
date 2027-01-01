@@ -900,6 +900,8 @@ mod descent;
 mod unload;
 
 mod admission;
+mod orientation;
+pub(crate) use orientation::Facing;
 mod placement;
 mod steep;
 mod water;

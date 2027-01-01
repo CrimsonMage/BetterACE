@@ -48,10 +48,13 @@ impl PreparedRegionActivation {
                 .ok_or("linked child physical template absent")?
                 .as_ref()
                 .map_err(Clone::clone)?;
+            // Linked children enter through PlacementSearch as mobile bodies.
+            let q = link.location.rotation;
+            let heading = (2. * q[2].atan2(q[3])).rem_euclid(std::f32::consts::TAU);
             let center = physical
                 .shape
-                .spheres()
-                .first()
+                .spheres_at(heading)
+                .next()
                 .ok_or("linked child collision shape has no primary sphere")?
                 .center;
             let position = bace_geometry::Vec3::new(
@@ -252,13 +255,20 @@ impl PreparedRegionActivation {
         {
             return Err("unsupported root collision orientation".into());
         }
+        // Match generator_region's Body placement mode. Keep the shared
+        // template in local space for later movement and other instances.
+        let heading = if creature.is_some() {
+            (2. * q[2].atan2(q[3])).rem_euclid(std::f32::consts::TAU)
+        } else {
+            0.
+        };
+        let placement = physical.shape.oriented(heading);
         let mut location = location;
         if location.cell & 0xffff == 0 {
             // Complete-world rows can use the landblock header as an outdoor
             // cell hint. Resolve it from the source primary collision sphere;
             // actual shape/terrain admission still follows below.
-            let center = physical
-                .shape
+            let center = placement
                 .spheres()
                 .first()
                 .ok_or("root collision shape has no primary sphere")?
@@ -290,7 +300,7 @@ impl PreparedRegionActivation {
                     location.origin[1],
                     location.origin[2],
                 ),
-                &physical.shape,
+                &placement,
                 &visible,
             )
             .map_err(|error| format!("root {:#x} cell {:#x}: {error}", entity.0, location.cell))?;
@@ -320,7 +330,7 @@ impl PreparedRegionActivation {
                 &self.geometry,
                 location.cell,
                 position,
-                &physical.shape,
+                &placement,
                 entity,
                 settlement,
             )

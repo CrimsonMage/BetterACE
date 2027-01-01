@@ -9,6 +9,17 @@ pub struct WorldTeleport {
     pub position: Vec3,
     pub heading: f32,
 }
+impl WorldTeleport {
+    // Match Body::server_heading's normalization before the atomic preflight.
+    // Authored stationary offsets are already in their world orientation.
+    fn collision_heading(&self, body: &Body) -> f32 {
+        if body.is_authored_stationary() {
+            0.
+        } else {
+            self.heading.rem_euclid(std::f32::consts::TAU)
+        }
+    }
+}
 impl World {
     pub fn validate_teleport_batch(&self, requests: &[WorldTeleport]) -> Result<(), WorldError> {
         if requests.is_empty() || requests.len() > 9 {
@@ -36,12 +47,14 @@ impl World {
             .values()
             .filter(|a| !self.anchors.contains(&a.id) && !self.is_in_portal_transit(a.id))
         {
-            let (cell, position) = requests
-                .iter()
-                .find(|r| r.actor == actor.id)
-                .map_or((actor.cell, actor.body.accepted().position()), |r| {
-                    (r.destination, r.position)
-                });
+            let (cell, position, heading) = requests.iter().find(|r| r.actor == actor.id).map_or(
+                (
+                    actor.cell,
+                    actor.body.accepted().position(),
+                    actor.body.collision_heading(),
+                ),
+                |r| (r.destination, r.position, r.collision_heading(&actor.body)),
+            );
             let status = self.actor_player_status(actor.id);
             let mut add = |sphere: bace_physics::CollisionSphere, cylinder_height: Option<f32>| {
                 dynamics.push(bace_physics::DynamicSphere {
@@ -56,7 +69,7 @@ impl World {
                 })
             };
             if let Some(shape) = actor.body.collision_shape() {
-                for (sphere, height) in shape.movement_obstacles() {
+                for (sphere, height) in shape.movement_obstacles_at(heading) {
                     add(sphere, height);
                 }
             } else {
@@ -88,7 +101,7 @@ impl World {
                     .validate_placement_with_player_status(
                         request.destination.0,
                         request.position,
-                        shape,
+                        &shape.oriented(request.collision_heading(body)),
                         if shape.is_ethereal() { &[] } else { &dynamics },
                         request.actor.0,
                         player_status,
@@ -130,6 +143,10 @@ impl World {
                 .actors
                 .get_mut(&request.actor)
                 .expect("preflight actor");
+            actor
+                .body
+                .server_heading(request.heading)
+                .expect("preflight heading");
             if actor.body.collision_shape().is_some() {
                 actor
                     .body
@@ -152,10 +169,6 @@ impl World {
                     )
                     .expect("preflight static placement");
             }
-            actor
-                .body
-                .server_heading(request.heading)
-                .expect("preflight heading");
             actor.cell = request.destination;
         }
         self.visibility.invalidate();

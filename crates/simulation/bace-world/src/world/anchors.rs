@@ -15,7 +15,7 @@ impl World {
                             .validate_placement(
                                 actor.cell.0,
                                 actor.body.accepted().position(),
-                                shape,
+                                &shape.oriented(actor.body.collision_heading()),
                                 &[],
                                 actor.id.0,
                             )

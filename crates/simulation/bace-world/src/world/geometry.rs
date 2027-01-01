@@ -66,8 +66,10 @@ impl World {
                 let Some(other_shape) = other.body.collision_shape() else {
                     continue;
                 };
-                for sphere in shape.spheres() {
-                    for (other_sphere, cylinder_height) in other_shape.movement_obstacles() {
+                for sphere in shape.spheres_at(actor.body.collision_heading()) {
+                    for (other_sphere, cylinder_height) in
+                        other_shape.movement_obstacles_at(other.body.collision_heading())
+                    {
                         let obstacle = DynamicSphere {
                             player_status: self.actor_player_status(other.id),
                             object: other.id.0,
@@ -247,7 +249,9 @@ impl World {
             if let Some(shape) = actor.body.collision_shape() {
                 let player_status = self.actor_player_status(actor.id);
                 let position = actor.body.accepted().position();
-                for (sphere, cylinder_height) in shape.movement_obstacles() {
+                for (sphere, cylinder_height) in
+                    shape.movement_obstacles_at(actor.body.collision_heading())
+                {
                     self.geometry_dynamic
                         .push(DynamicSphere {
                             player_status,
@@ -297,8 +301,18 @@ fn validate_body_placement(
     let position = actor.body.accepted().position();
     if actor.body.is_authored_static() {
         region.validate_authored_static_placement(actor.cell.0, position, shape)
-    } else {
+    } else if actor.body.is_authored_stationary() {
         region.validate_placement(actor.cell.0, position, shape, &[], actor.id.0)
+    } else {
+        // Generation replacement must enforce the same ocean exclusion as spawn.
+        region.validate_placement_with_player_status(
+            actor.cell.0,
+            position,
+            &shape.oriented(actor.body.collision_heading()),
+            &[],
+            actor.id.0,
+            None,
+        )
     }
     .map_err(PhysicsError::from)
 }

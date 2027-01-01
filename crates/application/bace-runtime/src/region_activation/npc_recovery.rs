@@ -289,9 +289,11 @@ fn verify_static_shop_source(
         {
             bace_content::WorldRecordV1::LandblockInstance(instance) => {
                 let source_cell = if instance.obj_cell_id & 0xffff == 0 {
+                    let heading = (2. * instance.angles_z.atan2(instance.angles_w))
+                        .rem_euclid(std::f32::consts::TAU);
                     let center = shape
-                        .spheres()
-                        .first()
+                        .spheres_at(heading)
+                        .next()
                         .ok_or("historical static Shop primary sphere absent")?
                         .center;
                     let position = bace_geometry::Vec3::new(
