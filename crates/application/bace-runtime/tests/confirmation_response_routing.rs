@@ -38,7 +38,7 @@ fn confirmation(kind: u32, token: u32, accepted: u32) -> Vec<u8> {
 }
 
 #[test]
-fn social_decoder_claims_only_allegiance_and_fellowship_confirmations() {
+fn social_decoder_claims_allegiance_fellowship_and_npc_confirmations() {
     for kind in [1, 4] {
         let bytes = confirmation(kind, 99, 1);
         assert!(
@@ -53,7 +53,37 @@ fn social_decoder_claims_only_allegiance_and_fellowship_confirmations() {
             "social must own confirmation kind {kind}"
         );
     }
-    for kind in [0, 2, 3, 5, 6, 7] {
+    for (answer, accepted) in [(0, false), (1, true)] {
+        let result = decode_social_gameplay(
+            SessionState::WorldConnected,
+            binding(),
+            &confirmation(7, 99, answer),
+            MAX_PAYLOAD,
+            MAX_STRING,
+        );
+        let Ok(bace_runtime::gameplay_dispatch::GameplayDispatch::Simulation(command)) = result
+        else {
+            panic!("Yes_No must reach the simulation");
+        };
+        let bace_simulation::Command::Social { context, request } = *command else {
+            panic!("Yes_No must reach the NPC answer handler");
+        };
+        assert_eq!(
+            context,
+            ActionContext {
+                sequence: 7,
+                ..binding()
+            }
+        );
+        assert_eq!(
+            request,
+            bace_gameplay_api::social::SocialRequest::AnswerNpc {
+                token: 99,
+                accepted
+            }
+        );
+    }
+    for kind in [0, 2, 3, 5, 6, 8, u32::MAX] {
         let bytes = confirmation(kind, 99, 1);
         let result = decode_social_gameplay(
             SessionState::WorldConnected,
@@ -102,17 +132,19 @@ fn craft_and_device_confirmations_reach_their_owning_decoders() {
 
 #[test]
 fn truncated_owned_confirmation_is_an_error_not_a_panic() {
-    let mut bytes = confirmation(1, 99, 1);
-    bytes.truncate(bytes.len() - 4);
-    let result = decode_social_gameplay(
-        SessionState::WorldConnected,
-        binding(),
-        &bytes,
-        MAX_PAYLOAD,
-        MAX_STRING,
-    );
-    assert!(
-        result.is_err(),
-        "a truncated fellowship/allegiance confirmation must be rejected"
-    );
+    for kind in [1, 4, 7] {
+        let mut bytes = confirmation(kind, 99, 1);
+        bytes.truncate(bytes.len() - 4);
+        let result = decode_social_gameplay(
+            SessionState::WorldConnected,
+            binding(),
+            &bytes,
+            MAX_PAYLOAD,
+            MAX_STRING,
+        );
+        assert!(
+            result.is_err(),
+            "truncated confirmation {kind} was accepted"
+        );
+    }
 }

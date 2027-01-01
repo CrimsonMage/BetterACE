@@ -36,7 +36,7 @@ authored surface. They do not measure how often the affected scripts run.
 | 50 PickUp, 5 Drop, 95 Wield, 56 UnWield | Immediate owner messages covered after committed pickup and equipment changes. Drop, delayed and combined scripts remain open. |
 | 5 door Use sets | Local text tested on successful activation. Reset and contact motion do not replay text. |
 
-The remaining categories need individual runtime review. The catalog test does
+The [category and action matrix](emote-category-matrix.md) maps each route to its owner. The catalog test does
 not establish every branch, delayed action, checkpoint or retail interaction.
 
 ## References and regression boundaries

@@ -1,0 +1,101 @@
+# Emote category and action matrix
+
+ACE-World 0.9.295 has **33 populated categories**, 71,756 emote sets on 7,723
+templates and 154,306 actions with 103 distinct numeric codes. Five of ACE's 38 non-invalid categories
+have no rows. The [catalog audit](emote-behavior-audit.md) gives the
+reproduction command. These are counts of authored rows, including repeated
+and conditional branches. They do not indicate invocation frequency.
+
+Reference ACE `47edade3`, `Source/ACE.Entity/Enum/EmoteCategory.cs` and
+`EmoteType.cs`. ACE paths below are relative to
+`Source/ACE.Server/WorldObjects`, with EM denoting
+`Managers/EmoteManager.cs`. BetterACE paths beginning with `kernel/`,
+`npc/` or `pve/` are in `bace-simulation/src`. The native interpreter
+is in `bace-emotes/src`. Runtime paths begin at `bace-runtime/src`.
+
+## Category entry points
+
+“Routed” means a live source produces the trigger. “Branch” means a running
+script can select the category by key. Neither status guarantees all actions
+in the selected set can finish. “Partial” identifies a narrower path.
+“In progress” describes inspected work awaiting integration.
+
+| ID | Category | Sets | Status and evidence |
+|---:|---|---:|---|
+| 1 | Refuse | 2,794 | Routed by `npc/handin.rs` before Give, retaining the player's item |
+| 2 | Vendor | 6,156 | Gap at audit. ACE `Vendor.cs` 305–357 and EM 1763–1770 select a vendor subtype then a separate vendor heartbeat. A shop window alone does not trigger these sets. |
+| 3 | Death | 1,303 | Gap. ACE `Creature_Death.cs` 123 and EM 1998–2008 clear busy and resolve the last damager or pet owner. BetterACE's monster cue requires a living source. |
+| 4 | Portal | 61 | Partial in `kernel/portals/traversal.rs`. Distinct from category 7 on the same portal. |
+| 5 | HeartBeat | 14,233 | Routed in `npc/pulse.rs`, with motion, interval and idle checks. Includes 25 pet sets and 59 vendor sets. |
+| 6 | Give | 10,259 | Routed by `npc/handin.rs` and `kernel/npc/handin.rs` on a matching gift |
+| 7 | Use | 3,358 | Partial. `kernel/npc/player_use.rs` performs the NPC approach. Doors and hidden hooks have narrower paths. |
+| 8 | Activation | 187 | Partial. `kernel/npc/generators.rs` handles admitted instance links. See [activation limits](interaction-emotes.md). |
+| 9 | Generation | 754 | Partial for newly generated creatures in `kernel/generator_npc_staging.rs` and `npc/pulse.rs`. Type 10 accounts for 532 sets. Other types account for 222. |
+| 10 | PickUp | 50 | Partial. `game_runtime/inventory/output/emotes.rs` after committed pickup |
+| 11 | Drop | 5 | Gap. ACE `Player_Inventory.cs` 1076 and 1447 call EM 1953–1956. BetterACE's item broadcast helper requires a contained destination. |
+| 12 | QuestSuccess | 8,161 | Branch via `native_queries.rs` and quest updates in `npc/host.rs` |
+| 13 | QuestFailure | 8,128 | Branch via the same query and update paths |
+| 14 | Taunt | 156 | Gap. ACE `Monster_Combat.cs` 266 calls EM 1978–1981 on attack completion. No corresponding attack completion cue found. |
+| 15 | WoundedTaunt | 89 | Routed by `pve/retaliation.rs` for survived positive damage, with health bounds |
+| 16 | KillTaunt | 243 | Gap. ACE `Player_Death.cs` 45 calls EM 2013–2016. The dead player cannot pass the current live-target cue guard. |
+| 17 | NewEnemy | 121 | Routed on target change or wake by `pve/monster_emotes.rs` |
+| 18 | Scream | 247 | Routed before NewEnemy on wake, including [appraisal](creature-assessment.md) |
+| 19 | Homesick | 36 | Routed by the leash transition in `pve.rs` |
+| 20 | ReceiveCritical | 150 | Routed after WoundedTaunt when the accepted damage carries a critical flag |
+| 21 | ResistSpell | 253 | Partial. `magic/resist_notices.rs` and `kernel/npc/monster_emotes.rs` cover direct resist notices. Projectile coverage unverified. |
+| 22 | TestSuccess | 4,530 | Branch via `native_queries.rs` and `kernel/npc/prompts.rs` |
+| 23 | TestFailure | 3,759 | Branch via the same query and confirmation paths |
+| 24 | HearChat | 27 | Routed from accepted local speech in `kernel/social/emotes.rs` |
+| 25 | Wield | 95 | Partial. Committed equipment transition and immediate DirectBroadcast only |
+| 26 | UnWield | 56 | Partial. Same limitation as Wield |
+| 27 | EventSuccess | 470 | Branch from InqEvent in `native_queries.rs` |
+| 28 | EventFailure | 341 | Branch from the same event lookup |
+| 29 | TestNoQuality | 8 | Branch if a missing property has a matching fallback |
+| 30 | QuestNoFellow | 94 | Branch from fellowship quest query or update without membership |
+| 31 | TestNoFellow | 0 | Interpreter fallback for InqFellowNum |
+| 32 | GotoSet | 4,838 | Branch from action 67 in `native_actions.rs` |
+| 33 | NumFellowsSuccess | 0 | InqFellowNum branch, no authored rows |
+| 34 | NumFellowsFailure | 0 | InqFellowNum branch, no authored rows |
+| 35 | NumCharacterTitlesSuccess | 0 | InqNumCharacterTitles branch, no authored rows |
+| 36 | NumCharacterTitlesFailure | 0 | InqNumCharacterTitles branch, no authored rows |
+| 37 | ReceiveLocalSignal | 706 | Routed for admitted recipients in `npc/signals.rs`. Non-NPC recipient coverage remains partial. |
+| 38 | ReceiveTalkDirect | 88 | Routed from a directed tell in `kernel/social/emotes.rs` |
+
+## Action execution
+
+Each observed ID appears once below. `native_actions.rs` and
+`native_queries.rs` decode the rows. A named operation still needs a live
+owner. See `npc/host.rs`, `game_runtime/npc/effects.rs` and the specific
+owners below. Counts include actions inside categories whose entry points
+are missing.
+
+| Codes | Rows | Route or remaining gap |
+|---|---:|---|
+| 0 | 1 | Invalid, an explicit no-op in `source_noop` |
+| 1, 8, 10, 13, 16–18, 25, 26, 64, 65, 68 | 46,137 | `kernel/npc/audience.rs` and `game_runtime/npc/notifications.rs` route speech, broadcasts, log, popup and group text |
+| 7, 9 | 197 | Script and sound through the notification owner |
+| 4–6, 11, 12, 52, 57, 87 | 37,390 | `kernel/npc/movement.rs` and `motion.rs`. Requires prepared movement and animation data. |
+| 14, 19 | 2,052 | Normal and instant casts via `kernel/npc/casting.rs` |
+| 15, 72, 116, 117 | 936 | Activation, Generate, OpenMe and CloseMe via `kernel/npc/generators.rs` and `doors.rs`. Depends on links and object type. |
+| 23, 24, 88 | 3,311 | Start/stop event and local signal via `npc/host.rs` and `npc/signals.rs` |
+| 3, 74 | 16,512 | Give and TakeItems through `kernel/npc/inventory.rs` and the player inventory receipt |
+| 56 | 53 | CreateTreasure in progress. ACE EM 248 onward. Verify materialization and durable delivery separately. |
+| 2, 49, 62, 112, 113 | 4,006 | XP and luminance through `npc/host.rs` and `npc/queued_experience.rs`. XP sharing depends on the reward kind. |
+| 27–29, 34, 47, 48, 50, 110, 9001 | 7,017 | Spell, skill, title, credit, Vitae and enlightenment services in `kernel/npc/`. See [skill award limits](npc-skill-awards.md). |
+| 20–22, 30–33, 70, 79–86, 102, 103, 106, 107 | 23,527 | Target and source quest checks, mutations, solve counts and bits |
+| 58, 60, 61, 66 | 267 | Fellowship quest checks, updates, stamps and locks |
+| 35–46, 51, 76, 89, 114 | 4,252 | Property, event, inventory and pack queries through `native_queries.rs` |
+| 53–55, 69, 115 | 230 | Property changes. Direct character title/count edits are blocked by `npc/host.rs`. |
+| 63, 99 | 263 | Sanctuary and targeted teleport through the character and portal owners |
+| 67, 75 | 7,475 | Keyed Goto and confirmation responses |
+| 73 | 13 | **Unsupported PetCastSpellOnOwner**. All rows are on type 69. ACE EM 1078–1085 checks the passive pet's actual owner. `kernel/npc/casting.rs` rejects `pet_owner`. Script targets cannot establish ownership. |
+| 77, 78 | 645 | DeleteSelf and KillSelf via `kernel/npc/deletion.rs` and `death.rs`. Killing a script source does not establish category 3 delivery. |
+| 101 | 4 | **Unsupported StartBarber**. ACE EM 1281–1285 opens the barber. The operation is serialized but lacked a live handler in `game_runtime/npc/effects.rs` at audit. |
+| 119 | 18 | AddContract through `npc/host.rs` and the player's tracker receipt |
+
+The focused tests `awareness_cue_cannot_follow_a_reused_target_alias`,
+`survived_damage_uses_health_bounds_before_critical_fallback` and
+`direct_spell_emote_requires_a_real_resist_and_the_original_caster_body`
+exercise monster cue boundaries. The `native_npc` integration tests cover
+receipt replay and output pressure. No claim of exhaustive script execution
+or retail-client playback follows from the catalog counts.
