@@ -7,7 +7,7 @@ use crate::{
     player_entry::{EntryObjectState, prepare_entry_object, prepare_item_model},
 };
 use bace_inventory::ItemPlace;
-use bace_replication::{BatchLimits, Sequences};
+use bace_replication::{BatchLimits, ReplicationMessage, Sequences};
 use bace_storage_codec::ItemSaveV4;
 use bace_wire::{ObjectCodecLimits, PhysicsMovement};
 impl GameRuntime {
@@ -142,7 +142,17 @@ impl GameRuntime {
         if popup.is_some() && self.inventory.popups.len() >= self.limits.messages {
             return Ok(());
         }
-        let broadcasts = self.committed_item_broadcasts(completion, pending.item, &mut limits)?;
+        let mut broadcasts =
+            self.committed_item_broadcasts(completion, pending.item, &mut limits)?;
+        let mut public = Vec::new();
+        if let Some(sound) = placement_sound(completion, &mut limits)? {
+            public.push(sound.clone());
+            broadcasts.push(sound);
+        }
+        if !public.is_empty() && !self.observer_room(1, public.iter().map(|m| m.bytes.len()).sum())
+        {
+            return Ok(());
+        }
         self.sessions
             .get(&key)
             .and_then(|s| s.loading.as_ref())
@@ -247,6 +257,9 @@ impl GameRuntime {
         for id in removals {
             replica.item_properties.remove(&id);
         }
+        if !public.is_empty() {
+            self.retain_observer_messages(vec![(binding.actor, public)])?;
+        }
         self.network_output
             .push_back(NetworkCommand::SendOrderedBatch {
                 key,
@@ -324,4 +337,46 @@ pub(in crate::game_runtime) fn committed_state(
         _ => return Err("inventory description requires accepted placement/attachment".into()),
     }
     Ok(state)
+}
+
+/// ACE Player_Inventory.cs 1089 and 1445. Sound comes from the player,
+/// after the physical transfer commits. Do not replay on bag rearrangements.
+fn placement_sound(
+    completion: &InventoryCompletion,
+    limits: &mut BatchLimits,
+) -> Result<Option<ReplicationMessage>, String> {
+    let op = &completion.work.operation;
+    let sound_id = match op.request {
+        InventoryRequest::Drop { item } if op.world_placement.is_some_and(|p| p.item == item) => {
+            0x90
+        }
+        InventoryRequest::Move { item, .. }
+            if op.ticket.proposal.changes.iter().any(|c| {
+                c.after.id == item
+                    && matches!(c.after.place, ItemPlace::Contained { .. })
+                    && c.before
+                        .as_ref()
+                        .is_some_and(|b| b.place == ItemPlace::World)
+            }) =>
+        {
+            0x8f
+        }
+        _ => return Ok(None),
+    };
+    let bytes = bace_wire::CombatEffect::Sound {
+        object_id: op.binding.actor.0,
+        sound_id,
+        volume: 1.0,
+    }
+    .encode(0, limits.max_message_bytes)
+    .map_err(|e| format!("inventory sound: {e:?}"))?;
+    limits.max_messages = limits
+        .max_messages
+        .checked_sub(1)
+        .ok_or("inventory sound count")?;
+    limits.max_bytes = limits
+        .max_bytes
+        .checked_sub(bytes.len())
+        .ok_or("inventory sound budget")?;
+    Ok(Some(ReplicationMessage { queue: 10, bytes }))
 }

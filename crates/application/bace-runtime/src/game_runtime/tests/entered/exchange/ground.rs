@@ -27,6 +27,20 @@ fn assert_create(client: &client::Client, start: usize, item: u32, pos: &bace_co
     );
 }
 
+// ACE.Entity/Enum/Sound.cs 148–149 and GameMessageSound.cs.
+fn sound(c: &client::Client, start: usize, actor: u32, effect: u32) -> bool {
+    let bytes = [
+        0xf750u32.to_le_bytes(),
+        actor.to_le_bytes(),
+        effect.to_le_bytes(),
+        1f32.to_le_bytes(),
+    ]
+    .concat();
+    c.messages[start..]
+        .iter()
+        .any(|m| m.queue == 10 && m.bytes == bytes)
+}
+
 fn placed(c: &client::Client, start: usize, kind: E, item: u32) -> bool {
     event(c, start, kind).is_some_and(|p| p.starts_with(&item.to_le_bytes()))
 }
@@ -81,7 +95,7 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
         Duration::from_secs(35),
         poll_until(&mut f.runtime, &mut f.client, |r, c| {
             assert_eq!(r.inventory_failure(f.key), None);
-            placed(c, start, E::InventoryPutObjectIn3D, item)
+            placed(c, start, E::InventoryPutObjectIn3D, item) && sound(c, start, me.0, 0x90)
         }),
     )
     .await
@@ -122,7 +136,10 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
         Duration::from_secs(35),
         poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, c, d| {
             assert_eq!(r.inventory_failure(key), None);
-            c.has_delete(item, a) && placed(d, b, E::InventoryPutObjInContainer, item)
+            c.has_delete(item, a)
+                && placed(d, b, E::InventoryPutObjInContainer, item)
+                && sound(c, a, other.0, 0x8f)
+                && sound(d, b, other.0, 0x8f)
         }),
     )
     .await
@@ -148,7 +165,10 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
         Duration::from_secs(35),
         poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, c, d| {
             assert_eq!(r.inventory_failure(key), None);
-            c.has_create(item, a) && placed(d, b, E::InventoryPutObjectIn3D, item)
+            c.has_create(item, a)
+                && placed(d, b, E::InventoryPutObjectIn3D, item)
+                && sound(c, a, other.0, 0x90)
+                && sound(d, b, other.0, 0x90)
         }),
     )
     .await
@@ -174,7 +194,10 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
         Duration::from_secs(35),
         poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, c, d| {
             assert_eq!(r.inventory_failure(f.key), None);
-            d.has_delete(item, b) && placed(c, a, E::InventoryPutObjInContainer, item)
+            d.has_delete(item, b)
+                && placed(c, a, E::InventoryPutObjInContainer, item)
+                && sound(c, a, me.0, 0x8f)
+                && sound(d, b, me.0, 0x8f)
         }),
     )
     .await
