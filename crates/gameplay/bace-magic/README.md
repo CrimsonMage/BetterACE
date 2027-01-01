@@ -69,10 +69,12 @@ The approved pack test `bace-runtime/tests/item_activation.rs` finds 133
 targeted casting templates. Of these, 95 require a wielded source for a
 remote target, 25 permit a contained source for a remote target and 13 a
 wielded source for self or a contained target. All specify Creature target
-type. The direct cast preparation check expects 129 matching spell masks
-including seven Avalanche sources. WCIDs 36229, 37540, 53332 and 53334
-have non-creature or empty spell masks, so targeted activation rejects
-them. Preparation does not prove every effect reaches a target. See
+type. The DAT has 129 matching spell masks including seven Avalanche
+sources. [Four other sources](../../../docs/world-object-data-audit.md#targeted-casters)
+have distinct spell masks. The War bolt and Void ring still require a creature
+target. The Rift Orb targets another creature and redirects Brittlemail to
+its current enchantable shield after the resistance check. Preparation
+does not prove every effect reaches a target. See
 `kernel/item_activation/tests.rs` for ownership, resource, receipt and
 stale-target checks. The approved UDP and SQLite test
 `targeted_wand_debits_the_owned_item_through_real_udp_and_sqlite` uses a

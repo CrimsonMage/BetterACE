@@ -70,6 +70,8 @@ pub struct MagicDamageProfile {
     /// Equipped shield (base skill, advancement, ABSORB_MAGIC_DAMAGE_FLOAT).
     pub shield: Option<(PhysicalSkill, f32)>,
     pub shield_entity: Option<u32>,
+    /// ACE WorldObject.IsEnchantable for this specific equipped shield.
+    pub shield_enchantable: bool,
 }
 impl MagicDamageProfile {
     /// ACE Creature_Magic.GetEffectiveMagicDefense and WorldObject_Weapon.
@@ -142,6 +144,7 @@ impl MagicDamageProfile {
             missile_absorption: false,
             shield: None,
             shield_entity: None,
+            shield_enchantable: false,
         }
     }
 }

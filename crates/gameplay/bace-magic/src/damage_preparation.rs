@@ -270,6 +270,7 @@ pub fn prepare_magic_damage_profile(
                 return Err(E::InvalidState);
             }
             p.shield_entity = Some(e.entity);
+            p.shield_enchantable = (0..9999).contains(&int(e.weenie, 36));
             p.shield = Some((
                 PhysicalSkill {
                     base: input.base_shield_skill,

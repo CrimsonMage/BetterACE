@@ -64,11 +64,50 @@ impl Magic {
         self.spell_target_masks.insert(spell, mask);
         Ok(())
     }
+    fn refresh_activation_shields(&mut self, inventory: &crate::inventory::Inventory) {
+        // Refresh before each magic step, including after the source debit.
+        // A shield named by a previous equipment profile cannot follow a
+        // transfer. Only the current wearer's actual shield can be affected.
+        use super::activation::ActivationRecipient as Recipient;
+
+        for attempt in self.attempts.values_mut() {
+            let (Some(cast), Some(wearer)) = (&mut attempt.item_cast, attempt.target) else {
+                continue;
+            };
+            if cast.recipient == Recipient::Creature {
+                continue;
+            }
+            let shield = self
+                .damage_profiles
+                .get(&wearer)
+                .filter(|profile| profile.shield_enchantable)
+                .and_then(|profile| profile.shield_entity)
+                .map(EntityId);
+            cast.recipient = match shield {
+                Some(id) if inventory.reserved(id) => Recipient::Pending,
+                Some(id)
+                    if self.registries.contains_key(&id)
+                        && inventory.item(id).is_some_and(|item| {
+                            matches!(item.place,
+                            bace_inventory::ItemPlace::Contained { container, equipped, .. }
+                            if container == wearer && equipped & 0x0020_0000 != 0)
+                        }) =>
+                {
+                    Recipient::Shield(id)
+                }
+                _ => Recipient::NoShield,
+            };
+        }
+    }
+
     pub(crate) fn refresh_item_targets(
         &mut self,
         inventory: &crate::inventory::Inventory,
         incoming: Option<EntityId>,
     ) {
+        if incoming.is_none() {
+            self.refresh_activation_shields(inventory);
+        }
         self.item_targets.retain(|id, _| {
             incoming == Some(*id)
                 || self

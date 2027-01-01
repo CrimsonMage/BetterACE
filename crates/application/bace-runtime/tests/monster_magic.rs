@@ -91,6 +91,7 @@ fn generated_monster_spellbooks_and_cast_motions() {
     });
     let mut spells = std::collections::BTreeSet::new();
     let mut rejected = Vec::new();
+    let mut nether_sources = Vec::new();
     'scan: loop {
         let batch = generation.scan(cursor, 256).unwrap();
         if batch.is_empty() {
@@ -111,6 +112,9 @@ fn generated_monster_spellbooks_and_cast_motions() {
             let source = Arc::new(source);
             for entry in &source.properties.spell_book {
                 let id = u32::try_from(entry.id).unwrap();
+                if id == 5370 {
+                    nether_sources.push((source.weenie_id, entry.value));
+                }
                 if entry.value < 2. || !spells.insert(id) {
                     continue;
                 }
@@ -162,7 +166,12 @@ fn generated_monster_spellbooks_and_cast_motions() {
     // projectile enchantment to the enchantment path. Base damage in the
     // row cannot substitute for the missing DoT metadata.
     let spells = assets.prepare_world_spell_table().unwrap();
+    assert_eq!(nether_sources, [(44480, 2.03), (88139, 2.05)]);
     let base = &spells.spells[&5370];
+    // ACE 47edade3 Entity/SpellProperties.cs:111-161 defaults missing
+    // DotDuration to zero. The DAT supplies no enchantment duration either.
+    assert_eq!((base.school, base.non_component_target_type), (5, 16));
+    assert!(base.enchantment.is_none());
     assert_eq!(
         (base.meta_type, base.category, base.flags),
         (15, 246, 82051)

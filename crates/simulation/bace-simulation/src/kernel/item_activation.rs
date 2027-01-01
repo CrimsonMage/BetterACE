@@ -63,7 +63,9 @@ impl Kernel {
             .combatant(target)
             .ok_or(E::InvalidTarget)?
             .incarnation();
+        // ACE Player_Magic.IsInvalidTarget forbids negative self redirects.
         if self.world.is_in_portal_transit(target)
+            || (actor == target && program.definition.redirects_to_shield())
             || ((activation.usable >> 16 == 0x0a || program.definition.flags & 8 != 0)
                 && actor != target)
         {

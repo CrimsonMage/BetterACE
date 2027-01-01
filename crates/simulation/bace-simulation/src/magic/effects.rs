@@ -148,13 +148,13 @@ impl Magic {
                 world,
             )?;
         }
-        if self
-            .registry_clocks
-            .get(&target)
-            .is_some_and(|c| c.reserved || c.error.is_some())
-        {
-            return Ok(false);
-        }
+        use super::activation::ActivationRecipient as Recipient;
+        let recipient = match self.release_recipient(attempt, target) {
+            Recipient::Pending => return Ok(false),
+            Recipient::NoShield => None,
+            Recipient::Shield(id) => Some(id),
+            Recipient::Creature => Some(target),
+        };
         if attempt.portal_request_sent {
             return Ok(false);
         }
@@ -470,6 +470,21 @@ impl Magic {
                 )?;
             }
             SpellEffect::Enchantment(spec) => {
+                // The wearer faced the permission and resistance checks above.
+                // A missing or unenchantable shield never debuffs the wearer.
+                let Some(target) = recipient else {
+                    self.apply_mana(world, actor, cost)?;
+                    self.target_rejected(
+                        actor,
+                        target,
+                        spell.id,
+                        CastRejection::InvalidTarget,
+                        world,
+                        observers,
+                    );
+                    attempt.random = random;
+                    return Ok(true);
+                };
                 let registry = self
                     .registries
                     .get(&target)

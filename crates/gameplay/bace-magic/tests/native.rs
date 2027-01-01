@@ -431,6 +431,31 @@ fn mana_mod_counts_enchantable_clothing_and_shields_once_each() {
     })
     .unwrap();
     assert_eq!(profile.enchantable_armor_count, 3);
+    assert!(!profile.shield_enchantable);
+    // IsEnchantable is independent of the equipped shield's absorption
+    // and of the other armor pieces counted by CalculateManaUsage.
+    for (resistance, expected) in [(0, true), (9998, true), (9999, false)] {
+        let shield = item(7, 2, true, resistance);
+        let worn = prepare_magic_damage_profile(MagicDamagePreparation {
+            player: true,
+            weenie: &actor,
+            equipment: &[MagicDamageEquipment {
+                entity: 7,
+                revision: 1,
+                location: 0x00200000,
+                level: None,
+                weenie: &shield,
+            }],
+            skills: &[],
+            base_attributes: [0; 6],
+            base_shield_skill: 100,
+        })
+        .unwrap();
+        assert_eq!(worn.shield_entity, Some(7));
+        assert_eq!(worn.shield.unwrap().0.base, 100);
+        assert_eq!(worn.shield_enchantable, expected);
+        assert_eq!(worn.enchantable_armor_count, u32::from(expected));
+    }
     profile.enchantable_armor_count = 65;
     assert!(validate_magic_damage_profile(&profile).is_err());
 }

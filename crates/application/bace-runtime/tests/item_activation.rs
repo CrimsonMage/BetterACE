@@ -142,7 +142,64 @@ fn targeted_item_spell_sources_have_mana_and_distinct_use_masks() {
                     assert!(
                         d.spell.components.is_empty() && d.spell.component_modifiers.is_empty()
                     );
-                    if d.target_mask == 16 {
+                    // ACE 47edade3 Player_Magic.IsInvalidTarget checks
+                    // NonComponentTargetType separately for Item Enchantment.
+                    // TargetType on the caster itself still requires a creature.
+                    if d.target_mask != 16 {
+                        use bace_magic::{MagicSchool, ProjectileShape, SpellEffect};
+                        assert_eq!(int(94), Some(16));
+                        match (
+                            item.weenie_id,
+                            spell,
+                            mask,
+                            d.target_mask,
+                            d.spell.spell.school,
+                            &d.spell.spell.effect,
+                        ) {
+                            (
+                                37540,
+                                4264,
+                                0x600004,
+                                0,
+                                MagicSchool::War,
+                                SpellEffect::Projectile(p),
+                            ) => {
+                                assert_eq!(
+                                    (p.template, p.shape, p.count),
+                                    (37159, ProjectileShape::Bolt, 1)
+                                );
+                            }
+                            (
+                                53332 | 53334,
+                                6320,
+                                0x600008,
+                                0,
+                                MagicSchool::Void,
+                                SpellEffect::Projectile(p),
+                            ) => {
+                                assert_eq!(
+                                    (p.template, p.shape, p.count),
+                                    (43344, ProjectileShape::Ring, 9)
+                                );
+                                assert_eq!((p.dimensions, p.spread_degrees), ([9, 1, 1], 360.));
+                            }
+                            (
+                                36229,
+                                2100,
+                                0x600004,
+                                6,
+                                MagicSchool::Item,
+                                SpellEffect::Enchantment(spec),
+                            ) => {
+                                assert_eq!(
+                                    (spec.category, spec.stat_key, spec.value),
+                                    (161, 28, -220.)
+                                );
+                            }
+                            other => panic!("unexpected item cast: {other:?}"),
+                        }
+                    }
+                    if d.supports_creature_activation() {
                         compatible += 1;
                     } else {
                         unavailable
@@ -191,15 +248,8 @@ fn targeted_item_spell_sources_have_mana_and_distinct_use_masks() {
         gestures,
         BTreeMap::from([(0, 38), (0x400000e1, 92), (0x400000e0, 2), (0x40000031, 1)])
     );
-    assert_eq!(
-        unavailable,
-        BTreeMap::from([
-            ((2100, "target mask".into()), vec![36229]),
-            ((4264, "target mask".into()), vec![37540]),
-            ((6320, "target mask".into()), vec![53332, 53334]),
-        ])
-    );
-    assert_eq!(compatible, 129);
+    assert!(unavailable.is_empty(), "{unavailable:?}");
+    assert_eq!(compatible, 133);
     assert_eq!(costs, 84);
     assert_eq!(spells.len(), 86);
     // Probe only the shared spell effect and projectile assets. Instant
