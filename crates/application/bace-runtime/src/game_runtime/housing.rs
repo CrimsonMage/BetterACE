@@ -458,6 +458,13 @@ impl GameRuntime {
             previous_purchase,
             owned,
         );
+        // Only choose the preparation path here. The simulation checks
+        // the exact staff session again before allowing the container view.
+        let staff_view = matches!(mode, Mode::Container(_, false))
+            && self
+                .visibility
+                .service
+                .ignores_house_barriers(binding.actor, key.generation);
         let contents = if let Mode::Container(id, false) = mode {
             Some((
                 containers::Panel::capture(self, id),
@@ -470,7 +477,8 @@ impl GameRuntime {
             let mut prepared = job.await?;
             if let Some((panel, manifest)) = contents {
                 let panel = panel?;
-                if !prepared.entry.registration.state.hooks_visible
+                if !staff_view
+                    && !prepared.entry.registration.state.hooks_visible
                     && let HousingInteraction::Container(hook, false) = prepared.entry.interaction
                     && matches!(hook.kind, bace_simulation::HouseContainerKind::Hook { .. })
                 {

@@ -20,6 +20,9 @@ pub struct StaffState {
     pub(crate) spell_registries: BTreeMap<u64, EntityId>,
     pub(crate) buffs: BTreeMap<u8, bace_gameplay_api::staff::StaffBuffPlan>,
     pub(crate) spells: BTreeMap<u32, bace_gameplay_api::staff::StaffSpellDefinition>,
+    // Only currently enabled sessions, bounded by registered members. The
+    // value records which privilege gate authorized the toggle (@sudo or role).
+    house_bypass: BTreeMap<EntityId, bool>,
     members: BTreeMap<EntityId, StaffRegistration>,
     events: VecDeque<StaffEvent>,
     capacity: usize,
@@ -36,6 +39,7 @@ impl StaffState {
             spell_registries: BTreeMap::new(),
             spells: BTreeMap::new(),
             buffs: BTreeMap::new(),
+            house_bypass: BTreeMap::new(),
             members: BTreeMap::new(),
             events: VecDeque::new(),
             capacity,
@@ -100,9 +104,42 @@ impl StaffState {
         {
             return Err(StaffError::NotBound);
         }
+        self.house_bypass.remove(&binding.actor);
         self.members.remove(&binding.actor);
         self.selections.remove(&binding.actor);
         Ok(())
+    }
+    pub(crate) fn ignores_house_barriers(&self, binding: CharacterBinding) -> bool {
+        self.members.get(&binding.actor).is_some_and(|r| {
+            r.binding == binding
+                && r.privileges.account_access >= 2
+                && self
+                    .house_bypass
+                    .get(&binding.actor)
+                    .is_some_and(|&sudo| r.privileges.allows(2, sudo))
+        })
+    }
+    pub(crate) fn revokes_house_bypass(&self, next: StaffRegistration) -> bool {
+        self.ignores_house_barriers(next.binding)
+            && self
+                .house_bypass
+                .get(&next.binding.actor)
+                .is_some_and(|&sudo| {
+                    next.privileges.account_access < 2 || !next.privileges.allows(2, sudo)
+                })
+    }
+    pub(crate) fn set_house_bypass(
+        &mut self,
+        binding: CharacterBinding,
+        enabled: bool,
+        sudo: bool,
+    ) {
+        if enabled {
+            self.house_bypass.insert(binding.actor, sudo);
+        } else {
+            self.house_bypass.remove(&binding.actor);
+        }
+        self.push(StaffEvent::HouseBarriers { binding, enabled });
     }
     pub fn refresh(&mut self, registration: StaffRegistration) -> Result<(), StaffError> {
         if registration.privileges.account_access > 5 {
@@ -145,6 +182,7 @@ impl StaffState {
             .values()
             .any(|p| p.context.actor == actor || p.target == actor)
             || self.events.iter().any(|e| match e {
+                StaffEvent::HouseBarriers { binding, .. } => binding.actor == actor,
                 StaffEvent::TargetQuery(event) => event.context.actor == actor,
                 StaffEvent::GagProposal(p) => {
                     p.context.actor == actor || p.target.character == actor

@@ -68,6 +68,10 @@ pub enum StaffError {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum StaffEvent {
+    HouseBarriers {
+        binding: CharacterBinding,
+        enabled: bool,
+    },
     TargetQuery(crate::selection::TargetQueryEvent),
     GagProposal(crate::staff_gags::StaffGagProposal),
     Broadcast {
@@ -264,6 +268,10 @@ pub enum StaffAction {
         context: ActionContext,
         target: Option<EntityId>,
         spell: u32,
+        sudo: bool,
+    },
+    ToggleHouseBarriers {
+        context: ActionContext,
         sudo: bool,
     },
     Run {

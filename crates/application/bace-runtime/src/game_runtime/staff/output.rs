@@ -75,6 +75,11 @@ impl GameRuntime {
                 continue;
             }
             match &event {
+                StaffEvent::HouseBarriers { binding, enabled } => {
+                    if !self.project_house_barriers(*binding, *enabled, limits)? {
+                        break;
+                    }
+                }
                 StaffEvent::TargetQuery(event) => {
                     let r = self
                         .players

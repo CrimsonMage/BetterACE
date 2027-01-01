@@ -4,11 +4,11 @@ The [ACE pin](https://github.com/ACEmulator/ACE/tree/47edade3bd3f6044b676d4eb877
 
 | Minimum access | Attributes | Names | UDP | Owner | Untested | Unsupported |
 |---|---:|---:|---:|---:|---:|---:|
-| Sentinel | 28 | 27 | 3 | 11 | 0 | 13 |
+| Sentinel | 28 | 27 | 4 | 11 | 0 | 12 |
 | Envoy | 16 | 16 | 0 | 5 | 0 | 11 |
 | Developer | 189 | 187 | 8 | 18 | 0 | 161 |
 | Admin | 66 | 66 | 0 | 9 | 0 | 57 |
-| Total | 299 | 296 | 11 | 43 | 0 | 242 |
+| Total | 299 | 296 | 12 | 43 | 0 | 241 |
 
 - **UDP** means an authenticated runtime test completed a successful command through SQLite and UDP using approved assets.
 - **Owner** means a positive test exercises the indicated implementation or output. These tests stop short of a complete client session.
@@ -37,6 +37,8 @@ The UDP test travels between the Academy and Holtburg, checks missing-slot repli
 
 ## Reproduction
 
+The [Sentinel housing toggle](housing-permissions.md#sentinel-barrier-toggle) lasts for one session. Separate simulation and SQLite tests cover restricted crossings, authority changes and storage transfers.
+
 At the pin, `WorldObjects/Player.cs:254–302` updates the appraisal target. `DeveloperCommands.HandleDist` requires a physics object. `WorldObjects/Container.cs:558` clears the carried object's location and `Landblock.cs:978–981` removes its physics on pickup. BetterACE checks the static root, region epoch and content revision again before reporting distances.
 
 Run `python3 docs/generate-staff-command-matrix.py --check` with Python 3.11 or later. Add `--ace PATH` to compare the original attribute names and access at the pin via read-only Git. Omit `--check` to regenerate. The script checks the [C# oracle](../crates/application/bace-admin/tests/fixtures/commands.json), [catalog](../crates/application/bace-admin/src/command_catalog), [compatibility decisions](../crates/application/bace-admin/src/command_compatibility.rs), [authorization](../crates/application/bace-admin/src/command_parser.rs) and [ingress list](../crates/application/bace-runtime/src/game_runtime/staff/help.rs) against the reviewed routes. It checks file and test references. Run the tests separately to verify behavior.
@@ -51,6 +53,7 @@ cargo test -p bace-runtime --lib -- staff shard
 # Use a fresh process per test because the treasure tables install once.
 cargo test -p bace-runtime --lib developer_distance_reads_the_identified_body_over_udp -- --ignored
 cargo test -p bace-runtime --lib developer_distance_static_and_carried_items_over_udp -- --ignored
+cargo test -p bace-runtime --lib sentinel_mrt_toggles_public_property_and_private_broadcast_over_udp -- --ignored
 cargo test -p bace-runtime --lib sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells -- --ignored
 cargo test -p bace-runtime --lib developer_saves_recalls_and_reads_quick_slots_across_regions -- --ignored
 cargo test -p bace-runtime --lib developer_title_grants_cross_the_owner_sqlite_and_udp -- --ignored
@@ -80,7 +83,7 @@ For an authorized Developer account, `@sudo telepoi Holtburg` exercises the veri
 | `god` | World | 0 | No | [AdminCommands.HandleGod](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | No in-world dispatch |
 | `home` | World | 0 | No | [AdminCommands.HandleHome](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | UDP | [Sanctuary, Save1, Save9 and Audit across regions](../crates/simulation/bace-simulation/src/kernel/staff/positions.rs) [`developer_saves_recalls_and_reads_quick_slots_across_regions`](../crates/application/bace-runtime/src/game_runtime/staff/tests/positions.rs) |
 | `limbo` | World | 0 | No | [AdminCommands.HandleLimbo](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | ACE stub |
-| `mrt` | World | 0 | No | [AdminCommands.HandleMRT](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | No in-world dispatch |
+| `mrt` | World | 0 | No | [AdminCommands.HandleMRT](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | UDP | [Session-only house bypass, public bool and private reply](../crates/simulation/bace-simulation/src/kernel/staff.rs) [`sentinel_mrt_toggles_public_property_and_private_broadcast_over_udp`](../crates/application/bace-runtime/src/game_runtime/staff/tests/mrt.rs) |
 | `neversaydie` | World | 0 | No | [SentinelCommands.HandleNeverSayDie](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Unsupported | No in-world dispatch |
 | `portal_bypass` | World | 0 | No | [SentinelCommands.HandlePortalBypass](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/SentinelCommands.cs) | Unsupported | No in-world dispatch |
 | `repeat` | World | 2 | No | [AdminCommands.HandleRepeat](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command/Handlers/AdminCommands.cs) | Unsupported | ACE stub |

@@ -8,13 +8,10 @@ impl Kernel {
         }
         // One action projection plus one correlated outcome. Keep the original
         // command queued when output pressure prevents complete publication.
-        let needed = if matches!(
-            &command.action,
-            A::Register(_) | A::Refresh(_) | A::Remove(_)
-        ) {
-            1
-        } else {
-            2
+        let needed = match &command.action {
+            A::Register(_) | A::Remove(_) => 1,
+            A::Refresh(next) if !self.staff.revokes_house_bypass(*next) => 1,
+            _ => 2,
         };
         if !self.staff.room(needed.min(self.staff.capacity())) {
             return Err(Box::new(command));
@@ -74,6 +71,7 @@ impl Kernel {
             | A::Teleport { context, .. }
             | A::Barber { context, .. }
             | A::Inspect { context, .. }
+            | A::ToggleHouseBarriers { context, .. }
             | A::Run { context, .. }
             | A::CastSpell { context, .. }
             | A::Heal { context, .. } => Some(context.actor),
@@ -175,6 +173,9 @@ impl Kernel {
                     mode,
                     sudo,
                 } => self.staff_pk(context, mode, sudo),
+                A::ToggleHouseBarriers { context, sudo } => {
+                    self.toggle_house_barriers(context, sudo)
+                }
                 A::Run {
                     context,
                     mode,

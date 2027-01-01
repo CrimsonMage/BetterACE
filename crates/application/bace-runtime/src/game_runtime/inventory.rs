@@ -750,7 +750,13 @@ impl GameRuntime {
                             actor: view.binding.actor.0,
                             house: view.container.house.0,
                             generation: view.access_generation,
-                            purpose: bace_persistence::StorageViewPurpose::Storage,
+                            purpose: if view.staff_access {
+                                bace_persistence::StorageViewPurpose::StaffStorage {
+                                    account: view.binding.account.0,
+                                }
+                            } else {
+                                bace_persistence::StorageViewPurpose::Storage
+                            },
                         })
                         .collect(),
                     operation: *operation,

@@ -128,6 +128,7 @@ pub enum StaffOperation {
         spell: u32,
         target: StaffTarget,
     },
+    ToggleHouseBarriers,
     Run(bace_gameplay_api::staff::StaffRunMode),
     Buff {
         target: StaffTarget,
@@ -466,6 +467,8 @@ pub fn prepare_staff_operation(
                 .map_err(|_| CommandError::InvalidParameterCount)?,
             target: StaffTarget::Selected,
         },
+        // ACE AdminCommands.HandleMRT ignores parameters and toggles self.
+        "mrt" => StaffOperation::ToggleHouseBarriers,
         "run" => StaffOperation::Run(match args.first().map(String::as_str).unwrap_or("toggle") {
             "on" => bace_gameplay_api::staff::StaffRunMode::On,
             "off" => bace_gameplay_api::staff::StaffRunMode::Off,

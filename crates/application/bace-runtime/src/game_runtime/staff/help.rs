@@ -56,6 +56,7 @@ pub(super) fn live_in_world_name(name: &str) -> bool {
             | "gamecastlocalemote"
             | "we"
             | "castspell"
+            | "mrt"
             | "run"
             | "buff"
             | "fellowbuff"
@@ -98,6 +99,7 @@ fn status(spec: &CommandSpec) -> String {
             }
             "myloc" => "native authoritative three-line self-position route".into(),
             "gps" => "native authoritative one-line Developer GPS route".into(),
+            "mrt" => "native session-only Sentinel housing barrier toggle".into(),
             "pk" => "native Developer self PK status and level route".into(),
             "pktimer" => "native Developer self PK activity timer route".into(),
             "barbershop" => "native private Developer barber window".into(),

@@ -246,3 +246,6 @@ async fn eviction_keeps_contents_denies_old_views_and_new_owner_inherits() {
     );
     store.close().await;
 }
+
+#[path = "housing/staff.rs"]
+mod staff;

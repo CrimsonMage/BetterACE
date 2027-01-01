@@ -24,6 +24,24 @@ inventory messages and the existing server motion and collision checks.
   hook's accepted types (Int 152). A missing mask grants no access. Split
   and merge deposits into hooks are unsupported.
 
+## Staff access
+
+ACE `Hook.cs:54–69` and `Storage.cs:48–74` check the housing bypass.
+An authorized [`@mrt` session](housing-permissions.md#sentinel-barrier-toggle)
+may open linked storage or a hidden hook without a guest grant. Hook use
+still excludes Olthoi. BetterACE requires an occupied dwelling even for
+staff. Range, obstruction, view generation and hook item rules still apply.
+
+The simulation tracks views that require the bypass and closes those views
+on revocation. SQLite checks the actor, lease, account, current enabled
+staff rank and ownership generation in the placement transaction. A staff
+operation has a distinct receipt so it cannot be replayed as a guest operation.
+`bace-db-sqlite/tests/sqlite/placements/housing/staff.rs` exercises deposits,
+withdrawals, stale authority, replay and an unchanged dwelling record.
+`kernel/housing/containers/tests.rs` checks the session and view lifetime.
+
+## Verification
+
 The simulation tests named `house_container_` exercise permission and
 view revocation boundaries. The opt-in runtime test
 `authenticated_owned_storage_and_floor_hook` uses approved DATs and pack

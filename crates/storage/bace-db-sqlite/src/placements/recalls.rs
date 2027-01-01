@@ -61,7 +61,7 @@ pub(super) async fn verify(
             }
             is_member(tx, view.actor, monarch).await?
         }
-        StorageViewPurpose::Storage => false,
+        StorageViewPurpose::Storage | StorageViewPurpose::StaffStorage { .. } => false,
     };
     allowed.then_some(()).ok_or(StoreError::OwnershipConflict)
 }

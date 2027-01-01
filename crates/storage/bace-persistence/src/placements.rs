@@ -21,8 +21,20 @@ pub struct PlacementChange {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StorageViewPurpose {
     Storage,
+    /// Server-authorized @mrt view. Commit must verify the character's
+    /// current account and rank in addition to the ordinary dwelling fences.
+    StaffStorage {
+        account: u64,
+    },
     HouseRecall,
-    AllegianceRecall { monarch: u32 },
+    AllegianceRecall {
+        monarch: u32,
+    },
+}
+impl StorageViewPurpose {
+    pub fn is_storage(self) -> bool {
+        matches!(self, Self::Storage | Self::StaffStorage { .. })
+    }
 }
 /// A permission generation is valid for exactly its authorized use. Neither
 /// recall purpose permits moving an item into or out of house storage.

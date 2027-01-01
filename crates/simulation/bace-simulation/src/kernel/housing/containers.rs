@@ -39,6 +39,8 @@ pub struct HouseContainerView {
     pub source_revision: u64,
     pub activation_epoch: u64,
     pub monarch: Option<EntityId>,
+    /// True only when the view depends on this session's @mrt toggle.
+    pub staff_access: bool,
 }
 
 impl HouseContainer {
@@ -63,6 +65,18 @@ impl HouseContainer {
 }
 
 impl Kernel {
+    fn staff_house_access(
+        &self,
+        container: HouseContainer,
+        registration: &crate::HousingRegistration,
+        binding: CharacterBinding,
+    ) -> bool {
+        container.house == registration.state.house
+            && registration.state.owner.is_some()
+            && registration.owner_account.is_some()
+            && self.staff.ignores_house_barriers(binding)
+    }
+
     pub(super) fn use_house_container(
         &mut self,
         context: ActionContext,
@@ -122,7 +136,18 @@ impl Kernel {
         )
         .map_err(|_| E::OutOfRange)?;
         registration.state.validate()?;
-        let monarch = if container.permits(registration, binding) {
+        // ACE Hook.CheckUseRequirements rejects Olthoi before checking
+        // IgnoreHouseBarriers. The house link and ownership must still exist.
+        if matches!(container.kind, HouseContainerKind::Hook { .. })
+            && self
+                .social_presence(binding.actor)
+                .is_some_and(|p| p.olthoi)
+        {
+            return Err(E::AccessDenied);
+        }
+        let ordinary = container.permits(registration, binding);
+        let staff_access = !ordinary && self.staff_house_access(container, registration, binding);
+        let monarch = if ordinary || staff_access {
             None
         } else if matches!(container.kind, HouseContainerKind::Storage)
             && registration.state.house == container.house
@@ -173,9 +198,20 @@ impl Kernel {
                 source_revision,
                 activation_epoch,
                 monarch,
+                staff_access,
             },
         );
         Ok(true)
+    }
+
+    pub(in crate::kernel) fn close_staff_house_views(&mut self, binding: CharacterBinding) {
+        if self
+            .house_containers
+            .values()
+            .any(|v| v.binding == binding && v.staff_access)
+        {
+            self.close_viewer_house_containers(binding);
+        }
     }
 
     fn close_house_container(&mut self, id: EntityId) {
@@ -227,6 +263,7 @@ impl Kernel {
             account: context.account,
         };
         if binding != view.binding
+            || view.staff_access && !self.staff.ignores_house_barriers(binding)
             || self.housing.reserved(view.container.house)
             || view.monarch.is_some_and(|m| {
                 self.allegiance_relation(binding.actor)

@@ -8,6 +8,7 @@ impl Kernel {
         let portals = &mut self.portals;
         portals.sweep.clear();
         let housing = &self.housing;
+        let staff = &self.staff;
         let allegiances = &self.allegiances.registry;
         self.world.tick_with_entry_permissions(
             |actor, landing| {
@@ -27,11 +28,14 @@ impl Kernel {
             },
             |actor, restriction| {
                 characters.entered_binding(actor).is_some_and(|binding| {
-                    housing.permits_entry(
-                        restriction,
-                        binding,
-                        allegiances.node(actor).map(|n| n.monarch),
-                    )
+                    // ACE WeenieObject.CanBypassMoveRestrictions. This only
+                    // satisfies cell restrictions, never the geometry sweep.
+                    staff.ignores_house_barriers(binding)
+                        || housing.permits_entry(
+                            restriction,
+                            binding,
+                            allegiances.node(actor).map(|n| n.monarch),
+                        )
                 })
             },
         )?;

@@ -17,9 +17,8 @@ const OWNER: CharacterBinding = CharacterBinding {
     session: SessionId(4),
 };
 
-#[test]
-fn house_container_requires_owner_account_for_visible_hook_and_explicit_storage_for_guest() {
-    let mut registration = crate::HousingRegistration {
+fn dwelling() -> crate::HousingRegistration {
+    crate::HousingRegistration {
         slumlord: EntityId(20),
         state: HousingState {
             house: CHEST.house,
@@ -51,7 +50,12 @@ fn house_container_requires_owner_account_for_visible_hook_and_explicit_storage_
             buy: vec![],
         },
         owner_account: Some(OWNER.account.0),
-    };
+    }
+}
+
+#[test]
+fn house_container_requires_owner_account_for_visible_hook_and_explicit_storage_for_guest() {
+    let mut registration = dwelling();
     let hook = HouseContainer {
         kind: HouseContainerKind::Hook {
             hook_type: 1,
@@ -82,8 +86,7 @@ fn house_container_requires_owner_account_for_visible_hook_and_explicit_storage_
     assert!(!CHEST.permits(&registration, guest));
 }
 
-#[test]
-fn house_container_checks_connection_epoch_and_revokes_on_generation_change() {
+fn open_storage() -> (Kernel, HouseContainerView, ActionContext) {
     let mut kernel = Kernel::new(bace_world::World::default(), 16).unwrap();
     kernel
         .register_inventory_container(InventoryContainer {
@@ -130,6 +133,7 @@ fn house_container_checks_connection_epoch_and_revokes_on_generation_change() {
         source_revision: 3,
         activation_epoch: 2,
         monarch: None,
+        staff_access: false,
     };
     kernel.house_containers.insert(CHEST.id, view);
     kernel.region_content_heads.insert(0x123, (2, 3, [1; 32]));
@@ -139,6 +143,73 @@ fn house_container_checks_connection_epoch_and_revokes_on_generation_change() {
         account: OWNER.account,
         sequence: 2,
     };
+    (kernel, view, context)
+}
+
+#[test]
+fn mrt_requires_a_live_toggle_and_owned_link_and_closes_only_staff_views() {
+    use bace_gameplay_api::staff::{StaffPrivileges, StaffRegistration};
+
+    let (mut kernel, mut view, context) = open_storage();
+    let mut house = dwelling();
+    house.state.owner = Some(EntityId(31));
+    house.owner_account = Some(32);
+    house.state.hooks_visible = false;
+    let hook = HouseContainer {
+        kind: HouseContainerKind::Hook {
+            hook_type: 1,
+            item_types: u32::MAX,
+        },
+        ..CHEST
+    };
+    let member = StaffRegistration {
+        binding: OWNER,
+        privileges: StaffPrivileges {
+            account_access: 2,
+            sentinel: true,
+            ..Default::default()
+        },
+    };
+    kernel.staff.register(member).unwrap();
+    assert!(!kernel.staff_house_access(CHEST, &house, OWNER));
+    kernel.staff.set_house_bypass(OWNER, true, false);
+    for object in [CHEST, hook] {
+        assert!(!object.permits(&house, OWNER));
+        assert!(kernel.staff_house_access(object, &house, OWNER));
+        assert!(!kernel.staff_house_access(
+            object,
+            &house,
+            CharacterBinding {
+                session: SessionId(8),
+                ..OWNER
+            }
+        ));
+    }
+    house.state.owner = None;
+    assert!(!kernel.staff_house_access(CHEST, &house, OWNER));
+    kernel.close_staff_house_views(OWNER);
+    assert_eq!(kernel.checked_house_view(context, CHEST.id), Ok(Some(view)));
+    view.staff_access = true;
+    kernel.house_containers.insert(CHEST.id, view);
+    assert_eq!(kernel.checked_house_view(context, CHEST.id), Ok(Some(view)));
+    kernel
+        .refresh_staff(StaffRegistration {
+            privileges: StaffPrivileges::default(),
+            ..member
+        })
+        .unwrap();
+    assert_eq!(kernel.checked_house_view(context, CHEST.id), Ok(None));
+    assert!(!kernel.inventory.container(CHEST.id).unwrap().open);
+    kernel.house_containers.insert(CHEST.id, view);
+    assert_eq!(
+        kernel.checked_house_view(context, CHEST.id),
+        Err(I::AccessDenied)
+    );
+}
+
+#[test]
+fn house_container_checks_connection_epoch_and_revokes_on_generation_change() {
+    let (mut kernel, view, context) = open_storage();
     // A late acknowledgement of an older eviction must not revoke a view
     // already opened under the subsequent owner's generation.
     kernel.invalidate_house_containers(CHEST.house, 22);

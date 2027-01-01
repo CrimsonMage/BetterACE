@@ -18,6 +18,7 @@ mod gag;
 mod help;
 mod ingress;
 mod listplayers;
+mod mrt;
 mod native;
 mod output;
 mod spell;

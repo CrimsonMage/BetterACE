@@ -1,6 +1,7 @@
 //! Receipt-backed placement and housing transitions. World/contained/deleted are
 //! distinct durable states; row changes and aggregate snapshots commit together.
 mod recalls;
+mod staff;
 use crate::{SqliteStore, StoreError};
 use bace_persistence::StorageViewPurpose;
 use bace_persistence::{
@@ -125,6 +126,10 @@ fn fingerprint(operation: &PlacementOperation, house: Option<HouseOwnershipChang
         // Preserve fingerprints for previously issued storage operations.
         match v.purpose {
             StorageViewPurpose::Storage => {}
+            StorageViewPurpose::StaffStorage { account } => {
+                h.update(b"staff-storage");
+                h.update(account.to_le_bytes());
+            }
             StorageViewPurpose::HouseRecall => h.update(b"house-recall"),
             StorageViewPurpose::AllegianceRecall { monarch } => {
                 h.update(b"allegiance-recall");
@@ -512,7 +517,7 @@ async fn execute_inner(
     for v in &operation.storage_views {
         // A dwelling recall reads ownership under this transaction without
         // reserving the monarch's inventory or requiring their session lease.
-        if participants.contains(&v.house) != (v.purpose == StorageViewPurpose::Storage)
+        if participants.contains(&v.house) != v.purpose.is_storage()
             || !leased.contains(&v.actor)
             || v.generation > i64::MAX as u64
         {
@@ -536,7 +541,7 @@ async fn execute_inner(
         {
             return Err(StoreError::OwnershipConflict);
         }
-        if v.purpose != StorageViewPurpose::Storage {
+        if !v.purpose.is_storage() {
             if house.is_some() || workflow.is_some() || allegiance.is_some() || vendor.is_some() {
                 return Err(StoreError::Invalid("mixed dwelling operation"));
             }
@@ -549,7 +554,9 @@ async fn execute_inner(
                 .iter()
                 .any(|a| a.player_id == id && a.permissions & 2 != 0)
         };
-        if !same_account && !allows_storage(v.actor) {
+        if let StorageViewPurpose::StaffStorage { account } = v.purpose {
+            staff::verify(&mut tx, operation, v, account).await?;
+        } else if !same_account && !allows_storage(v.actor) {
             let monarch = state
                 .entity
                 .state
@@ -595,7 +602,7 @@ async fn execute_inner(
                 && !operation
                     .storage_views
                     .iter()
-                    .any(|v| v.house == house_id && v.purpose == StorageViewPurpose::Storage)
+                    .any(|v| v.house == house_id && v.purpose.is_storage())
             {
                 return Err(StoreError::OwnershipConflict);
             }

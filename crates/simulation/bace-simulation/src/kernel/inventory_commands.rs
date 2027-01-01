@@ -516,6 +516,7 @@ impl Kernel {
             .filter_map(|(id, _)| self.house_containers.get(id));
         let storage_fence = if let Some(view) = views.next() {
             if view.binding != binding
+                || view.staff_access && !self.staff.ignores_house_barriers(binding)
                 || views.next().is_some()
                 || self.housing.reserved(view.container.house)
             {

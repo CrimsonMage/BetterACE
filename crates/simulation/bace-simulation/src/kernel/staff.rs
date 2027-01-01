@@ -18,14 +18,30 @@ impl Kernel {
     }
     pub fn refresh_staff(&mut self, registration: StaffRegistration) -> Result<(), StaffError> {
         let binding = registration.binding;
-        let presence = self.social.directory.presence(binding.actor);
-        if presence.is_some_and(|p| p.identity.account != binding.account) {
+        let presence = self.social.directory.presence(binding.actor).cloned();
+        if presence
+            .as_ref()
+            .is_some_and(|p| p.identity.account != binding.account)
+        {
             return Err(StaffError::NotBound);
         }
+        let revoke = self.staff.revokes_house_bypass(registration);
+        if revoke {
+            if !self.staff.room(1) {
+                return Err(StaffError::Capacity);
+            }
+            if self.inventory.reserved(binding.actor) {
+                return Err(StaffError::Busy);
+            }
+        }
         self.staff.refresh(registration)?;
+        if revoke {
+            self.close_staff_house_views(binding);
+            self.staff.set_house_bypass(binding, false, false);
+        }
         // Audit eligibility follows a live privilege change, even if an old
         // channel subscription remains in the character save.
-        if let Some(mut updated) = presence.cloned() {
+        if let Some(mut updated) = presence {
             updated.access = registration.privileges.account_access;
             self.social
                 .directory
@@ -37,6 +53,12 @@ impl Kernel {
     pub fn remove_staff(&mut self, binding: CharacterBinding) -> Result<(), StaffError> {
         if self.world.health_observation_pending_for(binding.actor) {
             return Err(StaffError::Busy);
+        }
+        if self.staff.ignores_house_barriers(binding) {
+            if self.inventory.reserved(binding.actor) {
+                return Err(StaffError::Busy);
+            }
+            self.close_staff_house_views(binding);
         }
         self.staff.remove(binding)?;
         self.world.clear_health_subscription(binding.actor);
@@ -71,6 +93,31 @@ impl Kernel {
                 ProgressionActionRejection::StaleSequence => StaffError::Stale,
                 _ => StaffError::NotBound,
             })?;
+        Ok(())
+    }
+    // ACE 47edade3 AdminCommands.cs:423–430 and Player.cs:663–680.
+    // Never write the bypass into the saved property tables.
+    pub(super) fn toggle_house_barriers(
+        &mut self,
+        context: ActionContext,
+        sudo: bool,
+    ) -> Result<(), StaffError> {
+        // Storage also verifies the current account. A stale character
+        // role cannot keep access after the server revokes that account.
+        if self.staff.authorize(context)?.account_access < 2 {
+            return Err(StaffError::NotAuthorized);
+        }
+        self.authorize_staff(context, 2, sudo)?;
+        let binding = bace_gameplay_api::CharacterBinding {
+            actor: context.actor,
+            account: context.account,
+            session: context.session,
+        };
+        let enabled = !self.staff.ignores_house_barriers(binding);
+        if !enabled {
+            self.close_staff_house_views(binding);
+        }
+        self.staff.set_house_bypass(binding, enabled, sudo);
         Ok(())
     }
     pub fn staff_map_teleport(
@@ -456,3 +503,6 @@ mod regen_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod mrt_tests;

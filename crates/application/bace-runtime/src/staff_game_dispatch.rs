@@ -105,6 +105,7 @@ pub(crate) fn dispatch_staff_game_command(
             target: resolve(target)?,
             sudo,
         },
+        StaffOperation::ToggleHouseBarriers => StaffAction::ToggleHouseBarriers { context, sudo },
         StaffOperation::Run(mode) => StaffAction::Run {
             context,
             mode,
@@ -545,6 +546,71 @@ mod tests {
                 sudo: false,
             }
         );
+    }
+
+    #[test]
+    fn mrt_requires_an_in_world_sentinel_and_ignores_selection() {
+        let context = ActionContext {
+            actor: EntityId(0x5000_0001),
+            account: AccountId(7),
+            session: SessionId(9),
+            sequence: 11,
+        };
+        let issue = |line: &str, principal| {
+            prepare_staff_game_command(
+                StaffGameInput {
+                    line,
+                    principal,
+                    context,
+                    token: 44,
+                    definitions: &[],
+                },
+                |_| panic!("HandleMRT toggles the issuer"),
+            )
+        };
+        let sentinel = StaffPrincipal {
+            account_access: AccessLevel::Sentinel,
+            character: CharacterPrivileges::from_account(AccessLevel::Sentinel),
+            in_world: true,
+        };
+        let cloaked = StaffPrincipal {
+            character: Default::default(),
+            ..sentinel
+        };
+        assert!(issue("@mrt", cloaked).is_err());
+        assert!(
+            issue(
+                "@mrt",
+                StaffPrincipal {
+                    in_world: false,
+                    ..sentinel
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            issue(
+                "@sudo mrt",
+                StaffPrincipal {
+                    account_access: AccessLevel::Player,
+                    ..cloaked
+                }
+            )
+            .is_err()
+        );
+        for (line, principal, sudo) in [
+            ("@mrt", sentinel, false),
+            ("@MRT extra", sentinel, false),
+            ("@sudo mrt", cloaked, true),
+        ] {
+            let PreparedStaffGame::Simulation(cmd) = issue(line, principal).unwrap() else {
+                panic!("missing simulation command")
+            };
+            assert_eq!(
+                cmd.action,
+                StaffAction::ToggleHouseBarriers { context, sudo }
+            );
+        }
     }
 
     #[test]

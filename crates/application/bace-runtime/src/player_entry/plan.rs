@@ -172,6 +172,9 @@ pub fn prepare_player_entry(input: PlayerEntryInput<'_>) -> Result<PreparedPlaye
         assets,
     )?;
     let mut player_source = saved.player.entity.state.clone();
+    // @mrt is session-only. Never advertise a saved IgnoreHouseBarriers
+    // value in the self object or the visibility blueprint on entry.
+    set(&mut player_source.properties.bools, 25, None);
     // Source SendSelf removes placement before its ObjectCreate.
     set(&mut player_source.properties.ints, 65, None);
     if plussed {

@@ -70,6 +70,27 @@ and guest access, allegiance changes, a wrong house and stale reload.
 restricted threshold with and without permission. Direct teleports, automatic
 inventory approaches and house-specific portal behavior use separate paths.
 
+## Sentinel barrier toggle
+
+At ACE `47edade3`, `Command/Handlers/AdminCommands.cs:423–429` routes
+`@mrt` to `WorldObjects/Player.cs:663–680`. The issuer receives a Broadcast
+confirmation. Public Bool 25 updates the player and observers. Later creates
+use `ImmuneCellRestrictions` (0x00400000, `WorldObject_Networking.cs:873`).
+`Physics/Common/WeenieObject.cs:273–276` checks the bypass during movement.
+
+BetterACE requires an entered character with Sentinel or higher account
+access and the corresponding in-world authority or authorized account
+override. The toggle applies to restricted cell crossings. Collision and
+portal geometry still apply. ACE clears the saved privilege on downgrade
+(`Managers/WorldManager.cs:161–174`). BetterACE also starts each new
+session with bypass off. Losing authority revokes the toggle. No guest
+or ownership record changes. See [storage and hooks](housing-containers.md).
+
+`kernel/staff/mrt_tests.rs` checks permission changes and swept portal
+crossings with the toggle off, on and revoked. The runtime test
+`sentinel_mrt_toggles_public_property_and_private_broadcast_over_udp`
+checks both transitions in a session using the approved pack and DATs.
+
 ## Compatibility evidence
 
 The official ACE pin is `47edade3bd3f6044b676d4eb877c4965c7eda62b`.

@@ -137,6 +137,8 @@ def routes():
     sim("myiid", "staff_inspection", "Private identity",
         "envoy_myiid_rechecks_owner_authority_and_emits_exact_line")
     sim("whoami", "staff_inspection", "Padded GUID line", "ace_whoami_uses_padded_guid_and_distinct_source_line")
+    add("mrt", KERNEL / "staff.rs", "Session-only house bypass, public bool and private reply",
+        (STAFF / "tests/mrt.rs", "sentinel_mrt_toggles_public_property_and_private_broadcast_over_udp"), udp=True)
     add("dist", KERNEL / "staff_inspection/distances.rs", "Combatants and active statics use accepted positions. A carried item replaces the target silently",
         (STAFF / "tests/positions.rs", "developer_distance_static_and_carried_items_over_udp"), udp=True)
     sim("fellow-dist", "staff_inspection/distances", "Live fellowship, accepted poses and kill XP scalar",
@@ -292,6 +294,9 @@ def render(repo):
         "",
         "## Reproduction",
         "",
+        "The [Sentinel housing toggle](housing-permissions.md#sentinel-barrier-toggle) lasts for one session. "
+        "Separate simulation and SQLite tests cover restricted crossings, authority changes and storage transfers.",
+        "",
         "At the pin, `WorldObjects/Player.cs:254–302` updates the appraisal target. "
         "`DeveloperCommands.HandleDist` requires a physics object. "
         "`WorldObjects/Container.cs:558` clears the carried object's location and "
@@ -316,6 +321,7 @@ def render(repo):
         "# Use a fresh process per test because the treasure tables install once.",
         "cargo test -p bace-runtime --lib developer_distance_reads_the_identified_body_over_udp -- --ignored",
         "cargo test -p bace-runtime --lib developer_distance_static_and_carried_items_over_udp -- --ignored",
+        "cargo test -p bace-runtime --lib sentinel_mrt_toggles_public_property_and_private_broadcast_over_udp -- --ignored",
         "cargo test -p bace-runtime --lib sentinel_buff_seven_saves_equipped_clothing_separately_from_player_spells -- --ignored",
         "cargo test -p bace-runtime --lib developer_saves_recalls_and_reads_quick_slots_across_regions -- --ignored",
         "cargo test -p bace-runtime --lib developer_title_grants_cross_the_owner_sqlite_and_udp -- --ignored",
