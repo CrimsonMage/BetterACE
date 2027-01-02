@@ -912,3 +912,5 @@ checks removal in one item revision with no transient placement event.
 - [Contract and item creation gems](../../../docs/item-use-triggers.md)
   reserve the source and resulting changes until the save completes.
   `tests/redeem_items.rs` covers failed receipts and duplicate requests.
+- [Equipment recipes](../../../docs/equipment-recipes.md) reserve the target
+  and tool. The motion owner drains the return to Ready even on logout.

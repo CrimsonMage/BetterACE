@@ -51,6 +51,7 @@ pub(crate) struct QuoteInput<'a> {
 }
 pub(crate) struct Crafting {
     pub(crate) animations: BTreeMap<EntityId, CraftingAnimation>,
+    pub(crate) returns: VecDeque<(EntityId, bace_motion::MotionToken)>,
     pub(crate) animation_scratch: Vec<EntityId>,
     root: Option<Arc<bace_random::RandomRoot>>,
     quotes: BTreeMap<EntityId, Confirmation>,
@@ -63,6 +64,7 @@ impl Crafting {
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
             animations: BTreeMap::new(),
+            returns: VecDeque::new(),
             animation_scratch: Vec::new(),
             root: None,
             quotes: BTreeMap::new(),
@@ -83,7 +85,10 @@ impl Crafting {
         Ok(())
     }
     pub(crate) fn has_state(&self) -> bool {
-        !self.quotes.is_empty() || !self.pending.is_empty() || !self.animations.is_empty()
+        !self.quotes.is_empty()
+            || !self.pending.is_empty()
+            || !self.animations.is_empty()
+            || !self.returns.is_empty()
     }
     pub(crate) fn expire_quotes(&mut self, now: u64) {
         self.quotes.retain(|_, q| q.expires_at() > now);
@@ -159,6 +164,19 @@ impl Crafting {
             if let Some(after) = after {
                 next.stack = after.stack;
                 next.revision = after.revision;
+                // Ivory can clear Attuned. The same inventory reservation must
+                // update the live transfer guard and the durable property.
+                let attuned = bace_crafting::PropertyKey {
+                    kind: bace_crafting::PropertyKind::Int,
+                    id: 114,
+                };
+                if before.properties.get(&attuned) != after.properties.get(&attuned) {
+                    next.attuned = match after.properties.get(&attuned) {
+                        Some(bace_crafting::PropertyValue::Int(value)) => *value != 0,
+                        None => false,
+                        _ => return Err(CraftError::InvalidState),
+                    };
+                }
                 if recipe.keyring == Some(bace_crafting::KeyringAction::Insert)
                     && before.id == source.id
                 {

@@ -136,3 +136,39 @@ fn animation_completion_waits_for_correlated_output_capacity_and_no_dialog_stage
     assert!(k.inventory_item(EntityId(2)).is_some());
     k.reject_crafting(op).unwrap();
 }
+
+#[test]
+fn equipment_recipe_exit_during_clap_waits_for_operation_and_retires_return() {
+    let mut k = kernel();
+    let actor = EntityId(1);
+    let detach = bace_simulation::PlayerDetachRequest {
+        correlation: 200,
+        binding: CharacterBinding {
+            actor,
+            account: AccountId(1),
+            session: SessionId(1),
+        },
+        expected_revision: 1,
+        capture_final: true,
+        expected_items: vec![(EntityId(2), 1), (EntityId(3), 1)],
+    };
+    assert!(k.apply_crafting_command(begin(false)).result.is_ok());
+    assert!(k.detach_player(&detach).is_err());
+    let mut ticket = None;
+    for _ in 0..30 {
+        k.step().unwrap();
+        if let Some(work) = k.take_crafting_proposal() {
+            ticket = Some(work);
+            break;
+        }
+    }
+    let ticket = ticket.unwrap();
+    assert!(k.detach_player(&detach).is_err());
+    k.reject_crafting(ticket.operation).unwrap();
+    for _ in 0..30 {
+        k.step().unwrap();
+    }
+    assert!(!k.has_crafting_state());
+    assert!(k.world().pending_actor_motion_event(actor).is_none());
+    k.detach_player(&detach).unwrap();
+}

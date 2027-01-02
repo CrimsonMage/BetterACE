@@ -769,3 +769,5 @@ fn craft_creator_and_activation_apply_only_to_selected_result() {
     );
     assert_eq!(failure, item(3));
 }
+
+mod equipment;

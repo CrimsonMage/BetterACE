@@ -181,6 +181,7 @@ impl Catalog {
             .cookbook
             .get(&(source.weenie_id, target.weenie_id))
             .copied()
+            .or_else(|| bace_crafting::select_equipment_recipe(source, target))
             .or_else(|| bace_crafting::select_new_tinkering_recipe(source, target))
             .ok_or("no compatible source recipe")?;
         if source.weenie_type == 44
@@ -194,6 +195,21 @@ impl Catalog {
                 None,
             )
             .map_err(|e| format!("keyring insertion {id}: {e:?}"));
+        }
+        if let Some(row) = self.recipes.get(&id)
+            && row.skill == 0
+            && row.salvage_type == 0
+            && row.success_w_c_i_d == 0
+            && row.fail_w_c_i_d == 0
+        {
+            return bace_crafting::prepare_equipment_recipe(
+                row,
+                self.revision,
+                self.joined(id),
+                source,
+                target,
+            )
+            .map_err(|e| format!("equipment recipe {id}: {e:?}"));
         }
         self.prepare_id(id)
     }

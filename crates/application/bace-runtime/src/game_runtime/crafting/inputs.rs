@@ -7,13 +7,13 @@ pub(super) fn items(
     snapshot: &bace_simulation::PlayerReadSnapshot,
     source: u32,
     target: u32,
-) -> Result<(ItemSaveV4, ItemSaveV4), String> {
+) -> Result<Option<(ItemSaveV4, ItemSaveV4)>, String> {
     let all = online.captured_inventory_baselines(snapshot)?;
-    let get = |id| -> Result<ItemSaveV4, String> {
-        let row = all
-            .iter()
-            .find(|r| r.entity.object_id == id)
-            .ok_or("crafting item not in accepted owned inventory")?;
+    let find = |id| all.iter().find(|r| r.entity.object_id == id);
+    let (Some(source), Some(target)) = (find(source), find(target)) else {
+        return Ok(None);
+    };
+    let get = |row: &crate::game_inventory::FrozenInventoryItem| -> Result<ItemSaveV4, String> {
         Ok(bace_storage_codec::ItemSaveV4 {
             previous: bace_storage_codec::ItemSaveV3 {
                 previous: ItemSaveV2 {
@@ -25,8 +25,26 @@ pub(super) fn items(
             construction: row.construction.clone(),
         })
     };
-    Ok((get(source)?, get(target)?))
+    Ok(Some((get(source)?, get(target)?)))
 }
+// Characters without a committed rare roll have no persisted rare stream yet.
+// Use its stable, keyed bootstrap identity without incrementing either ordinal.
+pub(super) fn character_identity(
+    root: &bace_random::RandomRoot,
+    actor: u32,
+    rare: Option<bace_gameplay_api::CharacterRareState>,
+) -> Result<[u8; 16], String> {
+    match rare {
+        Some(state) if state.character == actor && state.random_identity != [0; 16] => {
+            Ok(state.random_identity)
+        }
+        Some(_) => Err("crafting random identity mismatch".into()),
+        None => root
+            .character_identity(actor)
+            .map_err(|e| format!("crafting bootstrap identity: {e:?}")),
+    }
+}
+
 pub(super) fn build(
     snapshot: &bace_simulation::PlayerReadSnapshot,
     saved: &bace_storage_codec::PlayerSaveV6,
@@ -34,6 +52,7 @@ pub(super) fn build(
     target: &ItemSaveV4,
     native: &bace_crafting::NativeRecipe,
     operation: [u8; 16],
+    character_random_id: [u8; 16],
 ) -> Result<TinkerCommandInput, String> {
     let source = crate::crafting_saves::craft_item_snapshot(source, snapshot.binding().actor.0)
         .map_err(|e| e.to_string())?;
@@ -119,11 +138,7 @@ pub(super) fn build(
         context: CraftContext {
             actor: snapshot.binding().actor.0,
             actor_revision: snapshot.character().progression().revision(),
-            character_random_id: snapshot
-                .character()
-                .rares()
-                .ok_or("character random identity missing")?
-                .random_identity,
+            character_random_id,
             operation_id: operation,
             busy: false,
             peace_mode: snapshot.combat_mode() == Some(1),

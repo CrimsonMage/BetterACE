@@ -3,8 +3,8 @@
 //! See ARCHITECTURE.md for dependency and implementation contracts.
 mod trade_skill;
 pub use trade_skill::{
-    AlchemyCost, TradeRecipe, craft_result_template, crafted_quantity, prepare_trade_recipe,
-    prepare_trade_recipe_for_actor,
+    AlchemyCost, TradeRecipe, craft_result_template, crafted_quantity, prepare_equipment_recipe,
+    prepare_trade_recipe, prepare_trade_recipe_for_actor,
 };
 mod ammunition;
 pub use ammunition::{CraftOutput, CraftOutput as AmmunitionStack};
@@ -41,7 +41,9 @@ mod confirmation;
 pub use confirmation::propose_confirmed_craft;
 
 mod tinker_selection;
-pub use tinker_selection::{is_foolproof_tinker, select_new_tinkering_recipe};
+pub use tinker_selection::{
+    is_foolproof_tinker, select_equipment_recipe, select_new_tinkering_recipe,
+};
 
 mod messages;
 pub use messages::{tinker_confirmation_text, tinker_result_text};

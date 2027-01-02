@@ -191,7 +191,14 @@ impl GameRuntime {
             self.crafting.finish_pending();
             return Ok(());
         }
-        if matches!(p.phase, Phase::Done) {
+        if matches!(p.phase, Phase::Done | Phase::Unavailable) {
+            // ACE 47edade3 Player_Use.cs:40–56,247–250 and GameEventUseDone.cs:
+            // missing source or target completes with WeenieError.None on UIQueue.
+            let event = if matches!(p.phase, Phase::Unavailable) {
+                SimpleGameEvent::UseDone(0)
+            } else {
+                SimpleGameEvent::WeenieError(0x0526)
+            };
             let replica = self
                 .players
                 .replication(binding.actor)
@@ -200,9 +207,7 @@ impl GameRuntime {
                 .events
                 .project_inventory(
                     binding,
-                    &[InventoryProjection::Simple(SimpleGameEvent::WeenieError(
-                        0x0526,
-                    ))],
+                    &[InventoryProjection::Simple(event)],
                     &mut replica.item_properties,
                     objects(self.limits.message_bytes),
                     limits(self.limits.message_bytes),

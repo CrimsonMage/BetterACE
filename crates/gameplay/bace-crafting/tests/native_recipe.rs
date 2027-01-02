@@ -1,5 +1,6 @@
 mod native_recipe {
     pub mod common;
+    mod equipment;
 }
 use bace_content::*;
 use bace_crafting::*;

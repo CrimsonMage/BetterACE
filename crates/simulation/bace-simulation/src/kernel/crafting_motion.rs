@@ -17,7 +17,7 @@ impl Kernel {
         if correlation == 0
             || lifetime == 0
             || lifetime > 1800
-            || self.crafting.animations.len() >= 64
+            || self.crafting.animations.len() + self.crafting.returns.len() >= 64
             || self.crafting.animations.contains_key(&context.actor)
         {
             return Err(E::Busy);
@@ -94,7 +94,40 @@ impl Kernel {
             command: 0x1300007e,
         })
     }
+    // end_crafting_motion appends a separately tagged return to Ready.
+    // Keep ownership of both tokens until trailing hooks and the terminal
+    // callback drain. A replacement motion belongs to its own subsystem.
+    fn drain_crafting_returns(&mut self) {
+        for _ in 0..self.crafting.returns.len() {
+            let (actor, action) = self.crafting.returns.pop_front().expect("counted return");
+            let stop = MotionToken {
+                sequence: 2,
+                ..action
+            };
+            let mut drained = false;
+            for _ in 0..128 {
+                if self
+                    .world
+                    .take_motion_event_matching(actor, action)
+                    .is_none()
+                    && self.world.take_motion_event_matching(actor, stop).is_none()
+                {
+                    drained = true;
+                    break;
+                }
+            }
+            if !drained
+                || self.world.source_motion_token(actor) == Some(stop)
+                    && (!self.world.can_retire_actor_motion(actor)
+                        || self.world.retire_actor_motion(actor).is_err())
+            {
+                self.crafting.returns.push_back((actor, action));
+            }
+        }
+    }
+
     pub(super) fn step_crafting(&mut self) -> Result<(), SimulationError> {
+        self.drain_crafting_returns();
         self.crafting.expire_quotes(self.tick);
         self.crafting.animation_scratch.clear();
         self.crafting
@@ -131,9 +164,12 @@ impl Kernel {
             let Some(completed) = completion else {
                 continue;
             };
-            self.world
-                .end_crafting_motion(actor, token.owner)
-                .map_err(|_| SimulationError::InvalidCommand)?;
+            if self.world.source_motion_token(actor) == Some(token) {
+                self.world
+                    .end_crafting_motion(actor, token.owner)
+                    .map_err(|_| SimulationError::InvalidCommand)?;
+            }
+            self.crafting.returns.push_back((actor, token));
             let pending = self
                 .crafting
                 .animations

@@ -2,7 +2,7 @@
 
 See [player commands](../../../docs/player-commands.md),
 [chess](../../../docs/chess.md), [housing](../../../docs/housing-containers.md),
-[item use](../../../docs/item-use-triggers.md),
+[equipment upgrades](../../../docs/equipment-recipes.md), [item use](../../../docs/item-use-triggers.md),
 [item timers and restrictions](../../../docs/item-lifetimes.md)
 and [salvaging](../../../docs/salvage.md) for player actions and limitations.
 
@@ -19,7 +19,7 @@ for store in journal sqlite; do
     bound_book_rejects_direct_pages_and_writes native_blank_book_and_inscription \
     entered_age_and_birth player_commands_over_udp remove_spell_c2s_over_udp \
     ground_expiry_retires_bag timed_item_reappraisal_over_udp equipped_lifespan_expires_wand \
-    direct_contract_gem use_create_item approved_redeem_templates \
+    equipment_recipe direct_contract_gem use_create_item approved_redeem_templates \
     craft_creator_and_activation_follow_ace_result_rules \
     salvage holtburg_gambler_chest --ignored --test-threads=1 || exit 1
 done

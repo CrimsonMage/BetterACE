@@ -33,6 +33,7 @@ enum Phase {
     Saving,
     Quoted(bace_crafting::TinkerChance),
     Failed(String),
+    Unavailable,
     Done,
 }
 struct Pending {
@@ -367,9 +368,11 @@ impl GameRuntime {
         {
             return Ok(CraftingIngress::Blocked);
         }
-        if salvage.is_none() && (source == 0 || target == 0 || source == target) {
-            return Err("invalid crafting identities".into());
-        }
+        let phase = if salvage.is_none() && (source == 0 || target == 0 || source == target) {
+            Phase::Unavailable
+        } else {
+            phase
+        };
         // Move the quote reservation to this operation. Expiry can no
         // longer recycle it during animation or while waiting for storage.
         let assets = if matches!(phase, Phase::Failed(_)) {
@@ -504,11 +507,29 @@ impl GameRuntime {
                     let saved =
                         crate::player_saves::freeze_player_snapshot(baseline, snapshot, *unix)
                             .map_err(|e| e.to_string())?;
-                    let (source, target) =
-                        inputs::items(&self.online_saves, snapshot, p.source, p.target)?;
+                    let Some((source, target)) =
+                        inputs::items(&self.online_saves, snapshot, p.source, p.target)?
+                    else {
+                        // A stale tool or target is permanent for this use.
+                        // Retrying this capture would also block other players.
+                        p.phase = Phase::Unavailable;
+                        return self.project_crafting_output();
+                    };
+                    let identity = inputs::character_identity(
+                        &self.bootstrap.random.root(),
+                        p.binding.actor.0,
+                        snapshot.character().rares(),
+                    )?;
                     if let Some(native) = p.native.as_ref().filter(|_| p.assets.is_some()) {
-                        let input =
-                            inputs::build(snapshot, &saved, &source, &target, native, p.operation)?;
+                        let input = inputs::build(
+                            snapshot,
+                            &saved,
+                            &source,
+                            &target,
+                            native,
+                            p.operation,
+                            identity,
+                        )?;
                         if p.input.as_ref().is_some_and(|old| {
                             old.source != input.source || old.target != input.target
                         }) {
@@ -600,6 +621,7 @@ impl GameRuntime {
                                     let native = Arc::new(native);
                                     let input = inputs::build(
                                         &snapshot, &saved, &source, &target, &native, operation,
+                                        identity,
                                     )?;
                                     let mut verified =
                                         crate::region_activation::VerifiedRegionAssets::open(

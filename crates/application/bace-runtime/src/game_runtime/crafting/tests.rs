@@ -157,3 +157,25 @@ fn ammunition_ids_return_only_before_submission_or_on_a_committed_miss() {
         assert_eq!(r.unused_ids.contains(&entity.object_id), reusable);
     }
 }
+
+#[test]
+fn equipment_recipe_identity_is_stable_before_and_after_first_rare_check() {
+    let actor = 0x5000_0001;
+    let root = bace_random::RandomRoot::new([9; 32], 1).unwrap();
+    let mut rare = crate::rare_saves::initial_rare_state(&root, actor).unwrap();
+    let before = inputs::character_identity(&root, actor, None).unwrap();
+    assert_eq!(before, rare.random_identity);
+    assert_ne!(
+        before,
+        inputs::character_identity(&root, actor + 1, None).unwrap()
+    );
+    rare.attempt_ordinal = 1;
+    assert_eq!(
+        before,
+        inputs::character_identity(&root, actor, Some(rare)).unwrap()
+    );
+    assert!(inputs::character_identity(&root, actor + 1, Some(rare)).is_err());
+    assert!(inputs::character_identity(&root, 0, None).is_err());
+    rare.random_identity = [0; 16];
+    assert!(inputs::character_identity(&root, actor, Some(rare)).is_err());
+}

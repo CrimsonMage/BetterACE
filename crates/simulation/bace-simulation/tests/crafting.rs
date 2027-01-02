@@ -905,3 +905,51 @@ fn proficiency_level_and_vitae_are_reserved_and_adopted_with_same_craft() {
         "committed vitals are already accounted for; only a later timer change dirties the craft"
     );
 }
+
+#[test]
+fn equipment_recipe_attunement_guard_changes_only_with_exact_receipt() {
+    let mut k = kernel();
+    let mut owned = item(4, 2);
+    owned.attuned = true;
+    k.register_inventory_item(owned).unwrap();
+    let mut target = craft_item(4);
+    let attuned = PropertyKey {
+        kind: PropertyKind::Int,
+        id: 114,
+    };
+    target.properties.insert(attuned, PropertyValue::Int(1));
+    let mut r = recipe();
+    r.increment_tinker_count = false;
+    r.success.mutations = vec![Mutation {
+        participant: Participant::Target,
+        key: attuned,
+        kind: MutationKind::Set(PropertyValue::Int(0)),
+    }];
+    let mut actor = context();
+    actor.chance.imbue = false;
+    let op = k
+        .execute_tinker(action(1), &actor, &craft_item(2), &target, &r)
+        .unwrap();
+    let ticket = k.take_crafting_proposal().unwrap();
+    let retained = |owner: &Kernel| owner.inventory_item(EntityId(4)).unwrap().attuned;
+    assert!(retained(&k));
+    assert!(
+        k.confirm_crafting_committed(&InventoryReceipt {
+            operation: op,
+            revisions: vec![]
+        })
+        .is_err()
+    );
+    assert!(retained(&k));
+    k.confirm_crafting_committed(&InventoryReceipt {
+        operation: op,
+        revisions: ticket
+            .inventory
+            .changes
+            .iter()
+            .map(|c| (c.after.id, c.after.revision))
+            .collect(),
+    })
+    .unwrap();
+    assert!(!retained(&k));
+}

@@ -88,3 +88,50 @@ pub fn is_foolproof_tinker(template: u32) -> bool {
             | 36636
     )
 }
+
+/// ACE RecipeManager_New.GetNewRecipe, after a miss in the ordered cookbook.
+/// Item-use mask, shape and recipe requirements are still checked separately.
+pub fn select_equipment_recipe(source: &WeenieV1, target: &WeenieV1) -> Option<u32> {
+    let flag = |id, default| {
+        target
+            .properties
+            .bools
+            .iter()
+            .find(|p| p.id == id)
+            .map_or(default, |p| p.value)
+    };
+    match source.weenie_id {
+        21055 | 30092 if flag(99, false) => Some(if source.weenie_id == 21055 {
+            3977
+        } else {
+            9069
+        }),
+        21059 | 30093 | 21073 | 43946 => {
+            let removing = matches!(source.weenie_id, 21073 | 43946);
+            // ACE Missile and Gem derive from Stackable even when MaxStackSize is 1.
+            if !matches!(target.weenie_type, 1..=3 | 6 | 35)
+                || flag(91, false) != removing
+                || !flag(69, true)
+                    && !target
+                        .properties
+                        .ints
+                        .iter()
+                        .any(|p| matches!(p.id, 131 | 108))
+            {
+                return None;
+            }
+            Some(if removing {
+                8003
+            } else if source.weenie_id == 21059 {
+                4426
+            } else {
+                9070
+            })
+        }
+        33688 => Some(8752),
+        34042 => Some(8753),
+        42038 => Some(8754),
+        44636 => Some(8755),
+        _ => None,
+    }
+}

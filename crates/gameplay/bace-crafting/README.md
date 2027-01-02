@@ -162,3 +162,7 @@ Unsupported output types and modifiers remain rejected.
 The runtime tests named `craft_creator_and_activation` check branch selection,
 authoritative GUIDs and both bindings. The asset-backed case uses Patches
 v0.9.295 recipe 2779 and mod 249 with the full `BACE_WORLD_MANIFEST`.
+
+[Equipment recipes](../../../docs/equipment-recipes.md) cover in-place
+augmentations, slayer stones, tethers, ivory and retention. The native
+requirements and modifiers run against the reserved tool and target.

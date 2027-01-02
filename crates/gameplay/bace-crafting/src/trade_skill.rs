@@ -6,6 +6,8 @@ use crate::{
     PreparedRecipe, PropertyKey, PropertyKind, PropertyValue, TinkerChance,
 };
 use bace_content::{RecipeRowV1, WeenieV1};
+mod equipment;
+pub use equipment::prepare_equipment_recipe;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TradeRecipe {

@@ -15,6 +15,7 @@ mod appraisal;
 mod chess;
 mod client;
 mod comparison;
+mod crafting;
 #[path = "entered/door_switches.rs"]
 mod door_switches;
 mod exchange;

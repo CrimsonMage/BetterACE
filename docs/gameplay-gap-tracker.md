@@ -14,6 +14,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Lockpick skill and consumption | Focused tests passed | Charge, proficiency and failed roll rollback |
 | Player gifts | Verified in UDP | Partial stacks and loaded bags, with SQLite ownership in separate sessions |
 | Negotiated trade | Verified in UDP | Retail bag drag offers the contents. Explicit bag offers reserve the whole pack. Checks cover preview, reset, acceptance, ownership and disconnect. See [scope](player-exchange-and-books.md). |
+| Equipment upgrades | Catalog, transactions and UDP | [24 recipes](equipment-recipes.md) cover Ivory, Leather, Sandstone, tethers, slayer stones and augmentations. Equipped targets and tailoring remain open. |
 | Cooking, Alchemy and generic result recipes | Focused tests passed | Catalog join, generated items on success and failure, Alchemy vital costs. Tests passed on the accepted pack. |
 | NPC action, world, admin and fellowship messages | Focused tests passed | 30 m boundary, fellowship and login filters, admin subscription, five packet layouts. Live playback pending. |
 | Vendor bags and single-service purchases | Focused tests passed | Backpack 136 and Strength Other with UDP and SQLite. Mixed service carts and casting animations remain unsupported. |
