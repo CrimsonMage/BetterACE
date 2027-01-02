@@ -149,3 +149,10 @@ the item. Neither Int268 nor Int363 supplies a separate countdown.
 separate `WorldObject_Decay.cs` policy for Float44. The [ground retirement path](../../../docs/ground-items.md#ground-decay)
 applies that policy to saved drops. Simulation reserves the tree and runtime
 waits for the exact placement receipt.
+
+## Item creation gems
+
+`propose_use_create_item` checks slots and burden while the player still
+carries the gem. One proposal covers the new stack, spent unit and any slot
+changes. [Item Use](../../../docs/item-use-triggers.md) lists the accepted
+templates and the simulation and UDP tests.

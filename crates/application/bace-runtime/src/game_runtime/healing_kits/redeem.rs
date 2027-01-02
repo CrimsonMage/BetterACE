@@ -1,5 +1,5 @@
 //! Pinned ACE OnUse -> optional DirectBroadcast -> Give -> DeleteSelf,
-//! or Gem OnUse -> Goto -> Give followed by normal Gem consumption.
+//! Gem OnUse -> Goto -> Give, and Gem.HandleUseCreateItem.
 //! The grant is immutable from cold selection through delivery retries.
 use super::*;
 use crate::{
@@ -10,12 +10,13 @@ use crate::{
 use bace_content::WeenieV1;
 use bace_emotes::{NativeProgram, NativeTrigger};
 use bace_inventory::{ActivationObject, ActivationRequirements, InventoryItem, ItemPlace};
+use bace_simulation::ItemRewardKind;
 #[cfg(test)]
 mod tests;
 
 pub(super) struct Reward {
     pub source: u32,
-    pub gem: bool,
+    pub kind: ItemRewardKind,
     pub item: InventoryItem,
     pub message: Option<String>,
     pub frozen: Arc<FrozenInventoryItem>,
@@ -51,11 +52,46 @@ impl Reward {
 }
 
 pub(super) fn candidate(w: &WeenieV1) -> bool {
-    matches!(w.weenie_type, 38 | 44)
-        && w.properties
-            .emotes
-            .iter()
-            .any(|e| e.category == 7 && e.actions.iter().any(|a| matches!(a.r#type, 3 | 67)))
+    has_create_item(w)
+        || matches!(w.weenie_type, 38 | 44)
+            && w.properties
+                .emotes
+                .iter()
+                .any(|e| e.category == 7 && e.actions.iter().any(|a| matches!(a.r#type, 3 | 67)))
+}
+
+fn has_create_item(w: &WeenieV1) -> bool {
+    w.weenie_type == 38 && w.properties.data_ids.iter().any(|p| p.id == 38)
+}
+
+// ACE Gem.HandleUseCreateItem, not an emote Give. Only immediate creations
+// that fit one target object are admitted. The owner rechecks the live stack.
+fn create_item(w: &WeenieV1, actor: EntityId) -> Option<(u32, u32)> {
+    let p = &w.properties;
+    let int = |id| p.ints.iter().find(|v| v.id == id).map(|v| v.value);
+    let target = p.data_ids.iter().find(|v| v.id == 38)?.value;
+    let count = u32::try_from(int(269).unwrap_or(1)).ok()?;
+    if w.weenie_type != 38
+        || w.weenie_id == 0
+        || target == 0
+        || !(1..=i32::MAX as u32).contains(&count)
+        || int(16) != Some(8)
+        || int(119) == Some(0)
+        || int(83).unwrap_or(2) != 2
+        || !(1..=int(11)?).contains(&int(12)?)
+        || int(17).is_some()
+        || int(349).is_some()
+        || !p.emotes.is_empty()
+        || p.bools.iter().any(|v| matches!(v.id, 63 | 108) && v.value)
+        || p.data_ids.iter().any(|v| matches!(v.id, 23 | 27 | 28))
+        || p.strings.iter().any(|v| v.id == 51)
+        || p.instance_ids.iter().any(|v| v.id == 16 && v.value != 0)
+        || p.floats.iter().any(|v| v.id == 167 && v.value != 0.)
+        || !super::direct_gem_activation(w, actor, None)
+    {
+        return None;
+    }
+    Some((target, count))
 }
 
 fn select(w: &WeenieV1, draw: f64) -> Option<(u32, Option<String>)> {
@@ -155,15 +191,30 @@ pub(super) async fn prepare(
     unix: u64,
 ) -> Result<Box<Reward>, String> {
     let template = source.weenie_id;
-    let gem = source.weenie_type == 38;
+    let kind = if has_create_item(&source) {
+        ItemRewardKind::UseCreateItem
+    } else if source.weenie_type == 38 {
+        ItemRewardKind::GemEmote
+    } else {
+        ItemRewardKind::ToolEmote
+    };
     let (plan, message) = tokio::task::spawn_blocking(move || {
-        let mut random = [0u8; 8];
-        OsRng
-            .try_fill_bytes(&mut random)
-            .map_err(|e| e.to_string())?;
-        let draw = (u64::from_le_bytes(random) >> 11) as f64 / 9007199254740992.;
-        let (target, message) = select(&source, draw).ok_or("unsupported item reward")?;
-        let mut plan = npc_items::plan(&generation, target, 1, 0, 0.)?;
+        let (target, count, message) = if kind == ItemRewardKind::UseCreateItem {
+            let (target, count) = create_item(&source, actor).ok_or("unsupported gem creation")?;
+            (target, count, None)
+        } else {
+            let mut random = [0u8; 8];
+            OsRng
+                .try_fill_bytes(&mut random)
+                .map_err(|e| e.to_string())?;
+            let draw = (u64::from_le_bytes(random) >> 11) as f64 / 9007199254740992.;
+            let (target, message) = select(&source, draw).ok_or("unsupported item reward")?;
+            (target, 1, message)
+        };
+        let mut plan = npc_items::plan(&generation, target, count, 0, 0.)?;
+        if plan.roots != 1 {
+            return Err("item reward requires multiple objects".into());
+        }
         bace_inventory::lifespan::stamp_new(Arc::make_mut(&mut plan.template), unix);
         Ok::<_, String>((plan, message))
     })
@@ -179,7 +230,7 @@ pub(super) async fn prepare(
     let id = EntityId(*id);
     tokio::task::spawn_blocking(move || {
         let mut assets = VerifiedRegionAssets::open(&manifest)?;
-        build(&mut assets, actor, template, gem, message, plan, id)
+        build(&mut assets, actor, template, kind, message, plan, id)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -189,7 +240,7 @@ fn build(
     assets: &mut VerifiedRegionAssets,
     actor: EntityId,
     source: u32,
-    gem: bool,
+    kind: ItemRewardKind,
     message: Option<String>,
     plan: npc_items::NpcGivePlan,
     id: EntityId,
@@ -200,7 +251,7 @@ fn build(
     }
     Ok(Box::new(Reward {
         source,
-        gem,
+        kind,
         message,
         item: gift.items.pop().ok_or("missing reward item")?,
         frozen: Arc::new(gift.frozen.pop().ok_or("missing reward baseline")?),

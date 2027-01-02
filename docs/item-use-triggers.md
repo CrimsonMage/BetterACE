@@ -4,6 +4,9 @@ The reference is ACEmulator/ACE 47edade3 under
 `Source/ACE.Server/WorldObjects`. A direct Use on inventory goes through
 `Player_Use.cs` lines 176–240, then `WorldObject_Use.cs` lines 84–124.
 Using a source **on another item** has a separate crafting route.
+BetterACE rechecks [AllowedActivator](item-lifetimes.md) on direct
+contract and item-creation gems. A matching character ID passes that
+restriction. Other characters cannot spend the item or receive its reward.
 
 ## Umbral Crucible halves
 
@@ -58,6 +61,56 @@ outcomes and `authenticated_silveran_redeem_commits_once` exercises the
 authenticated Use route and SQLite result using a private starter slot.
 Run the catalog test in a separate process from the UDP test. Both
 install the startup index used to resolve visible clothing setups.
+
+## Wrapped items, summoning gems and bundles
+
+`Gem.cs` lines 174–235 and `../Entity/ItemsToReceive.cs` lines 35–114
+use DataId 38 and Int 269 (default one) for a direct grant. In
+ACE-World 0.9.295 all 121 sources fit one new object. They yield 107
+single items, ten stacks of 10, one stack of 250 and three stacks of
+5,000. Thirty-seven targets have a [limited lifespan](item-lifetimes.md).
+A summoned Doom Hammer (35535 → 35547) starts its three-hour clock at
+creation.
+
+Space and burden must be available **before** spending the wrapper.
+A full main pack can send the reward to a side pack, as in
+`Container.cs` lines 214–228 and 499–540. The placement, stack
+changes, new item and spent source unit share one receipt. Clients see
+the grant before the source decrease or removal. Mixed scripts, container
+rewards and custom quantities requiring multiple new objects are unsupported.
+
+`redeem_items` covers capacity, side packs, rollback and spending one
+box from a stack. The runtime `approved_redeem_templates` test also
+materializes the 121 authored targets. Run
+`authenticated_use_create_item_summons_timed_weapon` separately with
+the approved pack and DAT variables to check the authenticated Use,
+creation packet, saved weapon, timestamp and gem removal.
+
+## Direct contract gems
+
+ACE-World 0.9.295 has 295 ordinary contract gems with
+`PropertyInt.UseCreatesContractId` (349), including **Contract for Reign
+of Terror** (44142, contract 49). In `Gem.cs` lines 52–73 and 165–184
+and `Managers/ContractManager.cs` lines 119–160, Use checks the portal
+DAT definition and 100-contract limit. Accepting a gem sends a private
+tracker for a new contract, shows the quill help message and spends one
+gem. An already active contract still spends the gem and shows the
+message. Its display flag stays unchanged and the client receives no
+duplicate tracker. Neither case stamps a quest.
+
+BetterACE commits membership, item removal and the two-second cooldown
+in group 100 together. A full list, missing DAT row or rejected save
+leaves both gem and cooldown untouched. This differs from ACE starting
+the cooldown before `ContractManager.Add`. Mixed scripts, rare-item
+confirmation and unlimited-use variants are outside this route.
+
+The `redeem_items` suite checks new and duplicate contracts, missing
+definitions, full lists, rejection, incomplete receipts and replay.
+The runtime filter `direct_contract_gem` includes a synthetic property
+test. With `BACE_WORLD_MANIFEST` and `BACE_DAT_DIRECTORY`, use
+`cargo test -p bace-runtime --lib direct_contract_gem -- --ignored --test-threads=1`
+to check the catalog against DAT and replay 44142 over authenticated
+UDP in a private starter slot.
 
 ## Activation-only contract items
 

@@ -906,3 +906,9 @@ The opt-in runtime test
 `equipped_lifespan_expires_wand_and_retires_passive_spell` uses a private
 starter wand fixture with Strength Self I and an explicit UTC clock. It
 checks removal in one item revision with no transient placement event.
+
+## Item activation
+
+- [Contract and item creation gems](../../../docs/item-use-triggers.md)
+  reserve the source and resulting changes until the save completes.
+  `tests/redeem_items.rs` covers failed receipts and duplicate requests.

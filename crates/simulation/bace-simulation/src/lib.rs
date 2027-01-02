@@ -118,8 +118,8 @@ pub use mana_stones::{
 mod skill_devices;
 pub use healing_kits::{
     HealingKitCommand, HealingKitDecision, HealingKitError, HealingKitOutcome, HealingKitTicket,
-    ItemContractChange, PreparedConsumable, PreparedHealingKit, PreparedItemContract, PreparedKey,
-    PreparedLockpick, PreparedScroll, PreparedSignalGem,
+    ItemContractChange, ItemRewardKind, PreparedConsumable, PreparedHealingKit,
+    PreparedItemContract, PreparedKey, PreparedLockpick, PreparedScroll, PreparedSignalGem,
 };
 
 pub use skill_devices::{

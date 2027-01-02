@@ -125,6 +125,7 @@ impl GameRuntime {
         let mut use_done = false;
         let mut text = String::new();
         let scroll_text;
+        let contract_text;
         let mut steps = Vec::new();
         let mut created = None;
         let reward_description;
@@ -142,7 +143,10 @@ impl GameRuntime {
                             chat_type: 0,
                         });
                     }
-                    steps.push(P::Remove(p.item));
+                    let create = reward.kind == bace_simulation::ItemRewardKind::UseCreateItem;
+                    if !create {
+                        steps.push(P::Remove(p.item));
+                    }
                     steps.push(P::Create(&reward_description));
                     steps.push(P::Event(bace_wire::InventoryEvent::PutInContainer {
                         object_id: reward.item.id.0,
@@ -150,18 +154,22 @@ impl GameRuntime {
                         placement: 0,
                         container_type: if reward.item.pack_slot { 2 } else { 0 },
                     }));
-                    let burden = ticket
-                        .inventory
-                        .as_ref()
-                        .ok_or("reward proposal missing")?
-                        .proposal
-                        .actor_burden;
-                    steps.push(P::PrivateProperty {
-                        property: 5,
-                        value: PropertyValue::Int(
-                            i32::try_from(burden).map_err(|_| "reward burden overflow")?,
-                        ),
-                    });
+                    if create {
+                        append_stack_change(&mut steps, ticket, p.item)?;
+                    } else {
+                        let burden = ticket
+                            .inventory
+                            .as_ref()
+                            .ok_or("reward proposal missing")?
+                            .proposal
+                            .actor_burden;
+                        steps.push(P::PrivateProperty {
+                            property: 5,
+                            value: PropertyValue::Int(
+                                i32::try_from(burden).map_err(|_| "reward burden overflow")?,
+                            ),
+                        });
+                    }
                     created = Some(reward.item.id);
                     use_done = true;
                 } else {
@@ -236,6 +244,39 @@ impl GameRuntime {
                     bace_simulation::HealingKitError::Key(code) => code as u32,
                     bace_simulation::HealingKitError::NotTrained => 0x04fc,
                     bace_simulation::HealingKitError::FullVital => 0,
+                    bace_simulation::HealingKitError::RewardBurden => {
+                        steps.push(P::Social(bace_wire::SocialEvent::Transient(
+                            "You are too encumbered to use that!",
+                        )));
+                        0
+                    }
+                    bace_simulation::HealingKitError::RewardPackFull => {
+                        steps.push(P::Social(bace_wire::SocialEvent::Transient(
+                            "You do not have enough pack space to use that!",
+                        )));
+                        0
+                    }
+                    bace_simulation::HealingKitError::RewardContainerSlotsFull => {
+                        steps.push(P::Social(bace_wire::SocialEvent::Transient(
+                            "You do not have enough container slots to use that!",
+                        )));
+                        0
+                    }
+                    bace_simulation::HealingKitError::ContractListFull(id) => {
+                        let name = self
+                            .assets
+                            .contract_catalog
+                            .name(id)
+                            .ok_or("missing DAT contract name")?;
+                        contract_text = format!(
+                            "You currently have the maximum amount of contracts for this character and cannot take on another! You must abandon at least one contract before you can accept the contract for {name}."
+                        );
+                        steps.push(P::System {
+                            text: &contract_text,
+                            chat_type: 0,
+                        });
+                        0
+                    }
                     bace_simulation::HealingKitError::DifferentPk => {
                         steps.push(P::Group(bace_wire::GroupEvent::ErrorWithString {
                             code: 0x0053,
@@ -315,16 +356,32 @@ impl GameRuntime {
                             crate::game_runtime::contracts::now(self.clock, self.last_elapsed)?;
                         use crate::game_runtime::contracts::Update;
                         let update = if contract.membership.before != contract.membership.after {
-                            Update::Membership {
+                            Some(Update::Membership {
                                 id: contract.profile.contract,
                                 delete: false,
                                 display: false,
-                            }
+                            })
                         } else {
-                            Update::Quest(contract.stamp.name.clone())
+                            contract
+                                .stamp
+                                .as_ref()
+                                .map(|stamp| Update::Quest(stamp.name.clone()))
                         };
-                        let events = self.assets.contract_catalog.updates(saved, &update, now)?;
-                        steps.extend(events.into_iter().map(P::Contract));
+                        if let Some(update) = update {
+                            let events =
+                                self.assets.contract_catalog.updates(saved, &update, now)?;
+                            steps.extend(events.into_iter().map(P::Contract));
+                        }
+                        if contract.stamp.is_none() {
+                            contract_text = format!(
+                                "{} accepted. Click on the quill icon in the lower right corner to open your contract tab to view your active contracts.",
+                                p.name
+                            );
+                            steps.push(P::System {
+                                text: &contract_text,
+                                chat_type: 0,
+                            });
+                        }
                         append_stack_change(&mut steps, ticket, p.item)?;
                     } else if let Some((sound, boost)) = p.food {
                         append_vitals(&mut steps, ticket, binding.actor);
@@ -528,7 +585,12 @@ impl GameRuntime {
         )
         .map_err(|e| format!("healing output projection: {e:?}"))?;
         if let Some((id, sequences)) = fresh {
-            replica.item_properties.remove(&p.item);
+            if steps
+                .iter()
+                .any(|step| matches!(step, P::Remove(old) if *old == p.item))
+            {
+                replica.item_properties.remove(&p.item);
+            }
             replica.item_properties.insert(id, sequences);
         }
         if let Some(i) = effect_index {

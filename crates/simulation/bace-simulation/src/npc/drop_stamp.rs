@@ -78,18 +78,23 @@ impl Npcs {
         &self,
         actor: EntityId,
         contract: u32,
-        quest: &str,
+        quest: Option<&str>,
         tick: u64,
-    ) -> Result<QuestChange, E> {
+    ) -> Result<Option<QuestChange>, E> {
         if !self.contract_catalog_loaded || !self.contract_definitions.contains_key(&contract) {
             return Err(E::InvalidState);
         }
+        // Gem.UseGem needs a valid DAT definition but never stamps a quest.
+        let Some(quest) = quest else {
+            return Ok(None);
+        };
         let key = quest_key(quest).map_err(|_| E::InvalidState)?;
         let now = self.unix_seconds_at(tick).map_err(|_| E::InvalidState)?;
         self.quests
             .get(&actor)
             .ok_or(E::NotBound)?
             .propose(&key, QuestMutation::Stamp, self.definitions.get(&key), now)
+            .map(Some)
             .map_err(|_| E::InvalidState)
     }
 }

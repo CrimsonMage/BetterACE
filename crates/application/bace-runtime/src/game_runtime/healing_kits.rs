@@ -28,6 +28,28 @@ type PreparedHealingResult = Result<
     String,
 >;
 
+// These immediate gem paths have no skill or level predicates. Recheck
+// AllowedActivator against the authenticated actor on the frozen instance.
+fn direct_gem_activation(
+    w: &bace_content::WeenieV1,
+    actor: EntityId,
+    cooldown: Option<i32>,
+) -> bool {
+    let Ok(mut activation) = crate::player_assets::prepare_item_activation_requirements(w) else {
+        return false;
+    };
+    activation
+        .allowed_activator
+        .take()
+        .is_none_or(|id| id == actor.0)
+        && activation
+            == bace_inventory::ActivationRequirements {
+                object: bace_inventory::ActivationObject::RestrictedOlthoi,
+                cooldown,
+                ..Default::default()
+            }
+}
+
 enum PreparedUse {
     Redemption(Box<redeem::Reward>),
     Animated(
@@ -268,7 +290,7 @@ impl GameRuntime {
             .flatten();
         let redemption = kind == 18 && redeem::candidate(&saved.entity.state);
         let contract = (kind == 18)
-            .then(|| contracts::prepare(&saved.entity.state))
+            .then(|| contracts::prepare(&saved.entity.state, binding.actor))
             .flatten();
         if contract.is_none()
             && !redemption
@@ -705,7 +727,7 @@ impl GameRuntime {
                         item: p.item,
                         item_revision: p.revision,
                         template: reward.source,
-                        gem: reward.gem,
+                        kind: reward.kind,
                         reward: Box::new(reward.item.clone()),
                     })));
                     p.reward = Some(reward);

@@ -38,7 +38,11 @@ fn approved_redeem_templates() {
             panic!("missing source {template}")
         };
         let mut source = bace_content_tools::decode(row.bytes()).unwrap();
-        let gem = source.weenie_type == 38;
+        let kind = if source.weenie_type == 38 {
+            ItemRewardKind::GemEmote
+        } else {
+            ItemRewardKind::ToolEmote
+        };
         for (i, target) in targets.iter().copied().enumerate() {
             let draw = (i as f64 + 0.5) / targets.len() as f64;
             let (selected, message) = select(&source, draw)
@@ -47,7 +51,7 @@ fn approved_redeem_templates() {
             assert_eq!(message.is_some(), template == 36897);
             let plan = npc_items::plan(&generation, target, 1, 0, 0.).unwrap();
             let id = EntityId(0x80000001);
-            let grant = build(&mut assets, EntityId(1), template, gem, message, plan, id)
+            let grant = build(&mut assets, EntityId(1), template, kind, message, plan, id)
                 .unwrap_or_else(|e| panic!("reward {target}: {e}"));
             assert_eq!(grant.item.template, target);
             assert_eq!(grant.item.stack, 1);
@@ -81,4 +85,85 @@ fn approved_redeem_templates() {
             ],
         );
     }
+    let mut quantities = std::collections::BTreeMap::new();
+    let mut timed = 0;
+    for id in 35189..=46803 {
+        let PackLookup::Record(row) = generation.lookup(PackKey { namespace: 1, id }).unwrap()
+        else {
+            continue;
+        };
+        let source = bace_content_tools::decode(row.bytes()).unwrap();
+        if !has_create_item(&source) {
+            continue;
+        }
+        assert!(candidate(&source));
+        let (target, amount) =
+            create_item(&source, EntityId(1)).unwrap_or_else(|| panic!("rejected creation {id}"));
+        let mut plan = npc_items::plan(&generation, target, amount, 0, 0.).unwrap();
+        assert_eq!(plan.roots, 1, "source {id}");
+        bace_inventory::lifespan::stamp_new(Arc::make_mut(&mut plan.template), 1_800_000_000_000);
+        let grant = build(
+            &mut assets,
+            EntityId(1),
+            source.weenie_id,
+            ItemRewardKind::UseCreateItem,
+            None,
+            plan,
+            EntityId(0x80000001),
+        )
+        .unwrap_or_else(|e| panic!("creation {id} -> {target}: {e}"));
+        assert_eq!((grant.item.template, grant.item.stack), (target, amount));
+        let state = &grant.frozen.entity.state;
+        if let Some(life) = bace_inventory::lifespan::Lifespan::from_item(state) {
+            timed += 1;
+            assert!(life.remaining(1_800_000_000_000) > 0);
+        }
+        *quantities.entry(amount).or_insert(0) += 1;
+    }
+    assert_eq!(timed, 37);
+    assert_eq!(quantities, [(1, 107), (10, 10), (250, 1), (5000, 3)].into());
+}
+
+#[test]
+fn use_create_item_validates_quantity_and_rejects_other_gem_effects() {
+    use bace_content::Property;
+    let mut source = WeenieV1 {
+        schema_version: 1,
+        weenie_id: 35189,
+        class_name: "chicken".into(),
+        weenie_type: 38,
+        last_modified: None,
+        properties: Default::default(),
+    };
+    source.properties.ints = [(11, 1), (12, 1), (16, 8)]
+        .map(|(id, value)| Property { id, value })
+        .into();
+    source.properties.data_ids.push(Property {
+        id: 38,
+        value: 35190,
+    });
+    source
+        .properties
+        .instance_ids
+        .push(Property { id: 31, value: 1 });
+    assert!(create_item(&source, EntityId(2)).is_none());
+    assert_eq!(create_item(&source, EntityId(1)), Some((35190, 1)));
+    for (id, value) in [
+        (269, 0),
+        (269, -1),
+        (349, 50),
+        (17, 1),
+        (119, 0),
+        (280, 100),
+        (83, 2048),
+    ] {
+        source.properties.ints.push(Property { id, value });
+        assert!(create_item(&source, EntityId(1)).is_none());
+        source.properties.ints.pop();
+    }
+    source
+        .properties
+        .data_ids
+        .push(Property { id: 28, value: 100 });
+    assert!(create_item(&source, EntityId(1)).is_none());
 }

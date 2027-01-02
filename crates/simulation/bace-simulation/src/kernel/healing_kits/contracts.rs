@@ -1,4 +1,5 @@
-//! ACE ActivationResponse.Emote invokes AddContract, StampQuest and DeleteSelf.
+//! ACE Gem.UseGem adds a contract and consumes the gem. The distinct
+//! ActivationResponse.Emote path also stamps a quest.
 //! Refuse a full registry before charging the source.
 use super::*;
 use crate::{ItemExperienceRegistryChange, MagicEvent};
@@ -36,16 +37,31 @@ impl Kernel {
         {
             return Err(E::Stale);
         }
+        if profile.quest.is_none()
+            && !self
+                .world
+                .actor_state(actor)
+                .map_err(|_| E::Ownership)?
+                .1
+                .grounded()
+        {
+            return Err(E::Airborne);
+        }
         let stamp = self
             .npcs
-            .propose_contract_stamp(actor, profile.contract, &profile.quest, self.tick)
+            .propose_contract_stamp(actor, profile.contract, profile.quest.as_deref(), self.tick)
             .map_err(|_| E::Content)?;
         let membership = self
             .characters
             .contracts(actor)
             .ok_or(E::Ownership)?
             .propose(profile.contract, true, true)
-            .map_err(|_| E::Capacity)?;
+            .map_err(|e| match e {
+                bace_quests::ContractError::Full if profile.quest.is_none() => {
+                    E::ContractListFull(profile.contract)
+                }
+                _ => E::Capacity,
+            })?;
         self.characters
             .authorize(context, true)
             .map_err(|_| E::Ownership)?;

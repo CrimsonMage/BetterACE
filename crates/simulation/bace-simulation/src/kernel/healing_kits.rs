@@ -77,10 +77,10 @@ impl Kernel {
                 item_revision,
                 template,
                 reward,
-                gem,
+                kind,
                 ..
             } => self
-                .propose_item_reward(context, item, item_revision, template, &reward, gem)
+                .propose_item_reward(context, item, item_revision, template, &reward, kind)
                 .map(D::Proposed),
             C::CraftToolSound {
                 context,
@@ -747,14 +747,17 @@ impl Kernel {
         }
         if let Some(contract) = &ticket.contract {
             let actor = ticket.context.actor;
-            self.npcs
-                .validate_item_quests(actor, std::slice::from_ref(&contract.stamp))
-                .map_err(|_| E::Receipt)?;
+            if let Some(stamp) = &contract.stamp {
+                self.npcs
+                    .validate_item_quests(actor, std::slice::from_ref(stamp))
+                    .map_err(|_| E::Receipt)?;
+            }
             self.characters
                 .commit_item_contract(&ticket, &contract.membership)
                 .map_err(|_| E::Receipt)?;
-            self.npcs
-                .adopt_item_quests(actor, vec![contract.stamp.clone()]);
+            if let Some(stamp) = &contract.stamp {
+                self.npcs.adopt_item_quests(actor, vec![stamp.clone()]);
+            }
         } else {
             self.commit_healing_skill(&ticket)?;
         }

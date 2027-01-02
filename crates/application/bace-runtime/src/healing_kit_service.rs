@@ -408,19 +408,23 @@ fn freeze(
             },
         )
         .map_err(|e| e.to_string())?;
-        player = crate::npc_persistence::freeze_player_effect(
-            &player,
-            &NpcEffect::Quest {
-                actor,
-                aggregate: Some(NpcAggregateFence {
-                    before_revision: revision,
-                    after_revision: after,
-                }),
-                change: contract.stamp.clone(),
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        player.contracts = std::mem::take(&mut registry.contracts);
+        if let Some(stamp) = &contract.stamp {
+            player = crate::npc_persistence::freeze_player_effect(
+                &player,
+                &NpcEffect::Quest {
+                    actor,
+                    aggregate: Some(NpcAggregateFence {
+                        before_revision: revision,
+                        after_revision: after,
+                    }),
+                    change: stamp.clone(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            player.contracts = std::mem::take(&mut registry.contracts);
+        } else {
+            player = registry;
+        }
     }
     if let Some(patch) = &ticket.proficiency {
         if !ticket.success

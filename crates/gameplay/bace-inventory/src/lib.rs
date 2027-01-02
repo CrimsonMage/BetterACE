@@ -52,6 +52,8 @@ pub use wield_slots::{
     WieldSlotError, WieldSlotItem, check_weapon_collision, check_wield_slots, wield_slot_available,
 };
 
+mod use_create_item;
+pub use use_create_item::propose_use_create_item;
 mod npc_grants;
 pub use npc_grants::{propose_npc_grants, propose_npc_inspection};
 mod vendor_purchase;

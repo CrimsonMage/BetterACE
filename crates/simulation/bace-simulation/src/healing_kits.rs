@@ -81,12 +81,13 @@ pub struct PreparedSignalGem {
     pub announcement: Option<String>,
 }
 
-/// An immediate activation-only AddContract / StampQuest / DeleteSelf program.
+/// Gem.UseGem adds a contract directly. Activation-only tablets additionally
+/// stamp a quest before deleting the item.
 #[derive(Clone, Debug)]
 pub struct PreparedItemContract {
     pub template: u32,
     pub contract: u32,
-    pub quest: String,
+    pub quest: Option<String>,
     pub group: u16,
     pub seconds: f64,
 }
@@ -96,7 +97,14 @@ pub struct ItemContractChange {
     pub source: EntityId,
     pub profile: PreparedItemContract,
     pub membership: bace_quests::ContractChange,
-    pub stamp: bace_quests::QuestChange,
+    pub stamp: Option<bace_quests::QuestChange>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemRewardKind {
+    ToolEmote,
+    GemEmote,
+    UseCreateItem,
 }
 
 #[derive(Clone, Debug)]
@@ -116,7 +124,7 @@ pub enum HealingKitCommand {
         item_revision: u64,
         template: u32,
         reward: Box<bace_inventory::InventoryItem>,
-        gem: bool,
+        kind: ItemRewardKind,
     },
     CraftToolSound {
         correlation: u64,
@@ -196,7 +204,10 @@ impl HealingKitCommand {
                     && (1..0x8000).contains(&profile.group)
                     && (0.0..=86400.).contains(&profile.seconds)
                     && profile.seconds > 0.
-                    && bace_quests::quest_key(&profile.quest).is_ok()
+                    && profile
+                        .quest
+                        .as_deref()
+                        .is_none_or(|key| bace_quests::quest_key(key).is_ok())
             }
             Self::Redeem {
                 correlation,
@@ -205,7 +216,7 @@ impl HealingKitCommand {
                 item_revision,
                 template,
                 reward,
-                ..
+                kind,
             } => {
                 *correlation != 0
                     && context.actor.0 != 0
@@ -216,7 +227,8 @@ impl HealingKitCommand {
                     && (0x80000000..=0xffff_fffe).contains(&reward.id.0)
                     && reward.template != 0
                     && reward.revision == 1
-                    && reward.stack == 1
+                    && (1..=reward.maximum_stack).contains(&reward.stack)
+                    && (reward.stack == 1 || *kind == ItemRewardKind::UseCreateItem)
                     && !reward.is_container
             }
             Self::CraftToolSound {
@@ -402,6 +414,10 @@ pub enum HealingKitDecision {
 pub enum HealingKitError {
     Cowers,
     Cooldown,
+    ContractListFull(u32),
+    RewardBurden,
+    RewardPackFull,
+    RewardContainerSlotsFull,
     Key(bace_interactions::KeyUseError),
     Ownership,
     UnsupportedTarget,

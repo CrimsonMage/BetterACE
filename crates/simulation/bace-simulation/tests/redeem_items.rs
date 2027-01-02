@@ -43,6 +43,9 @@ fn setup() -> Kernel {
     setup_with(41718)
 }
 fn setup_with(template: u32) -> Kernel {
+    with_source(item(INGOT, template, 10), 1)
+}
+fn with_source(source: InventoryItem, slots: u32) -> Kernel {
     let mut k = kernel_fixture(32, false, false);
     k.register_character_ui(
         CharacterBinding {
@@ -62,7 +65,7 @@ fn setup_with(template: u32) -> Kernel {
         id: OWNER,
         revision: 1,
         root_owner: Some(OWNER),
-        slots: 1,
+        slots,
         pack_slots: 0,
         burden_limit: 1000,
         accessible: true,
@@ -70,8 +73,7 @@ fn setup_with(template: u32) -> Kernel {
         generation: 1,
     })
     .unwrap();
-    k.register_inventory_item(item(INGOT, template, 10))
-        .unwrap();
+    k.register_inventory_item(source).unwrap();
     k
 }
 fn use_item(sequence: u32, reward: InventoryItem) -> C {
@@ -82,7 +84,7 @@ fn use_item(sequence: u32, reward: InventoryItem) -> C {
         item_revision: 1,
         template: 41718,
         reward: Box::new(reward),
-        gem: false,
+        kind: bace_simulation::ItemRewardKind::ToolEmote,
     }
 }
 fn send(k: &mut Kernel, c: C) -> Result<D, E> {
@@ -177,7 +179,18 @@ fn give_and_delete_rollback_retry_and_commit_exactly_once() {
 
 const QUEST: &str = "SandMiniOne_CanEnter_0511";
 fn tablet_setup(full: bool) -> Kernel {
-    let mut k = setup_with(44293);
+    let entries = if full {
+        (101..=200)
+            .map(|id| bace_quests::ContractState { id, display: false })
+            .collect()
+    } else {
+        vec![]
+    };
+    contract_setup(44293, entries)
+}
+
+fn contract_setup(template: u32, entries: Vec<bace_quests::ContractState>) -> Kernel {
+    let mut k = setup_with(template);
     k.register_quest_registry(OWNER, bace_quests::QuestRegistry::new(32).unwrap())
         .unwrap();
     k.configure_npc_services_with_quests(
@@ -189,13 +202,6 @@ fn tablet_setup(full: bool) -> Kernel {
         )],
     )
     .unwrap();
-    let entries = if full {
-        (101..=200)
-            .map(|id| bace_quests::ContractState { id, display: false })
-            .collect()
-    } else {
-        vec![]
-    };
     k.register_npc_character_services(
         OWNER,
         bace_character::CharacterServiceState {
@@ -209,7 +215,7 @@ fn tablet_setup(full: bool) -> Kernel {
         bace_quests::ContractRegistry::restore(entries).unwrap(),
     )
     .unwrap();
-    k.register_npc_contract_definitions(vec![50]).unwrap();
+    k.register_npc_contract_definitions(vec![49, 50]).unwrap();
     k
 }
 
@@ -222,7 +228,7 @@ fn tablet(sequence: u32, source: EntityId) -> C {
         profile: Box::new(bace_simulation::PreparedItemContract {
             template: 44293,
             contract: 50,
-            quest: QUEST.into(),
+            quest: Some(QUEST.into()),
             group: 100,
             seconds: 2.,
         }),
@@ -298,4 +304,254 @@ fn tablet_quest_membership_consumption_and_cooldown_share_the_receipt() {
     assert!(matches!(send(&mut k, tablet(5, another)), Err(E::Cooldown)));
     assert_eq!(k.inventory_item(another), Some(&item(another, 44293, 10)));
     assert_eq!(k.npc_quest(OWNER, QUEST).unwrap().completions, 1);
+}
+
+// ACE Gem.UseGem and ContractManager.Add. A duplicate before the cap is
+// successful, leaves the display flag untouched and still consumes the gem.
+fn contract_gem(sequence: u32, contract: u32) -> C {
+    C::ActivateContract {
+        correlation: sequence.into(),
+        context: context(sequence),
+        item: INGOT,
+        item_revision: 1,
+        profile: Box::new(bace_simulation::PreparedItemContract {
+            template: 44142,
+            contract,
+            quest: None,
+            group: 100,
+            seconds: 2.,
+        }),
+    }
+}
+
+#[test]
+fn direct_contract_gem_new_and_duplicate_are_one_atomic_use() {
+    for duplicate in [false, true] {
+        let state = bace_quests::ContractState {
+            id: 49,
+            display: duplicate,
+        };
+        let before = if duplicate { vec![state] } else { vec![] };
+        let mut k = contract_setup(44142, before.clone());
+        let D::Proposed(ticket) = send(&mut k, contract_gem(1, 49)).unwrap() else {
+            panic!()
+        };
+        let contract = ticket.contract.as_ref().unwrap();
+        assert_eq!(contract.membership.before, before);
+        assert_eq!(contract.membership.after, vec![state]);
+        assert!(contract.stamp.is_none());
+        let operation = ticket.operation;
+        let changes = &ticket.inventory.as_ref().unwrap().proposal.changes;
+        assert_eq!(changes.len(), 1);
+        let mut commit = C::Commit {
+            correlation: 2,
+            operation,
+            receipt: Some(InventoryReceipt {
+                operation,
+                revisions: vec![],
+            }),
+        };
+        assert!(matches!(send(&mut k, commit.clone()), Err(E::Receipt)));
+        assert_eq!(k.inventory_item(INGOT), Some(&item(INGOT, 44142, 10)));
+        assert_eq!(k.npc_contracts(OWNER).unwrap().entries(), before.as_slice());
+        assert!(k.magic_registry(OWNER).unwrap().entries().is_empty());
+        let C::Commit {
+            receipt: Some(receipt),
+            ..
+        } = &mut commit
+        else {
+            unreachable!()
+        };
+        receipt
+            .revisions
+            .push((changes[0].after.id, changes[0].after.revision));
+        assert!(matches!(send(&mut k, commit.clone()), Ok(D::Committed(_))));
+        assert!(matches!(send(&mut k, commit), Err(E::Receipt)));
+        assert_eq!(k.npc_contracts(OWNER).unwrap().entries(), &[state]);
+        assert_eq!(k.npc_quest(OWNER, QUEST), None);
+        assert!(
+            k.inventory_item(INGOT)
+                .is_none_or(|i| i.place == ItemPlace::Removed)
+        );
+        assert!(
+            k.magic_registry(OWNER)
+                .unwrap()
+                .entries()
+                .iter()
+                .any(|e| e.spell == 0x8064)
+        );
+    }
+}
+
+#[test]
+fn direct_contract_gem_rejected_full_missing_or_rolled_back_is_unspent() {
+    // The cap check in ContractManager.Add precedes even a duplicate lookup.
+    let entries = (1..=100)
+        .map(|id| bace_quests::ContractState { id, display: false })
+        .collect();
+    let mut full = contract_setup(44142, entries);
+    assert!(matches!(
+        send(&mut full, contract_gem(1, 49)),
+        Err(E::ContractListFull(49))
+    ));
+    assert_eq!(full.inventory_item(INGOT), Some(&item(INGOT, 44142, 10)));
+    assert!(full.magic_registry(OWNER).unwrap().entries().is_empty());
+    let mut k = contract_setup(44142, vec![]);
+    assert!(matches!(send(&mut k, contract_gem(1, 51)), Err(E::Content)));
+    let D::Proposed(ticket) = send(&mut k, contract_gem(2, 49)).unwrap() else {
+        panic!()
+    };
+    send(
+        &mut k,
+        C::Reject {
+            correlation: 3,
+            operation: ticket.operation,
+        },
+    )
+    .unwrap();
+    assert!(k.npc_contracts(OWNER).unwrap().entries().is_empty());
+    assert_eq!(k.inventory_item(INGOT), Some(&item(INGOT, 44142, 10)));
+    assert!(k.magic_registry(OWNER).unwrap().entries().is_empty());
+}
+
+fn create_reward(sequence: u32, reward: InventoryItem) -> C {
+    C::Redeem {
+        context: context(sequence),
+        correlation: sequence.into(),
+        item: INGOT,
+        item_revision: 1,
+        template: 43902,
+        reward: Box::new(reward),
+        kind: bace_simulation::ItemRewardKind::UseCreateItem,
+    }
+}
+
+#[test]
+fn use_create_item_checks_space_and_burden_before_consuming_the_wrapper() {
+    let mut full = setup_with(43902);
+    let reward = item(WEAPON, 43142, 10);
+    assert!(matches!(
+        send(&mut full, create_reward(1, reward.clone())),
+        Err(E::RewardPackFull)
+    ));
+    let mut heavy = reward.clone();
+    heavy.unit_burden = 995;
+    assert!(matches!(
+        send(&mut full, create_reward(2, heavy.clone())),
+        Err(E::RewardBurden)
+    ));
+    let mut room = with_source(item(INGOT, 43902, 10), 2);
+    assert!(matches!(
+        send(&mut room, create_reward(1, heavy)),
+        Err(E::RewardBurden)
+    ));
+    let D::Proposed(ticket) = send(&mut room, create_reward(2, reward)).unwrap() else {
+        panic!()
+    };
+    send(
+        &mut room,
+        C::Reject {
+            correlation: 3,
+            operation: ticket.operation,
+        },
+    )
+    .unwrap();
+    for k in [&full, &room] {
+        assert_eq!(k.inventory_item(INGOT), Some(&item(INGOT, 43902, 10)));
+        assert!(k.inventory_item(WEAPON).is_none());
+    }
+}
+
+#[test]
+fn use_create_item_debits_one_box_and_grants_one_ten_marker_stack() {
+    let mut boxes = item(INGOT, 43902, 10);
+    boxes.maximum_stack = 100;
+    boxes.stack = 3;
+    let mut k = with_source(boxes.clone(), 2);
+    let mut markers = item(WEAPON, 43142, 1);
+    markers.stack = 10;
+    markers.maximum_stack = 100;
+    let D::Proposed(ticket) = send(&mut k, create_reward(1, markers.clone())).unwrap() else {
+        panic!()
+    };
+    assert_eq!(k.inventory_item(INGOT), Some(&boxes));
+    assert!(k.inventory_item(WEAPON).is_none());
+    let operation = ticket.operation;
+    let proposal = ticket.inventory.unwrap().proposal;
+    assert_eq!(proposal.actor_burden, 30);
+    let commit = C::Commit {
+        correlation: 2,
+        operation,
+        receipt: Some(InventoryReceipt {
+            operation,
+            revisions: proposal
+                .changes
+                .iter()
+                .map(|c| (c.after.id, c.after.revision))
+                .collect(),
+        }),
+    };
+    assert!(matches!(send(&mut k, commit.clone()), Ok(D::Committed(_))));
+    assert!(matches!(send(&mut k, commit), Err(E::Receipt)));
+    boxes.stack = 2;
+    boxes.revision += 1;
+    boxes.place = ItemPlace::Contained {
+        container: OWNER,
+        slot: 1,
+        equipped: 0,
+    };
+    assert_eq!(k.inventory_item(INGOT), Some(&boxes));
+    assert_eq!(k.inventory_item(WEAPON), Some(&markers));
+}
+
+// Container.TryAddToInventory must select the side pack while the last
+// wrapper still occupies main slot zero. Grant and debit use one receipt.
+#[test]
+fn use_create_item_keeps_the_pre_consumption_side_pack_destination() {
+    let container = |id| InventoryContainer {
+        id,
+        revision: 1,
+        root_owner: Some(OWNER),
+        slots: 1,
+        pack_slots: 1,
+        burden_limit: 1000,
+        accessible: true,
+        open: false,
+        generation: 1,
+    };
+    let mut bag = item(EntityId(20), 136, 10);
+    bag.is_container = true;
+    bag.pack_slot = true;
+    let containers = [container(OWNER), container(bag.id)];
+    let items = [item(INGOT, 43902, 10), bag];
+    let reward = item(WEAPON, 43142, 10);
+    let proposal = bace_inventory::propose_use_create_item(
+        OWNER,
+        INGOT,
+        &reward,
+        bace_inventory::InventoryView {
+            items: &items,
+            containers: &containers,
+        },
+    )
+    .unwrap();
+    let placement = |id| {
+        proposal
+            .changes
+            .iter()
+            .find(|change| change.after.id == id)
+            .unwrap()
+            .after
+            .place
+    };
+    assert_eq!(placement(INGOT), ItemPlace::Removed);
+    assert_eq!(
+        placement(WEAPON),
+        ItemPlace::Contained {
+            container: EntityId(20),
+            slot: 0,
+            equipped: 0
+        }
+    );
+    assert!(proposal.participants.contains(&(EntityId(20), 1)));
 }

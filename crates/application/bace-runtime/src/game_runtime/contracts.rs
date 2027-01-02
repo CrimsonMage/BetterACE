@@ -1,5 +1,5 @@
 //! Pinned ACE 47edade3 ContractManager refreshes a player's own list when a
-//! tracked quest changes. Retain only the DAT flags and their timer definitions.
+//! tracked quest changes. Retain DAT names for full-list rejections, flags and timers.
 use bace_quests::{ContractFlags, QuestDefinition, QuestProgress, quest_key};
 use bace_storage_codec::PlayerSaveV6;
 use bace_wire::{ContractEvent, ContractTracker};
@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default, Debug)]
 pub struct ContractCatalog {
-    rows: BTreeMap<u32, (u32, ContractFlags)>,
+    rows: BTreeMap<u32, (u32, ContractFlags, String)>,
     timers: BTreeMap<String, QuestDefinition>,
 }
 
@@ -48,7 +48,7 @@ impl ContractCatalog {
                     timers.insert(name.clone());
                 }
             }
-            result.rows.insert(id, (c.version, flags));
+            result.rows.insert(id, (c.version, flags, c.name.clone()));
         }
         for (name, definition) in quests {
             let key = quest_key(name).map_err(|_| "invalid quest key in startup index")?;
@@ -59,13 +59,17 @@ impl ContractCatalog {
         Ok(result)
     }
 
+    pub(super) fn name(&self, id: u32) -> Option<&str> {
+        self.rows.get(&id).map(|(_, _, name)| name.as_str())
+    }
+
     fn tracker(
         &self,
         id: u32,
         registry: &BTreeMap<String, QuestProgress>,
         now: u32,
     ) -> Result<ContractTracker, String> {
-        let (version, flags) = self
+        let (version, flags, _) = self
             .rows
             .get(&id)
             .ok_or_else(|| format!("missing contract DAT row {id}"))?;
@@ -121,7 +125,7 @@ impl ContractCatalog {
                     if self
                         .rows
                         .get(&row.id)
-                        .is_some_and(|(_, flags)| flags.monitors(&key))
+                        .is_some_and(|(_, flags, _)| flags.monitors(&key))
                     {
                         entries.push((row.id, false, row.display));
                     }
@@ -207,6 +211,7 @@ mod tests {
                     finished: "BARTENDERFOUND1111".into(),
                     ..Default::default()
                 },
+                "Lifestone".into(),
             ),
         );
         let row = ContractSaveV1 {

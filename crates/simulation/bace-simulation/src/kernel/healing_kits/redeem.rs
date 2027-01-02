@@ -1,4 +1,4 @@
-//! One accepted inventory operation contains both the singleton debit and
+//! One accepted inventory operation contains both the one-unit debit and
 //! the grant. No detached Give may survive rejection of its source item.
 use super::*;
 use bace_inventory::{InventoryItem, propose_vendor_sale};
@@ -11,7 +11,7 @@ impl Kernel {
         revision: u64,
         template: u32,
         reward: &InventoryItem,
-        gem: bool,
+        kind: ItemRewardKind,
     ) -> Result<HealingKitTicket, E> {
         let actor = context.actor;
         self.validate_contained_use(context, item, revision, template)?;
@@ -23,7 +23,7 @@ impl Kernel {
         {
             return Err(E::Busy);
         }
-        if gem {
+        if kind != ItemRewardKind::ToolEmote {
             if self
                 .social
                 .directory
@@ -42,10 +42,12 @@ impl Kernel {
                 return Err(E::Airborne);
             }
         }
-        if self
-            .inventory
-            .item(item)
-            .is_none_or(|i| i.stack != 1 || i.maximum_stack != 1)
+        let create = kind == ItemRewardKind::UseCreateItem;
+        if (!create
+            && self
+                .inventory
+                .item(item)
+                .is_none_or(|i| i.stack != 1 || i.maximum_stack != 1))
             || !self.available_generator_id(reward.id)
             || self.pets.reserves_identity(reward.id)
             || self.inventory.reserved(reward.id)
@@ -58,20 +60,26 @@ impl Kernel {
         let operation = self
             .stage_inventory(actor, |inventory| {
                 let (items, containers) = inventory.carried_graph(actor)?;
-                // Same placement rules as exchanging one owned object for one
-                // freshly built payout. No currency or vendor state participates.
-                let proposal = propose_vendor_sale(
-                    actor,
-                    &[(item, 1)],
-                    std::slice::from_ref(reward),
-                    InventoryView {
-                        items: &items,
-                        containers: &containers,
-                    },
-                )?;
+                let view = InventoryView {
+                    items: &items,
+                    containers: &containers,
+                };
+                let proposal = if create {
+                    bace_inventory::propose_use_create_item(actor, item, reward, view)?
+                } else {
+                    propose_vendor_sale(actor, &[(item, 1)], std::slice::from_ref(reward), view)?
+                };
                 inventory.reserve(actor, proposal)
             })
-            .map_err(|_| E::Capacity)?;
+            .map_err(|error| {
+                use bace_gameplay_api::InventoryRejection as I;
+                match error {
+                    I::Burden if create => E::RewardBurden,
+                    I::Capacity if create && reward.pack_slot => E::RewardContainerSlotsFull,
+                    I::Capacity if create => E::RewardPackFull,
+                    _ => E::Capacity,
+                }
+            })?;
         self.claim_single_item_use(context, operation, None)
     }
 
