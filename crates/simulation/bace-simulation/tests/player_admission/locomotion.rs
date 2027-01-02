@@ -302,8 +302,8 @@ fn manual_movement_reclaims_the_admitted_style_during_a_door_approach() {
     );
     let view = kernel.world().accepted_object_view(binding.actor).unwrap();
     let goal = view.motion.unwrap().unwrap().goal.unwrap();
-    // Pinned GDLE CUseEventData::MoveToUse takes the default MovementParameters
-    // and replaces min_distance with the authored Use radius.
+    // ACE 47edade3 Creature.MoveToObject sets the authored radius on the
+    // forward distance and CanCharge for this eight metre approach.
     let ServerMovementGoal::MoveToObject {
         target, parameters, ..
     } = goal.goal
@@ -314,9 +314,9 @@ fn manual_movement_reclaims_the_admitted_style_during_a_door_approach() {
     assert_eq!(
         parameters,
         AcceptedMoveParameters {
-            flags: 0x1f09ee0f,
-            distance_to_object: 0.6,
-            min_distance: 1.0,
+            flags: 0x0001_ee1f,
+            distance_to_object: 1.0,
+            min_distance: 0.0,
             fail_distance: f32::MAX,
             speed: 1.0,
             walk_run_threshold: 15.0,
@@ -334,6 +334,95 @@ fn manual_movement_reclaims_the_admitted_style_during_a_door_approach() {
         kernel.take_door_outcome().unwrap().result,
         Ok(DoorChange::Unchanged)
     );
+}
+
+#[test]
+fn short_door_approach_finishes_turn_before_walking_to_use_range() {
+    use bace_gameplay_api::DoorChange;
+    use bace_gameplay_api::visibility::ServerMovementGoal;
+
+    // Indexed retail da50a013 MoveToManager.cpp:1093–1137 enqueues a turn
+    // before forward movement. The initial angle is just over 0.5 radians.
+    // Starting translation inside that cone could finish a short approach
+    // while the client was still turning.
+    let target = Vec3::new(1.8, 3.2, 0.);
+    let heading = (-target.x).atan2(target.y);
+    let (mut kernel, binding, door) = admitted_with_door_approach(target);
+    let actor = binding.actor;
+    let view = kernel.world().accepted_object_view(actor).unwrap();
+    let goal = view.motion.unwrap().unwrap().goal.unwrap();
+    let ServerMovementGoal::MoveToObject {
+        parameters,
+        run_rate,
+        ..
+    } = goal.goal
+    else {
+        panic!("expected MoveToObject during the turn");
+    };
+    assert_eq!(parameters.flags, 0x0001_ee0f);
+    assert_eq!(parameters.distance_to_object, 1.);
+    assert_eq!(parameters.min_distance, 0.);
+    assert_eq!(run_rate, 0.);
+
+    let mut turns = 0;
+    let mut walked = false;
+    for _ in 0..60 {
+        let body = kernel.world().body(actor).unwrap();
+        let state = body.accepted();
+        let remaining = bace_motion::heading_delta(state.heading_radians(), heading)
+            .unwrap()
+            .abs();
+        if remaining > 0.00001 {
+            assert_eq!(state.position(), Vec3::ZERO);
+            turns += 1;
+        } else if state.position() != Vec3::ZERO && body.server_move().is_some() {
+            // This fixture's prepared walk is 2 m/s, below the 5 m/s cap.
+            assert!((state.velocity().x.hypot(state.velocity().y) - 2.).abs() < 0.0001);
+            walked = true;
+        }
+        if let Some(outcome) = kernel.take_door_outcome() {
+            assert!(matches!(
+                outcome.result,
+                Ok(DoorChange::Motion { open: true, .. })
+            ));
+            assert!(turns >= 4 && walked);
+            assert!(kernel.world().door_use_geometry(actor, door, 1.).unwrap().0);
+            assert!(kernel.world().body(actor).unwrap().server_move().is_none());
+            return;
+        }
+        kernel.step().unwrap();
+    }
+    panic!("door use did not complete");
+}
+
+#[test]
+fn door_charge_uses_initial_ace_threshold_even_after_crossing_it() {
+    use bace_gameplay_api::visibility::ServerMovementGoal;
+
+    // ACE Creature.SetWalkRunThreshold compares origin distance to half
+    // the default threshold. Entering walking range must not reset the goal.
+    for (distance, expected_flags) in [(7.499, 0x0001_ee0f), (7.5, 0x0001_ee1f)] {
+        let (mut kernel, binding, _) = admitted_with_door_approach(Vec3::new(0., distance, 0.));
+        for _ in 0..3 {
+            let view = kernel.world().accepted_object_view(binding.actor).unwrap();
+            let goal = view.motion.unwrap().unwrap().goal.unwrap();
+            let ServerMovementGoal::MoveToObject { parameters, .. } = goal.goal else {
+                panic!("expected MoveToObject while approaching");
+            };
+            assert_eq!(parameters.flags, expected_flags);
+            kernel.step().unwrap();
+        }
+        assert!(
+            kernel
+                .world()
+                .body(binding.actor)
+                .unwrap()
+                .accepted()
+                .position()
+                .y
+                > 0.
+        );
+    }
 }
 
 #[test]

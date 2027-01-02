@@ -64,8 +64,17 @@ pub(crate) fn within_use_radius(
     Ok(distance <= radius)
 }
 
+const WALK_RUN_THRESHOLD: f32 = 15.0;
+
+#[derive(Clone, Copy, Debug)]
+struct DoorApproach {
+    charge: bool,
+    forward: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WorldApproach {
+    door: Option<DoorApproach>,
     pub(crate) control: Option<TurnControl>,
     pub(crate) started_tick: u64,
 }
@@ -75,7 +84,31 @@ impl WorldApproach {
         Self {
             control: None,
             started_tick: tick,
+            door: None,
         }
+    }
+
+    /// ACE 47edade3 Creature.cs:276–323 and Position.cs:468–492. Select
+    /// CanCharge once, from the initial 3D distance between the two origins.
+    pub(crate) fn for_door(
+        tick: u64,
+        world: &World,
+        actor: EntityId,
+        target: EntityId,
+    ) -> Result<Self, ()> {
+        let (cell, state) = world.actor_state(actor).map_err(|_| ())?;
+        let (position, _) = world.actor_in_frame(target, cell).map_err(|_| ())?;
+        let distance = (position - state.position()).length_squared().sqrt();
+        let charge = distance >= WALK_RUN_THRESHOLD * 0.5;
+        let forward = if charge {
+            1.0
+        } else {
+            world.body(actor).map_err(|_| ())?.server_walk_fraction()
+        };
+        Ok(Self {
+            door: Some(DoorApproach { charge, forward }),
+            ..Self::new(tick)
+        })
     }
 
     pub(crate) fn stop(self, world: &mut World, actor: EntityId) {
@@ -112,12 +145,35 @@ impl WorldApproach {
         let offset = target_position - accepted.position();
         let heading = (-offset.x).atan2(offset.y);
         let delta = heading_delta(accepted.heading_radians(), heading).map_err(|_| ())?;
-        let turn = TurnIntent::new((delta / 0.25).clamp(-1.0, 1.0)).map_err(|_| ())?;
-        let direction = if delta.abs() < 0.5 {
-            offset * (1.0 / offset.length_squared().sqrt().max(0.001))
+        let (axis, direction) = if let Some(door) = self.door {
+            // Indexed retail da50a013 MoveToManager.cpp:693–754,946–996,
+            // 1093–1137 queues a turn before the move. The last turn quantum
+            // stops on the heading. Only accepted facing can unlock the walk.
+            if delta.abs() > 0.0002_f32.to_radians() {
+                let step = world.body(actor).map_err(|_| ())?.maximum_turn_rate()
+                    * bace_physics::STEP_SECONDS;
+                if step <= 0.0 {
+                    return Err(());
+                }
+                ((delta / step).clamp(-1.0, 1.0), Vec3::ZERO)
+            } else {
+                let horizontal = offset.x.hypot(offset.y);
+                let direction = if horizontal > 0.0 {
+                    Vec3::new(offset.x / horizontal, offset.y / horizontal, 0.0) * door.forward
+                } else {
+                    Vec3::ZERO
+                };
+                (0.0, direction)
+            }
         } else {
-            Vec3::ZERO
+            let direction = if delta.abs() < 0.5 {
+                offset * (1.0 / offset.length_squared().sqrt().max(0.001))
+            } else {
+                Vec3::ZERO
+            };
+            ((delta / 0.25).clamp(-1.0, 1.0), direction)
         };
+        let turn = TurnIntent::new(axis).map_err(|_| ())?;
         let intent = MotionIntent::new(direction, false).map_err(|_| ())?;
         let control = match self.control {
             Some(control) => control,
@@ -153,6 +209,15 @@ impl WorldApproach {
             .and_then(|body| body.locomotion_run_rate())
             .filter(|rate| (0.0..=20.0).contains(rate))
             .unwrap_or(1.0);
+        // ACE Network/Motion/MoveToParameters.cs and MoveToObject.cs.
+        // Retail MovementParameters.cpp:80–126 checks distance_to_object for
+        // MoveTowards. min_distance only participates in moving away.
+        let (flags, distance_to_object, min_distance, run_rate) = match self.door {
+            Some(door) if door.charge => (0x0001_ee1f, use_radius, 0.0, run_rate),
+            Some(_) => (0x0001_ee0f, use_radius, 0.0, 0.0),
+            // Other Use chains keep GDLE CUseEventData::MoveToUse defaults.
+            None => (0x1f09_ee0f, 0.6, use_radius, run_rate),
+        };
         world
             .bind_movement_goal(
                 actor,
@@ -160,14 +225,12 @@ impl WorldApproach {
                 ServerMovementGoal::MoveToObject {
                     target,
                     parameters: AcceptedMoveParameters {
-                        // GDLE CUseEventData::MoveToUse starts with default
-                        // MovementParameters and sets only its minimum distance.
-                        flags: 0x1f09ee0f,
-                        distance_to_object: 0.6,
-                        min_distance: use_radius,
+                        flags,
+                        distance_to_object,
+                        min_distance,
                         fail_distance: f32::MAX,
                         speed: 1.0,
-                        walk_run_threshold: 15.0,
+                        walk_run_threshold: WALK_RUN_THRESHOLD,
                         desired_heading: 0.0,
                     },
                     run_rate,

@@ -3,6 +3,20 @@
 use super::*;
 
 impl Body {
+    /// Convert the admitted walk cycle to a server intent fraction. A walk
+    /// cannot exceed the body's current movement capability. Bodies without
+    /// an animation profile retain their single prepared movement speed.
+    pub fn server_walk_fraction(&self) -> f32 {
+        if self.capabilities.speed == 0.0 {
+            return 0.0;
+        }
+        self.animated_locomotion()
+            .or_else(|| self.stopped_locomotion().map(|(profile, _)| profile))
+            .map_or(1.0, |profile| {
+                (profile.server_walk_speed() / self.capabilities.speed).clamp(0.0, 1.0)
+            })
+    }
+
     fn validate_server_move_speed(&self, speed: f32) -> Result<(), PhysicsError> {
         if !speed.is_finite()
             || speed <= 0.0

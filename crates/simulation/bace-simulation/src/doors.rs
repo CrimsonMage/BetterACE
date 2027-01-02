@@ -156,7 +156,12 @@ impl Doors {
         if self.approaches.len() >= self.capacity {
             return Err(DoorRejection::Capacity);
         }
-        let mut approach = WorldApproach::new(tick);
+        let mut approach = if self.entries.contains_key(&door) {
+            WorldApproach::for_door(tick, world, context.actor, door)
+                .map_err(|_| DoorRejection::MissingGeometry)?
+        } else {
+            WorldApproach::new(tick)
+        };
         if approach
             .advance(world, context.actor, door, use_radius)
             .is_err()

@@ -429,6 +429,18 @@ impl AnimatedLocomotion {
         }
     }
 
+    /// Walk-only approaches use the repeating walk cycle, excluding any
+    /// one-time entry or release translation.
+    pub fn server_walk_speed(&self) -> f32 {
+        let velocity = self.profile.walk.velocity;
+        let speed = velocity.x.hypot(velocity.y);
+        if speed == 0.0 {
+            self.walk.repeating_horizontal_speed()
+        } else {
+            speed
+        }
+    }
+
     pub fn cycle(&self, motion: u32) -> &RootCycle {
         match motion {
             0x44000007 => &self.run,

@@ -52,10 +52,14 @@ previous manual drive. Pinned ACE `GameActionMoveToState.Handle` cancels the
 player's active move-to chain on this input. The simulation regression starts
 a door approach and checks that the next manual command resumes movement and
 completes the old Use without activating the door.
-The same test checks the shared world Use approach parameters against pinned
-GDLE `CUseEventData::MoveToUse` and `MovementParameters::MovementParameters`.
-Use presents a forward walking approach to the client, with the authored Use
-radius passed as the minimum distance.
+Door approaches follow pinned ACE `Creature.MoveToObject` and
+`SetWalkRunThreshold`. The authored Use radius is the forward stopping distance.
+The actor walks for approaches starting below 7.5 m and charges for longer ones.
+Indexed retail da50a013 `MoveToManager.cpp:946–996,1093–1137` queues the turn
+before forward travel. The server waits for the swept body to finish turning
+so a short approach cannot finish and cancel the client's walk mid-turn.
+The existing range, collision, interruption and Use checks still apply. Switches
+and other world Use chains keep the GDLE `CUseEventData::MoveToUse` parameters.
 
 A validated jump also ends a door or NPC Use approach and retains the original
 Use completion. Pinned ACE `GameActionJump.Handle` stops both MoveTo chains.
