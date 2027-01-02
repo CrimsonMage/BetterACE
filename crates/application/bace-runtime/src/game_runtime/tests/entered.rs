@@ -477,11 +477,7 @@ async fn fixture_with_starting_weapon(
     )
     .unwrap_or_else(|(e, _)| panic!("{e}"));
     eprintln!("entry fixture: advancing startup");
-    let mut runtime = loop {
-        if let Some(runtime) = startup.advance().await.unwrap() {
-            break runtime;
-        }
-    };
+    let mut runtime = fixture::start_ephemeral(&mut startup).await;
     let diagnostics = Arc::new(
         bace_observability::LogStore::open(&directory.path().join("game-diagnostics")).unwrap(),
     );

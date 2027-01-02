@@ -175,23 +175,47 @@ pub(in crate::game_runtime) async fn fixture_with_limits(
     let clock = GameClock::from_pair(1_800_000_000_000, std::time::Instant::now()).unwrap();
     let mut startup = GameRuntimeStartup::new(bootstrap, assets, limits, clock)
         .unwrap_or_else(|(e, _)| panic!("{e}"));
+    let runtime = start_ephemeral(&mut startup).await;
+    (cluster, directory, runtime)
+}
+
+pub(super) async fn start_ephemeral(startup: &mut GameRuntimeStartup) -> Box<GameRuntime> {
     // Port zero chooses a fresh client port, but the required adjacent server
     // port can be occupied by another parallel test. Keep the first socket
     // owned by the network worker during each attempt and retry only that
-    // transient bind failure; prebinding and releasing a pair would race too.
-    for _ in 0..64 {
+    // transient bind failure. Prebinding and releasing a pair would race too.
+    for attempt in 1..=64 {
         match startup.advance().await {
-            Ok(Some(runtime)) => return (cluster, directory, runtime),
+            Ok(Some(runtime)) => return runtime,
             Ok(None) => {}
-            Err(error)
-                if error.starts_with("network startup failed: ") && {
-                    let description = error.to_ascii_lowercase();
-                    description.contains("address in use")
-                        || description.contains("address already in use")
-                        || description.contains("only one usage of each socket address")
-                } => {}
+            Err(error) if attempt < 64 && ephemeral_port_collision(&error) => {
+                eprintln!("retrying UDP fixture on a fresh port pair after {error}");
+            }
             Err(error) => panic!("{error}"),
         }
     }
     panic!("bounded startup did not finish after ephemeral network bind retries")
+}
+
+fn ephemeral_port_collision(error: &str) -> bool {
+    let Some(reason) = error.strip_prefix("network startup failed: ") else {
+        return false;
+    };
+    let reason = reason.to_ascii_lowercase();
+    reason.contains("address in use")
+        || reason.contains("address already in use")
+        || reason.contains("only one usage of each socket address")
+}
+
+#[test]
+fn ephemeral_port_retry_is_limited_to_network_bind_collisions() {
+    assert!(ephemeral_port_collision(
+        "network startup failed: Address already in use (os error 98)"
+    ));
+    assert!(!ephemeral_port_collision(
+        "storage API: Address already in use"
+    ));
+    assert!(!ephemeral_port_collision(
+        "network startup failed: Permission denied (os error 13)"
+    ));
 }
