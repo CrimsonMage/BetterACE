@@ -331,3 +331,79 @@ fn owned_instant_queue_allows_nested_order_but_rejects_exact_request_replay() {
     );
     assert_eq!(magic.server_sequences[&(EntityId(2), 5)], 2);
 }
+
+// ACE EmoteManager.CastSpellInstant targets the player authorized by Hook.
+// A zero-range spell may not inherit that permission from an ordinary
+// object, a different visitor or a missing emote claim.
+#[test]
+fn hidden_hook_range_is_scoped_to_one_claimed_emote_and_activator() {
+    let (mut magic, mut world, mut source) = fixture();
+    let hook = EntityId(2);
+    let user = EntityId(1);
+    let origin = CastOrigin::Emote {
+        actor: hook,
+        event: 42,
+        instant: true,
+    };
+    let mut spell = definition(SpellEffect::Boost {
+        vital: Vital::Health,
+        minimum: 10,
+        maximum: 10,
+    });
+    spell.spell.spell.range_constant = 0.;
+    magic.register_instant_definition(spell, vec![]).unwrap();
+    let cast = |magic: &mut Magic, world: &mut World, permitted| {
+        magic.apply_scoped_source(
+            origin,
+            CastRequest::Targeted {
+                target: user,
+                spell: 100,
+            },
+            None,
+            world,
+            0.,
+            &Combat::new(32),
+            &crate::fellowships::Fellowships::new(32),
+            None,
+            permitted,
+        )
+    };
+    magic.claim_emote_outcome(hook, 42).unwrap();
+    assert_eq!(
+        cast(&mut magic, &mut world, Some(user)),
+        Err(CastRejection::InvalidTarget)
+    );
+    source.weenie_type = 64;
+    magic.register_object_caster(hook, &source, &world).unwrap();
+    assert_eq!(
+        cast(&mut magic, &mut world, None),
+        Err(CastRejection::OutOfRange)
+    );
+    assert_eq!(
+        cast(&mut magic, &mut world, Some(EntityId(3))),
+        Err(CastRejection::InvalidTarget)
+    );
+    magic.release_emote_outcome(hook, 42);
+    assert_eq!(
+        cast(&mut magic, &mut world, Some(user)),
+        Err(CastRejection::InvalidTarget)
+    );
+    assert_eq!(world.vital(user, EntityVital::Health).unwrap().current, 40);
+    assert!(magic.events.is_empty());
+    magic.claim_emote_outcome(hook, 42).unwrap();
+    cast(&mut magic, &mut world, Some(user)).unwrap();
+    assert_eq!(world.vital(user, EntityVital::Health).unwrap().current, 50);
+    assert!(magic.take_server_outcome().is_none());
+    assert_eq!(magic.take_emote_outcome(hook, 42).unwrap().origin, origin);
+    magic.release_emote_outcome(hook, 42);
+    assert_eq!(
+        cast(&mut magic, &mut world, Some(user)),
+        Err(CastRejection::StaleSequence)
+    );
+    // The durable placement still belongs to the region inventory owner.
+    magic.rollback_fresh_npc(hook).unwrap();
+    assert!(!magic.has_object_caster(hook));
+    assert!(magic.registry(hook).is_some());
+    magic.reserve_registry(hook, true, 0.).unwrap();
+    magic.retire_item_registry(hook, 0.).unwrap();
+}

@@ -58,6 +58,32 @@ impl Magic {
         fellowships: &crate::fellowships::Fellowships,
         observers: Option<(&crate::characters::Characters, u64)>,
     ) -> Result<CastChange, CastRejection> {
+        self.apply_scoped_source(
+            origin,
+            request,
+            item_cast,
+            world,
+            now,
+            policy,
+            fellowships,
+            observers,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_scoped_source(
+        &mut self,
+        origin: CastOrigin,
+        request: CastRequest,
+        item_cast: Option<ItemCast>,
+        world: &mut World,
+        now: f64,
+        policy: &Combat,
+        fellowships: &crate::fellowships::Fellowships,
+        observers: Option<(&crate::characters::Characters, u64)>,
+        mounted_user: Option<EntityId>,
+    ) -> Result<CastChange, CastRejection> {
         if let Some((_, tick)) = observers {
             self.event_tick = tick;
         }
@@ -317,6 +343,30 @@ impl Magic {
         )?;
         if !matches!(origin, CastOrigin::Player(_)) {
             observation.peace_mode = false;
+        }
+        // ACE Hook.CheckUseRequirements authorizes the nearby activating
+        // player. EmoteManager.CastSpellInstant then calls WorldObject's
+        // TryCastSpell_WithRedirects, without a player casting-range test.
+        // Keep geometry, targeting and every other normal admission check.
+        if let Some(user) = mounted_user {
+            if !matches!(origin, CastOrigin::Emote { event, instant: true, .. }
+                if self.claimed_emote_outcomes.contains(&(actor, event)))
+                || self
+                    .object_casters
+                    .get(&actor)
+                    .is_none_or(|s| s.weenie_type != 64)
+                || target != Some(user)
+                || user == actor
+                || item_target.is_some()
+                || world.combatant(user).is_none_or(|c| !c.profile().player)
+                || matches!(
+                    prepared.spell.effect,
+                    SpellEffect::Projectile(_) | SpellEffect::LifeProjectile { .. }
+                )
+            {
+                return Err(CastRejection::InvalidTarget);
+            }
+            observation.target_in_range = true;
         }
         if matches!(origin, CastOrigin::Staff { .. }) {
             observation.target_in_range = true;

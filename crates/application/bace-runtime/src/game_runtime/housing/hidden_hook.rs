@@ -16,6 +16,9 @@ pub(super) async fn prepare(
     };
     let revision = child.item.entity.mutation_revision;
     let item = EntityId(child.item.entity.object_id);
+    if !HousingInteraction::hook_emotes_bounded(&child.item.entity.state) {
+        return Err("hook emote capacity".into());
+    }
     let source = Arc::new(child.item.entity.state.clone());
     let mansion = home.house_type == bace_wire::HouseType::Mansion;
     let generation = home.generation.clone();
@@ -29,14 +32,17 @@ pub(super) async fn prepare(
                 .properties
                 .emotes
                 .iter()
-                .filter(|e| matches!(e.category, 7 | 32))
+                .filter(|e| matches!(e.category, 7 | 12 | 13 | 22 | 23 | 32))
+                // Multi-cast sets cannot pass simulation admission. Their
+                // unsupported spells must not prevent a refusal branch.
+                .filter(|e| e.actions.iter().filter(|a| a.r#type == 19).count() == 1)
                 .flat_map(|e| &e.actions)
                 .filter(|a| a.r#type == 19)
                 .filter_map(|a| a.spell_id)
                 .filter_map(|id| u32::try_from(id).ok())
                 .collect();
-            if ids.len() > 8 || source.properties.emotes.len() > 128 {
-                return Err("hook spell or emote capacity".into());
+            if ids.len() > 8 {
+                return Err("hook spell capacity".into());
             }
             if !ids.is_empty() {
                 let mut assets = ServerMagicAssets::open(&manifest)?;
@@ -113,7 +119,14 @@ impl GameRuntime {
             work.phase = work.reject("mounted source no longer visible".into());
             return Ok(false);
         }
-        let Phase::Hook { index, cursor, due } = &mut work.phase else {
+        let Phase::Hook {
+            index,
+            target_style,
+            cursor,
+            due,
+            ..
+        } = &mut work.phase
+        else {
             return Err("invalid hook phase".into());
         };
         let Some(index) = *index else {
@@ -163,7 +176,32 @@ impl GameRuntime {
                 return Ok(false);
             }
             let projected = match action.r#type {
-                5 | 52 => {
+                52 => {
+                    // EmoteManager.ForceMotion addresses the activator. Use
+                    // its canonical counters once for both player and peers.
+                    let replica = self
+                        .players
+                        .replication(work.binding.actor)
+                        .filter(|r| r.binding == work.binding && r.key == work.key)
+                        .ok_or("missing hook activator")?;
+                    let message = crate::game_runtime::inventory::project_force_motion(
+                        bace_simulation::InventoryMotion {
+                            actor: work.binding.actor,
+                            style: target_style.ok_or("missing hook target stance")?,
+                            command: action.motion,
+                        },
+                        &mut replica.properties,
+                        &mut crate::game_runtime::inventory::output::batch_limits(max),
+                    )?;
+                    self.network_output
+                        .push_back(NetworkCommand::SendOrderedBatch {
+                            key: work.key,
+                            messages: vec![(message.queue, message.bytes.clone())],
+                        });
+                    self.retain_observer_messages(vec![(work.binding.actor, vec![message])])?;
+                    None
+                }
+                5 => {
                     let command = action.motion.ok_or("missing hook motion")? as u16;
                     let view = bace_wire::MovementDescription {
                         autonomous: false,
@@ -208,7 +246,8 @@ impl GameRuntime {
                         });
                     None
                 }
-                19 => None, // Already submitted to the simulation's server spell owner.
+                // The authoritative simulation already executed this spell or stamp.
+                19 | 22 => None,
                 _ => return Err("unhandled hook emote".into()),
             };
             if let Some(message) = projected {

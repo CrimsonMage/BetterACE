@@ -36,6 +36,8 @@ struct Pending {
     submitted: bool,
 }
 pub(crate) struct Housing {
+    /// The live housing lane lends the hook's inventory GUID to one spell.
+    pub(crate) hook_caster: Option<(u64, EntityId)>,
     barriers: BTreeMap<EntityId, HouseBarrier>,
     houses: BTreeMap<EntityId, HousingRegistration>,
     slumlords: BTreeMap<EntityId, EntityId>,
@@ -50,6 +52,7 @@ impl Housing {
     pub(crate) fn new(capacity: usize) -> Self {
         let capacity = capacity.clamp(1, 4096);
         Self {
+            hook_caster: None,
             barriers: BTreeMap::new(),
             houses: BTreeMap::new(),
             slumlords: BTreeMap::new(),

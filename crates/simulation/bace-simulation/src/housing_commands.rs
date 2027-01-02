@@ -50,6 +50,16 @@ pub enum HousingInteraction {
     },
 }
 
+impl HousingInteraction {
+    /// Bound the source before cloning or compiling its emote program.
+    pub fn hook_emotes_bounded(source: &bace_content::WeenieV1) -> bool {
+        let sets = &source.properties.emotes;
+        sets.len() <= 128
+            && sets.iter().all(|set| set.actions.len() <= 64)
+            && sets.iter().map(|set| set.actions.len()).sum::<usize>() <= 512
+    }
+}
+
 /// Authored link positions for removing visitors after a permission receipt.
 #[derive(Clone, Copy)]
 pub struct HousingBootSite {
@@ -92,7 +102,21 @@ pub enum HousingDecision {
     AllegianceMonarch(bace_types::EntityId),
     ApproachingDeed,
     AccessEnforcementFailed(HousingRejection),
-    HiddenHook(Option<usize>),
+    HiddenCastRejected {
+        spell: u32,
+        stage: &'static str,
+        cause: bace_gameplay_api::CastRejection,
+    },
+    HiddenHook {
+        /// Books redirect to their own reading protocol without an emote.
+        index: Option<usize>,
+        /// Actor stance for an authored ForceMotion, separate from proxy motion.
+        target_style: Option<u32>,
+        /// Internal magic owner receipt. Cleared before runtime publication.
+        cast: Option<(bace_types::EntityId, u32)>,
+        /// A repeatable cosmetic timer advanced the player's quest revision.
+        quest_stamped: bool,
+    },
     Boot {
         submitted: u32,
         busy: u32,
@@ -138,7 +162,7 @@ impl HousingCommand {
                             } => {
                                 item.0 >= 0x8000_0000
                                     && *revision != 0
-                                    && source.properties.emotes.len() <= 128
+                                    && HousingInteraction::hook_emotes_bounded(source)
                                     && spells.len() <= 8
                             }
                             HousingInteraction::GiveDeed { recipient, deed } => {

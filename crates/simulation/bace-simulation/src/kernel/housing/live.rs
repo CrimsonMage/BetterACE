@@ -8,6 +8,43 @@ use bace_housing::HousingActor;
 
 impl Kernel {
     pub fn pop_housing_outcome(&mut self) -> Option<HousingCommandOutcome> {
+        // Keep the original bounded output slot until the matching magic
+        // terminal arrives. The general server-cast drain must never take it.
+        let pending = self.housing_outcomes.front_mut()?;
+        if let Ok(HousingDecision::HiddenHook {
+            cast: slot @ Some(_),
+            ..
+        }) = &mut pending.result
+        {
+            let (hook, spell) = (*slot)?;
+            let result = self
+                .magic
+                .take_emote_outcome(hook, pending.correlation)?
+                .result;
+            if matches!(result, Ok(bace_gameplay_api::CastChange::Started { .. })) {
+                return None;
+            }
+            self.magic.release_emote_outcome(hook, pending.correlation);
+            *slot = None;
+            if !matches!(result, Ok(bace_gameplay_api::CastChange::Completed { .. })) {
+                pending.result = Ok(HousingDecision::HiddenCastRejected {
+                    spell,
+                    stage: "completion",
+                    cause: result
+                        .err()
+                        .unwrap_or(bace_gameplay_api::CastRejection::InvalidState),
+                });
+            }
+        }
+        // Both a rejected admission and a completed cast must give the
+        // anchor back to the inventory owner. Release only temporary caster
+        // metadata, retaining the item registry for normal region unload.
+        if let Some((event, hook)) = self.housing.hook_caster
+            && event == pending.correlation
+        {
+            self.magic.rollback_fresh_npc(hook).ok()?;
+            self.housing.hook_caster = None;
+        }
         self.housing_outcomes.pop_front()
     }
 
@@ -36,6 +73,17 @@ impl Kernel {
             } => self
                 .poll_deed_give(context, recipient, cancel)
                 .and_then(|entry| self.settle_deed_walk(entry)),
+            HousingAction::Enter(entry)
+                if matches!(entry.interaction, HousingInteraction::HiddenHook { .. }) =>
+            {
+                self.activate_hidden_hook(
+                    entry.context,
+                    &entry.registration,
+                    entry.source_revision,
+                    &entry.interaction,
+                    command.correlation,
+                )
+            }
             HousingAction::Enter(entry) => self.enter_housing(*entry),
             HousingAction::Prepare { operation, grants } => {
                 self.prepare_live_housing(operation, &grants)
@@ -100,14 +148,6 @@ impl Kernel {
         } = entry;
         let house = registration.state.house;
         let slumlord = registration.slumlord;
-        if matches!(interaction, HousingInteraction::HiddenHook { .. }) {
-            return self.activate_hidden_hook(
-                context,
-                &registration,
-                source_revision,
-                &interaction,
-            );
-        }
         if let HousingInteraction::Container(container, close_only) = &interaction {
             return self
                 .use_house_container(

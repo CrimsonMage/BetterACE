@@ -117,6 +117,8 @@ enum Step {
 enum Phase {
     Hook {
         index: Option<usize>,
+        target_style: Option<u32>,
+        quest_stamped: bool,
         cursor: usize,
         due: Option<std::time::Duration>,
     },
@@ -209,11 +211,33 @@ impl Pending {
         result: Result<HousingDecision, bace_gameplay_api::HousingRejection>,
     ) -> Phase {
         match (step, result) {
-            (Step::Enter, Ok(HousingDecision::HiddenHook(index))) => Phase::Hook {
+            (
+                Step::Enter,
+                Ok(HousingDecision::HiddenHook {
+                    index,
+                    target_style,
+                    cast: None,
+                    quest_stamped,
+                }),
+            ) => Phase::Hook {
                 index,
+                target_style,
+                quest_stamped,
                 cursor: 0,
                 due: None,
             },
+            (
+                Step::Enter,
+                Ok(HousingDecision::HiddenCastRejected {
+                    spell,
+                    stage,
+                    cause,
+                }),
+            ) => {
+                self.rejection = Some(bace_gameplay_api::HousingRejection::Requirements);
+                self.failure = Some(format!("hook spell {spell} {stage}: {cause:?}"));
+                Phase::Output
+            }
             (Step::Enter, Ok(HousingDecision::Container(open))) => {
                 self.container_open = Some(open);
                 Phase::Output
@@ -614,7 +638,12 @@ impl GameRuntime {
     }
 
     fn advance_housing(&mut self, work: &mut Pending) -> Result<bool, String> {
-        if matches!(work.phase, Phase::Hook { .. }) {
+        if let Phase::Hook { quest_stamped, .. } = &mut work.phase {
+            if *quest_stamped {
+                self.online_saves
+                    .mark_dirty(work.binding.actor.0, self.last_elapsed)?;
+                *quest_stamped = false;
+            }
             return self.publish_hidden_hook(work);
         }
         if matches!(work.phase, Phase::Output | Phase::Publishing(_)) {

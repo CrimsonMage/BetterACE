@@ -914,3 +914,7 @@ checks removal in one item revision with no transient placement event.
   `tests/redeem_items.rs` covers failed receipts and duplicate requests.
 - [Equipment recipes](../../../docs/equipment-recipes.md) reserve the target
   and tool. The motion owner drains the return to Ready even on logout.
+- [Mounted items](../../../docs/house-finder-and-activation.md#mounted-emotes)
+  check the visitor and hook before selecting the quest or skill branch.
+  An instant cast claims one outcome and releases its temporary caster
+  after completion so the region can unload.

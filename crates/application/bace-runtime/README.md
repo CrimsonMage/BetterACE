@@ -14,7 +14,7 @@ uses temporary accounts and saves. The same filters support both player stores.
 for store in journal sqlite; do
   BACE_TEST_PLAYER_STORAGE="$store" cargo test --locked -p bace-runtime --lib -- \
     two_players_play_chess authenticated_owned_storage_and_floor_hook \
-    authenticated_guest_permissions_and_mounted_soundmaker authenticated_mounted_book \
+    authenticated_guest_permissions_and_mounted_soundmaker authenticated_mounted_ \
     authenticated_dwelling_purchase_rent_and_renewal two_players_gift_and_trade \
     bound_book_rejects_direct_pages_and_writes native_blank_book_and_inscription \
     entered_age_and_birth player_commands_over_udp remove_spell_c2s_over_udp \

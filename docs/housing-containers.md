@@ -64,8 +64,9 @@ UpdateObject under the original hook identity. Withdrawal restores the empty
 model. The approved region tests load the apartment block 0x0200, restore
 its authored hook poses, and project a Round Shield from a test save.
 The UDP test inspects both the container exchange and the registered model.
-The observer test checks the update opcode and GUID. Hooked item emote
-proxies and material-specific name decoration remain unsupported.
+The observer test checks the update opcode and GUID. Supported
+[mounted emotes](house-finder-and-activation.md#mounted-emotes) use the
+hook as a proxy. Material-specific name decoration remains unsupported.
 
 ACE `PhysicsObj.FindObjCollisions` and `FindObjCollisions_Inner` distinguish
 Ethereal from IgnoreCollisions. PropertyInt 93 supplies the base flags and

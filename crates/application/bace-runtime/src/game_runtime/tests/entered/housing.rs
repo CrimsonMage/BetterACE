@@ -455,3 +455,196 @@ async fn authenticated_mounted_book_reads_pages_and_rejects_edits() {
     assert_eq!(saved.entity.state.properties.book_pages.len(), 2);
     f.shutdown().await;
 }
+
+async fn mounted_hooker(
+    hook_template: u32,
+    template: u32,
+    customize: Option<fn(&mut bace_storage_codec::PlayerSaveV6)>,
+) -> (EnteredFixture, u32) {
+    let (mut records, area, house, crystal) = nearby_dwelling();
+    let hook = crystal + 1;
+    let path = PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = bace_storage_codec::load_manifest(&path, Default::default())
+        .unwrap()
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    let [_, position] = container_positions(&generation, area);
+    with_container(&mut records, house, crystal, hook, hook_template, position);
+    let mut f = Box::pin(fixture_with_starting_weapon(
+        records,
+        area,
+        false,
+        false,
+        None,
+        [273, template],
+        None,
+        4,
+        None,
+        customize,
+    ))
+    .await;
+    Box::pin(mount_item(&mut f, crystal, hook, template)).await;
+    (f, hook)
+}
+
+// ACE 47edade3 EmoteManager.InqQuest, World Database v0.9.295 WCID 34267.
+// Use the authored object and its actual flag, without an emote override.
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn authenticated_mounted_mystical_mug_checks_quest_before_spell() {
+    let (mut f, hook) = Box::pin(mounted_hooker(11697, 34267, None)).await;
+    let key = f.key;
+    let start = f.client.messages.len();
+    request(&mut f, A::Use, &[hook]);
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        !r.housing.blocks(key) && seen(c, start, E::UseDone)
+    })
+    .await;
+    assert!(has_text(
+        &f.client,
+        start,
+        "You are unable to use this mug."
+    ));
+    assert!(!seen(&f.client, start, E::MagicUpdateEnchantment));
+    assert!(!seen(&f.client, start, E::ViewContents));
+    f.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn authenticated_mounted_mystical_mug_grants_cast_iron_stomach() {
+    let (mut f, hook) = Box::pin(mounted_hooker(
+        11697,
+        34267,
+        Some(|player| {
+            player.player.quests.push(bace_storage_codec::QuestSaveV1 {
+                name: "MysticalMugFlag".into(),
+                completions: 1,
+                last_completed: 100,
+            });
+        }),
+    ))
+    .await;
+    let key = f.key;
+    let start = f.client.messages.len();
+    request(&mut f, A::Use, &[hook]);
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        !r.housing.blocks(key) && seen(c, start, E::UseDone)
+    })
+    .await;
+    assert!(has_text(
+        &f.client,
+        start,
+        "An extra sense of stability infuses your being."
+    ));
+    assert!(!seen(&f.client, start, E::ViewContents));
+    poll_until(&mut f.runtime, &mut f.client, |_, c| {
+        c.messages[start..].iter().any(|m| {
+            event(&m.bytes, E::MagicUpdateEnchantment)
+                && m.bytes.get(16..18) == Some(&4025_u16.to_le_bytes())
+                && m.bytes.get(44..48) == Some(&hook.to_le_bytes())
+        })
+    })
+    .await;
+    f.shutdown().await;
+}
+
+// WCID 25761 uses ForceMotion(Point), then Sound(1) after 0.7 seconds.
+// ACE Entity/Motion.SetForwardCommand selects a forward command on the user.
+// GameMessageSound takes the proxy object's GUID.
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn authenticated_mounted_doorbell_points_actor_and_rings_hook() {
+    let (mut f, hook) = Box::pin(mounted_hooker(9686, 25761, None)).await;
+    let key = f.key;
+    let actor = f.binding.actor.0;
+    let start = f.client.messages.len();
+    let sound = [M::Sound.0, hook, 1, 1f32.to_bits()]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    request(&mut f, A::Use, &[hook]);
+    poll_until(&mut f.runtime, &mut f.client, |r, c| {
+        !r.housing.blocks(key)
+            && seen(c, start, E::UseDone)
+            && c.messages[start..]
+                .iter()
+                .any(|m| m.queue == 10 && m.bytes == sound)
+    })
+    .await;
+    let rows = &f.client.messages[start..];
+    let points = |guid: u32| {
+        rows.iter().position(|m| {
+            m.queue == 10
+                && m.bytes.get(..4) == Some(&M::Motion.0.to_le_bytes())
+                && m.bytes.get(4..8) == Some(&guid.to_le_bytes())
+                && m.bytes.get(20..24) == Some(&2u32.to_le_bytes())
+                && m.bytes.get(24..26) == Some(&0x84u16.to_le_bytes())
+        })
+    };
+    let bell = rows.iter().position(|m| m.bytes == sound).unwrap();
+    assert!(points(actor).is_some_and(|i| i < bell));
+    assert_eq!(points(hook), None);
+    assert!(!seen(&f.client, start, E::ViewContents));
+    f.shutdown().await;
+}
+
+// WCID 34403 has a QuestFailure set of DirectBroadcast, StampQuest and
+// Motion. Its repeat branch must only say that the 90s timer is active.
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn authenticated_mounted_snowmaker_stamps_one_saved_timer() {
+    let (mut f, hook) = Box::pin(mounted_hooker(12679, 34403, None)).await;
+    let key = f.key;
+    let actor = f.binding.actor.0;
+    for repeat in [false, true] {
+        let start = f.client.messages.len();
+        request(&mut f, A::Use, &[hook]);
+        poll_until(&mut f.runtime, &mut f.client, |r, c| {
+            !r.housing.blocks(key) && seen(c, start, E::UseDone)
+        })
+        .await;
+        assert_eq!(
+            has_text(&f.client, start, "You marvel at the wonderous snow"),
+            !repeat
+        );
+        assert_eq!(
+            has_text(
+                &f.client,
+                start,
+                "You may only use the Snowmaker once every 90 seconds."
+            ),
+            repeat
+        );
+        assert!(!seen(&f.client, start, E::ViewContents));
+    }
+    poll_until(&mut f.runtime, &mut f.client, |r, _| {
+        r.online_saves.baseline(actor).is_some_and(|(saved, _, _)| {
+            saved
+                .player
+                .quests
+                .iter()
+                .any(|q| q.name.eq_ignore_ascii_case("SnowmakerUsed"))
+        })
+    })
+    .await;
+    let row = f
+        .runtime
+        .bootstrap
+        .store
+        .load(actor)
+        .await
+        .unwrap()
+        .unwrap();
+    let saved = bace_storage_codec::PlayerSaveV6::decode_or_migrate(&row.bytes).unwrap();
+    let stamps = saved
+        .player
+        .quests
+        .iter()
+        .filter(|q| q.name.eq_ignore_ascii_case("SnowmakerUsed"))
+        .collect::<Vec<_>>();
+    assert_eq!(stamps.len(), 1);
+    assert_eq!(stamps[0].completions, 1);
+    assert!(stamps[0].last_completed > 0);
+    f.shutdown().await;
+}
