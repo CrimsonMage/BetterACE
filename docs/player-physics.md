@@ -147,6 +147,8 @@ tick agreed in all 160,000 cases. Maximum sampled height difference was
 below 0.000003 m. This comparison excludes contact boundaries on irregular
 surfaces and cannot establish bitwise equivalence to the client.
 
+### Before slide casting
+
 In a local retail session with Decal, a rejected sidestep during a cast
 left 17 ticks of lateral motion during each of two standing charges.
 At 2.275 m/s this moved the server body 1.289 m before release. Both
@@ -183,3 +185,71 @@ side. The final jump began and ended with a 0.034 m position difference.
 None of the 28 accepted movement reports triggered a forced update. Both
 characters saved on logout. With the January 1 raid controller active,
 the server finished its durable shutdown and exited successfully.
+
+### Slide casting and position updates
+
+GDLEnhanced 353cbab5 stops the current movement at each gesture
+(`SpellcastingManager.cpp:335–360`) and processes new movement
+(`ClientEvents.cpp:3905–4045`). BetterACE lets new grounded inputs take
+over during a turn or a gesture with no authored displacement. The caster
+gets the stop with the gesture. A slide can interrupt the visible pose
+without changing the server's completion time. Movement remains subject
+to collision, facing, contact and the six-metre cast limit. Jumping
+during casting stays blocked. The simulation cases in
+`player_admission/magic_locomotion.rs` exercise these boundaries.
+`bace-world/tests/locomotion/cast_slide.rs` covers the interval between
+the end of a gesture and release, including Armor Self I's substate.
+
+GDLE `Moves.cpp:18–36` checks for a changed frame about once per second.
+Its 5 m force checks in `ClientEvents.cpp` are commented out. Active
+checks use 10 m for movement state and jump position and 25 m for
+autonomous position. BetterACE also checks grounded vertical differences
+and impossible jump velocities. It never accepts the client position.
+
+In the indexed retail source da50a013, `SmartBox.cpp:1412–1562` handles
+ordinary and forced position updates separately. At autonomy level 2,
+`CommandInterpreter.cpp:779–782` skips ordinary interpolation.
+`CPhysicsObj.cpp:361–403` and `ConstraintManager.cpp:83–130` limit
+future motion beyond 5 m indoors or 10 m outdoors. Standing still does
+not close that gap. A fresh force-position sequence moves the player
+to the server position and preserves heading. The client may send only
+one final position after stopping (`CommandInterpreter.cpp:1302–1434`).
+
+### Retail checks with Decal in the Academy
+
+The initial open-floor tests completed six consecutive casts, including
+a backstep, forward movement, a sidestep and a movement key held across
+cast start. A separate attempt beside furniture returned `Busy`. The
+sample does not establish the cause. The early passes exposed an extra
+gesture at release and a save failure during repeated casts.
+
+The recovery regression models 46 simulation ticks between captures
+received 1,528 ms apart. After bounding timer aging to the receipt
+interval, the next session completed eight casts and saved on logout.
+The server shut down cleanly. On short left and right presses, the
+client reported an unchanged origin while the server moved about
+0.33 m and 0.48 m. The earliest forward press arrived before the first
+gesture update and hid it. This led to the separate substate test in
+`bace-replication/tests/object_views.rs` and an owner delivery test in
+`visibility_service/tests/self_view.rs`.
+
+The final pass completed all eight Armor Self I casts. Each produced
+one casting pose and one server Ready update for the owner. All 19
+movement reports avoided forced position updates. The character saved
+on logout and the test server exited successfully.
+
+| Input | Server travel | Client-reported travel | Final separation |
+|---|---:|---:|---:|
+| Forward after cast start | 1.733 m | 1.687 m | 0.107 m |
+| Backstep | 0.452 m | 0.090 m | 0.468 m |
+| Early left sidestep | 0.472 m | 0.012 m | 0.582 m |
+| Right sidestep | 0.484 m | 0.000 m | 0.367 m |
+| Left sidestep | 0.414 m | 0.000 m | 0.529 m |
+| Sidestep held across cast start | 0.365 m | 0.365 m | 0.529 m |
+
+Each row measures displacement between movement reports, including
+any part of the interval outside the gesture. Separation includes drift
+from earlier inputs. These samples establish that new movement reaches
+the server while casting. They leave short-tap travel and simultaneous
+two-client playback open. An ordinary update does not guarantee that
+the client will converge while idle. There is no elapsed-time snap.
