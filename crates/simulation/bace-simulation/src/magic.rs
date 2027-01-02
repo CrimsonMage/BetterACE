@@ -602,6 +602,17 @@ impl Magic {
                     .map_err(|_| CastRejection::MissingActor)?
                     .accepted()
                     .epoch();
+                // A fresh drive during the turn or previous gesture can
+                // leave the body in Walk/Run. GDLE stops before issuing
+                // each gesture. Start the new action from its Ready state.
+                if stop_movement && matches!(attempt.origin, CastOrigin::Player(_)) {
+                    let body = world
+                        .body_mut(actor)
+                        .map_err(|_| CastRejection::MissingActor)?;
+                    if body.has_manual_translation() {
+                        body.stop_motion_to_ready();
+                    }
+                }
                 let due = if let Some(chain) = &prepared.motion_chain {
                     let token = bace_motion::MotionToken {
                         domain: bace_motion::MotionDomain::Casting,

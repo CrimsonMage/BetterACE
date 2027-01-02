@@ -195,3 +195,41 @@ fn lone_player_gets_server_cast_move_death_and_epoch_without_self_create() {
     assert_eq!(position.pack.force_position_sequence, 1);
     assert!(!service.knows(key(1), EntityId(1)));
 }
+
+#[test]
+fn caster_receives_a_missed_gesture_once_when_a_peer_sampled_first() {
+    let mut service = VisibilityService::new(limits()).unwrap();
+    let k = key(1);
+    service.bind(k, binding(1)).unwrap();
+    service
+        .register_object(1, 1, 0, description(1), vec![])
+        .unwrap();
+    self_stage(&mut service, 0, 0, ready());
+    acknowledge(&mut service, k);
+    let before = service.observers[&k].self_sent;
+    let mut cast = ready();
+    cast.actions.push(AcceptedMotionAction {
+        domain: AcceptedMotionDomain::Casting,
+        owner: 7,
+        sequence: 1,
+        motion: 0x13000132,
+        speed: 2.,
+    });
+    self_stage(&mut service, 1, 0, cast.clone());
+    let initial = acknowledge(&mut service, k);
+    // The shared view has been prepared, but the caster still has its
+    // pre-gesture acknowledgment when the next snapshot includes a slide.
+    service.observers.get_mut(&k).unwrap().self_sent = before;
+    cast.autonomous = true;
+    cast.sidestep_rate = 1.25;
+    self_stage(&mut service, 2, 0, cast.clone());
+    let delivered = acknowledge(&mut service, k);
+    let packet = motion_packet(&delivered);
+    // F74C increments Movement, preserving server control, Ready, action
+    // ID and gesture speed. Do not bounce the manual sidestep to the caster.
+    assert_eq!(&packet[12..], &motion_packet(&initial)[12..]);
+    assert_eq!(packet[14], 0);
+    cast.sidestep_rate = -1.25;
+    self_stage(&mut service, 3, 0, cast);
+    assert!(acknowledge(&mut service, k).is_empty());
+}

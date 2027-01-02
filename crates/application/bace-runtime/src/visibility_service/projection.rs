@@ -448,6 +448,16 @@ fn project_self_view(
         .as_ref()
         .is_ok_and(|motion| motion.as_ref().is_some_and(|m| !m.autonomous))
         && previous.is_none_or(|old| old.sequences.movement != sequences.movement);
+    // Another observer can advance the shared projection from gesture onset
+    // to an autonomous slide before the caster is sampled. Send the missed
+    // server stamp once. Further key presses keep client prediction.
+    let missed_stop = if !server_motion_changed
+        && previous.is_none_or(|old| old.sequences.server_control != sequences.server_control)
+    {
+        projection.missed_cast_stop_message(limits)?
+    } else {
+        None
+    };
     // GDLE Moves.cpp sends ordinary position changes at one-second intervals.
     // At 30 simulation ticks per second, leave the manual client predicting
     // between reports. Force/teleport epochs and new server motions bypass
@@ -456,7 +466,9 @@ fn project_self_view(
         old.sequences.force_position != sequences.force_position
             || old.sequences.teleport != sequences.teleport
             || old.sequences.position != sequences.position
-                && (server_motion_changed || object.tick.saturating_sub(old.position_tick) >= 30)
+                && (server_motion_changed
+                    || missed_stop.is_some()
+                    || object.tick.saturating_sub(old.position_tick) >= 30)
     });
     let mut sent = SelfSent {
         incarnation,
@@ -471,6 +483,8 @@ fn project_self_view(
     }
     if server_motion_changed {
         messages.extend(projection.motion_message(limits)?);
+    } else if let Some(stop) = missed_stop {
+        messages.push(stop);
     }
     Ok(sent)
 }

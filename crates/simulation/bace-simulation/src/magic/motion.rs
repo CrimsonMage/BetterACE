@@ -2,6 +2,41 @@
 use super::*;
 use bace_motion::{MotionDomain, MotionExecutionEvent};
 impl Magic {
+    // GDLE 353cbab5 ClientEvents.cpp:3905–4045 accepts new movement after
+    // SpellcastingManager.cpp:335–360 has stopped the old drive. Only the
+    // matching gesture can share its cursor. A borrowed turn can be retaken
+    // by a fresh manual press, as in CommandInterpreter.cpp:542–562.
+    pub(crate) fn allows_player_slide(&self, actor: EntityId, world: &World) -> bool {
+        let Some(attempt) = self.attempts.get(&actor) else {
+            return false;
+        };
+        if !matches!(attempt.origin, CastOrigin::Player(_))
+            || attempt.style_entry.is_some()
+            || self.mode_change_reserved(actor)
+            || !world.body(actor).is_ok_and(|body| {
+                body.accepted().epoch() == attempt.origin_epoch
+                    && body.accepted().grounded()
+                    && !body.jump_pending()
+            })
+        {
+            return false;
+        }
+        match attempt.driver.stage() {
+            bace_magic::CastStage::Turning => true,
+            bace_magic::CastStage::Gesture => attempt.motion.as_ref().is_some_and(|motion| {
+                motion.completion.is_none()
+                    && motion.due.is_none()
+                    && world.active_slide_gesture(actor)
+                        == Some(bace_motion::MotionToken {
+                            domain: MotionDomain::Casting,
+                            owner: attempt.cast,
+                            sequence: motion.sequence,
+                        })
+            }),
+            _ => false,
+        }
+    }
+
     pub(crate) fn enable_synthetic_cast_timing(&mut self) {
         self.synthetic_cast_timing = true;
     }

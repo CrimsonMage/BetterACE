@@ -6,7 +6,14 @@ fn casting_kernel() -> (Kernel, CharacterBinding) {
     casting_kernel_in(fixture())
 }
 fn casting_kernel_in(
+    (kernel, input): (Kernel, PreparedPlayerAdmission),
+) -> (Kernel, CharacterBinding) {
+    casting_gestures((kernel, input), 1)
+}
+
+fn casting_gestures(
     (mut kernel, mut input): (Kernel, PreparedPlayerAdmission),
+    gestures: usize,
 ) -> (Kernel, CharacterBinding) {
     let mut traits: Vec<_> = input
         .state
@@ -60,6 +67,7 @@ fn casting_kernel_in(
     input.caster.components_required = false;
     let mut locomotion = (*fixture_locomotion()).clone();
     locomotion.profile.style = 0x80000049;
+    locomotion.profile.sidestep.velocity = Vec3::new(1., 0., 0.);
     locomotion.profile.walk.velocity = Vec3::new(0., 3., 0.);
     locomotion.profile.run.velocity = Vec3::new(0., 6., 0.);
     let locomotion = Arc::new(locomotion);
@@ -95,14 +103,17 @@ fn casting_kernel_in(
                     maximum: 10,
                 },
             },
-            gestures: vec![bace_simulation::PreparedCastGesture {
-                gesture: bace_magic::CastGesture {
-                    motion: 0x4000002b,
-                    minimum_seconds: 0.1,
-                },
-                duration_seconds: 0.,
-                motion_chain: Some(cast_chain()),
-            }],
+            gestures: vec![
+                bace_simulation::PreparedCastGesture {
+                    gesture: bace_magic::CastGesture {
+                        motion: 0x4000002b,
+                        minimum_seconds: 0.1,
+                    },
+                    duration_seconds: 0.,
+                    motion_chain: Some(cast_chain()),
+                };
+                gestures
+            ],
             components: vec![],
             component_modifiers: vec![],
             component_loss: 0.,
@@ -226,31 +237,50 @@ fn running_into_cast_stops_the_existing_drive_and_does_not_resume_it() {
 }
 
 #[test]
-fn authenticated_run_strafe_and_jump_during_windup_do_not_move_or_spend_stamina() {
-    let (mut kernel, binding) = casting_kernel();
-    let actor = binding.actor;
-    begin(&mut kernel, binding);
-    let before = kernel.world().body(actor).unwrap().accepted().position();
+fn fresh_movement_can_break_the_pose_without_finishing_the_cast_or_authorizing_jump() {
+    // GDLE 353cbab5 SpellcastingManager.cpp:335–360 stops at the gesture,
+    // ClientEvents.cpp:3905–4045 applies subsequent MoveToState controls.
     let mut strafe = run();
     strafe.forward = (0x41000003, 0, 1.);
     strafe.sidestep = (0x6500000f, 0, 1.);
-    for (seq, request) in [
-        (2, LocomotionRequest::State(run())),
-        (3, LocomotionRequest::State(strafe)),
-        (4, LocomotionRequest::Jump { extent: 1. }),
-    ] {
-        kernel
-            .enqueue(Command::Locomotion(locomotion::command(
-                binding, seq, request,
-            )))
-            .unwrap();
-        kernel.step().unwrap();
-        let outcome = kernel.take_locomotion_outcome().unwrap();
-        assert_eq!(outcome.result, Err(LocomotionRejection::Busy));
-        let body = kernel.world().body(actor).unwrap();
-        assert_eq!(body.accepted().position(), before);
-        assert!(!body.has_manual_translation());
-        assert!(!body.jump_pending());
+    let mut back = run();
+    back.forward.0 = 0x45000006;
+    for drive in [strafe, back, run()] {
+        let (mut kernel, binding) = casting_kernel();
+        let actor = binding.actor;
+        begin(&mut kernel, binding);
+        let token = kernel.world().active_slide_gesture(actor).unwrap();
+        let before = kernel.world().body(actor).unwrap().accepted().position();
+        let movement = locomotion::command(binding, 2, LocomotionRequest::State(drive));
+        kernel.enqueue(Command::Locomotion(movement)).unwrap();
+        for _ in 0..5 {
+            kernel.step().unwrap();
+        }
+        assert!(kernel.take_locomotion_outcome().unwrap().result.is_ok());
+        assert!(kernel.take_cast_outcome().is_none());
+        assert_eq!(kernel.world().active_slide_gesture(actor), Some(token));
+        let position = kernel.world().body(actor).unwrap().accepted().position();
+        if drive.sidestep.0 != 0 {
+            assert!(position.x > before.x);
+        } else if drive.forward.0 == 0x45000006 {
+            assert!(position.y < before.y);
+        } else {
+            assert!(position.y > before.y);
+        }
+        assert_eq!(
+            kernel
+                .world()
+                .vital(actor, EntityVital::Mana)
+                .unwrap()
+                .current,
+            50
+        );
+        let jump = locomotion::command(binding, 3, LocomotionRequest::Jump { extent: 1. });
+        assert_eq!(
+            kernel.apply_locomotion(jump).result,
+            Err(LocomotionRejection::Busy)
+        );
+        assert!(!kernel.world().body(actor).unwrap().jump_pending());
         assert_eq!(
             kernel
                 .world()
@@ -259,37 +289,120 @@ fn authenticated_run_strafe_and_jump_during_windup_do_not_move_or_spend_stamina(
                 .current,
             50
         );
+        let ready = RawLocomotionState {
+            forward: (0x41000003, 0, 1.),
+            ..run()
+        };
+        let release = locomotion::command(binding, 4, LocomotionRequest::State(ready));
+        assert!(kernel.apply_locomotion(release).result.is_ok());
+        for _ in 0..120 {
+            kernel.step().unwrap();
+            while kernel.take_magic_event().is_some() {}
+        }
+        assert!(matches!(
+            kernel.take_cast_outcome().unwrap().result,
+            Ok(CastChange::Completed { .. })
+        ));
+        assert!(kernel.take_cast_outcome().is_none());
+        assert_eq!(
+            kernel
+                .world()
+                .vital(actor, EntityVital::Mana)
+                .unwrap()
+                .current,
+            49
+        );
+        assert_eq!(
+            kernel.world().body(actor).unwrap().accepted().position(),
+            position
+        );
+        assert!(kernel.world().active_slide_gesture(actor).is_none());
     }
+}
+
+#[test]
+fn each_new_gesture_stops_the_previous_drive_and_accepts_a_fresh_press() {
+    let (mut kernel, binding) = casting_gestures(fixture(), 2);
+    let actor = binding.actor;
+    begin(&mut kernel, binding);
+    let first = kernel.world().active_slide_gesture(actor).unwrap();
+    let strafe = RawLocomotionState {
+        forward: (0x41000003, 0, 1.),
+        sidestep: (0x6500000f, 0, 1.),
+        ..run()
+    };
+    let press = |sequence| locomotion::command(binding, sequence, LocomotionRequest::State(strafe));
+    assert!(kernel.apply_locomotion(press(2)).result.is_ok());
+    for _ in 0..90 {
+        kernel.step().unwrap();
+        while kernel.take_magic_event().is_some() {}
+        if kernel
+            .world()
+            .active_slide_gesture(actor)
+            .is_some_and(|token| token != first)
+        {
+            break;
+        }
+    }
+    let second = kernel.world().active_slide_gesture(actor).unwrap();
+    assert_eq!(first.owner, second.owner);
+    assert!(second.sequence > first.sequence);
+    let body = kernel.world().body(actor).unwrap();
+    let stopped = body.accepted().position();
+    assert!(stopped.x > 0.);
+    assert!(!body.has_manual_translation());
+    kernel.step().unwrap();
+    assert_eq!(
+        kernel.world().body(actor).unwrap().accepted().position(),
+        stopped
+    );
+    assert_eq!(
+        kernel.apply_locomotion(press(2)).result,
+        Err(LocomotionRejection::Stale)
+    );
+    assert!(kernel.apply_locomotion(press(3)).result.is_ok());
+    kernel.step().unwrap();
+    assert!(kernel.world().body(actor).unwrap().accepted().position().x > stopped.x);
+    assert!(kernel.take_cast_outcome().is_none());
+}
+
+#[test]
+fn running_past_the_gdle_cast_radius_fizzles_once() {
+    // GDLE SpellcastingManager.cpp:869,3532. A new drive can move the
+    // caster, but crossing six metres costs five mana and loses the spell.
+    let (mut kernel, binding) = casting_kernel();
+    let actor = binding.actor;
+    begin(&mut kernel, binding);
+    let input = locomotion::command(binding, 2, LocomotionRequest::State(run()));
+    assert!(kernel.apply_locomotion(input).result.is_ok());
+    let initial_health = kernel
+        .world()
+        .vital(actor, EntityVital::Health)
+        .unwrap()
+        .current;
     for _ in 0..120 {
         kernel.step().unwrap();
         while kernel.take_magic_event().is_some() {}
     }
-    assert!(matches!(
-        kernel.take_cast_outcome().unwrap().result,
-        Ok(CastChange::Completed { .. })
-    ));
+    assert!(kernel.world().body(actor).unwrap().accepted().position().y >= 6.);
+    assert_eq!(
+        kernel
+            .world()
+            .vital(actor, EntityVital::Health)
+            .unwrap()
+            .current,
+        initial_health
+    );
     assert_eq!(
         kernel
             .world()
             .vital(actor, EntityVital::Mana)
             .unwrap()
             .current,
-        49 // The trained conversion fixture spends one mana.
+        45
     );
-    assert_eq!(
-        kernel.world().body(actor).unwrap().accepted().position(),
-        before
-    );
-    assert!(
-        kernel
-            .apply_locomotion(locomotion::command(
-                binding,
-                5,
-                LocomotionRequest::State(run())
-            ))
-            .result
-            .is_ok()
-    );
+    assert!(kernel.take_cast_outcome().is_some());
+    assert!(kernel.take_cast_outcome().is_none());
 }
 
 #[test]
@@ -480,4 +593,25 @@ fn cast_turn_ignores_autonomous_yaw_but_fresh_manual_turn_takes_control() {
             .server_turn()
             .is_none()
     );
+
+    // Once facing the target, a fresh forward drive during the turn
+    // must give way to the first server gesture's Ready transition.
+    let mut forward = locomotion::command(binding, 4, LocomotionRequest::State(run()));
+    forward.manual_heading = Some(std::f32::consts::FRAC_PI_2);
+    assert!(k.apply_locomotion(forward).result.is_ok());
+    assert!(
+        k.world()
+            .body(binding.actor)
+            .unwrap()
+            .has_manual_translation()
+    );
+    k.step().unwrap();
+    assert!(k.world().active_slide_gesture(binding.actor).is_some());
+    assert!(
+        !k.world()
+            .body(binding.actor)
+            .unwrap()
+            .has_manual_translation()
+    );
+    assert!(k.take_cast_outcome().is_none());
 }

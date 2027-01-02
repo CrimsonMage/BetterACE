@@ -424,11 +424,14 @@ for aggregate reservations to finish; logout transfers recovery and portal links
 with the complete player state. Actual runtime scheduling and stock-client
 lifecycle composition remain separate gates.
 
-Cast gesture completion currently comes from a server-owned prepared duration.
-The cast driver rejects stale correlated completions and uses accepted world
-observations for turning, displacement and release eligibility. This is not yet
-a claim of complete DAT-driven GDLE transition-chain execution; that connection
-and stock-client playback qualification remain in progress.
+Each player spell gesture stops the prior drive. A fresh movement command
+can interrupt the visible pose during a gesture with no authored displacement.
+The world keeps the gesture cursor and completion token. A subsequent gesture
+stops the new drive again. Jumping stays blocked until the cast ends.
+See GDLE 353cbab5 `SpellcastingManager.cpp:335–360`,
+`ClientEvents.cpp:3905–4045` and `tests/player_admission/magic_locomotion.rs`.
+The cast driver uses accepted world observations for facing, displacement
+and release eligibility. Only synthetic tests use duration-based completion.
 
 Generators use the existing world, population and inventory owners. Their domain
 machine is `bace-spawning`; the kernel validates exact incarnation/revision keys,

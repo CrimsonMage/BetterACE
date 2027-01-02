@@ -156,7 +156,9 @@ with keyboard and tick timing variation. Horizontal prediction can
 remain visibly ahead inside the correction thresholds.
 
 Casting checks displacement across cell boundaries. Running into a cast
-stops the run. A committed cast blocks new manual movement and jumping.
+stops the run. Fresh movement can interrupt the visible pose during a
+rootless gesture. Each new gesture stops the drive. The server still
+checks the six-metre displacement limit and blocks jumps during casting.
 Translation cancels a pending attack. Turning alone keeps its target.
 See simulation `tests/player_admission/{flight,attack_locomotion,magic_locomotion}.rs`
 and runtime `game_runtime/tests/entered/flight.rs`. Full horizontal

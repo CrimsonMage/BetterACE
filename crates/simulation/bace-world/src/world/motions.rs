@@ -16,8 +16,22 @@ pub(super) struct OwnedMotion {
     pub(super) playback: MotionPlayback,
     pub(super) epoch: u16,
     pub(super) ending: bool,
+    rootless_cast: bool,
 }
 impl OwnedMotion {
+    pub(super) fn new(playback: MotionPlayback, epoch: u16, ending: bool) -> Self {
+        // Check the immutable composed chain once, including any stop links.
+        // Movement admission and each observer can query it without scanning frames.
+        let rootless_cast =
+            playback.token.domain == MotionDomain::Casting && playback.chain().is_rootless();
+        Self {
+            playback,
+            epoch,
+            ending,
+            rootless_cast,
+        }
+    }
+
     pub(super) fn releases_locomotion(&self) -> bool {
         (self.ending || self.playback.requested_chain().motion == 0x41000003)
             && self.playback.cursor().completed
@@ -261,14 +275,8 @@ impl World {
         }
         self.motion_last
             .insert((actor, token.domain), (token.owner, token.sequence));
-        self.motions.insert(
-            actor,
-            OwnedMotion {
-                playback,
-                epoch,
-                ending: false,
-            },
-        );
+        self.motions
+            .insert(actor, OwnedMotion::new(playback, epoch, false));
         Ok(())
     }
     pub fn cancel_motion(&mut self, actor: EntityId, token: MotionToken) -> Result<(), WorldError> {
@@ -350,14 +358,8 @@ impl World {
         let epoch = current.epoch;
         self.motion_last
             .insert((actor, domain), (token.owner, token.sequence));
-        self.motions.insert(
-            actor,
-            OwnedMotion {
-                playback,
-                epoch,
-                ending: true,
-            },
-        );
+        self.motions
+            .insert(actor, OwnedMotion::new(playback, epoch, true));
         Ok(())
     }
     pub(super) fn retire_removed_actor_motion(&mut self, actor: EntityId) {
@@ -586,6 +588,29 @@ impl World {
         }
         source
     }
+    /// A fresh drive may share a player spell gesture only when the running
+    /// chain supplies no movement of its own. Keep the action cursor and its
+    /// completion token under server control even when a new key takes over.
+    pub fn active_slide_gesture(&self, actor: EntityId) -> Option<MotionToken> {
+        let owned = self.slide_gesture(actor)?;
+        (!owned.playback.cursor().completed).then_some(owned.playback.token)
+    }
+
+    // Observer snapshots can fall between the completion callback and
+    // the next authored transition. Keep projecting the accepted drive
+    // over this interval without admitting any more slide input.
+    pub(super) fn slide_gesture(&self, actor: EntityId) -> Option<&OwnedMotion> {
+        let owned = self.motions.get(&actor)?;
+        let motion = owned.playback.requested_chain().motion;
+        (owned.rootless_cast
+            && !owned.ending
+            && motion & 0x8000_0000 == 0
+            && motion != 0x4100_0003
+            && self.combatants.get(&actor)?.profile().player
+            && self.actors.get(&actor)?.body.accepted().epoch() == owned.epoch)
+            .then_some(owned)
+    }
+
     pub fn source_motion_token(&self, actor: EntityId) -> Option<MotionToken> {
         self.motions.get(&actor).map(|m| m.playback.token)
     }
@@ -622,7 +647,7 @@ impl World {
             let ready_released = owned.releases_locomotion();
             let unsupported_slide = player_cast
                 && !ready_released
-                && !owned.playback.chain().is_rootless()
+                && !owned.rootless_cast
                 && owned.playback.requested_chain().motion & 0x80000000 == 0
                 && owned.playback.requested_chain().motion != 0x41000003
                 && self.actors.get(id).is_some_and(|a| {
@@ -657,7 +682,7 @@ impl World {
             let actor = self.actors.get_mut(id).expect("checked motion actor");
             match result {
                 Ok(root) => {
-                    if ready_released || player_cast && owned.playback.chain().is_rootless() {
+                    if ready_released || player_cast && owned.rootless_cast {
                         actor.body.clear_motion_root();
                     } else {
                         actor
@@ -684,7 +709,7 @@ impl World {
                 Err(TimelineError::Capacity) => {
                     // Keep the program/cursor while output is full. Gravity and
                     // collision still run; no fabricated motion_done is emitted.
-                    if player_cast && owned.playback.chain().is_rootless() {
+                    if player_cast && owned.rootless_cast {
                         actor.body.clear_motion_root();
                     } else {
                         let _ = actor.body.apply_motion_root(RootFrame::default());

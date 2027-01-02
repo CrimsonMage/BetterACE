@@ -212,14 +212,8 @@ impl World {
             .stop_motion();
         self.motion_last
             .insert((actor, MotionDomain::Death), (owner, 2));
-        self.motions.insert(
-            actor,
-            motions::OwnedMotion {
-                playback,
-                epoch,
-                ending: false,
-            },
-        );
+        self.motions
+            .insert(actor, motions::OwnedMotion::new(playback, epoch, false));
         Ok(token)
     }
     pub(super) fn start_pending_death_motions(&mut self) {

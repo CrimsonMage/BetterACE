@@ -378,10 +378,14 @@ Retail client source `da50a013` (indexed packs 09 `ClientMagicSystem.cpp`
 82–91 and 08 `CommandInterpreter.cpp` 784–808) calls `MaybeStopCompletely`
 before casting, clearing manual commands and autorun. Pinned ACE
 `Player_Magic.cs` checks `IsJumping` for targeted and untargeted spells.
-BetterACE stops an existing run before choosing the cast animation and
-rejects manual translation and jumps during windup. Release rechecks
-walkable contact and pending jumps before payment. Authored cast turns and
-fresh manual heading changes remain available. See the authenticated
+BetterACE stops an existing run before choosing the cast animation.
+GDLE `SpellcastingManager.cpp:335–360` issues a stop at each gesture.
+`ClientEvents.cpp:3905–4045` accepts fresh movement. A player can take
+control during a turn or slide during a gesture with no authored motion.
+Fresh drives still use the accepted movement sequence, normal run rate
+and swept collision. They cannot complete the pending gesture. Jumping
+remains blocked. Release rechecks walkable contact and pending jumps
+before payment. See the authenticated
 `player_admission::magic_locomotion` cases and the independent
 `magic_motion::losing_contact_after_admission_prevents_release_and_payment`
 regression.

@@ -73,6 +73,14 @@ owner to consume those events. Player interactions remain paused. The
 `motions` integration tests check both roles and preservation of accepted hooks.
 Rootless player cast chains preserve authorized locomotion. World rejects
 grounded cast sliding that would combine nonzero root motion with manual input.
+For a rootless player gesture the accepted view carries the manual drive
+alongside the pending server action. A fresh slide is autonomous and
+keeps the action sequence. A stationary gesture remains server driven.
+Pinned GDLE `ClientEvents.cpp:4012–4045` applies manual movement to the
+interpreter.
+ACE `MovementData.cs:87–164` carries interpreted axes and commands together.
+The `locomotion` projection test checks starting and releasing a sidestep
+with a turn, plus exclusions for physical attacks and nonzero root motion.
 
 Mana reservations retain resource ownership while component/portal commits are
 pending. Only Mana can be reserved; health/stamina combat operations continue.

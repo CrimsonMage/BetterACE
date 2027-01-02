@@ -125,7 +125,15 @@ impl World {
             .and_then(|m| m.playback.chain().source_transition())
             .map(|transition| transition.after);
         let drive = body.locomotion_projection();
-        let manual_drive = owned.is_none_or(super::motions::OwnedMotion::releases_locomotion);
+        // GDLE ClientEvents.cpp:4012–4045 marks fresh manual input
+        // autonomous. Preserve the gesture's pending action stamp while
+        // projecting the slide and the matching key-up. A new gesture
+        // clears autonomy when its server stop takes ownership.
+        let manual_drive = owned.is_none_or(super::motions::OwnedMotion::releases_locomotion)
+            || drive.is_some()
+                && self.slide_gesture(entity).is_some_and(|gesture| {
+                    body.locomotion_autonomous() || gesture.playback.cursor().completed
+                });
         if manual_drive
             && let (Some(s), Some((style, _))) = (source, drive)
             && s.style != style

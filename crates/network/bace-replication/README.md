@@ -158,6 +158,18 @@ property counters are not copied. Source style/substate/Dead commands are fields
 of the movement state rather than fabricated action-list entries. Frozen retirement
 presentation preserves the real prior motion and velocity instead of inventing idle.
 
+For a player slide cast, a snapshot can already contain fresh input on the
+first appearance of a gesture. Project the server's Ready and gesture first.
+The next state can carry the player's autonomous rates while keeping the
+same gesture stamp. A caster that missed the first state can receive the
+gesture with the current counters. This preserves the control handoff without
+replaying manual movement or advancing the cast. See GDLE 353cbab5
+`Source/SpellcastingManager.cpp:335–360`, `ClientEvents.cpp:4012–4045`
+and `Animate.cpp:156–178`. The packet vectors in `tests/object_views.rs`
+follow ACE 47edade3 `Network/Motion/MovementData.cs:184–210`,
+`InterpretedMotionState.cs:127–158` and `MotionItem.cs:91–105`.
+The movement header and gesture command have independent autonomy flags.
+
 Target-query output uses the existing canonical EventSequencer and UI queue9.
 Clears/missing targets produce no packet and consume no sequence. The projector
 commits the event sequence only after the complete bounded packet batch encodes;

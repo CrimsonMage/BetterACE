@@ -151,7 +151,11 @@ impl Kernel {
                             command.manual_heading,
                         )
                         .map_err(physics_error)?;
-                    self.admit_player_translation(actor)?;
+                    if self.magic.busy(actor) && !self.magic.allows_player_slide(actor, &self.world)
+                    {
+                        return Err(E::Busy);
+                    }
+                    self.interrupt_attack_for_translation(actor)?;
                 }
                 let body = self.world.body_mut(actor).map_err(|_| E::NotBound)?;
                 body.submit_animated_axes(
@@ -242,7 +246,10 @@ impl Kernel {
                 self.world
                     .validate_vital_batch(&[change], None)
                     .map_err(|_| E::Busy)?;
-                self.admit_player_translation(actor)?;
+                if self.magic.busy(actor) {
+                    return Err(E::Busy);
+                }
+                self.interrupt_attack_for_translation(actor)?;
                 self.world
                     .body_mut(actor)
                     .map_err(|_| E::NotBound)?
@@ -274,12 +281,12 @@ impl Kernel {
         })
     }
     // Only validated manual translation can interrupt a swing. A stale
-    // packet cannot cancel combat or spend stamina. Preserve Ready/turn
-    // controls during a cast without admitting a new translation.
-    fn admit_player_translation(&mut self, actor: EntityId) -> Result<(), LocomotionRejection> {
-        if self.magic.busy(actor) {
-            return Err(LocomotionRejection::Busy);
-        }
+    // packet cannot cancel combat or spend stamina. Jump admission is
+    // independent of the manual movement allowed during a spell gesture.
+    fn interrupt_attack_for_translation(
+        &mut self,
+        actor: EntityId,
+    ) -> Result<(), LocomotionRejection> {
         if self
             .combat
             .interrupt_for_locomotion(&mut self.world, actor)

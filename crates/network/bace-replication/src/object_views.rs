@@ -36,7 +36,7 @@ impl ObjectProjection {
     /// from a client pose or the immutable initial-login blueprint.
     pub fn prepare_with_public_state(
         source: &ObjectDescription,
-        view: AcceptedObjectView,
+        mut view: AcceptedObjectView,
         previous: Option<&Self>,
         sequences: &mut Sequences,
         limits: ObjectCodecLimits,
@@ -55,11 +55,43 @@ impl ObjectProjection {
         {
             return Err(Error::InvalidProjection);
         }
-        let motion = view.motion.as_ref().map_err(|_| Error::InvalidProjection)?;
-        if motion.as_ref().is_some_and(|m| m.actions.len() > 64) {
-            return Err(Error::Limit);
-        }
         let mut counters = sequences.object_preview();
+        let mut action_sequences = Vec::new();
+        let mut coalesced_cast = false;
+        if let Some(motion) = view.motion.as_mut().map_err(|_| Error::InvalidProjection)? {
+            if motion.actions.len() > 64 {
+                return Err(Error::Limit);
+            }
+            let mut new_action = false;
+            for action in &motion.actions {
+                let prior = previous.and_then(|p| {
+                    p.action_sequences.iter().find(|(a, _)| {
+                        a.domain == action.domain
+                            && a.owner == action.owner
+                            && a.sequence == action.sequence
+                    })
+                });
+                let sequence = match prior {
+                    Some((_, sequence)) => *sequence,
+                    None => {
+                        new_action = true;
+                        counters.advance(K::Motion, 0).map_err(|_| Error::Limit)?
+                    }
+                };
+                action_sequences.push((*action, sequence));
+            }
+            if new_action && autonomous_cast(motion) {
+                // GDLE 353cbab5 SpellcastingManager.cpp:335–360 issues a
+                // server stop and gesture before handing back control. A
+                // snapshot may already include the subsequent slide. Publish
+                // the gesture once and retain this projected state for diffing
+                // so the next view can carry the autonomous movement.
+                validate_rates(motion)?;
+                cast_stop(motion);
+                coalesced_cast = true;
+            }
+        }
+        let motion = view.motion.as_ref().map_err(|_| Error::InvalidProjection)?;
         let position_changed = force
             || previous.is_some_and(|old| {
                 old.view.cell != view.cell
@@ -69,7 +101,8 @@ impl ObjectProjection {
                     || old.view.grounded != view.grounded
                     || old.view.epoch != view.epoch
             });
-        let mut motion_changed = previous.is_some_and(|old| old.view.motion != view.motion);
+        let mut motion_changed =
+            coalesced_cast || previous.is_some_and(|old| old.view.motion != view.motion);
         let state_changed = previous.is_some_and(|old| old.view.held != view.held);
         if let Some(old) = previous
             && view.epoch != old.view.epoch
@@ -95,28 +128,12 @@ impl ObjectProjection {
                 counters.advance(kind, 0).map_err(|_| Error::Limit)?;
             }
         }
-        let mut action_sequences = Vec::new();
-        if let Some(motion) = motion {
-            for action in &motion.actions {
-                let prior = previous.and_then(|p| {
-                    p.action_sequences.iter().find(|(a, _)| {
-                        a.domain == action.domain
-                            && a.owner == action.owner
-                            && a.sequence == action.sequence
-                    })
-                });
-                let sequence = match prior {
-                    Some((_, sequence)) => *sequence,
-                    None => counters.advance(K::Motion, 0).map_err(|_| Error::Limit)?,
-                };
-                action_sequences.push((*action, sequence));
-            }
-        }
         let movement = motion
             .as_ref()
             .map(|motion| project_motion(motion, &action_sequences))
             .transpose()?;
         if previous.is_none()
+            && !motion_changed
             && let Some(PhysicsMovement::Motion(old)) = &source.physics.options.movement
             && movement.as_ref() != Some(old)
         {
@@ -238,16 +255,36 @@ pub fn physics_sequences(s: &Sequences) -> PhysicsSequences {
         instance: s.current(K::ObjectInstance, 0),
     }
 }
-fn project_motion(
-    m: &AcceptedObjectMotion,
-    actions: &[(AcceptedMotionAction, u16)],
-) -> Result<MovementDescription, Error> {
+fn autonomous_cast(motion: &AcceptedObjectMotion) -> bool {
+    motion.autonomous
+        && motion.goal.is_none()
+        && !motion.actions.is_empty()
+        && motion
+            .actions
+            .iter()
+            .all(|a| a.domain == AcceptedMotionDomain::Casting)
+}
+fn cast_stop(motion: &mut AcceptedObjectMotion) {
+    motion.autonomous = false;
+    motion.forward_motion = 0x4100_0003;
+    motion.forward_rate = 1.;
+    motion.sidestep_rate = 0.;
+    motion.turn_rate = 0.;
+}
+fn validate_rates(m: &AcceptedObjectMotion) -> Result<(), Error> {
     if ![m.forward_rate, m.sidestep_rate, m.turn_rate]
         .into_iter()
         .all(f32::is_finite)
     {
         return Err(Error::InvalidProjection);
     }
+    Ok(())
+}
+fn project_motion(
+    m: &AcceptedObjectMotion,
+    actions: &[(AcceptedMotionAction, u16)],
+) -> Result<MovementDescription, Error> {
+    validate_rates(m)?;
     let body = if let Some(goal) = m.goal {
         match goal.goal {
             ServerMovementGoal::MoveToObject {
@@ -409,23 +446,54 @@ impl ObjectProjection {
         &self,
         limits: ObjectCodecLimits,
     ) -> Result<Option<ReplicationMessage>, Error> {
-        let p = &self.description.physics;
-        let s = p.sequences;
-        if let Some(PhysicsMovement::Motion(m)) = &p.options.movement {
-            return Ok(Some(message(
-                MotionUpdate {
-                    object_id: self.view.entity.0,
-                    instance_sequence: s.instance,
-                    movement_sequence: s.movement,
-                    server_control_sequence: s.server_control,
-                    autonomous: m.autonomous,
-                    motion_flags: m.motion_flags,
-                    current_style: m.current_style,
-                    body: m.body.clone(),
-                }
-                .encode(limits.max_motion_commands)?,
-            )));
-        }
-        Ok(None)
+        let Some(PhysicsMovement::Motion(m)) = &self.description.physics.options.movement else {
+            return Ok(None);
+        };
+        self.encode_motion(m.clone(), limits).map(Some)
+    }
+
+    /// A different observer may have advanced the shared projection from
+    /// gesture to slide before the caster consumed that server-control stamp.
+    /// The caller checks the stamp. Reuse the projected command numbers and
+    /// never echo the caster's own autonomous drive back as a server command.
+    pub fn missed_cast_stop_message(
+        &self,
+        limits: ObjectCodecLimits,
+    ) -> Result<Option<ReplicationMessage>, Error> {
+        let Some(motion) = self
+            .view
+            .motion
+            .as_ref()
+            .map_err(|_| Error::InvalidProjection)?
+            .as_ref()
+            .filter(|m| autonomous_cast(m))
+        else {
+            return Ok(None);
+        };
+        let mut stopped = motion.clone();
+        cast_stop(&mut stopped);
+        let movement = project_motion(&stopped, &self.action_sequences)?;
+        self.encode_motion(movement, limits).map(Some)
+    }
+
+    fn encode_motion(
+        &self,
+        m: MovementDescription,
+        limits: ObjectCodecLimits,
+    ) -> Result<ReplicationMessage, Error> {
+        let s = self.description.physics.sequences;
+        Ok(message(
+            MotionUpdate {
+                object_id: self.view.entity.0,
+                instance_sequence: s.instance,
+                movement_sequence: s.movement,
+                server_control_sequence: s.server_control,
+                autonomous: m.autonomous,
+                motion_flags: m.motion_flags,
+                current_style: m.current_style,
+                body: m.body,
+            }
+            .encode(limits.max_motion_commands)?,
+        ))
     }
 }

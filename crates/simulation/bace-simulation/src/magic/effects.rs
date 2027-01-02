@@ -92,7 +92,10 @@ impl Magic {
             // No active run or strafe may carry through release. Preserve
             // already swept slide distance for the normal displacement check.
             if body.has_manual_translation() {
-                body.stop_motion();
+                // A release can wait on resources while the gesture cursor
+                // remains installed. Show Ready instead of replaying the
+                // superseded casting substate on the caster.
+                body.stop_motion_to_ready();
             }
         }
         let observed_target = self.observed_target(attempt, world)?;

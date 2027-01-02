@@ -639,8 +639,8 @@ status = "source_boundary_identified; explicit_delta_sequence_qualification_in_p
 [[regressions]]
 id = "gdle-slide-cast-with-authoritative-locomotion"
 owners = ["bace-magic", "bace-motion", "bace-physics", "bace-world"]
-description = "Pinned GDLE ClientEvents.cpp MoveToState handling accepts movement while casting and performs a bounded transition toward a reported client pose. BetterACE must preserve legal casting movement without trusting that pose. For qualified rootless player cast programs, the server's existing validated locomotion may continue while the action cursor owns completion; arbitrary root displacement and movement input must not be summed. Root-bearing movement/casting combinations require full source-state composition and qualification. MotionTable action branches retain the substate cycle/modifiers; a zero-root action must not accidentally become a blanket movement lock."
-status = "all_20_human_component_gestures_rootless; chain_backed_slide_cancellation_and_missing_asset_regressions_pass; stock_client_reconciliation_unqualified"
+description = "Pinned GDLE ClientEvents.cpp MoveToState handling accepts movement while casting and performs a bounded transition toward a reported client pose. BetterACE must preserve legal casting movement without trusting that pose. Each gesture stops the previous drive. A fresh validated movement command can take over during a rootless player gesture while its server cursor owns completion. The server never adds arbitrary root displacement to this drive. Root-bearing movement/casting combinations require full source-state composition and qualification. MotionTable action branches retain the substate cycle/modifiers; a zero-root action must not accidentally become a blanket movement lock."
+status = "authenticated_slide_and_repeated_gesture_stop_tests_with_self_and_observer_F74C_fixtures"
 
 [[regressions]]
 id = "starter-gear-property-case"

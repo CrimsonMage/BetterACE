@@ -258,3 +258,117 @@ fn canonical_portal_flags_survive_immutable_initial_blueprint_without_repeating_
             .all(|m| u32::from_le_bytes(m.bytes[..4].try_into().unwrap()) != 0xf74b)
     );
 }
+
+fn slide() -> AcceptedObjectView {
+    let mut player = view();
+    let motion = player.motion.as_mut().unwrap().as_mut().unwrap();
+    motion.style = 0x8000_0049;
+    motion.autonomous = true;
+    motion.forward_motion = 0x4500_0005;
+    motion.forward_rate = -0.65;
+    motion.sidestep_rate = -1.;
+    motion.turn_rate = 1.5;
+    motion.actions[0] = AcceptedMotionAction {
+        domain: AcceptedMotionDomain::Casting,
+        owner: 10,
+        sequence: 1,
+        motion: 0x1300_0132,
+        speed: 2.,
+    };
+    player
+}
+
+// ACE 47edade3 Network/Motion/MovementData.cs:184–210,
+// InterpretedMotionState.cs:127–158, MotionItem.cs:91–105.
+// State masks 7 and 127 plus one command. GDLE 353cbab5
+// SpellcastingManager.cpp:163–170,335–360 starts the gesture at 2x.
+// The next state is autonomous, the continuing command is server-owned.
+const CAST_STOP: [u8; 40] = [
+    0x4c, 0xf7, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0x49, 0, 0x87, 0, 0, 0, 0x49, 0, 3,
+    0, 0, 0, 0x80, 0x3f, 0x32, 1, 2, 0, 0, 0, 0, 0x40,
+];
+const SLIDING: [u8; 52] = [
+    0x4c, 0xf7, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0, 1, 0, 1, 0, 0, 0, 0x49, 0, 0xff, 0, 0, 0, 0x49, 0, 5,
+    0, 15, 0, 13, 0, 0x66, 0x66, 0x26, 0xbf, 0, 0, 0x80, 0xbf, 0, 0, 0xc0, 0x3f, 0x32, 1, 2, 0, 0,
+    0, 0, 0x40,
+];
+
+#[test]
+fn first_cast_precedes_coalesced_slide_and_owner_can_recover_its_stop() {
+    for existing in [false, true] {
+        let mut counters = Sequences::new(10).unwrap();
+        let mut ready = view();
+        ready
+            .motion
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .actions
+            .clear();
+        let old = existing.then(|| {
+            ObjectProjection::prepare(&source(), ready, None, &mut counters, limits()).unwrap()
+        });
+        let first =
+            ObjectProjection::prepare(&source(), slide(), old.as_ref(), &mut counters, limits())
+                .unwrap();
+        assert_eq!(first.updates.len(), 1);
+        assert_eq!(first.updates[0].queue, 10);
+        assert_eq!(first.updates[0].bytes, CAST_STOP);
+        assert!(first.missed_cast_stop_message(limits()).unwrap().is_none());
+        let next =
+            ObjectProjection::prepare(&source(), slide(), Some(&first), &mut counters, limits())
+                .unwrap();
+        assert_eq!(next.updates.len(), 1);
+        assert_eq!(next.updates[0].bytes, SLIDING);
+        let mut missed = CAST_STOP;
+        missed[10] = 2; // current movement stamp, same server-control and action stamps
+        assert_eq!(
+            next.missed_cast_stop_message(limits())
+                .unwrap()
+                .unwrap()
+                .bytes,
+            missed
+        );
+        assert_eq!(
+            next.motion_message(limits()).unwrap().unwrap().bytes,
+            SLIDING
+        );
+        let repeated =
+            ObjectProjection::prepare(&source(), slide(), Some(&next), &mut counters, limits())
+                .unwrap();
+        assert!(repeated.updates.is_empty());
+        assert_eq!(counters.current(K::Motion, 0), 2);
+        assert_eq!(counters.current(K::ObjectServerControl, 0), 1);
+        let mut changed = slide();
+        changed.motion.as_mut().unwrap().as_mut().unwrap().actions[0].sequence += 1;
+        let second =
+            ObjectProjection::prepare(&source(), changed, Some(&repeated), &mut counters, limits())
+                .unwrap();
+        let mut expected = CAST_STOP;
+        expected[10] = 3;
+        expected[12] = 2;
+        expected[34] = 3;
+        assert_eq!(second.updates[0].bytes, expected);
+    }
+}
+
+#[test]
+fn only_cast_actions_can_claim_a_gesture_stop_and_failure_is_atomic() {
+    let mut counters = Sequences::new(10).unwrap();
+    let mut bad = slide();
+    bad.motion.as_mut().unwrap().as_mut().unwrap().turn_rate = f32::NAN;
+    assert!(ObjectProjection::prepare(&source(), bad, None, &mut counters, limits()).is_err());
+    let mut narrow = limits();
+    narrow.max_motion_commands = 0;
+    assert!(ObjectProjection::prepare(&source(), slide(), None, &mut counters, narrow).is_err());
+    assert_eq!(counters.current(K::Motion, 0), 1);
+    assert_eq!(counters.current(K::ObjectMovement, 0), 0);
+    assert_eq!(counters.current(K::ObjectServerControl, 0), 0);
+    let mut other = slide();
+    other.motion.as_mut().unwrap().as_mut().unwrap().actions[0].domain =
+        AcceptedMotionDomain::Physical;
+    let p = ObjectProjection::prepare(&source(), other, None, &mut counters, limits()).unwrap();
+    assert_eq!(p.motion_message(limits()).unwrap().unwrap().bytes[14], 1);
+    assert!(p.missed_cast_stop_message(limits()).unwrap().is_none());
+}

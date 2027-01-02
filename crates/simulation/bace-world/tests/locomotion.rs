@@ -7,6 +7,8 @@ use bace_physics::*;
 use bace_types::{CellId, EntityId};
 use bace_world::World;
 use std::sync::Arc;
+#[path = "locomotion/cast_slide.rs"]
+mod cast_slide;
 fn fixture(airborne: bool) -> (World, Arc<AnimatedLocomotion>) {
     let cell = CellId(0x100);
     let region = Arc::new(
