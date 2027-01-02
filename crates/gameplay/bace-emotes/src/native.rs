@@ -74,7 +74,12 @@ impl From<NpcFailure> for NativeError {
 pub struct NativeProgram {
     pub(crate) sets: Vec<Emote>,
     limits: NativeLimits,
-    generation_rotation: bool,
+    generation_timer: Option<GenerationTimer>,
+}
+#[derive(Clone, Copy, Debug)]
+enum GenerationTimer {
+    PairedStop,
+    DeferredChoice,
 }
 /// This port never grants success merely for emitting an effect. A mutable owner
 /// applies a change or returns Pending until its real/durable completion arrives.
@@ -156,11 +161,11 @@ impl NativeProgram {
                 }
             }
         }
-        let generation_rotation = Self::generation_rotation(&sets);
+        let generation_timer = Self::generation_timer(&sets);
         Ok(Self {
             sets,
             limits,
-            generation_rotation,
+            generation_timer,
         })
     }
     pub fn select(
@@ -314,43 +319,67 @@ impl NativeProgram {
     }
     // Classify once at preparation. An extra service or reward on any path
     // must stay under the normal durable owner, even after a long delay.
-    fn generation_rotation(sets: &[Emote]) -> bool {
-        let Some(branch) = sets
-            .iter()
-            .find(|s| s.category == 32)
-            .and_then(|s| s.quest.as_deref())
-            .filter(|name| !name.is_empty())
-        else {
-            return false;
+    fn generation_timer(sets: &[Emote]) -> Option<GenerationTimer> {
+        let mut generations = sets.iter().filter(|s| s.category == 9);
+        let generation = generations.next()?;
+        if generations.next().is_some()
+            || !sets.iter().any(|s| s.category == 32)
+            || !sets.iter().all(|s| matches!(s.category, 9 | 32))
+        {
+            return None;
+        }
+        let (jump, prefix) = generation.actions.split_last()?;
+        let branch = jump.message.as_deref().filter(|s| !s.is_empty())?;
+        if jump.r#type != 67 {
+            return None;
+        }
+        let timer = match prefix {
+            [] if jump.delay == 0. => GenerationTimer::PairedStop,
+            [motion, stops @ ..]
+                if motion.r#type == 5
+                    && !stops.is_empty()
+                    && stops
+                        .iter()
+                        .all(|stop| stop.r#type == 24 && stop.delay == 0.)
+                    && jump.delay > 0. =>
+            {
+                GenerationTimer::DeferredChoice
+            }
+            _ => return None,
         };
-        let mut generation = false;
-        for set in sets {
-            let jump = match (set.category, set.actions.as_slice()) {
-                (9, [jump]) => {
-                    generation = true;
-                    jump
-                }
-                (32, [start, stop, jump])
-                    if set.quest.as_deref() == Some(branch)
-                        && start.r#type == 23
-                        && start.delay == 0.
-                        && stop.r#type == 24
+        for set in sets.iter().filter(|s| s.category == 32) {
+            if set.quest.as_deref() != Some(branch) {
+                return None;
+            }
+            let start = match (timer, set.actions.as_slice()) {
+                (GenerationTimer::PairedStop, [start, stop, again])
+                    if stop.r#type == 24
                         && stop.delay > 0.
-                        && start.message == stop.message
-                        && start
-                            .message
-                            .as_deref()
-                            .is_some_and(|name| !name.is_empty()) =>
+                        && stop.message == start.message
+                        && again.r#type == 67
+                        && again.delay == 0.
+                        && again.message.as_deref() == Some(branch) =>
                 {
-                    jump
+                    start
                 }
-                _ => return false,
+                (GenerationTimer::DeferredChoice, [broadcast, start, delete])
+                    if broadcast.r#type == 16
+                        && broadcast.delay == 0.
+                        && delete.r#type == 77
+                        && delete.delay == 0. =>
+                {
+                    start
+                }
+                _ => return None,
             };
-            if jump.r#type != 67 || jump.delay != 0. || jump.message.as_deref() != Some(branch) {
-                return false;
+            if start.r#type != 23
+                || start.delay != 0.
+                || start.message.as_deref().is_none_or(str::is_empty)
+            {
+                return None;
             }
         }
-        generation
+        Some(timer)
     }
 
     pub fn set_count(&self) -> usize {
@@ -399,31 +428,38 @@ impl NativeEmoteManager {
             order: 0,
         }
     }
-    /// Recognize a targetless Generation -> GotoSet rotation paused between
-    /// StartEvent and its paired StopEvent. No side effects or VM mutation.
+    /// Stop only a targetless Generation timer after the owner approves
+    /// retirement and ends any active event. A delayed Goto after StopEvent
+    /// has no event to release and no selected continuation yet.
     /// ACE 47edade3 WorldObjects/Managers/EmoteManager.cs:396–401,1287–1295,1933.
-    pub fn pending_generation_event_stop(&self, context: NpcContext) -> Option<&str> {
+    pub fn finish_generation_timer(
+        &mut self,
+        context: NpcContext,
+        release: impl FnOnce(Option<&str>) -> bool,
+    ) {
         let [row] = self.work.as_slice() else {
-            return None;
+            return;
         };
         if context.target.is_some()
             || context != row.context
-            || row.action != 1
             || !self.pending.is_empty()
             || !self.detached.is_empty()
         {
-            return None;
+            return;
         }
-        if !self.program.generation_rotation {
-            return None;
+        let set = &self.program.sets[row.set];
+        let active = match (self.program.generation_timer, set.category) {
+            (Some(GenerationTimer::PairedStop), 32) if row.action == 1 => {
+                set.actions[1].message.as_deref()
+            }
+            (Some(GenerationTimer::DeferredChoice), 9) if row.action + 1 == set.actions.len() => {
+                None
+            }
+            _ => return,
+        };
+        if release(active) {
+            self.cancel();
         }
-        self.program
-            .sets
-            .get(row.set)?
-            .actions
-            .get(1)?
-            .message
-            .as_deref()
     }
 
     pub fn busy(&self) -> bool {

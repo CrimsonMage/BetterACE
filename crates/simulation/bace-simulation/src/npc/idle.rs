@@ -12,9 +12,16 @@ impl Npcs {
     /// DeleteSelf archives have a separate continuation owner and never enter
     /// this path, even after their last row has completed.
     pub(crate) fn can_retire_idle_source(&self, actor: EntityId) -> bool {
+        !self.durable_dirty.contains(&actor) && self.can_finish_event_timer(actor)
+    }
+
+    /// A fully acknowledged motion can still need a terminal checkpoint.
+    /// Ending its timer makes that checkpoint possible. Retirement must
+    /// independently wait for CommitIdle to clear durable_dirty.
+    pub(super) fn can_finish_event_timer(&self, actor: EntityId) -> bool {
         let references =
             |context: &NpcContext| context.source == actor || context.target == Some(actor);
-        !self.pending_participant(actor)
+        !self.has_pending_work(actor)
             && !self.archives.contains_key(&actor)
             && self.sources.get(&actor).is_none_or(|source| {
                 source.recovery_ready

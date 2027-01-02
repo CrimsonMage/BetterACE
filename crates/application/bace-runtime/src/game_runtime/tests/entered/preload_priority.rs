@@ -39,3 +39,41 @@ async fn demanded_academy_entry_and_permanent_preload_admit_approved_geometry() 
     .await;
     fixture.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "requires approved retail DATs and accepted world pack"]
+async fn holiday_preload_drains_before_the_delayed_raid() {
+    // Patches v0.9.295, WCID 80018. January 1, 2027 at 20:00 Eastern
+    // is inside the holiday generator window [1796360460, 1798865940].
+    // The regular fixture clock is January 15, outside this window.
+    let mut fixture = Box::pin(fixture_with_starting_weapon(
+        vec![],
+        0,
+        false,
+        false,
+        None,
+        None,
+        None,
+        4,
+        Some(FixturePreload {
+            landblock: 0xe74e,
+            unix_millis: 1_798_851_600_000,
+        }),
+        None,
+    ))
+    .await;
+    // WCID 73224, rows 151732–151741. Ensure the Generation source
+    // is active before draining the two regions.
+    poll_until(&mut fixture.runtime, &mut fixture.client, |runtime, _| {
+        runtime.npc_template_ready(0xe74e, 73224)
+    })
+    .await;
+    // The timer follows an initial five-second Motion and two StopEvent
+    // rows. Keep polling the runtime through that lead-in before shutdown.
+    let start = std::time::Instant::now();
+    poll_until(&mut fixture.runtime, &mut fixture.client, |_, _| {
+        start.elapsed() >= Duration::from_secs(13)
+    })
+    .await;
+    fixture.shutdown().await;
+}

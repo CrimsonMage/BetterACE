@@ -17,7 +17,7 @@ impl Npcs {
     /// During full shutdown finish the already-started event, without
     /// scheduling its next iteration or publishing a persistent checkpoint.
     /// The caller has temporarily removed this source from the VM map, so
-    /// can_retire_idle_source checks the *other* owners and references.
+    /// can_finish_event_timer checks the *other* owners and references.
     pub(super) fn finish_shutdown_rotation(&mut self, actor: EntityId, source: &mut Source) {
         let operation = source.active_operation;
         if operation & !SEQUENCE_MASK != OPERATION_PREFIX
@@ -34,12 +34,10 @@ impl Npcs {
             target: None,
             operation,
         };
-        if let Some(name) = source.manager.pending_generation_event_stop(context)
-            && self.can_retire_idle_source(actor)
-            && self.events.set(name, false).is_ok()
-        {
-            source.manager.cancel();
-        }
+        source.manager.finish_generation_timer(context, |event| {
+            self.can_finish_event_timer(actor)
+                && event.is_none_or(|name| self.events.set(name, false).is_ok())
+        });
     }
 
     pub(crate) fn monster_emote_invocation(

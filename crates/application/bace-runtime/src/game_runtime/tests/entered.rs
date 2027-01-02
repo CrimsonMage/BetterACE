@@ -173,10 +173,19 @@ pub(in crate::game_runtime) async fn fixture_with_region_preload(
         currency,
         entry_seed,
         sessions,
-        permanent_preload,
+        permanent_preload.map(|landblock| FixturePreload {
+            landblock,
+            unix_millis: DEFAULT_FIXTURE_TIME,
+        }),
         customize,
     ))
     .await
+}
+
+const DEFAULT_FIXTURE_TIME: u64 = 1_800_000_000_000;
+struct FixturePreload {
+    landblock: u16,
+    unix_millis: u64,
 }
 
 #[allow(clippy::too_many_arguments)] // Approved fixture supports an explicit startup preload.
@@ -189,7 +198,7 @@ async fn fixture_with_starting_weapon(
     currency: Option<u32>,
     entry_seed: Option<EntrySeed>,
     sessions: usize,
-    permanent_preload: Option<u16>,
+    permanent_preload: Option<FixturePreload>,
     customize: Option<fn(&mut bace_storage_codec::PlayerSaveV6)>,
 ) -> EnteredFixture {
     eprintln!(
@@ -415,7 +424,10 @@ async fn fixture_with_starting_weapon(
         ..Default::default()
     };
     config.world.preloading.enabled = permanent_preload.is_some();
-    if let Some(landblock) = permanent_preload {
+    let unix_millis = permanent_preload
+        .as_ref()
+        .map_or(DEFAULT_FIXTURE_TIME, |p| p.unix_millis);
+    if let Some(FixturePreload { landblock, .. }) = permanent_preload {
         config.world.preloading.entries = vec![bace_config::PreloadEntry {
             landblock: Some(landblock),
             enabled: true,
@@ -458,7 +470,7 @@ async fn fixture_with_starting_weapon(
                 work_per_poll: 64,
             }
         },
-        GameClock::from_pair(1_800_000_000_000, std::time::Instant::now()).unwrap(),
+        GameClock::from_pair(unix_millis, std::time::Instant::now()).unwrap(),
     )
     .unwrap_or_else(|(e, _)| panic!("{e}"));
     eprintln!("entry fixture: advancing startup");

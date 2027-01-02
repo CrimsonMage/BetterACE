@@ -616,6 +616,8 @@ fn shutdown_finishes_autonomous_event_rotation_without_waiting_for_its_timer() {
     kernel.tick = 54000;
     assert!(kernel.step_native_npcs().is_empty());
     assert!(!statue_started(&mut kernel));
+    kernel.npcs.retire_idle_source(MONSTER).unwrap();
+    kernel.npcs.discard_idle_sources().unwrap();
 }
 
 #[test]
@@ -625,4 +627,92 @@ fn shutdown_retains_delayed_event_work_with_a_give_continuation() {
     assert!(kernel.step_native_npcs().is_empty());
     assert!(statue_started(&mut kernel));
     assert!(!kernel.npcs.can_retire_idle_source(MONSTER));
+}
+
+// Patches v0.9.295 WCID 73224, rows 151732–151741. The initial
+// Motion is a journaled service. StopEvent and Goto are local VM steps.
+#[test]
+fn shutdown_defers_an_unselected_raid_and_preserves_the_motion_checkpoint() {
+    let mut kernel = emote_kernel();
+    add_combatant(&mut kernel, MONSTER, Vec3::new(9., 8., 0.4), false);
+    let action = |code, name: &str| EmoteAction {
+        r#type: code,
+        message: Some(name.into()),
+        ..Default::default()
+    };
+    register_monster_emotes(
+        &mut kernel,
+        vec![
+            Emote {
+                category: 9,
+                probability: 1.,
+                actions: vec![
+                    EmoteAction {
+                        r#type: 5,
+                        motion: Some(318767239),
+                        extent: 1.,
+                        delay: 5.,
+                        ..Default::default()
+                    },
+                    action(24, "Tufa"),
+                    action(24, "Yaraq"),
+                    EmoteAction {
+                        delay: 900.,
+                        ..action(67, "ChooseTown")
+                    },
+                ],
+                ..Default::default()
+            },
+            Emote {
+                category: 32,
+                probability: 1.,
+                quest: Some("ChooseTown".into()),
+                actions: vec![
+                    action(16, "A raid!"),
+                    action(23, "Tufa"),
+                    EmoteAction {
+                        r#type: 77,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        ],
+    );
+    kernel.npcs.queue_generation(MONSTER);
+    assert!(kernel.step_native_npcs().is_empty());
+    kernel.tick = 150;
+    assert!(kernel.step_native_npcs().is_empty());
+    let motion = kernel.take_npc_proposal().unwrap();
+    kernel.quiesce_regions().unwrap();
+    assert!(kernel.step_native_npcs().is_empty());
+    assert_eq!(kernel.npc_pending_service(motion.ticket), Some(&motion));
+    kernel
+        .complete_npc_service(
+            &motion,
+            bace_gameplay_api::NpcCompletion::Applied { post_delay: 0. },
+        )
+        .unwrap();
+    for _ in 0..2 {
+        kernel.tick += 1;
+        assert!(kernel.step_native_npcs().is_empty());
+    }
+    let snapshot = kernel
+        .npcs
+        .freeze_idle(MONSTER, motion.ticket, kernel.tick)
+        .unwrap();
+    assert!(snapshot.vm.work.is_empty());
+    kernel
+        .npcs
+        .release_idle(MONSTER, motion.ticket, kernel.tick)
+        .unwrap();
+    assert!(!kernel.npcs.can_retire_idle_source(MONSTER));
+    kernel.npcs.mark_checkpoint_complete(MONSTER);
+    assert!(kernel.npcs.can_retire_idle_source(MONSTER));
+    kernel.tick = 28000;
+    assert!(kernel.step_native_npcs().is_empty());
+    assert!(kernel.take_npc_proposal().is_none());
+    assert!(kernel.take_npc_notification().is_none());
+    kernel.npcs.retire_idle_source(MONSTER).unwrap();
+    kernel.npcs.discard_idle_sources().unwrap();
 }

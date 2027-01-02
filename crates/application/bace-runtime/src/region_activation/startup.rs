@@ -35,7 +35,24 @@ pub(crate) fn load_startup_world_index(
     if table_set.id != treasure_table_set_id {
         return Err("treasure table set identity mismatch".into());
     }
+    #[cfg(not(test))]
     bace_loot::ace_tables::install(table_set)?;
+    #[cfg(test)]
+    {
+        // Independent world fixtures share one process-wide treasure profile.
+        // Reuse only an identical record. Matching the numeric ID is insufficient.
+        static PROFILE: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
+        let installed = PROFILE
+            .get_or_init(|| {
+                bace_loot::ace_tables::install(table_set)?;
+                Ok(table_record.bytes().to_vec())
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        if installed.as_slice() != table_record.bytes() {
+            return Err("test worlds require different treasure profiles".into());
+        }
+    }
     let PackLookup::Record(classes) = generation
         .lookup(PackKey {
             namespace: 49,

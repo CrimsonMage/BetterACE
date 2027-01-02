@@ -498,7 +498,11 @@ impl Npcs {
     /// Queued source work does not lock ordinary owner mutations, but its
     /// participants must remain loaded until the durable obligation completes.
     pub(crate) fn pending_participant(&self, actor: EntityId) -> bool {
-        if self.durable_dirty.contains(&actor) || self.motion_returns.contains_key(&actor) {
+        self.durable_dirty.contains(&actor) || self.has_pending_work(actor)
+    }
+
+    fn has_pending_work(&self, actor: EntityId) -> bool {
+        if self.motion_returns.contains_key(&actor) {
             return true;
         }
         if self.source_inventory.contains_key(&actor)
