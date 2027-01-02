@@ -159,3 +159,184 @@ fn expiry_cannot_skip_dequip_or_destroy_an_active_device() {
         assert_eq!(k.inventory_item(SOURCE), Some(&source));
     }
 }
+
+// A timer is a request to recheck custody. It cannot spend a stale revision
+// or bypass either the inventory proposal or its world placement receipt.
+#[test]
+fn ground_expiry_refuses_stale_pickup_and_waits_for_exact_receipt() {
+    use bace_gameplay_api::InventoryRequest;
+    let mut k = fixture();
+    let physical = drop(&k, 1);
+    let operation = propose(
+        &mut k,
+        1,
+        InventoryRequest::Drop { item: SOURCE },
+        Some(physical),
+    );
+    commit(&mut k, &operation, 2);
+    let _ = k.take_stack_world_placement();
+    let revision = k.inventory_item(SOURCE).unwrap().revision;
+    let expire = |revision, unix_millis| InventoryCommandKind::ExpireGround {
+        root: SOURCE,
+        revision,
+        due_millis: 305000,
+        unix_millis,
+    };
+    assert!(
+        !InventoryCommand {
+            correlation: 7,
+            kind: expire(revision, 304999)
+        }
+        .valid_bounds()
+    );
+    assert_eq!(
+        attempt(&mut k, expire(revision - 1, 305000)).unwrap_err(),
+        Error::StaleSnapshot
+    );
+    let InventoryDecision::Expiring(ticket) = attempt(&mut k, expire(revision, 305000)).unwrap()
+    else {
+        panic!("expected ground reservation")
+    };
+    assert!(attempt(&mut k, expire(revision, 305000)).is_err());
+    assert!(
+        attempt(
+            &mut k,
+            InventoryCommandKind::Propose(Box::new(InventoryPreparedRequest {
+                context: context(3),
+                request: InventoryRequest::Move {
+                    item: SOURCE,
+                    container: EntityId(1),
+                    placement: 0
+                },
+                authority: authority(),
+                split: None,
+                drop: None,
+            }))
+        )
+        .is_err()
+    );
+    let operation = ticket.operation;
+    assert!(
+        attempt(
+            &mut k,
+            InventoryCommandKind::Commit(InventoryReceipt {
+                operation,
+                revisions: vec![(SOURCE, revision)]
+            })
+        )
+        .is_err()
+    );
+    assert!(k.world().contains_identity(SOURCE));
+    assert!(matches!(
+        attempt(&mut k, InventoryCommandKind::Reject { operation }),
+        Ok(InventoryDecision::Rejected { .. })
+    ));
+    assert_eq!(k.inventory_item(SOURCE).unwrap().revision, revision);
+    assert!(k.world().contains_identity(SOURCE));
+    let InventoryDecision::Expiring(ticket) = attempt(&mut k, expire(revision, 305100)).unwrap()
+    else {
+        panic!("expiry retry")
+    };
+    let receipt = InventoryReceipt {
+        operation: ticket.operation,
+        revisions: vec![(SOURCE, revision + 1)],
+    };
+    assert!(matches!(
+        attempt(&mut k, InventoryCommandKind::Commit(receipt.clone())),
+        Ok(InventoryDecision::Committed(_))
+    ));
+    assert!(k.inventory_item(SOURCE).is_none());
+    assert!(!k.world().contains_identity(SOURCE));
+    assert!(attempt(&mut k, InventoryCommandKind::Commit(receipt)).is_err());
+}
+
+#[test]
+fn dropped_pack_loses_private_open_state_but_a_real_open_view_defers_decay() {
+    let mut k = physical_fixture();
+    let bag = EntityId(0x80000021);
+    let mut pack = item(bag);
+    pack.is_container = true;
+    pack.pack_slot = true;
+    pack.stack = 1;
+    pack.maximum_stack = 1;
+    let mut container = *k.inventory_container(PLAYER.actor).unwrap();
+    container.id = bag;
+    k.register_inventory_item(pack).unwrap();
+    k.register_inventory_container(container).unwrap();
+    let physical = drop(&k, 1);
+    let operation = propose(
+        &mut k,
+        1,
+        bace_gameplay_api::InventoryRequest::Drop { item: bag },
+        Some(physical),
+    );
+    commit(&mut k, &operation, 2);
+    let container = k.inventory_container(bag).unwrap();
+    assert!(!container.open);
+    assert_eq!(container.root_owner, None);
+
+    let mut k = super::stacks::external_container();
+    let root = super::stacks::CHEST;
+    assert!(k.inventory_container(root).unwrap().open);
+    let revision = k.inventory_item(root).unwrap().revision;
+    assert_eq!(
+        attempt(
+            &mut k,
+            InventoryCommandKind::ExpireGround {
+                root,
+                revision,
+                due_millis: 100,
+                unix_millis: 100
+            }
+        )
+        .unwrap_err(),
+        Error::DurabilityPending
+    );
+    assert!(k.world().contains_identity(root));
+}
+
+#[test]
+fn timed_carried_pack_cannot_orphan_contents_and_can_retire_when_empty() {
+    for loaded in [true, false] {
+        let mut pack = item(SOURCE);
+        pack.stack = 1;
+        pack.maximum_stack = 1;
+        pack.pack_slot = true;
+        pack.is_container = true;
+        let mut k = entered(pack);
+        let mut container = *k.inventory_container(PLAYER.actor).unwrap();
+        container.id = SOURCE;
+        k.register_inventory_container(container).unwrap();
+        if loaded {
+            let mut child = item(FRESH);
+            child.place = ItemPlace::Contained {
+                container: SOURCE,
+                slot: 0,
+                equipped: 0,
+            };
+            k.register_inventory_item(child.clone()).unwrap();
+            assert_eq!(
+                attempt(&mut k, expire(PLAYER, 1, 160000)).unwrap_err(),
+                Error::InvalidState
+            );
+            assert_eq!(k.inventory_item(FRESH), Some(&child));
+            assert!(k.inventory_container(SOURCE).is_some());
+            continue;
+        }
+        let InventoryDecision::Expiring(ticket) =
+            attempt(&mut k, expire(PLAYER, 1, 160000)).unwrap()
+        else {
+            panic!("empty pack reservation")
+        };
+        let receipt = InventoryReceipt {
+            operation: ticket.operation,
+            revisions: vec![(SOURCE, 2)],
+        };
+        assert!(matches!(
+            attempt(&mut k, InventoryCommandKind::Commit(receipt)),
+            Ok(InventoryDecision::Committed(_))
+        ));
+        assert!(k.inventory_container(SOURCE).is_none());
+        assert!(k.inventory_item(SOURCE).is_none());
+    }
+}

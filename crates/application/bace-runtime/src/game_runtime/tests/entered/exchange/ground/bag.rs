@@ -638,3 +638,55 @@ async fn gift_recipient_wields_packed_wand_then_reenters_with_donor_online() {
 
 #[path = "bag/giving.rs"]
 mod giving;
+
+/// ACE WorldObject_Decay.IsDecayable and Landblock.RemoveWorldObjectInternal.
+/// Advance only the runtime UTC input. The players do not send a delete.
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn ground_expiry_retires_bag_and_contents_once_for_both_players() {
+    let (mut f, mut second, key, _, bag, coins) = Box::pin(loaded_bag()).await;
+    let start = f.client.messages.len();
+    let other = second.messages.len();
+    f.client
+        .send_message_on_queue(&f.runtime, f.key, 3, &action(3, A::DropItem, &[bag]));
+    poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, a, b| {
+        assert_eq!(r.inventory_failure(f.key), None);
+        placed(a, start, E::InventoryPutObjectIn3D, bag) && b.has_create(bag, other)
+    })
+    .await;
+    let before = saved(&f.runtime, bag).await;
+    assert!(matches!(before.placement, ItemPlacementV2::World(_)));
+    let due = crate::game_inventory::ground::deadline(bag, &before.entity.state).unwrap();
+    let now = f.runtime.clock.unix_millis + f.runtime.last_elapsed.as_millis() as u64;
+    assert!((270000..=300000).contains(&due.saturating_sub(now)));
+    let child = saved(&f.runtime, coins).await;
+    assert_child(&f.runtime, bag, coins).await;
+    assert!(!second.has_delete(bag, other));
+    f.runtime.clock.unix_millis = due;
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, a, b| {
+            a.has_delete(bag, start)
+                && b.has_delete(bag, other)
+                && r.world
+                    .as_ref()
+                    .is_some_and(|w| w.regions.world_item_source(EntityId(bag)).is_none())
+        }),
+    )
+    .await
+    .expect("both clients retire the expired world bag");
+    for row in [&before, &child] {
+        let after = saved(&f.runtime, row.entity.object_id).await;
+        assert_eq!(after.placement, ItemPlacementV2::Removed);
+        assert_eq!(
+            after.entity.mutation_revision,
+            row.entity.mutation_revision + 1
+        );
+    }
+    second.disconnect(&f.runtime, key);
+    poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, _, _| {
+        !r.sessions.contains_key(&key)
+    })
+    .await;
+    f.shutdown().await;
+}

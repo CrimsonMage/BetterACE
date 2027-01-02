@@ -22,6 +22,13 @@ pub struct InventoryCommand {
     pub kind: InventoryCommandKind,
 }
 pub enum InventoryCommandKind {
+    /// From the runtime's accepted placement only. No wire action constructs this.
+    ExpireGround {
+        root: EntityId,
+        revision: u64,
+        due_millis: u64,
+        unix_millis: u64,
+    },
     /// Trusted timer derived from the saved item at this exact revision.
     /// Server-only and independent of client action sequences.
     ExpireItem {
@@ -129,6 +136,8 @@ impl InventoryCommand {
         self.correlation != 0
             && match &self.kind {
                 InventoryCommandKind::Exchange(c) => c.bounded(),
+                InventoryCommandKind::ExpireGround { root, revision, due_millis, unix_millis } =>
+                    (0x8000_0000..=0xffff_fffe).contains(&root.0) && *revision != 0 && due_millis <= unix_millis,
                 InventoryCommandKind::ExpireItem {
                     binding, item, revision, ..
                 } | InventoryCommandKind::WriteItem {

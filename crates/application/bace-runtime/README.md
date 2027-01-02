@@ -17,7 +17,7 @@ for store in journal sqlite; do
     authenticated_dwelling_purchase_rent_and_renewal two_players_gift_and_trade \
     bound_book_rejects_direct_pages_and_writes native_blank_book_and_inscription \
     entered_age_and_birth player_commands_over_udp remove_spell_c2s_over_udp \
-    timed_item_reappraisal_over_udp equipped_lifespan_expires_wand \
+    ground_expiry_retires_bag timed_item_reappraisal_over_udp equipped_lifespan_expires_wand \
     craft_creator_and_activation_follow_ace_result_rules \
     salvage holtburg_gambler_chest --ignored --test-threads=1 || exit 1
 done

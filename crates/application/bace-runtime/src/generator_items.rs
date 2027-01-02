@@ -211,6 +211,7 @@ pub fn prepare_inventory_item(
     // Keep intrinsic-quality protection, but quantity and accepted placement
     // do not distinguish otherwise compatible stacks.
     let mut stack_identity = template.clone();
+    crate::game_inventory::ground::clear(&mut stack_identity);
     stack_identity.class_name = "stack_identity".into();
     stack_identity.last_modified = None;
     stack_identity.properties.authoring_metadata = None;

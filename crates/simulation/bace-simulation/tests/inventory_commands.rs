@@ -548,6 +548,11 @@ fn live_drop_inspection_animation_and_stop_gate_exact_durable_adoption() {
 }
 
 fn physical_fixture() -> Kernel {
+    physical_fixture_with_world_item(None)
+}
+fn physical_fixture_with_world_item(
+    placed: Option<(EntityId, bace_physics::GeometrySpawn)>,
+) -> Kernel {
     let source = fixture();
     let mut world = World::default();
     world
@@ -584,6 +589,11 @@ fn physical_fixture() -> Kernel {
             body,
         })
         .unwrap();
+    if let Some((id, spawn)) = placed {
+        let cell = CellId(spawn.cell);
+        let body = world.prepare_geometry_body(spawn).unwrap();
+        world.insert(Actor { id, cell, body }).unwrap();
+    }
     let mut k = Kernel::with_gameplay_limits(world, 32, 2, 64).unwrap();
     k.register_character(
         CharacterBinding {

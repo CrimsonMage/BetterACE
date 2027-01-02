@@ -2,6 +2,7 @@
 mod corpse_decay;
 mod equipment;
 mod exchange;
+mod ground;
 mod live;
 mod requirements;
 mod writing;
@@ -32,6 +33,7 @@ enum ProposalScope<'a> {
     Constructed,
 }
 pub(super) struct InventoryCommands {
+    ground: BTreeMap<u64, EntityId>,
     writing: std::collections::BTreeSet<u64>,
     trades: bace_economy::trading::Trades,
     exchange_holds: BTreeMap<u64, exchange::Hold>,
@@ -55,6 +57,7 @@ impl InventoryCommands {
         self.pending.contains_key(&operation)
             || self.exchange_holds.contains_key(&operation)
             || self.handin_equipment.contains_key(&operation)
+            || self.ground.contains_key(&operation)
             || self.writing.contains(&operation)
     }
     pub(super) fn new(capacity: usize) -> Self {
@@ -63,6 +66,7 @@ impl InventoryCommands {
             exchange_holds: BTreeMap::new(),
             handin_equipment: BTreeMap::new(),
             gift_approaches: VecDeque::new(),
+            ground: Default::default(),
             writing: Default::default(),
             pending: BTreeMap::new(),
             equipment: BTreeMap::new(),
@@ -101,6 +105,7 @@ impl Kernel {
                 .gift_approaches
                 .iter()
                 .any(|g| g.pending())
+            || !self.inventory_commands.ground.is_empty()
             || !self.inventory_commands.writing.is_empty()
             || !self.inventory_commands.live.is_empty()
             || !self.inventory_commands.equipment_stances.is_empty()
@@ -142,6 +147,9 @@ impl Kernel {
         command: InventoryCommandKind,
     ) -> Result<InventoryDecision, E> {
         match command {
+            InventoryCommandKind::ExpireGround { root, revision, .. } => {
+                self.reserve_ground_expiry(root, revision)
+            }
             InventoryCommandKind::ExpireItem {
                 binding,
                 item,
@@ -234,6 +242,9 @@ impl Kernel {
                 .prepare_inventory_operation(*request)
                 .map(|p| InventoryDecision::Proposed(Box::new(p))),
             InventoryCommandKind::Commit(receipt) => {
+                if let Some(&root) = self.inventory_commands.ground.get(&receipt.operation) {
+                    return self.commit_ground_expiry(root, &receipt);
+                }
                 if self.inventory_commands.writing.contains(&receipt.operation) {
                     let ticket = self.confirm_inventory_committed_inner(&receipt)?;
                     self.inventory_commands.writing.remove(&receipt.operation);
@@ -323,6 +334,11 @@ impl Kernel {
                 Ok(InventoryDecision::Committed(ticket))
             }
             InventoryCommandKind::Reject { operation } => {
+                if self.inventory_commands.ground.contains_key(&operation) {
+                    self.reject_inventory_inner(operation)?;
+                    self.inventory_commands.ground.remove(&operation);
+                    return Ok(InventoryDecision::Rejected { operation });
+                }
                 if self.inventory_commands.writing.contains(&operation) {
                     self.reject_inventory_inner(operation)?;
                     self.inventory_commands.writing.remove(&operation);

@@ -895,8 +895,9 @@ the inventory command lane. The owner rechecks the live character binding
 and placement. A spent stack and its reindexed neighbors wait for one exact
 receipt. The equipment transaction removes a worn stack and its effects in
 one receipt, even with a full pack. Other gear remains reserved until commit
-or rejection. Busy items and active devices retain their holds. Containers and generic
-world-item expiry remain outside this path.
+or rejection. Busy items and active devices retain their holds. Carried bags
+must be empty. The [ground transaction](../../../docs/ground-items.md#ground-decay)
+reserves a dropped tree against pickup and region unload before retirement.
 
 See `tests/inventory_commands/lifespan.rs` for stale proposals, rejection,
 retries and slot changes. The full-pack test in

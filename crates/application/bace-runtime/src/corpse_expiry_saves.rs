@@ -192,6 +192,10 @@ pub fn freeze_corpse_expiry(
             .find(|i| i.entity.object_id == *id)
             .ok_or("spill source missing")?;
         crate::game_inventory::set(&mut source.entity.state.properties.ints, 65, 101);
+        crate::game_inventory::ground::drop_at_seconds(
+            &mut source.entity.state,
+            input.unix_seconds,
+        )?;
     }
     let freeze = InventoryFreezeInput {
         operation_id: &id,

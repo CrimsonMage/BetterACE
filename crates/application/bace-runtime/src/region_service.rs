@@ -2,6 +2,7 @@
 //! simulation. Failed/uncertain work retains immutable inputs and exact fences.
 mod clock;
 mod cold;
+mod decay;
 mod dwelling;
 mod equipment;
 mod npc_sources;

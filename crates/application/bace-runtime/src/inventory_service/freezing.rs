@@ -90,6 +90,20 @@ pub(crate) fn freeze_participant(
         // rows are the accepted storage view. Do not replace either quantity
         // with the proposal's claim before comparing them. A fresh split has
         // a separately prepared template carrying its exact credited quantity.
+        use bace_inventory::ItemPlace;
+        let from_world = change
+            .before
+            .as_ref()
+            .is_some_and(|b| b.place == ItemPlace::World);
+        match (from_world, change.after.place) {
+            (false, ItemPlace::World) => {
+                crate::game_inventory::ground::drop_at(&mut source.entity.state, unix)?;
+            }
+            (true, ItemPlace::Contained { .. }) => {
+                crate::game_inventory::ground::pickup(&mut source.entity.state);
+            }
+            _ => {}
+        }
         let units = source
             .entity
             .state

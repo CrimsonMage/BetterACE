@@ -223,3 +223,18 @@ async fn unload_acknowledges_only_after_all_batches_and_retries_exact_uncertain_
     drop(worker.handle);
     worker.task.await.unwrap();
 }
+
+#[test]
+fn unload_keeps_original_drop_clock_in_the_restorable_world_row() {
+    use crate::game_inventory::ground;
+    let id = 0x80000001;
+    let (item, mut source) = source(id);
+    ground::drop_at(&mut source.item.entity.state, 100_000).unwrap();
+    let pending = freeze_region_unload(9, &ticket(vec![item]), &[source]).unwrap();
+    let snapshot = &pending.batches[0].operation().snapshots[0];
+    let saved = bace_storage_codec::ItemSaveV5::decode_or_migrate(&snapshot.bytes, None).unwrap();
+    assert_eq!(saved.entity.object_id, id);
+    assert_eq!(saved.entity.mutation_revision, 2);
+    assert!(matches!(saved.placement, ItemPlacementV2::World(_)));
+    assert_eq!(ground::deadline(id, &saved.entity.state), Some(400_000));
+}

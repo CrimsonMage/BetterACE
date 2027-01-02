@@ -295,6 +295,15 @@ fn no_corpse_world_root_and_player_checkpoint_share_one_operation() {
         .unwrap();
     let saved = ItemSaveV5::decode(&saved.bytes).unwrap();
     assert_eq!(saved.source_destination, Some(8));
+    assert!(
+        saved
+            .entity
+            .state
+            .properties
+            .int64s
+            .iter()
+            .any(|p| p.id == 0xff01 && p.value == 100000)
+    );
     assert_eq!(saved.placement, ItemPlacementV2::World(position()));
     assert_eq!(
         saved
@@ -744,6 +753,15 @@ fn monster_corpse_expiry_keeps_schema_and_metadata_while_tombstoning_all_content
     assert_eq!(
         saved.placement,
         ItemPlacementV2::World(poses[&ITEM.0].clone())
+    );
+    assert!(
+        saved
+            .entity
+            .state
+            .properties
+            .int64s
+            .iter()
+            .any(|p| p.id == 0xff01 && p.value == 4600000)
     );
     assert_eq!(
         saved

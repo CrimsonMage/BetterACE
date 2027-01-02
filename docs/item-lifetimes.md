@@ -40,12 +40,11 @@ Session changes and stale revisions invalidate the request.
 
 ## Scope and tests
 
-This covers online player inventory, including eligible items inside carried
-packs. Expiry of containers and automatic retirement of ordinary dropped items
-or items left in world storage remain unsupported. The [ground decay rules](../crates/gameplay/bace-inventory/src/lifespan.rs)
-model ACE `WorldObject_Decay.cs` for future world removal. They distinguish
-the five-minute default, -1 for never, active generators and open containers.
-Corpse decay has its own lifecycle.
+Online inventory includes eligible items inside carried packs. An expired
+carried pack waits until empty to avoid losing its contents. A dropped bag
+and its contents instead retire together under the [ground decay rules](ground-items.md#ground-decay).
+Items left in housing storage and mounted items have no automatic retirement
+yet. Corpse decay has its own lifecycle.
 
 Run the focused checks without client assets.
 

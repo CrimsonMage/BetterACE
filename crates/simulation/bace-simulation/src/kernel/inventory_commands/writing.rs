@@ -130,9 +130,7 @@ impl Kernel {
                 if current.revision != revision {
                     return Err(E::StaleSnapshot);
                 }
-                if current.is_container {
-                    return Err(E::InvalidState);
-                }
+                // propose_take rejects nonempty containers, preserving every child.
                 bace_inventory::propose_take(actor, item, current.stack, view)?
             }
         };

@@ -146,5 +146,6 @@ seconds before the spent check. `AppraiseInfo.cs` derives Int268 when examining
 the item. Neither Int268 nor Int363 supplies a separate countdown.
 
 `tests/lifespan.rs` covers timestamps, missing values, rounding and the
-separate `WorldObject_Decay.cs` policy for Float44. The ground rot helper is
-reference policy only. Generic dropped-item removal is still unsupported.
+separate `WorldObject_Decay.cs` policy for Float44. The [ground retirement path](../../../docs/ground-items.md#ground-decay)
+applies that policy to saved drops. Simulation reserves the tree and runtime
+waits for the exact placement receipt.

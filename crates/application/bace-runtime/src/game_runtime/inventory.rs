@@ -4,6 +4,7 @@ mod access;
 mod books;
 mod carried;
 mod cold;
+mod decay;
 mod edits;
 mod equipment;
 mod equipment_output;
@@ -154,6 +155,7 @@ impl InventoryLane {
 
 pub(super) struct InventoryRuntime {
     popups: BTreeMap<(Duration, u64), popups::Popup>,
+    decay: decay::GroundDecay,
     edit: Option<Box<edits::ItemEdit>>,
     exchange: exchange::Runtime,
     world: InventoryLane,
@@ -171,6 +173,7 @@ impl InventoryRuntime {
             world: InventoryLane::default(),
             popups: BTreeMap::new(),
             exchange: Default::default(),
+            decay: Default::default(),
             edit: None,
             equipment_lanes: Default::default(),
             equipment_queue: VecDeque::new(),
@@ -194,6 +197,7 @@ impl InventoryRuntime {
         self.carried.has_pending()
             || !self.popups.is_empty()
             || self.exchange.active()
+            || self.decay.active()
             || self.edit.is_some()
             || !self.equipment_queue.is_empty()
             || self.unexpected.is_some()
@@ -597,6 +601,7 @@ impl GameRuntime {
             .and(equipment)
             .and(self.poll_exchange())
             .and(self.poll_item_edits(unix))
+            .and(self.poll_ground_decay(unix))
     }
 
     fn poll_equipment_lanes(&mut self) -> Result<(), String> {

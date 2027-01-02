@@ -1,6 +1,7 @@
 //! Freeze already-authorized inventory proposals without losing item metadata.
 //! Physical drop poses are admitted by the world owner, never decoded from client input.
 mod cold;
+pub(crate) mod ground;
 mod totals;
 pub(crate) use totals::carried_totals;
 mod construction;

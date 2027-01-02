@@ -69,3 +69,36 @@ cargo test -p bace-runtime --lib two_players_wield_ground_training -- --ignored
 cargo test -p bace-runtime --lib pickup_before_first_visibility_read
 cargo test -p bace-simulation --lib inventory::generated
 ```
+
+## Ground decay
+
+[WorldObject_Decay.cs](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects/WorldObject_Decay.cs)
+sets a five-minute default for dynamic objects on the ground. A zero Float44
+means immediate decay, and -1 means never rot. An item with Int267 instead
+uses its original creation time and absolute lifespan. On pickup,
+[Landblock.RemoveWorldObjectInternal](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Entity/Landblock.cs#L970-L974)
+clears a non-sentinel rot timer.
+
+BetterACE records the start of a drop in private Int64 property 0xFF01,
+UTC milliseconds in the existing versioned item save. It applies to player
+drops, split stacks, NoCorpse drops and spilled corpse contents. The timer
+survives unloading and restart. Unlike ACE's first heartbeat initialization,
+time starts when the placement is frozen. A successful pickup clears the
+timestamp. Older unstamped objects without a lifespan have no inferred
+drop time. Static objects, active generator links, reconstructed creatures
+and corpse roots use separate ownership rules.
+
+The runtime checks up to 128 of the region cache's 4,096 entries per pass
+at intervals of at least 50 ms. Removal waits for a resident region and can
+be delayed by other work. Simulation checks the revision and custody again
+and reserves a single tree, up to 1,024 items. Loose objects require no
+inventory scan. A dropped bag loses the previous owner's private open state.
+A real open view, competing pickup or unloading region defers retirement.
+The runtime keeps the same world epoch and operation ID through uncertain
+writes. Only a durable receipt releases the items and queues public removal.
+
+Run `cargo test -p bace-simulation --test inventory_commands` for contention,
+rollback and stale receipts. The opt-in `ground_expiry_retires_bag` replay
+uses two authenticated sessions and advances the injected clock. It checks
+that the bag and its 100 Pyreals each advance one revision into a removed
+placement and both players lose the ground object.

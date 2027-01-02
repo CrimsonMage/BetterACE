@@ -60,6 +60,12 @@ async fn pose(runtime: &GameRuntime, item: u32, template: u32) -> bace_content::
     }
 }
 
+async fn deadline(runtime: &GameRuntime, item: u32) -> Option<u64> {
+    let row = runtime.bootstrap.store.load(item).await.unwrap().unwrap();
+    let saved = ItemSaveV5::decode_or_migrate(&row.bytes, None).unwrap();
+    crate::game_inventory::ground::deadline(item, &saved.entity.state)
+}
+
 #[tokio::test]
 #[ignore = "requires approved DATs and accepted full native pack"]
 async fn two_players_observe_drop_pickup_and_late_entry() {
@@ -105,6 +111,7 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
     .await
     .expect("dropper receives move-to-world");
     let pos = pose(&f.runtime, item, 273).await;
+    let first_due = deadline(&f.runtime, item).await.unwrap();
     assert!(
         !f.runtime
             .players
@@ -161,6 +168,7 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
         "picker already knows visible root"
     );
     assert_stack(&f.runtime, item, other.0, 100).await;
+    assert_eq!(deadline(&f.runtime, item).await, None);
     let ready_at = std::time::Instant::now() + Duration::from_secs(2);
     poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |_, _, _| {
         std::time::Instant::now() >= ready_at
@@ -190,6 +198,7 @@ async fn two_players_observe_drop_pickup_and_late_entry() {
     .await
     .expect("nearby observer sees new drop");
     assert!(!second.has_create(item, b), "second dropper retains item");
+    assert!(deadline(&f.runtime, item).await.unwrap() > first_due);
     assert_create(&f.client, a, item, &pose(&f.runtime, item, 273).await);
     poll_until_pair(&mut f.runtime, &mut f.client, &mut second, |r, _, _| {
         r.visibility

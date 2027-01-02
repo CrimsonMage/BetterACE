@@ -6,7 +6,7 @@ use bace_gameplay_api::{InventoryRejection as Error, InventoryRequest as Request
 use bace_simulation::{InventoryInspection, InventoryLivePrepared};
 
 const ACTOR: EntityId = EntityId(1);
-const CHEST: EntityId = EntityId(0x8000_0020);
+pub(super) const CHEST: EntityId = EntityId(0x8000_0020);
 const EXTERNAL: EntityId = EntityId(0x8000_0021);
 
 fn enqueue(k: &mut Kernel, correlation: u64, kind: InventoryCommandKind) {
@@ -72,10 +72,15 @@ fn live(evidence: InventoryInspection, fresh: Option<EntityId>) -> InventoryComm
     }))
 }
 
-fn external_container() -> Kernel {
-    let mut k = physical_fixture();
+pub(super) fn external_container() -> Kernel {
+    // This fixture exercises an explicitly opened chest. A dropped backpack
+    // no longer inherits its previous owner's private inventory view.
+    let mut physical = drop(&fixture(), 1);
+    physical.spawn.position = Vec3::new(0., 4., 0.);
+    let mut k = physical_fixture_with_world_item(Some((CHEST, physical.spawn)));
     let mut chest = item(CHEST);
     chest.template = 501;
+    chest.place = ItemPlace::World;
     chest.is_container = true;
     chest.pack_slot = true;
     chest.stack = 1;
@@ -83,12 +88,9 @@ fn external_container() -> Kernel {
     k.register_inventory_item(chest).unwrap();
     let mut container = *k.inventory_container(ACTOR).unwrap();
     container.id = CHEST;
+    container.root_owner = None;
+    container.open = true;
     k.register_inventory_container(container).unwrap();
-    let mut physical = drop(&k, 1);
-    physical.spawn.position = Vec3::new(0., 4., 0.);
-    let operation = propose(&mut k, 1, Request::Drop { item: CHEST }, Some(physical));
-    commit(&mut k, &operation, 2);
-    k.take_stack_world_placement().unwrap();
     let mut external = item(EXTERNAL);
     external.place = ItemPlace::Contained {
         container: CHEST,

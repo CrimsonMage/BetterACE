@@ -221,8 +221,12 @@ pub fn freeze_player_death(input: PlayerDeathFreezeInput<'_>) -> Result<FrozenPl
                     6,
                     ticket.actor.0,
                 );
-                row.bytes = saved.encode().map_err(|e| e.to_string())?;
             }
+            crate::game_inventory::ground::drop_at_seconds(
+                &mut saved.entity.state,
+                input.unix_seconds,
+            )?;
+            row.bytes = saved.encode().map_err(|e| e.to_string())?;
         }
         let mut revisions: Vec<_> = ticket
             .inventory

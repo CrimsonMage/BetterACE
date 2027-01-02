@@ -20,6 +20,10 @@ impl GameRuntime {
             let Ok(outcome) = self.simulation.inventory_outcomes().try_recv() else {
                 break;
             };
+            if self.inventory.decay.accepts(&outcome) {
+                self.inventory.decay.receive(outcome);
+                continue;
+            }
             if let Some(w) = self.inventory.edit.as_mut()
                 && w.accepts(&outcome)
             {

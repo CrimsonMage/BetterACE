@@ -753,6 +753,11 @@ impl Inventory {
         }
         for (id, revision, owner) in container_owners {
             if let Some(container) = self.containers.get_mut(&id) {
+                // A carried pack is accessible to its owner. After a drop it
+                // has no world viewer. Do not inherit a permanent open hold.
+                if container.root_owner.is_some() != owner.is_some() {
+                    container.open = owner.is_some();
+                }
                 container.root_owner = owner;
                 container.revision = revision;
             }
