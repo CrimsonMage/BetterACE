@@ -6,7 +6,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 
 | Work | Status | Owner or next check |
 |---|---|---|
-| Player physics | Focused tests | [Physics checks](player-physics.md) cover 240 DAT jump releases, landing, falls, steep slopes, off-axis turns, shorelines and the Academy under ocean terrain. Live client timing remains unverified. |
+| Player physics | Focused tests | [Physics checks](player-physics.md) cover 240 DAT jump releases, landing, falls, steep slopes, off-axis turns, shorelines and the Academy under ocean terrain. Retail with Decal crossed five Academy cells. In five trials the spell completed, the server blocked a mid-cast sidestep and the next standing jump launched vertically. Longer stalls and compound movement remain open. |
 | Melee, Missile and Magic Defense | Formula and simulation tests passed | [Extreme skill and equipment bonuses](combat-probabilities.md#defense-at-the-skill-storage-boundary) still allow hits. Explicit immunities and item resistance have separate rules. |
 | Ordinary chest view, loot and reset | Simulation tests passed | [Generation, exclusivity, quest timers and relock](chests-and-lockpicks.md). Checked 146 quest chest templates. Partial transfers and custom quest scripts remain unsupported. |
 | Lockpick skill and consumption | Focused tests passed | Charge, proficiency and failed roll rollback |
@@ -23,7 +23,7 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Linked activation, door and item emotes | Partial | [Instance checks, door observers and owner messages](interaction-emotes.md). [Compound responses](compound-emotes.md) include activation cooldown, script priority and private Talk. |
 | Portal Use and Portal triggers | Verified in UDP | [Denial, ordering and saved destination](portal-emotes.md). Crash replay between traversal and callback remains open. |
 | Idle and birth emotes | Simulation fixtures | Heartbeat interval, motion, combat exclusion, recovery and fresh creatures including scripts supplied in the spawn batch. [Generated world items](emote-behavior-audit.md) now include the Arena 2 portal broadcast. Ordinary static placements and failed roots stay silent. Live playback remains open. |
-| NPC animation lifecycle | Focused tests passed | In-flight cancellation during region dormancy, separate Ready callback, player interaction ownership and actor retirement. |
+| NPC animation lifecycle | Focused tests passed | In-flight cancellation during region dormancy, separate Ready callback, player interaction ownership and actor retirement. January 1 and 15 preload tests cover shutdown during the delayed raid choice and the repeating event timer. A separate DeleteSelf test retains the archive until the final checkpoint. |
 | Attack, Death and KillTaunt | Simulation fixtures | [Actor and target lifetime checks](emote-category-matrix.md#death-and-attack-cue-safety). Delayed branches still require available services. |
 | Crowded generator spawns | Simulation tests | [ACE radial search](world-object-data-audit.md#crowded-spawns) for generated creatures and ground items. Verified published positions, invalid origins and wall rejection. |
 | Generated creature retirement | Verified in UDP | [Delayed Death message and source release](emote-behavior-audit.md#generated-creature-retirement), ordinary corpse placement, a contended placement retry and looting followed by combat and logout. Static respawn and recovery of interrupted scripts remain open. |

@@ -44,7 +44,7 @@ at 48 release phases each. At run rate 1.5 the prior forward speed varied
 from 4 to 8 m/s. The reference and all corrected samples give 6 m/s.
 Use `cargo test -p bace-runtime --test indoors_settle -- --include-ignored`
 with the approved DAT directory. This is a server trace comparison.
-Live retail playback remains unverified.
+The live sample below covers a subset of those inputs.
 
 ## Water and ground contact
 
@@ -127,4 +127,59 @@ The summed quanta reach 0.700 seconds immediately after the stall and
 0.758333 seconds after the next two frames. With a 2.1 second stall the
 client clock discards the gap. These are local clock observations.
 They do not grant additional server movement time. Live retail
-reconciliation during stalls and spell release remains unverified.
+reconciliation during long stalls remains unverified.
+
+## Precision and playback
+
+Indexed retail `CMotionInterp.cpp:242–296` and
+`CPhysicsObj.cpp:561–624,1994–2070` show floating-point stack temporaries
+and separate vector stores. Vitaeum widens selected operations, including
+`primitive_step.rs:70–77`, `retail_polygon.rs:6–13` and
+`live_movement/local_position_manager_math.rs:32–35`. Binary64 intermediates
+alone do not establish x87 equivalence. The decompilation also cannot tell
+us the active precision control setting at every call site.
+
+A local numerical comparison modeled intermediates with a 64-bit
+significand and binary32 stores. For unburdened skills 1 through 800,
+charges 1 through 100 percent, initial clearance 0.005 m, horizontal
+speeds 0 and 4 m/s and 30 steps per second, the first flat-floor crossing
+tick agreed in all 160,000 cases. Maximum sampled height difference was
+below 0.000003 m. This comparison excludes contact boundaries on irregular
+surfaces and cannot establish bitwise equivalence to the client.
+
+In a local retail session with Decal, a rejected sidestep during a cast
+left 17 ticks of lateral motion during each of two standing charges.
+At 2.275 m/s this moved the server body 1.289 m before release. Both
+repeats after the standing flag fix had zero lateral displacement during
+the charge. The distinct 0.20353 m displacement *after* touchdown in Magic
+comes from the Falling → Ready link. The approved-DAT tests in
+`indoors_settle.rs` separate this link from a short Run → Ready transition.
+
+A local replay used an isolated game database, the retail
+client with Decal and two characters. Normal movement crossed five
+Academy cells through two doors. The largest sampled position difference
+on that route was 0.917 m. It ended at 0.003 m. For the running jump,
+the server was still grounded at the release report. Nineteen ticks
+later its measured airborne horizontal speed was 6.538462 m/s, matching
+the client launch speed to six decimal places.
+
+A separate attempt to cast while running against scenery peaked at 1.249 m. The retail client
+released movement before the spell started. Across 64 accepted movement
+reports the server requested no forced position updates. This sample
+does not measure every rendered frame or prove a bound under load.
+
+All three cast → blocked sidestep → standing jump sequences completed
+the spell, launched vertically and settled within 0.00001 m of the
+reported landing. The server rejected one earlier cast as stale. The
+trace lacks the two preceding actions, so it cannot establish the cause.
+The separate cancellation tests exercise command ordering during spell
+preparation.
+
+A second replay after the ordering change repeated the short Academy
+door approach and the mage sequence. All three spells finished. Both
+mid-cast sidesteps were rejected as busy. All three standing charges
+had zero lateral travel and all three landings moved 0.20353 m on each
+side. The final jump began and ended with a 0.034 m position difference.
+None of the 28 accepted movement reports triggered a forced update. Both
+characters saved on logout. With the January 1 raid controller active,
+the server finished its durable shutdown and exited successfully.
