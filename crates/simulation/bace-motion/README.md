@@ -119,3 +119,18 @@ the launch vector across later movement requests before the first sweep.
 heading changes at release. With approved assets, the runtime test
 `human_jump_speed_and_range_are_independent_of_release_frame` samples
 five drives at 48 release ticks with the human setup and motion table.
+
+## Sidestep cycles
+
+Indexed retail da50a013 `CMotionTable.cpp:202–223,407–470` and Vitaeum
+a8b6e6cf2 `motion_table_manager.rs:438–512` try an allowed cycle before
+a modifier. For a pure sidestep, `AnimatedLocomotion` uses the signed
+rate and position frames from the style's Ready-only cycle. Ready and
+sidestep keep distinct phases. Combined forward/side movement retains
+the lateral modifier. Takeoff continues to use the interpreted drive.
+
+`physical_locomotion` checks phase reset, direction reversal, diagonal
+movement and a missing cycle. The approved-DAT `indoors_settle` test
+checks human motion table 0x09000001 against observed NonCombat
+displacements and asymmetric Magic animation frame sums. Concurrent
+strafe and turn ordering and player start/stop links remain unqualified.

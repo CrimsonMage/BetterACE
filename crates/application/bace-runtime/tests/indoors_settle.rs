@@ -100,11 +100,17 @@ fn retail_avatar_run_capability_comes_from_position_frames() {
 fn retail_avatar_locomotion(
     manifest: &RegionAssetManifest,
 ) -> std::sync::Arc<bace_motion::AnimatedLocomotion> {
+    retail_avatar_style(manifest, 0x8000_003d)
+}
+
+fn retail_avatar_style(
+    manifest: &RegionAssetManifest,
+    style: u32,
+) -> std::sync::Arc<bace_motion::AnimatedLocomotion> {
     let mut portal = bace_dat::DatArchive::open(&manifest.portal).unwrap();
     let table = bace_dat::MotionTable::decode(&portal.read(0x0900_0001).unwrap()).unwrap();
-    let style = table.default_style;
     let mut animations = std::collections::BTreeMap::new();
-    for motion in [0x4100_0003, 0x4500_0005, 0x4400_0007] {
+    for motion in [0x4100_0003, 0x4500_0005, 0x4400_0007, 0x6500_000f] {
         let key = style.wrapping_shl(16) | (motion & 0x00ff_ffff);
         let cycle = &table.cycles[&key];
         assert_eq!(cycle.velocity, None);
@@ -339,4 +345,63 @@ fn human_jump_speed_and_range_are_independent_of_release_frame() {
             );
         }
     }
+}
+
+// NonCombat displacements independently observed on the Academy route using
+// the retail client. Compare at the corresponding source frames, independent
+// of the time between network samples. Magic uses a different, asymmetric
+// cycle (0x0300076a), so reversing direction must also reverse frame order.
+#[test]
+#[ignore = "requires approved retail DATs"]
+fn retail_sidestep_displacement_uses_stance_frames_and_keeps_jump_speed() {
+    use bace_motion::{LocomotionAxes, RootCursor};
+
+    let manifest = retail_manifest();
+    let noncombat = retail_avatar_locomotion(&manifest);
+    let magic = retail_avatar_style(&manifest, 0x8000_0049);
+    let sample = |model: &bace_motion::AnimatedLocomotion, direction: f32, cases: &[(u32, f32)]| {
+        let controls = LocomotionAxes {
+            sidestep: direction,
+            sidestep_run: true,
+            ..Default::default()
+        };
+        // Unit signed rate isolates one source frame per 30 Hz tick.
+        let drive = model.profile.interpret_axes(controls, 0.801_282_1).unwrap();
+        assert_eq!(drive.side_rate, direction);
+        let mut cursor = RootCursor::default();
+        let mut position = Vec3::ZERO;
+        let mut elapsed = 0;
+        for &(ticks, expected) in cases {
+            for _ in elapsed..ticks {
+                position = position
+                    + model
+                        .advance(&mut cursor, 1. / 30., drive)
+                        .unwrap()
+                        .translation;
+            }
+            elapsed = ticks;
+            assert!(
+                (position - Vec3::new(expected, 0., 0.)).length_squared() < 1e-9,
+                "frame {elapsed}: {position:?} expected {expected}"
+            );
+        }
+        assert_eq!(
+            drive.jump_planar_velocity(1., 0.),
+            Vec3::new(1.25 * direction, 0., 0.)
+        );
+    };
+    sample(
+        &noncombat,
+        -1.,
+        &[
+            (15, -0.648),
+            (60, -2.352),
+            (75, -3.),
+            (81, -3.145152),
+            (112, -4.470016),
+        ],
+    );
+    sample(&noncombat, 1., &[(25, 1.), (60, 2.352)]);
+    sample(&magic, -1., &[(1, -0.00316875), (10, -0.2437496)]);
+    sample(&magic, 1., &[(1, 0.0340437), (10, 0.4062498), (20, 0.65)]);
 }

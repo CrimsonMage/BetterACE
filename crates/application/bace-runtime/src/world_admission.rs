@@ -349,8 +349,8 @@ fn prepare_animated_locomotion_for(
     ] {
         physics.velocity = physics.velocity * scale;
     }
-    let cycle = |motion: u32| -> Result<RootCycle, String> {
-        let data = table
+    let cycle_data = |motion: u32| {
+        table
             .cycles
             .get(&(style.wrapping_shl(16) | (motion & 0xffffff)))
             .or_else(|| {
@@ -358,7 +358,9 @@ fn prepare_animated_locomotion_for(
                     .cycles
                     .get(&(table.default_style.wrapping_shl(16) | (motion & 0xffffff)))
             })
-            .ok_or("missing root cycle")?;
+    };
+    let cycle = |motion: u32| -> Result<RootCycle, String> {
+        let data = cycle_data(motion).ok_or("missing root cycle")?;
         let mut segments = Vec::new();
         for segment in &data.animations {
             let animation = animations
@@ -402,8 +404,21 @@ fn prepare_animated_locomotion_for(
         }
         RootCycle::prepare(segments).map_err(|e| format!("invalid root animation: {e:?}"))
     };
+    // Human movement tables mark this cycle Ready-only (bit 1), with
+    // all lateral translation in position frames. Keep the ordinary
+    // modifier for compound input and for NPC motion profiles.
+    let sidestep = if !allow_missing_sidestep
+        && table.style_defaults.get(&style) == Some(&0x4100_0003)
+        && cycle_data(0x6500_000f).is_some_and(|data| {
+            data.bitfield & 2 != 0 && data.velocity.is_none() && data.omega.is_none()
+        }) {
+        Some(cycle(0x6500_000f)?)
+    } else {
+        None
+    };
     Ok(std::sync::Arc::new(AnimatedLocomotion {
         profile,
+        sidestep,
         rest: if style == 0x8000_003d && !allow_missing_sidestep {
             rest::prepare(table, animations, cycle)?
         } else {
@@ -440,6 +455,7 @@ pub fn prepare_stationary_locomotion(
         velocity: None,
         omega: None,
     };
+    stationary.cycles.remove(&key(0x6500_000f));
     stationary.modifiers.insert(key(0x6500_000f), still.clone());
     stationary.modifiers.insert(key(0x6500_000d), still);
     let mut result = prepare_animated_locomotion(&stationary, style, animations, scale)?;

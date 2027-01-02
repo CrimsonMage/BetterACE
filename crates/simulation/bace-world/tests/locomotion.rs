@@ -75,6 +75,7 @@ fn fixture(airborne: bool) -> (World, Arc<AnimatedLocomotion>) {
         .unwrap()
     };
     let style = Arc::new(AnimatedLocomotion {
+        sidestep: None,
         rest: Default::default(),
         profile: LocomotionProfile {
             style: 0x80000049,

@@ -602,6 +602,7 @@ fn fixture_locomotion() -> Arc<bace_motion::AnimatedLocomotion> {
         .unwrap()
     };
     Arc::new(bace_motion::AnimatedLocomotion {
+        sidestep: None,
         rest: bace_motion::LocomotionAxes::REST_POSES
             .into_iter()
             .map(|motion| (motion, cycle()))

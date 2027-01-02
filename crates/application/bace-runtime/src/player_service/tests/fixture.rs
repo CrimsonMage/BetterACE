@@ -442,6 +442,7 @@ fn fixture_locomotion() -> Arc<bace_motion::AnimatedLocomotion> {
         .unwrap()
     };
     Arc::new(bace_motion::AnimatedLocomotion {
+        sidestep: None,
         rest: Default::default(),
         profile: bace_motion::LocomotionProfile {
             style: 0x8000003d,

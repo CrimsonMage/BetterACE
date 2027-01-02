@@ -39,6 +39,7 @@ pub struct RootCursor {
     frame: f32,
     initialized: bool,
     negative: bool,
+    sidestep: bool,
 }
 impl RootCursor {
     pub fn phase(&self) -> (usize, f32) {
@@ -132,6 +133,7 @@ impl RootCycle {
                 frame: starting(&self.segments[0], speed),
                 initialized: true,
                 negative: speed < 0.0,
+                sidestep: false,
             };
         }
         loop {
@@ -225,12 +227,45 @@ fn apply_physics(frame: &mut RootFrame, drive: MotionDrive, quantum: f32, sign: 
 pub struct AnimatedLocomotion {
     pub profile: LocomotionProfile,
     pub ready: RootCycle,
+    /// A Ready-only sidestep whose displacement comes from position frames.
+    pub sidestep: Option<RootCycle>,
     /// Optional, stationary NonCombat cycles, keyed by retained forward command.
     pub rest: std::collections::BTreeMap<u32, RootCycle>,
     pub walk: RootCycle,
     pub run: RootCycle,
 }
 impl AnimatedLocomotion {
+    /// Indexed retail CMotionTable.cpp:202–223,407–470 and Vitaeum a8b6e6cf2
+    /// motion_table_manager.rs:438–512 select an allowed cycle before the
+    /// modifier. Retain the interpreted drive for replication and takeoff.
+    pub fn advance(
+        &self,
+        cursor: &mut RootCursor,
+        seconds: f32,
+        mut drive: MotionDrive,
+    ) -> Result<RootFrame, TimelineError> {
+        let side = self.sidestep.as_ref().filter(|_| {
+            drive.forward_motion == 0x4100_0003 && drive.side_rate != 0. && drive.turn_rate == 0.
+        });
+        // Ready and sidestep share a forward command but not a frame cursor.
+        let mut next = if cursor.sidestep == side.is_some() {
+            *cursor
+        } else {
+            RootCursor::default()
+        };
+        let (cycle, speed) = if let Some(cycle) = side {
+            drive.local_velocity = Vec3::ZERO;
+            drive.angular_velocity = 0.;
+            (cycle, drive.side_rate)
+        } else {
+            (self.cycle(drive.forward_motion), drive.forward_rate)
+        };
+        let frame = cycle.advance(&mut next, seconds, speed, drive)?;
+        next.sidestep = side.is_some();
+        *cursor = next;
+        Ok(frame)
+    }
+
     /// Server-owned move-to uses a scalar speed along its swept goal direction.
     /// Some retail cycles author their entire displacement in position frames.
     /// Compute this during asset preparation rather than stepping a second body.

@@ -339,8 +339,7 @@ impl Body {
             && let (Some(animated), Some(drive)) = (&self.animated, self.locomotion)
         {
             let delta = animated
-                .cycle(drive.forward_motion)
-                .advance(&mut root_cursor, STEP_SECONDS, drive.forward_rate, drive)
+                .advance(&mut root_cursor, STEP_SECONDS, drive)
                 .map_err(|_| PhysicsError::InvalidState)?;
             let (s, c) = self.accepted.heading.sin_cos();
             let v = delta.translation * (1.0 / STEP_SECONDS);

@@ -45,6 +45,7 @@ fn combat_mode_wakes_the_actor_immediately_only_on_acceptance() {
     };
     let sleep = 0x4100_0014;
     let profile = Arc::new(AnimatedLocomotion {
+        sidestep: None,
         rest: BTreeMap::from([(sleep, cycle.clone())]),
         profile: LocomotionProfile {
             style: 0x8000_003d,

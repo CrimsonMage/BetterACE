@@ -168,3 +168,65 @@ fn jump_takes_interpreted_axes_and_caps_the_combined_vector_before_yaw() {
         assert!((launch.x / launch.y - expected / 18.).abs() < 1e-5);
     }
 }
+
+// Indexed retail CMotionTable::is_allowed and GetObjectSequence (da50a013,
+// lines 202–223 and 407–470) check a Ready-only cycle before the modifier.
+#[test]
+fn sidestep_cycle_replaces_only_the_pure_lateral_modifier_and_has_its_own_phase() {
+    let cycle = |rate, frames| {
+        RootCycle::prepare(vec![RootSegment {
+            low: 0,
+            high: -1,
+            frame_count: 4,
+            framerate: rate,
+            frames,
+        }])
+        .unwrap()
+    };
+    let ready = cycle(30., vec![]);
+    let mut model = AnimatedLocomotion {
+        profile: profile(),
+        ready: ready.clone(),
+        walk: ready.clone(),
+        run: ready,
+        rest: Default::default(),
+        sidestep: Some(cycle(
+            -30.,
+            [-0.01, -0.02, -0.04, -0.08]
+                .map(|x| RootFrame {
+                    translation: Vec3::new(x, 0., 0.),
+                    heading: 0.,
+                })
+                .into(),
+        )),
+    };
+    let drive = |forward, sidestep| {
+        profile()
+            .interpret_axes(
+                LocomotionAxes {
+                    forward,
+                    sidestep,
+                    ..Default::default()
+                },
+                1.,
+            )
+            .unwrap()
+    };
+    let step = 1. / 30.;
+    let mut cursor = RootCursor::default();
+    let side = drive(0., 1.);
+    let idle = drive(0., 0.);
+    let mut sample = |model: &AnimatedLocomotion, drive| {
+        model.advance(&mut cursor, step, drive).unwrap().translation
+    };
+    assert_eq!(sample(&model, idle), Vec3::ZERO);
+    assert_eq!(sample(&model, side), Vec3::new(0.08, 0., 0.));
+    assert_eq!(sample(&model, side), Vec3::new(0.04, 0., 0.));
+    assert_eq!(sample(&model, idle), Vec3::ZERO);
+    assert_eq!(sample(&model, side), Vec3::new(0.08, 0., 0.));
+    assert_eq!(sample(&model, drive(0., -1.)), Vec3::new(-0.01, 0., 0.));
+    let diagonal = drive(1., 1.);
+    assert_eq!(sample(&model, diagonal), diagonal.local_velocity * step);
+    model.sidestep = None;
+    assert_eq!(sample(&model, side), side.local_velocity * step);
+}

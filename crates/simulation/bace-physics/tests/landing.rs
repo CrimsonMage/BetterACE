@@ -97,6 +97,7 @@ fn locomotion() -> Arc<AnimatedLocomotion> {
         omega: Vec3::ZERO,
     };
     Arc::new(AnimatedLocomotion {
+        sidestep: None,
         profile: LocomotionProfile {
             style: 0x8000_003d,
             ready: idle,
