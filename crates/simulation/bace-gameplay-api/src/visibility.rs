@@ -109,6 +109,9 @@ pub struct AcceptedMotionAction {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct AcceptedObjectMotion {
+    /// Server-owned casting substate retained across a manual slide. Its
+    /// token identifies a gesture even when no action command is queued.
+    pub cast_substate: Option<AcceptedMotionAction>,
     pub autonomous: bool,
     pub style: u32,
     pub forward_motion: u32,

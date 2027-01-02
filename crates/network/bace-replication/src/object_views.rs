@@ -62,14 +62,18 @@ impl ObjectProjection {
             if motion.actions.len() > 64 {
                 return Err(Error::Limit);
             }
-            let mut new_action = false;
+            // CM_Substate gestures have an ownership token but no command
+            // number on the wire. Preserve that token through the handoff.
+            let mut new_action = motion.cast_substate.is_some_and(|gesture| {
+                previous
+                    .and_then(|old| old.view.motion.as_ref().ok()?.as_ref()?.cast_substate)
+                    .is_none_or(|old| !same_token(&old, &gesture))
+            });
             for action in &motion.actions {
                 let prior = previous.and_then(|p| {
-                    p.action_sequences.iter().find(|(a, _)| {
-                        a.domain == action.domain
-                            && a.owner == action.owner
-                            && a.sequence == action.sequence
-                    })
+                    p.action_sequences
+                        .iter()
+                        .find(|(a, _)| same_token(a, action))
                 });
                 let sequence = match prior {
                     Some((_, sequence)) => *sequence,
@@ -86,7 +90,7 @@ impl ObjectProjection {
                 // snapshot may already include the subsequent slide. Publish
                 // the gesture once and retain this projected state for diffing
                 // so the next view can carry the autonomous movement.
-                validate_rates(motion)?;
+                validate_motion(motion)?;
                 cast_stop(motion);
                 coalesced_cast = true;
             }
@@ -255,10 +259,13 @@ pub fn physics_sequences(s: &Sequences) -> PhysicsSequences {
         instance: s.current(K::ObjectInstance, 0),
     }
 }
+fn same_token(a: &AcceptedMotionAction, b: &AcceptedMotionAction) -> bool {
+    a.domain == b.domain && a.owner == b.owner && a.sequence == b.sequence
+}
 fn autonomous_cast(motion: &AcceptedObjectMotion) -> bool {
     motion.autonomous
         && motion.goal.is_none()
-        && !motion.actions.is_empty()
+        && (motion.cast_substate.is_some() || !motion.actions.is_empty())
         && motion
             .actions
             .iter()
@@ -266,12 +273,29 @@ fn autonomous_cast(motion: &AcceptedObjectMotion) -> bool {
 }
 fn cast_stop(motion: &mut AcceptedObjectMotion) {
     motion.autonomous = false;
-    motion.forward_motion = 0x4100_0003;
-    motion.forward_rate = 1.;
+    (motion.forward_motion, motion.forward_rate) = motion
+        .cast_substate
+        .map_or((0x4100_0003, 1.), |gesture| (gesture.motion, gesture.speed));
     motion.sidestep_rate = 0.;
     motion.turn_rate = 0.;
 }
-fn validate_rates(m: &AcceptedObjectMotion) -> Result<(), Error> {
+fn validate_motion(m: &AcceptedObjectMotion) -> Result<(), Error> {
+    if let Some(gesture) = m.cast_substate
+        && (gesture.domain != AcceptedMotionDomain::Casting
+            || gesture.motion & 0xd000_0000 != 0x4000_0000
+            || gesture.motion == 0x4100_0003
+            || !gesture.speed.is_finite()
+            || gesture.speed <= 0.
+            || m.goal.is_some()
+            || !m.actions.is_empty()
+            || (!m.autonomous
+                && (m.forward_motion != gesture.motion
+                    || m.forward_rate != gesture.speed
+                    || m.sidestep_rate != 0.
+                    || m.turn_rate != 0.)))
+    {
+        return Err(Error::InvalidProjection);
+    }
     if ![m.forward_rate, m.sidestep_rate, m.turn_rate]
         .into_iter()
         .all(f32::is_finite)
@@ -284,7 +308,7 @@ fn project_motion(
     m: &AcceptedObjectMotion,
     actions: &[(AcceptedMotionAction, u16)],
 ) -> Result<MovementDescription, Error> {
-    validate_rates(m)?;
+    validate_motion(m)?;
     let body = if let Some(goal) = m.goal {
         match goal.goal {
             ServerMovementGoal::MoveToObject {

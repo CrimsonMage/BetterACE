@@ -60,6 +60,7 @@ async fn death_start_uses_exact_motion_bytes_before_advancing_private_or_observe
         epoch: 1,
         held: false,
         motion: Ok(Some(AcceptedObjectMotion {
+            cast_substate: None,
             autonomous: false,
             style: 0x8000_003d,
             forward_motion: 0x4000_0011, // ACE MotionCommand.Dead

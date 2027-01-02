@@ -83,3 +83,9 @@ issuer-only. The simulation checks the complete receipt before publication.
 `PhysicalRatings.critical_chance` is in percentage points, separate from
 critical damage. Pinned ACE Creature_Rating and WorldObject_Weapon supply
 the unit conversion tested in bace-combat and bace-magic.
+
+`AcceptedObjectMotion.cast_substate` carries the original casting substate,
+speed and server gesture identity if manual input overlaps a cast. Armor
+Self I uses a forward substate without a queued action. Replication needs
+that identity when the first snapshot already shows a slide. The metadata
+stays within the server and adds no fields to ACE movement packets.

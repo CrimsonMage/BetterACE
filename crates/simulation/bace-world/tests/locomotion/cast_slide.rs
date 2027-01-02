@@ -2,13 +2,15 @@
 use super::*;
 #[test]
 fn only_a_rootless_cast_projects_manual_slide_alongside_the_server_action() {
-    use bace_gameplay_api::visibility::AcceptedMotionDomain;
+    use bace_gameplay_api::visibility::{AcceptedMotionAction, AcceptedMotionDomain};
     let actor = EntityId(1);
     for (domain, root, slide, substate) in [
         (MotionDomain::Casting, 0., true, false),
         (MotionDomain::Casting, 0., true, true),
         (MotionDomain::Casting, 0.1, false, false),
         (MotionDomain::Physical, 0., false, false),
+        (MotionDomain::Casting, 0.1, false, true),
+        (MotionDomain::Physical, 0., false, true),
     ] {
         let (mut world, style) = fixture(false);
         world.body_mut(actor).unwrap().stop_motion_to_ready();
@@ -74,6 +76,14 @@ fn only_a_rootless_cast_projects_manual_slide_alongside_the_server_action() {
         assert_eq!(stationary.turn_rate, 0.);
         assert_eq!(stationary.actions.len(), usize::from(!substate));
         assert_eq!(stationary.forward_motion, casting.substate);
+        let expected_substate = (slide && substate).then_some(AcceptedMotionAction {
+            domain: AcceptedMotionDomain::Casting,
+            owner: 7,
+            sequence: 1,
+            motion: 0x4000_0039,
+            speed: 2.,
+        });
+        assert_eq!(stationary.cast_substate, expected_substate);
 
         world
             .body_mut(actor)
@@ -102,6 +112,8 @@ fn only_a_rootless_cast_projects_manual_slide_alongside_the_server_action() {
         assert_eq!(moving.sidestep_rate, 1.56);
         assert_eq!(moving.turn_rate, -1.5);
         assert_eq!(moving.actions, stationary.actions);
+        assert_eq!(moving.cast_substate, expected_substate);
+        assert_eq!(moving.forward_motion, ready.substate);
         if !substate {
             assert_eq!(moving.actions[0].domain, AcceptedMotionDomain::Casting);
         }
@@ -120,6 +132,7 @@ fn only_a_rootless_cast_projects_manual_slide_alongside_the_server_action() {
             world.body_mut(actor).unwrap().stop_motion_to_ready();
             let stopped = projection(&world);
             assert!(!stopped.autonomous);
+            assert_eq!(stopped.cast_substate, None);
             assert_eq!(stopped.forward_motion, ready.substate);
             assert_eq!(stopped.sidestep_rate, 0.);
             continue;

@@ -45,6 +45,7 @@ fn view() -> AcceptedObjectView {
         epoch: 0,
         held: false,
         motion: Ok(Some(AcceptedObjectMotion {
+            cast_substate: None,
             autonomous: false,
             style: 0x8000003c,
             forward_motion: 0x41000003,
@@ -371,4 +372,123 @@ fn only_cast_actions_can_claim_a_gesture_stop_and_failure_is_atomic() {
     let p = ObjectProjection::prepare(&source(), other, None, &mut counters, limits()).unwrap();
     assert_eq!(p.motion_message(limits()).unwrap().unwrap().bytes[14], 1);
     assert!(p.missed_cast_stop_message(limits()).unwrap().is_none());
+}
+
+fn substate_slide(sequence: u64) -> AcceptedObjectView {
+    let mut player = slide();
+    let m = player.motion.as_mut().unwrap().as_mut().unwrap();
+    m.cast_substate = Some(AcceptedMotionAction {
+        motion: 0x4000_0039,
+        sequence,
+        ..m.actions.pop().unwrap()
+    });
+    player
+}
+
+// Armor Self I has a source substate instead of a queued action. ACE
+// InterpretedMotionState.cs:127–158 encodes style, forward and speed
+// with state mask 7 and zero commands. The slide has mask 127.
+const ARMOR_STOP: [u8; 32] = [
+    0x4c, 0xf7, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0x49, 0, 7, 0, 0, 0, 0x49, 0, 0x39,
+    0, 0, 0, 0, 0x40,
+];
+
+#[test]
+fn cast_substate_precedes_slide_once_and_owner_recovers_source_without_an_action() {
+    for early_input in [false, true] {
+        let mut counters = Sequences::new(10).unwrap();
+        let mut ready = slide();
+        ready
+            .motion
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .actions
+            .clear();
+        let old =
+            ObjectProjection::prepare(&source(), ready, None, &mut counters, limits()).unwrap();
+        let mut input = substate_slide(1);
+        if !early_input {
+            let m = input.motion.as_mut().unwrap().as_mut().unwrap();
+            m.autonomous = false;
+            m.forward_motion = 0x4000_0039;
+            m.forward_rate = 2.;
+            m.sidestep_rate = 0.;
+            m.turn_rate = 0.;
+        }
+        let first =
+            ObjectProjection::prepare(&source(), input, Some(&old), &mut counters, limits())
+                .unwrap();
+        assert_eq!(first.updates.len(), 1);
+        assert_eq!(first.updates[0].bytes, ARMOR_STOP);
+        assert!(first.missed_cast_stop_message(limits()).unwrap().is_none());
+        let next = ObjectProjection::prepare(
+            &source(),
+            substate_slide(1),
+            Some(&first),
+            &mut counters,
+            limits(),
+        )
+        .unwrap();
+        let mut slide_bytes = SLIDING[..44].to_vec();
+        slide_bytes[20] = 127;
+        assert_eq!(next.updates.len(), 1);
+        assert_eq!(next.updates[0].bytes, slide_bytes);
+        let mut missed = ARMOR_STOP;
+        missed[10] = 2;
+        assert_eq!(
+            next.missed_cast_stop_message(limits())
+                .unwrap()
+                .unwrap()
+                .bytes,
+            missed
+        );
+        let repeated = ObjectProjection::prepare(
+            &source(),
+            substate_slide(1),
+            Some(&next),
+            &mut counters,
+            limits(),
+        )
+        .unwrap();
+        assert!(repeated.updates.is_empty());
+        let second = ObjectProjection::prepare(
+            &source(),
+            substate_slide(2),
+            Some(&repeated),
+            &mut counters,
+            limits(),
+        )
+        .unwrap();
+        let mut expected = ARMOR_STOP;
+        expected[10] = 3;
+        expected[12] = 2;
+        assert_eq!(second.updates[0].bytes, expected);
+        assert_eq!(counters.current(K::Motion, 0), 1);
+        assert_eq!(counters.current(K::ObjectServerControl, 0), 2);
+    }
+}
+
+#[test]
+fn invalid_cast_substate_cannot_claim_server_control() {
+    let mut counters = Sequences::new(10).unwrap();
+    for invalid in 0..5 {
+        let mut player = substate_slide(1);
+        let m = player.motion.as_mut().unwrap().as_mut().unwrap();
+        let gesture = m.cast_substate.as_mut().unwrap();
+        match invalid {
+            0 => gesture.speed = f32::NAN,
+            1 => gesture.speed = 0.,
+            2 => gesture.domain = AcceptedMotionDomain::Physical,
+            3 => gesture.motion = 0x1300_0132,
+            _ => m.autonomous = false, // server motion contradicts the source
+        }
+        assert!(
+            ObjectProjection::prepare(&source(), player, None, &mut counters, limits()).is_err()
+        );
+    }
+    assert_eq!(counters.current(K::Motion, 0), 1);
+    assert_eq!(counters.current(K::ObjectMovement, 0), 0);
+    assert_eq!(counters.current(K::ObjectServerControl, 0), 0);
 }

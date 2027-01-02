@@ -55,6 +55,7 @@ fn self_stage(
 }
 fn ready() -> AcceptedObjectMotion {
     AcceptedObjectMotion {
+        cast_substate: None,
         autonomous: false,
         style: 0x80000049,
         forward_motion: 0x41000003,
@@ -232,4 +233,56 @@ fn caster_receives_a_missed_gesture_once_when_a_peer_sampled_first() {
     cast.sidestep_rate = -1.25;
     self_stage(&mut service, 3, 0, cast);
     assert!(acknowledge(&mut service, k).is_empty());
+}
+
+#[test]
+fn early_forward_press_still_delivers_armor_self_substate_once() {
+    // Armor Self I uses a forward substate with no queued command. The
+    // caster must see the same gesture whether the first F74C is sampled
+    // before the key press, in that snapshot or first by another observer.
+    let key = key(1);
+    let mut reference = None;
+    for early in [false, true] {
+        let mut service = VisibilityService::new(limits()).unwrap();
+        service.bind(key, binding(1)).unwrap();
+        service
+            .register_object(1, 1, 0, description(1), vec![])
+            .unwrap();
+        self_stage(&mut service, 0, 0, ready());
+        acknowledge(&mut service, key);
+        let before = service.observers[&key].self_sent;
+        let mut gesture = ready();
+        gesture.cast_substate = Some(AcceptedMotionAction {
+            domain: AcceptedMotionDomain::Casting,
+            owner: 7,
+            sequence: 1,
+            motion: 0x4000_0039,
+            speed: 2.,
+        });
+        gesture.forward_motion = 0x4000_0039;
+        gesture.forward_rate = 2.;
+        let mut running = gesture.clone();
+        running.autonomous = true;
+        running.forward_motion = 0x4400_0007;
+        running.forward_rate = 1.4583334;
+        self_stage(
+            &mut service,
+            1,
+            0,
+            if early { running.clone() } else { gesture },
+        );
+        let initial = acknowledge(&mut service, key);
+        let packet = motion_packet(&initial);
+        assert_eq!(packet[14], 0);
+        assert_eq!(reference.get_or_insert_with(|| packet.to_vec()), packet);
+        service.observers.get_mut(&key).unwrap().self_sent = before;
+        self_stage(&mut service, 2, 0, running.clone());
+        let missed = acknowledge(&mut service, key);
+        assert_eq!(&motion_packet(&missed)[12..], &packet[12..]);
+        self_stage(&mut service, 3, 0, running);
+        assert!(acknowledge(&mut service, key).is_empty());
+        self_stage(&mut service, 4, 0, ready());
+        let release = acknowledge(&mut service, key);
+        assert_ne!(&motion_packet(&release)[16..], &packet[16..]);
+    }
 }

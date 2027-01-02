@@ -111,6 +111,7 @@ impl World {
                 sidestep_rate: 0.0,
                 turn_rate: 0.0,
                 actions: Vec::new(),
+                cast_substate: None,
                 goal: None,
             }));
         }
@@ -129,9 +130,10 @@ impl World {
         // autonomous. Preserve the gesture's pending action stamp while
         // projecting the slide and the matching key-up. A new gesture
         // clears autonomy when its server stop takes ownership.
+        let gesture = self.slide_gesture(entity);
         let manual_drive = owned.is_none_or(super::motions::OwnedMotion::releases_locomotion)
             || drive.is_some()
-                && self.slide_gesture(entity).is_some_and(|gesture| {
+                && gesture.is_some_and(|gesture| {
                     body.locomotion_autonomous() || gesture.playback.cursor().completed
                 });
         if manual_drive
@@ -215,8 +217,28 @@ impl World {
                 }
                 return Ok(None);
             };
+        let autonomous = goal.is_none() && manual_drive && body.locomotion_autonomous();
+        // The first view may already contain a slide. A CM_Substate spell
+        // has no action-list entry, so retain its original source command
+        // and stamp separately until the server returns to Ready.
+        let cast_substate = gesture.and_then(|gesture| {
+            let playback = &gesture.playback;
+            let state = source?;
+            let motion = playback.requested_chain().motion;
+            (motion & 0x5000_0000 == 0x4000_0000
+                && state.substate == motion
+                && (autonomous || forward_motion == motion))
+                .then_some(AcceptedMotionAction {
+                    domain: AcceptedMotionDomain::Casting,
+                    owner: playback.token.owner,
+                    sequence: playback.token.sequence,
+                    motion,
+                    speed: state.speed,
+                })
+        });
         Ok(Some(AcceptedObjectMotion {
-            autonomous: goal.is_none() && manual_drive && body.locomotion_autonomous(),
+            autonomous,
+            cast_substate,
             style,
             forward_motion,
             forward_rate,

@@ -159,8 +159,11 @@ of the movement state rather than fabricated action-list entries. Frozen retirem
 presentation preserves the real prior motion and velocity instead of inventing idle.
 
 For a player slide cast, a snapshot can already contain fresh input on the
-first appearance of a gesture. Project the server's Ready and gesture first.
-The next state can carry the player's autonomous rates while keeping the
+first appearance of a gesture. For an action, first project Ready with
+the queued command. For a casting substate such as Armor Self I, first
+project its original forward command and speed with an empty action list.
+The substate token identifies a new gesture without consuming a command
+number. The next state can carry the player's autonomous rates while keeping the
 same gesture stamp. A caster that missed the first state can receive the
 gesture with the current counters. This preserves the control handoff without
 replaying manual movement or advancing the cast. See GDLE 353cbab5

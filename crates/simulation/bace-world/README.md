@@ -76,6 +76,10 @@ grounded cast sliding that would combine nonzero root motion with manual input.
 For a rootless player gesture the accepted view carries the manual drive
 alongside the pending server action. A fresh slide is autonomous and
 keeps the action sequence. A stationary gesture remains server driven.
+Spells such as Armor Self I use a forward substate instead of an action.
+The accepted view retains the spell's original motion, speed and token
+during the slide, even if the first observer sample misses gesture onset.
+Returning to server Ready clears that metadata.
 Pinned GDLE `ClientEvents.cpp:4012–4045` applies manual movement to the
 interpreter.
 ACE `MovementData.cs:87–164` carries interpreted axes and commands together.

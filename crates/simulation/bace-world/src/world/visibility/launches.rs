@@ -54,6 +54,7 @@ impl World {
                 sidestep_rate: drive.side_rate,
                 turn_rate: drive.turn_rate,
                 actions: vec![],
+                cast_substate: None,
                 goal: None,
             }),
             None if actor.body.has_locomotion_intent() => {
