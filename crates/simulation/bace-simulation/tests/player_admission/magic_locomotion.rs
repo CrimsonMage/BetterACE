@@ -1,5 +1,5 @@
 //! Authored geometry/animation tests for the authenticated locomotion lane during
-//! casting. These exercise accepted physics; raw positions are never supplied.
+//! casting. Client stop reports remain observations during these tests.
 use super::*;
 use bace_gameplay_api::locomotion::*;
 fn casting_kernel() -> (Kernel, CharacterBinding) {
@@ -560,6 +560,7 @@ fn cast_turn_ignores_autonomous_yaw_but_fresh_manual_turn_takes_control() {
             correlation: u64::from(sequence),
             context: context(binding, sequence),
             teleport: 0,
+            reported_stop: None,
             manual_heading: Some(0.5),
             request,
         });
@@ -614,4 +615,40 @@ fn cast_turn_ignores_autonomous_yaw_but_fresh_manual_turn_takes_control() {
             .has_manual_translation()
     );
     assert!(k.take_cast_outcome().is_none());
+}
+
+#[test]
+fn fresh_cast_cancels_the_idle_stop_before_it_can_move_the_caster() {
+    let (mut kernel, binding) = casting_kernel();
+    let actor = binding.actor;
+    kernel.step().unwrap();
+    let mut press = locomotion::command(binding, 1, LocomotionRequest::State(run()));
+    press.reported_stop = Some((0x100, [0., 0., 0.]));
+    kernel.apply_locomotion(press).result.unwrap();
+    for _ in 0..15 {
+        kernel.step().unwrap();
+    }
+    let before = kernel.world().body(actor).unwrap().accepted().position();
+    assert!(before.y > 0.8);
+    let mut neutral = run();
+    neutral.forward = (0x41000003, 0, 1.);
+    let mut release = locomotion::command(binding, 2, LocomotionRequest::State(neutral));
+    release.reported_stop = Some((0x100, [before.x, before.y - 0.8, before.z]));
+    kernel.apply_locomotion(release).result.unwrap();
+    for _ in 0..89 {
+        kernel.step().unwrap();
+    }
+    begin(&mut kernel, binding);
+    for _ in 0..175 {
+        kernel.step().unwrap();
+        while kernel.take_magic_event().is_some() {}
+        assert_eq!(
+            kernel.world().body(actor).unwrap().accepted().position(),
+            before
+        );
+    }
+    assert!(matches!(
+        kernel.take_cast_outcome().unwrap().result,
+        Ok(CastChange::Completed { .. })
+    ));
 }

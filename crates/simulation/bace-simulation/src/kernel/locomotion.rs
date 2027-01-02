@@ -37,6 +37,9 @@ impl Kernel {
 
     pub fn apply_locomotion(&mut self, command: LocomotionCommand) -> LocomotionOutcome {
         let result = self.apply_locomotion_inner(command);
+        if result.is_ok() {
+            self.observe_stop(command);
+        }
         LocomotionOutcome {
             correlation: command.correlation,
             context: command.context,

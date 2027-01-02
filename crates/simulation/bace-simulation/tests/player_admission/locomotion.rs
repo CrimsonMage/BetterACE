@@ -100,6 +100,7 @@ pub(super) fn command(
         },
         teleport: 0,
         request,
+        reported_stop: None,
         manual_heading: None,
     }
 }

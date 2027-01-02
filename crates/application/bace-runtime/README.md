@@ -1279,6 +1279,12 @@ observer can receive current views and self-position updates while the pending
 event delays that actor's creation. Portal, recall and visibility-reset output
 retain their global ordering fence.
 
+The movement adapter forwards finite MoveToState and AutonomousPosition
+origins as observations for the simulation's idle stop checks. Jump input
+and standing charges cannot schedule a correction. The adapter retains
+the existing immediate ForcePosition checks for gross discrepancies.
+Idle corrections use ordinary accepted movement replication.
+
 Raw locomotion uses authenticated action sequencing, the current Body teleport
 epoch, current admitted style assets, and live run/jump skill, strength, burden and
 stamina. Jump preflights both the physical action and stamina mutation, so a replay,

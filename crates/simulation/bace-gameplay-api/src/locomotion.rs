@@ -24,6 +24,8 @@ pub struct LocomotionCommand {
     pub teleport: u16,
     pub request: LocomotionRequest,
     pub manual_heading: Option<f32>,
+    /// An untrusted observation used only to compare possible stop ticks.
+    pub reported_stop: Option<(u32, [f32; 3])>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocomotionRejection {
@@ -54,6 +56,9 @@ impl LocomotionCommand {
         self.correlation != 0
             && self.context.actor.0 != 0
             && self.manual_heading.is_none_or(f32::is_finite)
+            && self
+                .reported_stop
+                .is_none_or(|(cell, p)| cell != 0 && p.into_iter().all(f32::is_finite))
             && match self.request {
                 LocomotionRequest::State(raw) => [raw.forward.2, raw.sidestep.2, raw.turn.2]
                     .into_iter()

@@ -208,6 +208,17 @@ impl GameRuntime {
             teleport: epochs.teleport,
             request: input.request,
             manual_heading: input.observations.manual_heading(),
+            reported_stop: match input.observations {
+                LocomotionObservations::Position { position, .. }
+                | LocomotionObservations::State {
+                    position,
+                    standing_long_jump: false,
+                    ..
+                } if position.cell != 0 && position.origin.into_iter().all(f32::is_finite) => {
+                    Some((position.cell, position.origin))
+                }
+                _ => None,
+            },
         });
         match self.simulation.input().try_submit(command) {
             Ok(()) => {

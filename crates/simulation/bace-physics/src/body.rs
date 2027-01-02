@@ -1,3 +1,5 @@
+mod idle_stop;
+pub use idle_stop::IdleStop;
 mod geometry_colliders;
 mod jump;
 mod kinematics;
@@ -64,6 +66,7 @@ pub struct Body {
     stopped_locomotion: Option<(std::sync::Arc<bace_motion::AnimatedLocomotion>, f32)>,
     root_cursor: bace_motion::RootCursor,
     pending_landing: bool,
+    idle_step: Option<idle_stop::StopStep>,
     motion_root: Option<bace_motion::RootFrame>,
     locomotion: Option<bace_motion::MotionDrive>,
     locomotion_style: Option<u32>,
@@ -241,6 +244,7 @@ impl Body {
             stopped_locomotion: None,
             root_cursor: Default::default(),
             pending_landing: false,
+            idle_step: None,
             motion_root: None,
             locomotion: None,
             locomotion_style: None,
@@ -307,6 +311,7 @@ impl Body {
         if self.is_authored_stationary() {
             return Err(PhysicsError::InvalidState);
         }
+        let idle_step = self.idle_step.take().filter(|_| self.idle_on_ground());
         let shape = self
             .geometry_shape
             .as_ref()
@@ -394,8 +399,7 @@ impl Body {
             allowed_restrictions,
             player_status: status,
         };
-        let (next, landing_speed) =
-            region.move_body_with_landing(step, dynamics, self.support_normal)?;
+        let (next, landing_speed) = self.sweep_with_stop(region, step, dynamics, idle_step)?;
         let heading = self.facing.as_mut().map_or(heading, |f| {
             f.try_turn(region, shape, heading, &next, dynamics, actor, status)
         });
@@ -522,6 +526,7 @@ impl Body {
             stopped_locomotion: None,
             root_cursor: Default::default(),
             pending_landing: false,
+            idle_step: None,
             motion_root: None,
             locomotion: None,
             locomotion_style: None,
@@ -953,8 +958,7 @@ impl Body {
         self.restore_stopped_locomotion();
         Ok(())
     }
-    /// Observation cannot mutate authority. Full history-based reconciliation is
-    /// deferred until AC motion/DAT paths are implemented and client-tested.
+    /// Observation alone cannot mutate authority. See the separate idle stop sweep.
     pub fn observe(&self, epoch: u16, position: Vec3) -> Result<AcceptedState, PhysicsError> {
         if epoch != self.accepted.epoch {
             return Err(PhysicsError::StaleEpoch);

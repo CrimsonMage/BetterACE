@@ -15,6 +15,8 @@ mod attack_locomotion;
 mod enlightenment;
 #[path = "player_admission/flight.rs"]
 mod flight;
+#[path = "player_admission/idle_stop.rs"]
+mod idle_stop;
 #[path = "player_admission/locomotion.rs"]
 mod locomotion;
 #[path = "player_admission/magic_locomotion.rs"]

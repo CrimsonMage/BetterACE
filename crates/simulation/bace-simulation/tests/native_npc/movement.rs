@@ -46,6 +46,7 @@ fn later_locomotion_does_not_stale_earlier_npc_use() {
         correlation: 56,
         context: context(56),
         teleport: 0,
+        reported_stop: None,
         manual_heading: None,
         request: bace_gameplay_api::locomotion::LocomotionRequest::ObservePosition,
     });

@@ -861,3 +861,9 @@ under pressure. See ACE `Entity/Fellowship.cs` and
 match the enforced 600-second rejoin window. The upstream text says fifteen.
 The replication test `whole_fellowship_batch_preserves_event_sequence_on_pressure`
 checks the channel event and roster bytes together. Live retail replay is pending.
+
+`kernel/idle_stop.rs` retains one bounded trace per recently moving
+player. Only admitted manual movement can start a trace. Reconciliation
+uses the character binding, cell and teleport epoch. It waits through the
+release of a slide and abandons an idle countdown when another action
+takes over. See `tests/player_admission/idle_stop.rs`.

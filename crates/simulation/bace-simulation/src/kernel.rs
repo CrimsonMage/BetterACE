@@ -53,6 +53,7 @@ pub use item_mana_query::{
 mod healing_kits;
 mod housing;
 pub use housing::{HouseContainer, HouseContainerKind, HouseContainerView};
+mod idle_stop;
 mod inventory;
 #[cfg(test)]
 mod inventory_capacity_tests;
@@ -297,6 +298,7 @@ pub struct Kernel {
     object_view_outcomes:
         VecDeque<std::sync::Arc<bace_gameplay_api::visibility::ObjectViewOutcome>>,
     locomotion_outcomes: VecDeque<std::sync::Arc<bace_gameplay_api::locomotion::LocomotionOutcome>>,
+    idle_stops: std::collections::BTreeMap<EntityId, idle_stop::PendingStop>,
     locomotion_dirty: std::collections::BTreeSet<EntityId>,
     locomotion_refresh_scratch: Vec<EntityId>,
     physical_resource_outcomes: VecDeque<std::sync::Arc<crate::PhysicalResourceOutcome>>,
@@ -461,6 +463,7 @@ impl Kernel {
             visibility_outcomes: VecDeque::with_capacity(view_outcome_capacity),
             object_view_outcomes: VecDeque::with_capacity(view_outcome_capacity),
             locomotion_outcomes: VecDeque::with_capacity(outcome_capacity.min(LOCOMOTION_BATCH)),
+            idle_stops: Default::default(),
             locomotion_dirty: Default::default(),
             locomotion_refresh_scratch: Vec::new(),
             physical_resource_outcomes: VecDeque::with_capacity(1),

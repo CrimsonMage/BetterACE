@@ -89,3 +89,7 @@ speed and server gesture identity if manual input overlaps a cast. Armor
 Self I uses a forward substate without a queued action. Replication needs
 that identity when the first snapshot already shows a slide. The metadata
 stays within the server and adds no fields to ACE movement packets.
+
+`LocomotionCommand.reported_stop` passes the reported cell and origin
+to the simulation as untrusted evidence for the timing of a stop. It adds
+no wire fields. A stationary observation alone cannot start a movement.

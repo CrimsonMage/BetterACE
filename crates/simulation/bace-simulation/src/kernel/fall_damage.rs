@@ -3,6 +3,7 @@ use bace_world::WorldError;
 
 impl Kernel {
     pub(super) fn step_physics_with_fall_damage(&mut self) -> Result<(), WorldError> {
+        self.advance_idle_stops();
         let characters = &self.characters;
         let pending = &mut self.pending_fall_damage;
         let portals = &mut self.portals;

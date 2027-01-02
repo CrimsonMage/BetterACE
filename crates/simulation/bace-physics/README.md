@@ -199,3 +199,11 @@ The body retains this authored terrain-embedded mode so world admission and futu
 geometry replacement apply the same placement bound. Other source-placed
 noncreature roots use a separate stationary mode with full terrain validation.
 Both reject movement capabilities and cannot be stepped as mobile bodies.
+
+`body/idle_stop.rs` compares a stationary report with recent accepted
+positions and samples of the last manual drive. After three stationary
+seconds the server may correct drift of at least 0.5 m and less than 5 m.
+The full path and each subsequent step must sweep cleanly on the same
+level floor in the same cell. This leaves momentum, facing, teleport
+and force-position sequences unchanged. See the [retail checks and
+limits](../../../docs/player-physics.md#idle-stop-reconciliation).
