@@ -215,7 +215,7 @@ not close that gap. A fresh force-position sequence moves the player
 to the server position and preserves heading. The client may send only
 one final position after stopping (`CommandInterpreter.cpp:1302–1434`).
 
-### Retail checks with Decal in the Academy
+### Academy checks with Decal before idle reconciliation
 
 The initial open-floor tests completed six consecutive casts, including
 a backstep, forward movement, a sidestep and a movement key held across
@@ -253,3 +253,50 @@ from earlier inputs. These samples establish that new movement reaches
 the server while casting. They leave short-tap travel and simultaneous
 two-client playback open. An ordinary update does not guarantee that
 the client will converge while idle. There is no elapsed-time snap.
+
+### Idle stop reconciliation
+
+After 90 consecutive idle ticks (three seconds at 30 Hz), the server
+compares the latest stop report with the settled position. Gesture
+recovery can delay the start of that interval. BetterACE considers
+separations from 0.5 m up to, but excluding, 5 m with less than 0.5 m
+of vertical error. The ceiling uses the smaller retail constraint
+distance above. These thresholds and the timer are BetterACE policy.
+Existing immediate checks for large discrepancies stay in effect.
+
+Each recent manual drive has one simulation entry with up to 30 grounded
+positions and the last active animation state. Once per stop, physics
+looks for an earlier accepted position or a later sample of that drive
+that would leave less than 0.5 m of error. Forward prediction is bounded
+by the recorded drive duration and the distance already covered. A
+report supplies no direction, velocity or destination to the sweep.
+
+Physics checks the entire horizontal path before starting, then checks
+each step against current geometry and actors. The route must stay
+grounded in the same cell on a level floor. Normal position updates
+carry accepted steps. New movement, a cast during the countdown, a jump,
+a teleport or a change of session invalidates the old stop. More reports
+cannot renew its movement allowance. Unexplained drift can persist.
+
+Simulation tests in `tests/player_admission/idle_stop.rs` cover the
+90-tick boundary, both directions, the distance limits, late reports,
+blocked travel, jumps and teleports. `magic_locomotion.rs` checks that
+a fresh cast cancels a pending correction.
+
+In a separate Academy run with the installed retail client and Decal,
+all seven Armor Self I casts completed. A standing jump after a forward
+slide landed normally. Across 36 movement reports there were no forced
+position corrections. Each sample below compares the server's settled
+position before and after reconciliation with a client position that
+was unchanged on the next report.
+
+| Input | Initial separation | Remaining separation |
+|---|---:|---:|
+| Early sidestep during casting | 0.53 m | 0.04 m |
+| Forward slide | 1.50 m | 0.05 m |
+| Forward stop after backsteps | 0.54 m | 0.18 m |
+
+The last stop settled at tick 3861 and the server took its first step
+at tick 3951. Logout saved successfully. This single-client local test
+does not establish how a remote observer sees the steps or how the
+client behaves during a prolonged network stall.

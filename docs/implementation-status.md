@@ -155,6 +155,11 @@ of server travel normally and 12.1 m with a client speed multiplier of
 with keyboard and tick timing variation. Horizontal prediction can
 remain visibly ahead inside the correction thresholds.
 
+After three quiet seconds the server can [reconcile a grounded stop](player-physics.md#idle-stop-reconciliation)
+if the drift is at least 0.5 m and below 5 m and recent manual movement
+explains it. Physics checks the entire path and each step on the same
+level floor. Reports alone cannot start or repeat a correction.
+
 Casting checks displacement across cell boundaries. Running into a cast
 stops the run. Fresh movement can interrupt the visible pose during a
 rootless gesture. Each new gesture stops the drive. The server still
