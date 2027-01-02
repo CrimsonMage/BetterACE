@@ -1,6 +1,8 @@
 //! Ordinary authenticated spell ingress. Cold account formula/motion preparation
 //! must be acknowledged by the actor owner before the original cast is submitted.
 mod activation;
+#[cfg(test)]
+mod cancellation_tests;
 mod expiry;
 mod identity_pools;
 mod output;
@@ -487,14 +489,22 @@ impl GameRuntime {
         &mut self,
         context: ActionContext,
     ) -> Result<MagicIngress, String> {
-        let Some((&key, _)) = self.magic.pending.iter().find(|(_, p)| {
+        let Some((&key, pending)) = self.magic.pending.iter().find(|(_, p)| {
             p.context.actor == context.actor
                 && p.context.account == context.account
                 && p.context.session == context.session
-                && matches!(p.phase, Phase::Active(_) | Phase::AwaitingCast)
         }) else {
             return Ok(MagicIngress::Unsupported);
         };
+        // Indexed retail ClientCombatSystem::CommenceJump can emit CancelAttack
+        // before the charge. During cold preparation, falling through to combat
+        // would consume a newer gameplay sequence ahead of the pending cast.
+        // Retain the original control until the cast is in the simulation FIFO.
+        match pending.phase {
+            Phase::Active(_) | Phase::AwaitingCast => {}
+            Phase::Terminal(_) => return Ok(MagicIngress::Unsupported),
+            _ => return Ok(MagicIngress::Blocked),
+        }
         if self.magic.cancellations.contains_key(&key) {
             return Ok(MagicIngress::Blocked);
         }
