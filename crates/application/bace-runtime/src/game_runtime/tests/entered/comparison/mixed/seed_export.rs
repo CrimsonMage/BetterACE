@@ -31,7 +31,7 @@ async fn export_standalone_encounter_plan() {
             .expect("accepted native Academy layout");
     let groups = std::env::var("BACE_COMPARE_GROUPED").as_deref() == Ok("1");
     let grouped = groups.then(|| layout.group_seats());
-    let seats = (0..combat_roles(players))
+    let seats = (0..combat_roles(players, groups))
         .map(|ordinal| {
             let (position, encounter) = match &grouped {
                 Some(positions) => positions.get(ordinal).cloned(),

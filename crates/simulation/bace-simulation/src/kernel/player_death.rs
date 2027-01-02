@@ -19,6 +19,14 @@ mod timers;
 mod vitals;
 use super::*;
 use crate::player_death::{PlayerDeathError as E, PlayerDeathState, PlayerVitaeRecovery};
+fn respawn_error(error: bace_world::WorldError) -> E {
+    match error {
+        bace_world::WorldError::VitalReserved => E::VitalReserved,
+        bace_world::WorldError::HealthBackpressure => E::HealthBackpressure,
+        _ => E::InvalidRespawn,
+    }
+}
+
 impl Kernel {
     pub fn register_player_death_state(
         &mut self,

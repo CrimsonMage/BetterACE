@@ -114,3 +114,43 @@ fn stalled_visibility_consumer_retains_exact_correlation_while_physics_ticks() {
     assert_eq!(k.take_visibility_outcome().unwrap().correlation, 2);
     assert!(!k.has_visibility_work());
 }
+
+#[test]
+fn adjacent_reads_stop_at_teleport_and_preserve_output_backpressure() {
+    let mut k = kernel();
+    for correlation in 1..=17 {
+        if correlation == 3 {
+            k.enqueue(Command::ServerTeleport {
+                actor: EntityId(2),
+                cell: CellId(0x10100001),
+                position: Vec3::new(5., 0., 0.5),
+            })
+            .unwrap();
+        }
+        k.enqueue(Command::Visibility(Box::new(VisibilityRequest {
+            correlation,
+            binding: binding(),
+            limit: 16,
+            candidates: Vec::new(),
+        })))
+        .unwrap();
+        if correlation == 14 {
+            k.step().unwrap();
+        }
+    }
+    k.step().unwrap();
+    for correlation in 1..=16 {
+        let outcome = k.take_visibility_outcome().unwrap();
+        assert_eq!(outcome.correlation, correlation);
+        let snapshot = outcome.result.unwrap();
+        assert_eq!(
+            snapshot.candidates[0].distance_squared,
+            if correlation < 3 { 1. } else { 16. }
+        );
+    }
+    assert!(k.take_visibility_outcome().is_none());
+    assert!(k.has_visibility_work());
+    k.step().unwrap();
+    assert_eq!(k.take_visibility_outcome().unwrap().correlation, 17);
+    assert!(!k.has_visibility_work());
+}

@@ -188,7 +188,10 @@ impl Kernel {
                 account: context.account,
                 session: context.session,
             })
-            .map_err(|_| E::Ownership)?;
+            .map_err(|error| match error {
+                crate::CharacterRegistrationError::DurabilityPending => E::DurabilityPending,
+                _ => E::Ownership,
+            })?;
         Ok(())
     }
 

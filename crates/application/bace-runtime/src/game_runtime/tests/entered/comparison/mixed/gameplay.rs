@@ -1,6 +1,8 @@
 //! Movement and melee offers driven only by the standalone server's wire output.
 use super::object_header;
 use super::plan::EncounterAnchor;
+#[cfg(test)]
+mod loot_tests;
 mod witnesses;
 use bace_wire::{
     GameEventEnvelope, MovementEpochs, PositionUpdate, Reader, WirePosition, Writer,
@@ -26,6 +28,23 @@ enum Role {
     Combat,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Denial {
+    Error { code: u32, sequence: u32 },
+    Rights,
+    InUse,
+}
+
+fn denial_text(text: &str) -> Option<Denial> {
+    match text {
+        "You do not yet have the right to loot the Corpse of Sparring Golem." => {
+            Some(Denial::Rights)
+        }
+        "The Corpse of Sparring Golem is already in use by someone else!" => Some(Denial::InUse),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 enum Loot {
     #[default]
@@ -37,6 +56,7 @@ enum Loot {
     },
     Opening {
         corpse: u32,
+        denial: Option<Denial>,
         began: Instant,
         late: bool,
     },
@@ -220,6 +240,16 @@ impl Gameplay {
                     self.observe_created(actor, &object);
                 }
             }
+            Ok(Op::ServerMessage) => {
+                if let Loot::Opening { denial, .. } = &mut self.loot
+                    && let Ok(text) = input.string16(256)
+                    && input.u32() == Ok(0)
+                    && input.remaining() == 0
+                    && let Some(reason) = denial_text(&text)
+                {
+                    *denial = Some(reason);
+                }
+            }
             Ok(Op::ObjectDelete) if self.role == Role::Combat => {
                 if let Ok(id) = input.u32() {
                     self.golems.remove(&id);
@@ -373,9 +403,48 @@ impl Gameplay {
                     Loot::Close { corpse }
                 };
             }
-            (Loot::Opening { corpse, .. }, GameEventType::UseDone)
-                if payload.u32().is_ok_and(|error| error != 0) =>
-            {
+            // A failed Use can finish with UseDone(0) after the actual error.
+            // Only one Use is outstanding. A bare success without ViewContents
+            // must still reach the existing deadline.
+            (Loot::Opening { .. }, GameEventType::WeenieError) => {
+                if let Ok(code @ (2 | 29 | 55 | 57 | 61)) = payload.u32()
+                    && payload.remaining() == 0
+                    && let Loot::Opening { denial, .. } = &mut self.loot
+                {
+                    *denial = Some(Denial::Error {
+                        code,
+                        sequence: event.sequence,
+                    });
+                }
+            }
+            (Loot::Opening { .. }, GameEventType::CommunicationTransientString) => {
+                if let Ok(text) = payload.string16(256)
+                    && payload.remaining() == 0
+                    && let Some(reason) = denial_text(&text)
+                    && let Loot::Opening { denial, .. } = &mut self.loot
+                {
+                    *denial = Some(reason);
+                }
+            }
+            (Loot::Opening { corpse, denial, .. }, GameEventType::UseDone) => {
+                let Ok(result) = payload.u32() else { return };
+                if payload.remaining() != 0 {
+                    return;
+                }
+                let reason = match denial {
+                    _ if result != 0 => result.to_string(),
+                    Some(Denial::Error { code, sequence })
+                        if event.sequence == sequence.wrapping_add(1) =>
+                    {
+                        code.to_string()
+                    }
+                    Some(Denial::Rights) => "rights".into(),
+                    Some(Denial::InUse) => "in_use".into(),
+                    _ => return,
+                };
+                eprintln!(
+                    "comparison corpse_open_denied actor={actor} corpse={corpse} reason={reason}"
+                );
                 self.stats.open_rejections += 1;
                 self.loot = Loot::Close { corpse };
             }
@@ -439,6 +508,7 @@ impl Gameplay {
                 self.stats.open_sent += 1;
                 self.loot = Loot::Opening {
                     corpse,
+                    denial: None,
                     began: Instant::now(),
                     late: false,
                 };

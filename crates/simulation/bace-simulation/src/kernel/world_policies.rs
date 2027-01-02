@@ -114,12 +114,12 @@ impl Kernel {
     }
     pub(in crate::kernel) fn step_region_residency(&mut self) -> Result<(), SimulationError> {
         self.region_activity_scratch.clear();
+        // Only character bodies keep a region awake. Skip detached characters
+        // and avoid visiting every NPC, door and item in the world.
         self.region_activity_scratch
-            .extend(self.world.states().filter_map(|(id, cell, _)| {
-                self.characters
-                    .get(id)
-                    .is_some()
-                    .then_some((cell.0 >> 16) as u16)
+            .extend(self.characters.actors().filter_map(|id| {
+                let (cell, _) = self.world.actor_state(id).ok()?;
+                Some((cell.0 >> 16) as u16)
             }));
         self.region_activity_scratch.sort_unstable();
         self.region_activity_scratch.dedup();

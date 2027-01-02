@@ -61,6 +61,7 @@ pub(super) struct VisibilityState {
     by_cell: BTreeMap<CellId, BTreeSet<EntityId>>,
     by_entity: BTreeMap<EntityId, CellId>,
     scratch: Vec<EntityId>,
+    targets: Vec<Target>,
     dirty: bool,
 }
 impl Default for VisibilityState {
@@ -71,6 +72,7 @@ impl Default for VisibilityState {
             by_cell: BTreeMap::new(),
             by_entity: BTreeMap::new(),
             scratch: Vec::new(),
+            targets: Vec::new(),
             dirty: true,
         }
     }
@@ -305,6 +307,22 @@ impl World {
     pub fn cell_visibility(&self, cell: CellId) -> Option<&PreparedCellVisibility> {
         self.visibility.cells.get(&cell)
     }
+    /// A pass exclusively borrows the world. Only consecutive reads can
+    /// share the same accepted positions and entry decisions. Dropping the
+    /// pass before another command prevents same-tick movement going stale.
+    pub fn visibility_pass<'a>(
+        &'a mut self,
+        entered: &'a dyn Fn(EntityId) -> bool,
+    ) -> VisibilityPass<'a> {
+        let targets = std::mem::take(&mut self.visibility.targets);
+        VisibilityPass {
+            world: self,
+            entered,
+            key: None,
+            targets,
+        }
+    }
+
     /// Caller supplies reusable output storage. Errors clear it and do not alter
     /// per-observer knowledge or authorize any partial create/remove publication.
     pub fn visibility_candidates(
@@ -314,6 +332,30 @@ impl World {
         limit: usize,
     ) -> Result<(), VisibilityError> {
         output.clear();
+        let (cell, state) = self.visibility_observer(observer, limit)?;
+        if self.is_in_portal_transit(observer) {
+            return Ok(());
+        }
+        let mut view = View {
+            observer,
+            cell,
+            position: state.position(),
+            output,
+            limit,
+            count: 0,
+        };
+        let result = self.visit_targets(cell, |_, target| view.push(target));
+        if result.is_err() {
+            output.clear();
+        }
+        result
+    }
+
+    fn visibility_observer(
+        &mut self,
+        observer: EntityId,
+        limit: usize,
+    ) -> Result<(CellId, AcceptedState), VisibilityError> {
         if !(1..=MAX_ENTITIES).contains(&limit) {
             return Err(VisibilityError::Capacity);
         }
@@ -322,24 +364,21 @@ impl World {
             .actors
             .get(&observer)
             .ok_or(VisibilityError::MissingActor)?;
-        let cell = actor.cell;
-        let position = actor.body.accepted().position();
-        if !outdoor(cell) && !self.visibility.cells.contains_key(&cell) {
+        if !outdoor(actor.cell) && !self.visibility.cells.contains_key(&actor.cell) {
             return Err(VisibilityError::MissingCell);
         }
+        Ok((actor.cell, actor.body.accepted()))
+    }
+
+    fn visit_targets(
+        &mut self,
+        cell: CellId,
+        mut visit: impl FnMut(&World, Target) -> Result<(), VisibilityError>,
+    ) -> Result<(), VisibilityError> {
         let mut scratch = std::mem::take(&mut self.visibility.scratch);
         scratch.clear();
         let result = (|| {
-            if self.is_in_portal_transit(observer) {
-                return Ok(());
-            }
-            // Outdoor PVS depends on the landblock alone. Indoor PVS
-            // depends on exact cell metadata, including seen_outside.
-            let key = if outdoor(cell) {
-                CellId((cell.0 & 0xffff0000) | 1)
-            } else {
-                cell
-            };
+            let key = membership_key(cell);
             let membership = &self.visibility.membership;
             let members = if let Some((_, range)) = membership.keys.iter().find(|(k, _)| *k == key)
             {
@@ -350,10 +389,10 @@ impl World {
                 scratch.as_slice()
             };
             for &id in members {
-                if id == observer || self.is_in_portal_transit(id) {
+                if self.is_in_portal_transit(id) {
                     continue;
                 }
-                let (target_cell, target_position) = if let Some(actor) = self.actors.get(&id) {
+                let (target_cell, position) = if let Some(actor) = self.actors.get(&id) {
                     (actor.cell, actor.body.accepted().position())
                 } else if let Some(p) = self.projectiles.get(&id) {
                     (p.cell, p.body.position())
@@ -366,26 +405,20 @@ impl World {
                 {
                     continue;
                 }
-                if output.len() == limit {
-                    return Err(VisibilityError::Capacity);
-                }
-                output.push(VisibilityCandidate {
-                    entity: id,
-                    distance_squared: visibility_distance_squared(
-                        cell,
+                visit(
+                    self,
+                    Target {
+                        id,
+                        cell: target_cell,
                         position,
-                        target_cell,
-                        target_position,
-                    )?,
-                });
+                        visible: true,
+                    },
+                )?;
             }
             Ok(())
         })();
         scratch.clear();
         self.visibility.scratch = scratch;
-        if result.is_err() {
-            output.clear();
-        }
         result
     }
     /// Pure source-cell predicate used by tests and bounded policy consumers.
@@ -409,3 +442,122 @@ impl World {
 }
 
 mod launches;
+
+// Outdoor membership depends on the landblock. An indoor cell has its
+// own authored visible-cell list even if it can also see outside.
+fn membership_key(cell: CellId) -> CellId {
+    if outdoor(cell) {
+        CellId((cell.0 & 0xffff0000) | 1)
+    } else {
+        cell
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Target {
+    id: EntityId,
+    cell: CellId,
+    position: Vec3,
+    visible: bool,
+}
+
+struct View<'a> {
+    observer: EntityId,
+    cell: CellId,
+    position: Vec3,
+    output: &'a mut Vec<VisibilityCandidate>,
+    limit: usize,
+    count: usize,
+}
+
+impl View<'_> {
+    fn push(&mut self, target: Target) -> Result<(), VisibilityError> {
+        if target.id == self.observer {
+            return Ok(());
+        }
+        // Capacity and position validation precede the player-entry filter.
+        if self.count == self.limit {
+            return Err(VisibilityError::Capacity);
+        }
+        self.count += 1;
+        let distance_squared =
+            visibility_distance_squared(self.cell, self.position, target.cell, target.position)?;
+        if target.visible {
+            self.output.push(VisibilityCandidate {
+                entity: target.id,
+                distance_squared,
+            });
+        }
+        Ok(())
+    }
+}
+
+const PASS_TARGETS: usize = 4096;
+/// Read-only visibility queries sharing one immutable player-entry predicate.
+/// Only the last queried membership is retained. Larger sets stream directly.
+pub struct VisibilityPass<'a> {
+    world: &'a mut World,
+    entered: &'a dyn Fn(EntityId) -> bool,
+    key: Option<CellId>,
+    targets: Vec<Target>,
+}
+
+impl VisibilityPass<'_> {
+    pub fn candidates(
+        &mut self,
+        observer: EntityId,
+        output: &mut Vec<VisibilityCandidate>,
+        limit: usize,
+    ) -> Result<u16, VisibilityError> {
+        output.clear();
+        let (cell, state) = self.world.visibility_observer(observer, limit)?;
+        if self.world.is_in_portal_transit(observer) {
+            return Ok(state.epoch());
+        }
+        let mut view = View {
+            observer,
+            cell,
+            position: state.position(),
+            output,
+            limit,
+            count: 0,
+        };
+        let key = membership_key(cell);
+        let result = if self.key == Some(key) {
+            self.targets
+                .iter()
+                .try_for_each(|&target| view.push(target))
+        } else {
+            self.key = None;
+            self.targets.clear();
+            let mut fits = true;
+            let result = self.world.visit_targets(cell, |world, mut target| {
+                target.visible = !world
+                    .combatant(target.id)
+                    .is_some_and(|c| c.profile().player)
+                    || (self.entered)(target.id);
+                if self.targets.len() < PASS_TARGETS {
+                    self.targets.push(target);
+                } else {
+                    fits = false;
+                }
+                view.push(target)
+            });
+            if fits && result.is_ok() {
+                self.key = Some(key);
+            }
+            result
+        };
+        if result.is_err() {
+            output.clear();
+        }
+        result.map(|()| state.epoch())
+    }
+}
+
+impl Drop for VisibilityPass<'_> {
+    fn drop(&mut self) {
+        self.targets.clear();
+        self.world.visibility.targets = std::mem::take(&mut self.targets);
+    }
+}

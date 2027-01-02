@@ -358,6 +358,20 @@ impl OnlinePlayerSaveService {
     /// Dirty baselines are allowed: the critical operation must capture its complete
     /// current-before state and persist it together with its after patch.
     pub fn critical_ready(&self, actors: &[u32]) -> Result<bool, String> {
+        self.check_participants(actors, false)
+    }
+
+    /// Inventory and kill rewards can legitimately overlap. Only the operation
+    /// still waiting at its barrier may defer behind an existing reservation.
+    pub(crate) fn try_begin_critical(&mut self, actors: &[u32]) -> Result<bool, String> {
+        if !self.check_participants(actors, true)? {
+            return Ok(false);
+        }
+        self.reserve_participants(actors)?;
+        Ok(true)
+    }
+
+    fn check_participants(&self, actors: &[u32], wait_for_owner: bool) -> Result<bool, String> {
         if actors.is_empty()
             || actors
                 .iter()
@@ -368,11 +382,16 @@ impl OnlinePlayerSaveService {
         {
             return Err("critical participant bounds".into());
         }
+        let mut reserved = false;
         for id in actors {
             let p = self.players.get(id).ok_or("unknown critical player")?;
-            if p.reserved {
-                return Err("player already reserved for critical operation".into());
+            reserved |= p.reserved;
+        }
+        if reserved {
+            if wait_for_owner {
+                return Ok(false);
             }
+            return Err("player already reserved for critical operation".into());
         }
         Ok(!actors
             .iter()
@@ -387,6 +406,9 @@ impl OnlinePlayerSaveService {
         if !self.critical_ready(actors)? {
             return Err("preceding routine save unresolved".into());
         }
+        self.reserve_participants(actors)
+    }
+    fn reserve_participants(&mut self, actors: &[u32]) -> Result<(), String> {
         let ids: Vec<_> = actors
             .iter()
             .copied()
@@ -399,11 +421,8 @@ impl OnlinePlayerSaveService {
             .collect();
         self.dirty.reserve(&ids).map_err(|e| e.to_string())?;
         for id in actors {
-            self.players
-                .get_mut(id)
-                .expect("dirty registration owns player")
-                .reserved = true;
             let p = self.players.get_mut(id).expect("validated player");
+            p.reserved = true;
             p.critical_notice = p.notice;
         }
         Ok(())

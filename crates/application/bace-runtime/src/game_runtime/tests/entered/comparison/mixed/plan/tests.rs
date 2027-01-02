@@ -2,11 +2,13 @@ use super::*;
 
 #[test]
 fn scaled_combat_cohorts_preserve_the_standalone_role_mix() {
-    assert_eq!(combat_roles(4), 1);
-    assert_eq!(combat_roles(100), 12);
-    assert_eq!(combat_roles(250), 30);
-    assert_eq!(combat_roles(500), 60);
-    assert_eq!(combat_roles(1_000), 120);
+    assert_eq!(combat_roles(4, false), 1);
+    assert_eq!(combat_roles(100, false), 12);
+    assert_eq!(combat_roles(250, false), 30);
+    assert_eq!(combat_roles(255, false), 31);
+    assert_eq!(combat_roles(255, true), 32);
+    assert_eq!(combat_roles(500, false), 60);
+    assert_eq!(combat_roles(1_000, false), 120);
 }
 
 #[test]
@@ -15,7 +17,7 @@ fn scaled_plan_requires_one_distinct_approved_seat_per_combat_role() {
     let mut plan = EncounterPlan {
         version: 1,
         players: count,
-        seats: (0..combat_roles(count))
+        seats: (0..combat_roles(count, false))
             .map(|ordinal| CombatSeat {
                 index: ordinal * 4,
                 position: Position {
@@ -48,7 +50,7 @@ fn group_plan_requires_four_separate_positions_at_each_exact_anchor() {
     let mut plan = EncounterPlan {
         version: 2,
         players,
-        seats: (0..combat_roles(players))
+        seats: (0..combat_roles(players, true))
             .map(|i| {
                 let cell = 0x8602_026c + (i / 4) as u32;
                 let (x, y) = [(1., 0.), (0., 1.), (-1., 0.), (0., -1.)][i % 4];
@@ -71,6 +73,12 @@ fn group_plan_requires_four_separate_positions_at_each_exact_anchor() {
             .collect(),
     };
     assert!(plan.validate(players).is_ok());
+    plan.players = 255;
+    plan.seats.truncate(32);
+    plan.validate(255).unwrap();
+    assert_eq!(assigned_roles(255, Some(&plan)), 32);
+    assert!(plan.seat(124).is_some());
+    let players = 255;
     plan.seats[1].position = plan.seats[0].position.clone();
     assert!(plan.validate(players).is_err());
     plan.seats[1].position.position_x = -1.5;

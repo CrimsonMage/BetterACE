@@ -71,8 +71,21 @@ fn no_corpse_zero_drop_rejects_stale_pose_then_adopts_once_and_respawns() {
     assert!(kernel.inventory.reserved(ACTOR));
     let mut prepared = *stale;
     prepared.accepted_position.position_x -= 1.;
+    let token = bace_world::VitalReservationToken {
+        domain: bace_world::VitalReservationDomain::Equipment,
+        operation: 77,
+    };
     kernel
-        .prepare_player_no_corpse(prepared)
+        .world
+        .reserve_vitals(&[(ACTOR, bace_entity::EntityVital::Mana)], token)
+        .unwrap();
+    let (error, prepared) = kernel.prepare_player_no_corpse(prepared).unwrap_err();
+    assert_eq!(error, E::VitalReserved);
+    assert!(kernel.take_player_death_proposal().is_none());
+    assert!(kernel.inventory.reserved(ACTOR));
+    kernel.world.release_vitals(token);
+    kernel
+        .prepare_player_no_corpse(*prepared)
         .map_err(|e| e.0)
         .unwrap();
     let ticket = kernel.take_player_death_proposal().unwrap();

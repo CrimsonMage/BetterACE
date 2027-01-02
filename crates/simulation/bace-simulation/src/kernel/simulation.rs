@@ -703,7 +703,7 @@ impl Kernel {
                     Ok(())
                 }
                 Command::Visibility(request) => {
-                    self.handle_visibility_request(*request);
+                    self.handle_visibility_requests(*request, view_outcome_capacity);
                     Ok(())
                 }
                 Command::ObjectView(request) => {

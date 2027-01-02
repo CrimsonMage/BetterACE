@@ -164,7 +164,7 @@ async fn run(workload: Workload) {
     if with_gameplay {
         report_encounter_readiness(&peers);
         if seed.is_some() {
-            let seats = plan::combat_roles(count);
+            let seats = plan::assigned_roles(count, encounter_plan.as_ref());
             let missing = peers.iter().filter(|peer| !peer.encounter_ready()).count();
             eprintln!("comparison combat_readiness assigned={seats} missing={missing}");
             assert!(missing < seats, "no live combat targets after warmup");
@@ -601,7 +601,7 @@ impl Peer {
         plan: Option<&plan::EncounterPlan>,
     ) -> Self {
         let with_gameplay = workload == Workload::Gameplay;
-        let combat = index % 4 == 0 && index / 4 < plan::combat_roles(players);
+        let combat = index % 4 == 0 && index / 4 < plan::assigned_roles(players, plan);
         let anchor = plan
             .and_then(|plan| plan.seat(index))
             .map(|seat| seat.anchor);

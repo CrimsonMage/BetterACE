@@ -61,8 +61,8 @@ rationale = "Keep the Kernel facade and owned simulation state in the parent; mo
 [[plans]]
 path = "crates/simulation/bace-simulation/src/kernel/player_death/tests.rs"
 owner = "bace-simulation"
-destinations = ["crates/simulation/bace-simulation/src/kernel/player_death/tests/metadata.rs", "crates/simulation/bace-simulation/src/kernel/player_death/tests/selection.rs", "crates/simulation/bace-simulation/src/kernel/player_death/tests/corpse_expiry.rs"]
-rationale = "Keep deterministic death world, character, inventory, and enchantment fixtures in tests.rs. Move source announcement and vitae metadata cases to metadata.rs, exact coin/item selection and durable receipt cases to selection.rs, and corpse access, spill, and expiry cases to corpse_expiry.rs. Preserve one fixture and split before further test growth."
+destinations = ["crates/simulation/bace-simulation/src/kernel/player_death/tests/reservations.rs", "crates/simulation/bace-simulation/src/kernel/player_death/tests/metadata.rs", "crates/simulation/bace-simulation/src/kernel/player_death/tests/selection.rs", "crates/simulation/bace-simulation/src/kernel/player_death/tests/corpse_expiry.rs"]
+rationale = "Keep deterministic death world, character, inventory, and enchantment fixtures in tests.rs. Reservation and rejected command tests live in reservations.rs. Move source announcement and vitae metadata cases to metadata.rs, exact coin/item selection and durable receipt cases to selection.rs, and corpse access, spill, and expiry cases to corpse_expiry.rs. Preserve one fixture and split before further test growth."
 
 [[plans]]
 path = "crates/storage/bace-db-sqlite/tests/sqlite/placements.rs"

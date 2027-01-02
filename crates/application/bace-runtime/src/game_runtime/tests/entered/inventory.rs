@@ -485,6 +485,20 @@ pub(super) async fn enter_second_player(
     bace_auth::AccountRecord,
     usize,
 ) {
+    enter_second_player_at(fixture, healer, None).await
+}
+
+pub(super) async fn enter_second_player_at(
+    fixture: &mut EnteredFixture,
+    healer: bool,
+    position: Option<bace_content::Position>,
+) -> (
+    client::Client,
+    SessionKey,
+    EntityId,
+    bace_auth::AccountRecord,
+    usize,
+) {
     let store = fixture.runtime.bootstrap.store.clone();
     let create = store.create(NewAccount {
         name: AccountName::parse("AcctTwo").unwrap(),
@@ -577,6 +591,23 @@ pub(super) async fn enter_second_player(
         .unwrap();
     assert_eq!(roster.len(), 1);
     let actor = EntityId(roster[0].object_id);
+    let nearby = position.is_none();
+    if let Some(position) = position {
+        let store = fixture.runtime.bootstrap.store.clone();
+        let lease = store.character_lease(actor.0).await.unwrap().unwrap();
+        let row = store.load(actor.0).await.unwrap().unwrap();
+        let mut save = bace_storage_codec::PlayerSaveV6::decode_or_migrate(&row.bytes).unwrap();
+        let entity = &mut save.player.entity;
+        crate::game_inventory::set(&mut entity.state.properties.positions, 1, position);
+        entity.mutation_revision += 1;
+        let snapshot = bace_persistence::SaveSnapshot {
+            object_id: actor.0,
+            expected_version: row.persisted_version,
+            mutation_revision: entity.mutation_revision,
+            bytes: save.encode().unwrap(),
+        };
+        save_fixture_character(&mut fixture.runtime, &mut fixture.client, lease, snapshot).await;
+    }
     let first_start = fixture.client.messages.len();
     let second_start = second.messages.len();
     let mut enter = bace_wire::Writer::new();
@@ -591,13 +622,14 @@ pub(super) async fn enter_second_player(
         &mut second,
         |runtime, first, second| {
             runtime.players.entered(actor)
-                && first.has_create(actor.0, first_start)
                 && second.has_entry_packets(actor.0, second_start)
-                && second.has_create(fixture.binding.actor.0, second_start)
+                && (!nearby
+                    || (first.has_create(actor.0, first_start)
+                        && second.has_create(fixture.binding.actor.0, second_start)))
         },
     )
     .await;
-    eprintln!("two-player replay: reciprocal create visibility");
+    eprintln!("two-player replay: second entered, nearby={nearby}");
     second.assert_entry_order(actor.0, second_start);
     (second, key, actor, account, first_start)
 }

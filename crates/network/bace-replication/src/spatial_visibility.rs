@@ -95,6 +95,16 @@ impl SpatialVisibility {
     pub fn visible(&self, entity: EntityId) -> bool {
         self.knowledge.visible(entity)
     }
+    /// A pending read can revoke interaction before its output commits.
+    /// A create or re-entry can grant it only after reliable admission.
+    pub fn visible_for_interaction(&self, entity: EntityId) -> bool {
+        self.visible(entity)
+            && self
+                .pending()
+                .is_none_or(|delta| delta.removes.binary_search(&entity).is_err())
+            && (!matches!(self.pending, Some(Pending::Snapshot(_)))
+                || self.selected.binary_search(&entity).is_ok())
+    }
     pub fn known_entities(&self) -> impl Iterator<Item = EntityId> + '_ {
         self.knowledge.known_entities()
     }

@@ -69,20 +69,15 @@ MySQL hit redo log pressure during setup. SQLite grouping is test-only.
 | 500 | 14.58 / 36.72 s | 24.25 / 150.53 s | 732 / 1,368 MiB |
 | 1,000 | 24.63 / 63.59 s | 60.25 / 150.56 s | 911 / 1,812 MiB |
 
-### 🌐 1,000 clients · 60 seconds · 224 landblocks
+### 🌐 BetterACE · 60 seconds of mixed gameplay
 
-**1,000/1,000 saved and logged off.** Occupancy ranged from 971 to 1,000
-during 250 roster round trips. The server shut down cleanly.
+| Local UDP clients | Landblocks | RAM range (MiB RSS) | Mean CPU (cores) | Saved offline |
+| ---: | ---: | ---: | ---: | ---: |
+| [500](docs/mixed-minute.md#clients-500) | 114 | 1,532–1,644 | 0.65 | 500/500 |
+| [1,000 · earlier build](docs/mixed-minute.md#measured-run) | 224 | 2,556–2,574 | 1.10 | 1,000/1,000 |
 
-| Server only | Minimum | Mean | Maximum |
-| --- | ---: | ---: | ---: |
-| RAM, MiB RSS | 2,556 | 2,565 | 2,574 |
-| CPU, cores | 1.01 | 1.10 | 1.34 |
-
-9,743 player writes · 3,940 messages · 29 kill notices · 7 loot receipts
-
-[Run details](docs/mixed-minute.md) · [300 samples](docs/mixed-minute.csv) ·
-19 of 27 corpse opens unconfirmed · 10,240 players untested
+**500-client run** · 14.35 ms average tick, 33.26 ms worst · 6.12 Mbit/s combined average,
+10.71 Mbit/s peak. Occupancy stayed at 494–500 during 125 relogs.
 
 <a id="first-world"></a>
 ## 🌍 Host a world

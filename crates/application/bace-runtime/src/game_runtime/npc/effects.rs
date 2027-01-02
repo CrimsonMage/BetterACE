@@ -20,7 +20,7 @@ pub(super) enum Owner {
     Book(bace_simulation::NpcSpellbookTicket),
     Skill(bace_simulation::NpcSkillResetTicket),
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     Queued,
     Preparing,
@@ -228,7 +228,12 @@ pub(super) fn accept(
         },
         NpcCoordinatorEvent::Command { outcome, .. } => match &outcome.result {
             Err(error) => {
-                npc.failure = Some(format!("NPC owner operation held: {error:?}"));
+                npc.failure = Some(format!(
+                    "NPC owner operation held: {error:?}, source {:#010x}, ticket {}, phase {:?}",
+                    source.0,
+                    work.ticket(),
+                    work.phase
+                ));
                 if work.phase != Phase::Delivering && work.phase != Phase::Moving {
                     work.phase = Phase::Queued;
                 }

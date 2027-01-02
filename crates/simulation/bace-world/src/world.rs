@@ -23,7 +23,9 @@ pub use retirement::WorldRetirementHold;
 mod vital_reservations;
 pub use motions::WorldMotionEvent;
 pub use teleports::WorldTeleport;
-pub use visibility::{PreparedCellVisibility, VisibilityError, visibility_distance_squared};
+pub use visibility::{
+    PreparedCellVisibility, VisibilityError, VisibilityPass, visibility_distance_squared,
+};
 pub use vital_reservations::{VitalReservationDomain, VitalReservationToken};
 mod damage_owners;
 mod geometry;

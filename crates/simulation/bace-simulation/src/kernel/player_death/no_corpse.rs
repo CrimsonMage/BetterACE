@@ -32,12 +32,12 @@ impl Kernel {
         }
         let operation = match inventory.reserve(prepared.actor, ticket.inventory.proposal.clone()) {
             Ok(operation) => operation,
-            Err(_) => return Err((E::Busy, Box::new(prepared))),
+            Err(error) => return Err((E::Inventory(error), Box::new(prepared))),
         };
         let old = std::mem::replace(&mut self.inventory, inventory);
-        if self.reserve_inventory_registries(operation, &[]).is_err() {
+        if let Err(error) = self.reserve_inventory_registries(operation, &[]) {
             self.inventory = old;
-            return Err((E::Busy, Box::new(prepared)));
+            return Err((E::Registry(error), Box::new(prepared)));
         }
         if self
             .magic
@@ -52,21 +52,17 @@ impl Kernel {
             domain: bace_world::VitalReservationDomain::PlayerDeath,
             operation: prepared.operation,
         };
-        if self
-            .world
-            .reserve_vitals(
-                &[
-                    (prepared.actor, EntityVital::Health),
-                    (prepared.actor, EntityVital::Stamina),
-                    (prepared.actor, EntityVital::Mana),
-                ],
-                token,
-            )
-            .is_err()
-        {
+        if let Err(error) = self.world.reserve_vitals(
+            &[
+                (prepared.actor, EntityVital::Health),
+                (prepared.actor, EntityVital::Stamina),
+                (prepared.actor, EntityVital::Mana),
+            ],
+            token,
+        ) {
             let _ = self.release_inventory_registries(operation);
             self.inventory = old;
-            return Err((E::Busy, Box::new(prepared)));
+            return Err((respawn_error(error), Box::new(prepared)));
         }
         self.inventory
             .claim(operation)
@@ -390,7 +386,7 @@ impl Kernel {
             .collect::<Result<Vec<_>, E>>()?;
         self.world
             .validate_player_respawn(p.actor, &vitals, maxima, None)
-            .map_err(|_| E::Busy)?;
+            .map_err(respawn_error)?;
         let revision = self.characters.get(p.actor).ok_or(E::Invalid)?.revision();
         Ok(PlayerDeathTicket {
             operation: p.operation,

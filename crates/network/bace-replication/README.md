@@ -34,6 +34,10 @@ before expiry cancels the pending forget. Expiry precedes admission at the exact
 deadline, so a qualifying re-entry gets a fresh create. Actual entity destruction
 has a separate immediate retirement path.
 
+A retained ID alone cannot authorize a trade. `visible_for_interaction`
+requires committed visibility and excludes staged occlusions and removals.
+Re-entry becomes eligible after reliable admission.
+
 Per-observer scratch starts with room for up to 32 objects and grows with actual
 visibility demand. Admission checks still enforce the configured knowledge limit,
 and each observer reuses its grown buffers until retirement.

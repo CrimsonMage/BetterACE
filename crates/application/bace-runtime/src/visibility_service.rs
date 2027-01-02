@@ -595,6 +595,26 @@ impl VisibilityService {
     pub fn failure(&self, key: SessionKey) -> Option<&VisibilityServiceError> {
         self.observers.get(&key).and_then(|o| o.failed.as_ref())
     }
+    pub(crate) fn trade_target_visible(
+        &self,
+        key: SessionKey,
+        binding: CharacterBinding,
+        id: EntityId,
+    ) -> bool {
+        self.observers.get(&key).is_some_and(|o| {
+            o.binding == binding
+                && o.failed.is_none()
+                && o.reset_requested.is_none()
+                && o.reset_started.is_none()
+                && o.knowledge.visible_for_interaction(id)
+                && o.sent
+                    .get(&id)
+                    .zip(self.objects.get(&id))
+                    .is_some_and(|(sent, object)| {
+                        sent.blueprint.incarnation == object.blueprint.incarnation
+                    })
+        })
+    }
     pub fn knows(&self, key: SessionKey, id: EntityId) -> bool {
         self.observers
             .get(&key)

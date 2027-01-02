@@ -1,10 +1,41 @@
-# 🌐 One minute with 1,000 BetterACE clients
+# 🌐 One minute of mixed BetterACE gameplay
 
-This standalone test measures gameplay after all 1,000 synthetic clients enter
+These local UDP tests measure gameplay after all synthetic clients enter
 the world. The [earlier ACE baseline](login-performance.md) covers entry, a
 15-second hold and LogOff. It has no matching mixed-gameplay measurement.
 
-## Measured run
+<a id="clients-500"></a>
+## 500 clients
+
+On Linux with an i7-14700F and CP05, the server activated 114 landblocks.
+All 500 clients answered a ping and stayed online for 15 seconds. Occupancy
+then ranged from 494 to 500 during 125 roster round trips. The workload
+included movement, chat, inventory, combat and looting, with 60 combatants.
+
+| Server measurement | Result |
+| --- | ---: |
+| Tick work, mean / p95 / max | 14.35 / 19.71 / 33.26 ms |
+| Ticks over the 30 Hz budget | 0 of 1,801 |
+| RSS, min / mean / max | 1,532 / 1,624 / 1,644 MiB |
+| Mean CPU | 0.65 cores |
+| Mean outbound / inbound | 4.77 / 1.35 Mbit/s |
+| Combined one-second peak | 10.71 Mbit/s |
+| Player writes / journal transactions | 7,260 / 3,759 |
+
+The server accepted 1,375 of 1,376 inventory moves and 27 of 29 loot
+transfers. None timed out. All 500 players logged out and the server
+exited normally. Reopening the journal verified all 500 saved offline,
+10 player deaths and all 152 tracked item locations.
+
+This instrumented release run used a local build based on `492b7df` and
+seed `20270101`. The 60.007-second window counted ticks by start time.
+Bandwidth includes IPv4 and UDP headers. The [300 server samples](mixed-minute-500.csv)
+exclude the driver. An earlier 500-client build stalled unloading four
+landblocks after logout. The 500- and 1,000-client runs used
+different builds, so they do not isolate the effect of increasing load.
+
+<a id="measured-run"></a>
+## 1,000 clients
 
 One Linux release run used the default CP05 journal and 1,000 private
 loopback UDP clients. The game activated **224 distinct landblocks**.
@@ -48,10 +79,10 @@ checkpoint stalls or maximum throughput.
 
 **The driver could not classify 19 of 27 corpse opens.** After 18 extra
 seconds for replies, eight opens had matching `ViewContents` events.
-The [driver](../crates/application/bace-runtime/src/game_runtime/tests/entered/comparison/mixed/gameplay.rs)
-checks for a nonzero `UseDone` error, but [corpse access](../crates/application/bace-runtime/src/game_runtime/deaths/access/output.rs)
-can send a separate `WeenieError` followed by `UseDone(0)`. These counters
-cannot distinguish such rejections from a missing response. All eight item takes and all
+That run's driver checked for a nonzero `UseDone` error. The
+[current driver](../crates/application/bace-runtime/src/game_runtime/tests/entered/comparison/mixed/gameplay.rs)
+also recognizes explicit denials followed by `UseDone(0)`. The earlier
+counters cannot distinguish those from missing replies. All eight item takes and all
 2,745 wand moves had receipts by then. Wand receipt p95 was 491 ms with
 zero rejections or timeouts. The last kill notice also arrived late.
 These later replies are excluded from the timed counts.

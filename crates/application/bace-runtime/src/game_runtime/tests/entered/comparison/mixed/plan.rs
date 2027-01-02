@@ -8,12 +8,18 @@ mod tests;
 
 const MAX_BYTES: u64 = 256 * 1024;
 
-pub(super) fn combat_roles(players: usize) -> usize {
+pub(super) fn combat_roles(players: usize, grouped: bool) -> usize {
     if players <= 100 {
         players.div_ceil(4).min(12)
     } else {
-        (players * 3).div_ceil(25)
+        let n = (players * 3).div_ceil(25);
+        // Version 2 needs a full four-person party at each anchor.
+        if grouped { n.next_multiple_of(4) } else { n }
     }
+}
+
+pub(super) fn assigned_roles(players: usize, plan: Option<&EncounterPlan>) -> usize {
+    plan.map_or_else(|| combat_roles(players, false), |p| p.seats.len())
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -66,7 +72,7 @@ impl EncounterPlan {
         if !self.seats.len().is_multiple_of(group)
             || self.players != players
             || !(101..=1_000).contains(&players)
-            || self.seats.len() != combat_roles(players)
+            || self.seats.len() != combat_roles(players, group == 4)
         {
             return Err("synthetic encounter plan cohort mismatch".into());
         }

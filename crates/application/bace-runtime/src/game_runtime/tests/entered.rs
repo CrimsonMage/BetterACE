@@ -692,37 +692,7 @@ async fn fixture_with_starting_weapon(
             expected_version: stored.persisted_version,
             bytes: saved.encode().unwrap(),
         };
-        let store = runtime.bootstrap.store.clone();
-        let mut retries = 5;
-        loop {
-            let save = store.save_offline(lease, &snapshot);
-            tokio::pin!(save);
-            let result = loop {
-                tokio::select! {
-                    result = &mut save => break result,
-                    () = tokio::time::sleep(Duration::from_millis(5)) => {
-                        // A parked startup job can hold a fixture write lock
-                        // until the runtime polls its transaction to completion.
-                        let _ = runtime.poll(runtime.clock.monotonic.elapsed());
-                        client.drain(&runtime);
-                    }
-                }
-            };
-            match result {
-                Err(bace_db_sqlite::StoreError::Sql(sqlx::Error::Database(error)))
-                    if retries > 0 && error.code().as_deref() == Some("5") =>
-                {
-                    // A startup worker can briefly hold the fixture database's
-                    // write lock. Retain the exact offline lease and snapshot.
-                    retries -= 1;
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-                result => {
-                    result.unwrap();
-                    break;
-                }
-            }
-        }
+        save_fixture_character(&mut runtime, &mut client, lease, snapshot).await;
     }
     if let Some((currency, id)) = currency {
         let store = runtime.bootstrap.store.clone();
@@ -911,6 +881,45 @@ fn current_ddd_response(runtime: &GameRuntime) -> Vec<u8> {
     }
     writer.into_bytes()
 }
+async fn save_fixture_character(
+    runtime: &mut GameRuntime,
+    client: &mut client::Client,
+    lease: bace_persistence::CharacterLease,
+    snapshot: bace_persistence::SaveSnapshot,
+) {
+    let store = runtime.bootstrap.store.clone();
+    let mut retries = 5;
+    loop {
+        let save = store.save_offline(lease, &snapshot);
+        tokio::pin!(save);
+        let result = loop {
+            tokio::select! {
+                result = &mut save => break result,
+                () = tokio::time::sleep(Duration::from_millis(5)) => {
+                    // A parked startup job can hold a fixture write lock
+                    // until the runtime polls its transaction to completion.
+                    let _ = runtime.poll(runtime.clock.monotonic.elapsed());
+                    client.drain(runtime);
+                }
+            }
+        };
+        match result {
+            Err(bace_db_sqlite::StoreError::Sql(sqlx::Error::Database(error)))
+                if retries > 0 && error.code().as_deref() == Some("5") =>
+            {
+                // A startup worker can briefly hold the fixture database's
+                // write lock. Retain the exact offline lease and snapshot.
+                retries -= 1;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            result => {
+                result.unwrap();
+                break;
+            }
+        }
+    }
+}
+
 async fn seed_trade_funds(
     store: &bace_db_sqlite::SqliteStore,
     generation: &bace_storage_codec::PackGeneration,

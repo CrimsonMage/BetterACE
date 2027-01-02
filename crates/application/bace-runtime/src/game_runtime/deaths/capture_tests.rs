@@ -30,6 +30,7 @@ fn moving_death_capture_retries_the_same_operation_without_latching_a_failure() 
         ticket: None,
         equipment_job: None,
         equipment_submitted: false,
+        retry: Default::default(),
         ids: vec![],
         loot_clock: None,
         regions: Default::default(),

@@ -464,7 +464,10 @@ final alive state: a crash after commitment restores the committed item loss and
 alive player rather than replaying selection or restoring zero health. Pending
 receipts and temporarily blocked stages remain retained; `player_death_blocked`
 exposes the last retry obstruction. Death item RNG is keyed by world epoch,
-operation and character. Lost equipped-item auras and gear health are excluded from
+operation and character. Both corpse paths return the original prepared command
+on rejection. Inventory and registry failures preserve their reason. A competing
+vital reservation and a full health notification queue are distinguished from
+an invalid respawn. Lost equipped-item auras and gear health are excluded from
 respawn maxima. Shared XP composes item-set registry changes before Vitae recovery
 and preflights their combined output budget.
 Olthoi's separate death selection leaves player possessions in place and admits
@@ -515,7 +518,15 @@ command ingress, combat stance transitions and canonical recall output remain
 adapter integration work.
 
 World residency retains epoch-fenced preparation, activity, dormancy and draining
-states. Dormancy stops physics/NPC thinking while generators remain scheduled.
+states. Activity uses registered character bodies and deduplicates landblocks
+before waking regions. Players in one landblock share the same preparation
+and residency epoch. Dormancy stops physics/NPC thinking while generators
+remain scheduled.
+
+Consecutive visibility requests share read-only target data up to the existing
+64-outcome limit or available queue space. Any intervening command ends the
+group, so a teleport takes effect even between two reads in the same tick.
+
 Unload acknowledgement requires actual owner cleanup; emitting `Unload` alone
 never authorizes discarding unsaved world items. The region-residency integration
 tests cover timers, bounded backpressure and stale epochs. Scalar policy provenance
@@ -794,6 +805,14 @@ has its own callback. The simulation keeps the actor and exact motion tokens
 until late visual hooks and the return finish, including cancellation if the
 region goes dormant. This leaves other interactions under their own owners.
 The native NPC movement test checks retirement after the return callback.
+
+[ACE Creature.Die](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects/Creature_Death.cs#L114-L137)
+stops movement, starts Dead and then invokes death emotes. An earlier action
+can still deliver its completion while BetterACE processes death. The NPC
+service requires the retained callback and proposal before adopting the row.
+If death already owns the transition, it leaves Dead in place. The world
+regression `late_npc_completion_preserves_the_death_chain_and_rejects_stale_owners`
+checks the callback with a synthetic motion sequence.
 
 ### Kill and NPC reward ownership
 

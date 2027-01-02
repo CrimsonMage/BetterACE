@@ -8,6 +8,7 @@ mod cold;
 mod consent;
 mod expiry;
 mod output;
+mod retry;
 mod sources;
 use super::*;
 use crate::player_death_service::{PlayerDeathCompletion, PlayerDeathService, PlayerDeathWork};
@@ -83,6 +84,7 @@ struct Pending {
     ticket: Option<PlayerDeathTicket>,
     equipment_job: Option<Job<Result<bace_simulation::PreparedEquipmentPhysical, String>>>,
     equipment_submitted: bool,
+    retry: retry::PreparationRetry,
     ids: Vec<EntityId>,
     loot_clock: Option<i32>,
     regions: std::collections::BTreeSet<u16>,
@@ -313,6 +315,10 @@ impl GameRuntime {
             if let Some(p) = &mut self.deaths.pending
                 && matches!(p.phase, Phase::Ready | Phase::Cold)
             {
+                if p.retry.exhausted() {
+                    p.retry = Default::default();
+                    return true;
+                }
                 p.command = None;
                 // Once the simulation selected losses it holds the exact
                 // operation. Retry only its derived equipment preparation.
@@ -374,11 +380,32 @@ impl GameRuntime {
                 return Err("unmatched death preparation outcome".into());
             };
             match outcome.result {
-                Ok(()) => p.phase = Phase::Proposal,
+                Ok(()) => {
+                    p.retry = Default::default();
+                    p.phase = Phase::Proposal;
+                }
                 Err((error, command)) => {
                     p.command = Some(*command);
                     p.phase = Phase::Ready;
-                    self.deaths.blocked = Some(format!("death preparation rejected: {error:?}"));
+                    let actor = p.request.actor;
+                    let operation = p.request.operation;
+                    if p.ticket.is_none()
+                        && matches!(
+                            p.command,
+                            Some(
+                                PlayerDeathCommand::Prepare(_)
+                                    | PlayerDeathCommand::PrepareNoCorpse(_)
+                            )
+                        )
+                        && let Some(delay) = p.retry.schedule(error, elapsed)
+                    {
+                        self.diagnostic("warn", "game.death_preparation_retry",
+                            &format!("actor {actor:?} operation {operation}: {error:?}, retry in {delay:?}"));
+                    } else {
+                        self.deaths.blocked = Some(format!(
+                            "death preparation rejected for {actor:?} operation {operation}: {error:?}"
+                        ));
+                    }
                 }
             }
         }
@@ -515,12 +542,20 @@ impl GameRuntime {
                 ticket: None,
                 equipment_job: None,
                 equipment_submitted: false,
+                retry: Default::default(),
                 ids: vec![],
                 loot_clock: None,
                 regions: Default::default(),
             });
         }
-        self.advance_death_preparation(unix)?;
+        if self
+            .deaths
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.retry.ready(elapsed))
+        {
+            self.advance_death_preparation(unix)?;
+        }
         let correlation = self.token()?;
         let tick = u64::try_from(elapsed.as_nanos() * 30 / 1_000_000_000)
             .map_err(|_| "death tick overflow")?;

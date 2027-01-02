@@ -210,9 +210,13 @@ impl Kernel {
         }
         self.npcs.validate_service(expected)?;
         if event.event == MotionExecutionEvent::Completed {
-            self.world
-                .end_interaction_motion(event.actor, expected.ticket)
-                .map_err(|_| E::Conflict)?;
+            // Only the exact callback retained above can complete the row.
+            // A death chain already owns its return transition.
+            if !self.world.interaction_superseded_by_death(event) {
+                self.world
+                    .end_interaction_motion(event.actor, expected.ticket)
+                    .map_err(|_| E::Conflict)?;
+            }
             self.npcs.motion_returns.insert(event.actor, event.token);
         }
         self.npcs

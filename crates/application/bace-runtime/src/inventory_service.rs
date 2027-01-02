@@ -274,8 +274,7 @@ impl InventoryService {
         let result = (|| -> Result<(), String> {
             match &mut p.phase {
                 Phase::Barrier => {
-                    if online.critical_ready(&[p.work.binding.actor.0])? {
-                        online.begin_critical(&[p.work.binding.actor.0])?;
+                    if online.try_begin_critical(&[p.work.binding.actor.0])? {
                         p.baseline_reserved = true;
                         p.phase = Phase::CaptureReady;
                     }

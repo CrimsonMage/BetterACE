@@ -55,25 +55,42 @@ pub struct FrozenCorpseExpiry {
     pub save: PendingPlacementSave,
     pub receipt: InventoryReceipt,
 }
+pub(crate) fn expiry_deadline(
+    world_epoch: u64,
+    t: &CorpseExpiryTicket,
+    corpse: &CorpseSaveV5,
+) -> Result<u64, String> {
+    if world_epoch == 0
+        || world_epoch > i64::MAX as u64
+        || t.death_operation == 0
+        || corpse.operation != Some(t.death_operation)
+        || corpse.source.is_none()
+        || t.inventory.operation == 0
+        || t.inventory.actor != t.corpse
+        || corpse.corpse.entity.object_id != t.corpse.0
+        || t.inventory.proposal.changes.is_empty()
+    {
+        return Err(format!(
+            "corpse expiry identity mismatch for {:?}, expected operation {}, recorded {:?}, inventory {} with {} changes",
+            t.corpse,
+            t.death_operation,
+            corpse.operation,
+            t.inventory.operation,
+            t.inventory.proposal.changes.len()
+        ));
+    }
+    corpse.validate().map_err(|e| e.to_string())?;
+    u64::try_from(corpse.corpse.expires_at).map_err(|_| "negative corpse expiry".into())
+}
+
 pub fn freeze_corpse_expiry(
     input: CorpseExpiryFreezeInput<'_>,
 ) -> Result<FrozenCorpseExpiry, String> {
     let t = input.ticket;
-    if input.world_epoch == 0
-        || input.world_epoch > i64::MAX as u64
-        || t.death_operation == 0
-        || input.corpse.operation != Some(t.death_operation)
-        || input.corpse.source.is_none()
-        || t.inventory.operation == 0
-        || t.inventory.actor != t.corpse
-        || input.corpse.corpse.entity.object_id != t.corpse.0
-        || input.unix_seconds < input.corpse.corpse.expires_at
-        || input.unix_seconds < 0
-        || t.inventory.proposal.changes.is_empty()
-    {
-        return Err("invalid corpse expiry identity/deadline/proposal".into());
+    let deadline = expiry_deadline(input.world_epoch, t, input.corpse)?;
+    if u64::try_from(input.unix_seconds).map_err(|_| "negative corpse expiry clock")? < deadline {
+        return Err("corpse expiry deadline has not elapsed".into());
     }
-    input.corpse.validate().map_err(|e| e.to_string())?;
     let player = input
         .corpse
         .source

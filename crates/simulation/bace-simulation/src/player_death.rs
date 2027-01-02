@@ -61,6 +61,11 @@ impl PlayerDeathState {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerDeathError {
+    Inventory(bace_gameplay_api::InventoryRejection),
+    Registry(bace_gameplay_api::InventoryRejection),
+    VitalReserved,
+    HealthBackpressure,
+    InvalidRespawn,
     Invalid,
     Busy,
     Capacity,
@@ -169,6 +174,8 @@ impl CorpseAccessProfile {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CorpseAccessError {
+    /// The binding is valid but a character mutation is awaiting its receipt.
+    DurabilityPending,
     Invalid,
     Missing,
     Stale,

@@ -266,6 +266,17 @@ async fn unsubmitted_cancellation_waits_for_exact_owner_ack_and_releases_baselin
     let worker = spawn_save_worker(backend.clone(), SaveWorkerConfig::default()).unwrap();
     let mut service = InventoryService::new();
     assert!(service.stage(work).is_ok());
+    // A kill reward owns this same baseline before inventory reaches its barrier.
+    online.begin_critical(&[actor.0]).unwrap();
+    for correlation in 97..100 {
+        service
+            .poll_with(&mut online, &worker.handle, correlation, |_| panic!())
+            .unwrap();
+        assert!(service.blocked().is_none());
+        assert!(online.critical_ready(&[actor.0]).is_err());
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+    online.cancel_critical(&[actor.0]).unwrap();
     service
         .poll_with(&mut online, &worker.handle, 100, |_| panic!())
         .unwrap();

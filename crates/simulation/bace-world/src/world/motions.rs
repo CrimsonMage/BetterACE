@@ -302,6 +302,26 @@ impl World {
     pub fn end_physical_motion(&mut self, actor: EntityId, owner: u64) -> Result<(), WorldError> {
         self.end_motion_domain(actor, owner, MotionDomain::Physical)
     }
+    /// A positive action can deliver its real completion after death has
+    /// appended Stop and Dead. Its owner must still consume that callback,
+    /// but must not append Ready over the admitted death program.
+    pub fn interaction_superseded_by_death(&self, event: WorldMotionEvent) -> bool {
+        let token = event.token;
+        token.domain == MotionDomain::Interaction
+            && event.event == MotionExecutionEvent::Completed
+            && self.motion_last.get(&(event.actor, token.domain))
+                == Some(&(token.owner, token.sequence))
+            && self.motions.get(&event.actor).is_some_and(|motion| {
+                motion.epoch == event.epoch && motion.playback.token.domain == MotionDomain::Death
+            })
+            && self
+                .body(event.actor)
+                .is_ok_and(|body| body.accepted().epoch() == event.epoch)
+            && self
+                .combatants
+                .get(&event.actor)
+                .is_some_and(|actor| actor.health() == 0)
+    }
     pub fn end_interaction_motion(
         &mut self,
         actor: EntityId,

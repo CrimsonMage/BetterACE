@@ -524,8 +524,7 @@ impl GameRuntime {
                     } else {
                         Phase::Cold
                     };
-                } else if self.online_saves.critical_ready(&actors)? {
-                    self.online_saves.begin_critical(&actors)?;
+                } else if self.online_saves.try_begin_critical(&actors)? {
                     p.phase = Phase::Capture;
                 }
             }

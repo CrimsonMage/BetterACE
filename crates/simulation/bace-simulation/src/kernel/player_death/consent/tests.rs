@@ -340,7 +340,7 @@ fn committed_corpse_open_consumes_transient_grant_and_keeps_corpse_right() {
     );
     assert!(kernel.inventory.container(corpse).unwrap().open);
 
-    kernel.apply_corpse_access_command(crate::CorpseAccessCommand::Adopt {
+    let adopt = crate::CorpseAccessCommand::Adopt {
         correlation: 82,
         context: ActionContext {
             actor: EntityId(2),
@@ -352,7 +352,26 @@ fn committed_corpse_open_consumes_transient_grant_and_keeps_corpse_right() {
         has_loot_permit: false,
         decision: close,
         checkpoint_revision: Some(3),
-    });
+    };
+    kernel
+        .characters
+        .reserve_crafting(EntityId(2), 101)
+        .unwrap();
+    kernel.apply_corpse_access_command(adopt.clone());
+    assert!(matches!(
+        kernel.take_corpse_access_outcome(),
+        Some(crate::CorpseAccessOutcome::Adopted {
+            result: Err(crate::CorpseAccessError::DurabilityPending),
+            ..
+        })
+    ));
+    assert!(kernel.inventory.container(corpse).unwrap().open);
+    assert_eq!(kernel.inventory.container(corpse).unwrap().revision, 2);
+    kernel
+        .characters
+        .release_crafting(EntityId(2), 101)
+        .unwrap();
+    kernel.apply_corpse_access_command(adopt);
     assert!(matches!(
         kernel.take_corpse_access_outcome(),
         Some(crate::CorpseAccessOutcome::Adopted {

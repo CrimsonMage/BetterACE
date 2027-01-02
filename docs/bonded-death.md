@@ -14,6 +14,21 @@ A destroyed container consumes its whole subtree per [WorldObject.Destroy](https
 
 [Player_Inventory.cs](https://github.com/ACEmulator/ACE/blob/47edade3/Source/ACE.Server/WorldObjects/Player_Inventory.cs#L117-L145) consumes a full stack via inventory removal. An equipped Destroy item also needs to leave the equipped roster. BetterACE uses the [dequip sequence](https://github.com/ACEmulator/ACE/blob/47edade3/Source/ACE.Server/WorldObjects/Player_Inventory.cs#L398-L434) and commits its tombstone. Mixed losses share one output batch. Observers receive public container changes, selectable unwield sounds and appearance updates. Stack counts, burden, currency, gear effect removals and loss text stay with the owner. Repeated dequips use the final committed model and retained attachments. Transient intermediate appearance models are not reconstructed.
 
+## Death and logout
+
+ACE at the repository pin defers [logout and removal](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects/Player.cs#L573-L612)
+during death. [Player.Die and ThreadSafeTeleportOnDeath](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects/Player_Death.cs#L150-L290)
+queue corpse creation after the animation, begin teleport, restore vitals and
+finish a waiting logout. ACE's `IsBusy` describes player activity. BetterACE
+also needs to resolve competing durable reservations before it can commit
+item losses, so it retains the prepared command while waiting for those owners.
+
+The simulation regressions `registry_conflict_returns_the_same_death_without_claiming_inventory_or_publishing_twice`
+and `no_corpse_zero_drop_rejects_stale_pose_then_adopts_once_and_respawns`
+exercise these conflicts with and without a corpse. Run
+`cargo test -p bace-runtime --lib deaths::retry` for the retry deadlines and
+permanent error checks. These tests cover BetterACE's transaction handling.
+
 ## Evidence and limits
 
 The local approved manifest `9e13cd054bc6c25935d5c912d38fd91c02e762ed0cc36e088f9bf3c0fd20b784` contained 43,913 template records. A property scan found 697 Destroy, 260 Slippery, 35,872 Normal, 7,084 Bonded and zero Sticky for property 33. The 17 Sticky values for property 114 belong to the separate Attuned rule. Examples include Iron Blade Aegis (43130, Attuned and Destroy), 8874 (Attuned and Slippery), and Raider Lightning Arrow (38849, Attuned only). The two Destroy templates with ItemType Container are chests 37176 and 72963. These counts include non-player templates. Bonded status 2 and a portable Destroy bag are synthetic test cases.

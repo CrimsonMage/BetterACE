@@ -115,3 +115,32 @@ fn shutdown_drains_permanent_keepalive_and_pending_regions_without_losing_epochs
     assert!(!r.has_state());
     assert!(r.is_quiescing());
 }
+#[test]
+fn shared_outdoor_region() {
+    let mut regions = RegionResidency::new(1).unwrap();
+    let id = 0x2345;
+    let epoch = regions.request(id, false, 0).unwrap();
+    for _ in 1..255 {
+        assert_eq!(regions.request(id, false, 0).unwrap(), epoch);
+    }
+    assert_eq!(regions.states().count(), 1);
+    assert_eq!(
+        regions.take_event(),
+        Some(RegionLifecycleEvent::Prepare {
+            landblock: id,
+            epoch
+        })
+    );
+    assert_eq!(regions.take_event(), None);
+    regions.admit(id, epoch, false, 0).unwrap();
+    for tick in 1..=1800 {
+        for _ in 0..255 {
+            assert_eq!(regions.request(id, false, tick).unwrap(), epoch);
+        }
+        regions.activity(id, tick).unwrap();
+        regions.advance(tick).unwrap();
+    }
+    assert_eq!(regions.take_event(), None);
+    assert_eq!(regions.states().count(), 1);
+    assert_eq!(regions.state(id).unwrap().phase, RegionPhase::Active);
+}

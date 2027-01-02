@@ -1,3 +1,4 @@
+mod reservations;
 use super::*;
 use bace_character::{
     CharacterServiceState, ProgressionTables, RankTable, TraitProgress, TraitState, VitalFormula,
@@ -959,57 +960,6 @@ fn due_corpse_cannot_reopen_during_pending_or_destroying_expiry() {
         k.register_corpse_access(death.corpse, death.operation, profile),
         Err(crate::CorpseAccessError::Stale)
     );
-}
-
-#[test]
-fn trusted_death_rejection_returns_exact_corpse_and_retries_after_output_pressure() {
-    let mut k = fixture();
-    let mut prepared = prepare(&mut k);
-    let corpse = prepared.corpse.id;
-    let position = prepared.corpse.body.accepted().position();
-    prepared.animation_seconds = f64::NAN;
-    k.enqueue(crate::Command::PlayerDeathService(
-        crate::PlayerDeathServiceCommand {
-            correlation: 41,
-            command: crate::PlayerDeathCommand::Prepare(Box::new(prepared)),
-        },
-    ))
-    .unwrap();
-    k.enqueue(crate::Command::PlayerDeathService(
-        crate::PlayerDeathServiceCommand {
-            correlation: 42,
-            command: crate::PlayerDeathCommand::Retry {
-                operation: u64::MAX,
-            },
-        },
-    ))
-    .unwrap();
-    k.step().unwrap();
-    assert!(k.player_death_pending(ACTOR));
-    assert!(!k.world.contains_identity(corpse));
-    let first = k.take_player_death_service_outcome().unwrap();
-    assert_eq!(first.correlation, 41);
-    let Err((E::MissingAssets, command)) = first.result else {
-        panic!("expected retained invalid preparation")
-    };
-    let crate::PlayerDeathCommand::Prepare(mut prepared) = *command else {
-        panic!("lost prepared body")
-    };
-    assert_eq!(prepared.corpse.id, corpse);
-    assert_eq!(prepared.corpse.body.accepted().position(), position);
-    // The second command stayed queued while the single outcome slot was full.
-    assert!(k.take_player_death_service_outcome().is_none());
-    k.step().unwrap();
-    let second = k.take_player_death_service_outcome().unwrap();
-    assert_eq!(second.correlation, 42);
-    assert!(second.result.is_err());
-    prepared.animation_seconds = 0.;
-    let result = k.apply_player_death_service(crate::PlayerDeathServiceCommand {
-        correlation: 43,
-        command: crate::PlayerDeathCommand::Prepare(prepared),
-    });
-    assert!(result.result.is_ok());
-    assert_eq!(k.peek_player_death_proposal().unwrap().corpse, corpse);
 }
 
 #[test]

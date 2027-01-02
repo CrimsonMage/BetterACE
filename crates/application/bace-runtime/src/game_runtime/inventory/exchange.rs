@@ -42,6 +42,8 @@ struct Window {
 }
 #[derive(Default)]
 pub(super) struct Runtime {
+    #[cfg(test)]
+    denied_opens: usize,
     windows: VecDeque<Window>,
     approaches: BTreeMap<u64, approach::Gift>,
     pending: Option<Box<Work>>,
@@ -137,6 +139,21 @@ impl Work {
     }
 }
 impl GameRuntime {
+    #[cfg(test)]
+    pub(in crate::game_runtime) fn denied_trade_opens(&self) -> usize {
+        self.inventory.exchange.denied_opens
+    }
+
+    fn trade_visible(&self, pair: Pair) -> bool {
+        (0..2).all(|i| {
+            self.visibility.service.trade_target_visible(
+                pair.keys[i],
+                pair.parties[i],
+                pair.parties[1 - i].actor,
+            )
+        })
+    }
+
     pub(in crate::game_runtime) fn handle_exchange_message(
         &mut self,
         key: SessionKey,
@@ -188,30 +205,50 @@ impl GameRuntime {
             Input::DeclineTrade => (None, A::Decline),
             _ => return Ok(I::Unsupported),
         };
-        let Some((_, sender)) = self.players.entered_bindings().find(|(k, _)| *k == key) else {
+        let Some(sender) = self.players.entered_binding(key) else {
             return Ok(I::Unsupported);
         };
         let pair = if let Some(id) = target {
-            let Some((other, recipient)) = self
+            let pair = self
                 .players
-                .entered_bindings()
-                .find(|(_, b)| b.actor.0 == id)
-            else {
+                .entered_actor(EntityId(id))
+                .map(|(other, recipient)| Pair {
+                    keys: [key, other],
+                    parties: [sender, recipient],
+                });
+            if matches!(action, A::Open) {
+                // Consume invisible and absent opens identically. Retaining the
+                // target during replication grace does not authorize a trade.
+                let Some(pair) = pair.filter(|p| key != p.keys[1] && self.trade_visible(*p)) else {
+                    #[cfg(test)]
+                    {
+                        self.inventory.exchange.denied_opens += 1;
+                    }
+                    return Ok(I::Accepted);
+                };
+                pair
+            } else {
                 // GiveObjectRequest to an NPC belongs to the NPC interaction handler.
-                return Ok(I::Unsupported);
-            };
-            if key == other || !self.visibility.service.knows(key, recipient.actor) {
-                if self.network_output.len() >= self.limits.messages {
-                    return Ok(I::Blocked);
+                let Some(pair) = pair else {
+                    return Ok(I::Unsupported);
+                };
+                if key == pair.keys[1] || !self.visibility.service.knows(key, pair.parties[1].actor)
+                {
+                    if self.network_output.len() >= self.limits.messages {
+                        return Ok(I::Blocked);
+                    }
+                    if let A::Give { item, .. } = action {
+                        self.project_inventory_rejection(
+                            key,
+                            sender,
+                            item,
+                            0,
+                            "invalid gift target",
+                        )?
+                    }
+                    return Ok(I::Accepted);
                 }
-                if let A::Give { item, .. } = action {
-                    self.project_inventory_rejection(key, sender, item, 0, "invalid gift target")?
-                }
-                return Ok(I::Accepted);
-            }
-            Pair {
-                keys: [key, other],
-                parties: [sender, recipient],
+                pair
             }
         } else {
             let Some(w) = self
@@ -352,6 +389,11 @@ impl GameRuntime {
     fn advance_exchange(&mut self, w: &mut Work) -> Result<bool, String> {
         if w.awaiting {
             return Ok(false);
+        }
+        // An admitted request can wait behind simulation backpressure.
+        // Recheck only before submission. Never discard a simulation receipt.
+        if matches!(w.request, Some(A::Open)) && !self.trade_visible(w.pair) {
+            return Ok(true);
         }
         if w.cold.is_some() {
             let Some(prepared) = ready(&mut w.cold) else {

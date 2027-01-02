@@ -290,13 +290,25 @@ impl SaveHandle {
         &self,
         operation: &WorldPlacementOperation,
     ) -> Result<SaveTicket, SaveSubmitError> {
-        if operation.world_epoch == 0 || operation.world_epoch > i64::MAX as u64 {
+        self.try_world_placement_rows(operation.world_epoch, &operation.inventory)
+    }
+    pub(crate) fn try_world_placement_rows(
+        &self,
+        world_epoch: u64,
+        inventory: &PlacementOperation,
+    ) -> Result<SaveTicket, SaveSubmitError> {
+        if world_epoch == 0 || world_epoch > i64::MAX as u64 {
             return Err(SaveSubmitError::Invalid);
         }
-        let bytes = placement_bytes(&operation.inventory)?
+        let bytes = placement_bytes(inventory)?
             .checked_add(8)
             .ok_or(SaveSubmitError::Invalid)?;
-        self.submit_gameplay(bytes, || GameplayWrite::WorldPlacement(operation.clone()))
+        self.submit_gameplay(bytes, || {
+            GameplayWrite::WorldPlacement(WorldPlacementOperation {
+                world_epoch,
+                inventory: inventory.clone(),
+            })
+        })
     }
     /// Marker CAS and player/item/vendor snapshots share one bounded critical
     /// slot. A failed admission leaves the caller's exact request untouched.

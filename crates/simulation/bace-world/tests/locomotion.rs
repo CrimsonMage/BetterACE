@@ -560,7 +560,9 @@ fn portal_stop_and_explicit_teleport_restore_actual_style_ready_without_old_cont
     assert_eq!(view.position[1], 5.);
     assert_eq!(view.motion.unwrap().unwrap().style, style_id);
 }
-fn death_after_positive_action() -> (World, EntityId, MotionToken, MotionToken) {
+fn death_after_positive_action(
+    domain: MotionDomain,
+) -> (World, EntityId, MotionToken, MotionToken) {
     let (mut world, style) = fixture(false);
     let actor = EntityId(1);
     world
@@ -632,7 +634,7 @@ fn death_after_positive_action() -> (World, EntityId, MotionToken, MotionToken) 
             .unwrap(),
     );
     let old = MotionToken {
-        domain: MotionDomain::Physical,
+        domain,
         owner: 7,
         sequence: 1,
     };
@@ -647,7 +649,7 @@ fn death_after_positive_action() -> (World, EntityId, MotionToken, MotionToken) 
 }
 #[test]
 fn death_queues_after_positive_action_preserves_callback_and_finishes_on_trusted_cursor() {
-    let (mut world, actor, old, token) = death_after_positive_action();
+    let (mut world, actor, old, token) = death_after_positive_action(MotionDomain::Physical);
     let mut old_done = 0;
     for _ in 0..30 {
         world.tick().unwrap();
@@ -672,8 +674,34 @@ fn death_queues_after_positive_action_preserves_callback_and_finishes_on_trusted
     assert!(!world.body(actor).unwrap().has_locomotion_intent());
 }
 #[test]
+fn late_npc_completion_preserves_the_death_chain_and_rejects_stale_owners() {
+    let (mut world, actor, action, death) = death_after_positive_action(MotionDomain::Interaction);
+    let mut completions = 0;
+    for _ in 0..30 {
+        world.tick().unwrap();
+        while let Some(event) = world.take_motion_event() {
+            if event.token != action || event.event != MotionExecutionEvent::Completed {
+                continue;
+            }
+            completions += 1;
+            assert!(world.interaction_superseded_by_death(event));
+            let mut stale = event;
+            stale.epoch += 1;
+            assert!(!world.interaction_superseded_by_death(stale));
+            let mut other = event;
+            other.token.owner += 1;
+            assert!(!world.interaction_superseded_by_death(other));
+            assert!(world.end_interaction_motion(actor, action.owner).is_err());
+            assert_eq!(world.source_motion_token(actor), Some(death));
+        }
+    }
+    assert_eq!(completions, 1);
+    assert!(world.death_motion_complete(actor, death, 0));
+}
+
+#[test]
 fn respawn_epoch_retires_completed_death_without_orphaning_a_logout_callback() {
-    let (mut world, actor, old, token) = death_after_positive_action();
+    let (mut world, actor, old, token) = death_after_positive_action(MotionDomain::Physical);
     for _ in 0..30 {
         world.tick().unwrap();
     }
@@ -695,7 +723,7 @@ fn respawn_epoch_retires_completed_death_without_orphaning_a_logout_callback() {
 }
 #[test]
 fn cancelling_death_still_fences_retirement_on_the_pending_physical_action() {
-    let (mut world, actor, old, token) = death_after_positive_action();
+    let (mut world, actor, old, token) = death_after_positive_action(MotionDomain::Physical);
     world.cancel_motion(actor, token).unwrap();
     assert!(!world.can_retire_actor_motion(actor));
     let event = world.take_motion_event().unwrap();

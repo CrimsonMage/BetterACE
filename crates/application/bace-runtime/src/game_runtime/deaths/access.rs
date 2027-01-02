@@ -56,6 +56,21 @@ enum Phase {
     Blocked(String),
 }
 
+fn adoption_phase(
+    expected: Option<CorpseAccessDecision>,
+    result: Result<CorpseAccessDecision, bace_simulation::CorpseAccessError>,
+) -> Result<Phase, String> {
+    let decision = expected.ok_or("corpse adopted decision missing")?;
+    match result {
+        // No simulation mutation took place. Keep the same durable receipt
+        // and retry only adoption, never the save or permit consumption.
+        Err(bace_simulation::CorpseAccessError::DurabilityPending) => Ok(Phase::Adopt),
+        Err(error) => Err(format!("corpse adoption: {error:?}")),
+        Ok(actual) if actual == decision => Ok(Phase::Present),
+        Ok(_) => Err("corpse adopted decision mismatch".into()),
+    }
+}
+
 fn same_source_revision(before: &RegionItemSource, current: &RegionItemSource) -> bool {
     before.item.persisted_version == current.item.persisted_version
         && before.item.corpse == current.item.corpse
@@ -676,12 +691,7 @@ impl GameRuntime {
                     self.deaths.unexpected_access = Some(retained);
                     return Err("corpse adoption outcome identity mismatch".into());
                 }
-                if result.map_err(|error| format!("corpse adoption: {error:?}"))?
-                    != p.decision.ok_or("corpse adopted decision missing")?
-                {
-                    return Err("corpse adopted decision mismatch".into());
-                }
-                p.phase = Phase::Present;
+                p.phase = adoption_phase(p.decision, result)?;
             }
             Phase::Present => {
                 if p.detaching && matches!(p.decision, Some(CorpseAccessDecision::Open { .. })) {
@@ -822,6 +832,28 @@ mod tests {
             detaching: false,
             followup: None,
         }
+    }
+
+    #[test]
+    fn only_pending_character_receipts_retry_corpse_adoption() {
+        use bace_simulation::CorpseAccessError;
+        let close = CorpseAccessDecision::Close { mark_looted: true };
+        assert!(matches!(
+            adoption_phase(Some(close), Err(CorpseAccessError::DurabilityPending)),
+            Ok(Phase::Adopt)
+        ));
+        assert!(adoption_phase(Some(close), Err(CorpseAccessError::Ownership)).is_err());
+        assert!(
+            adoption_phase(
+                Some(close),
+                Ok(CorpseAccessDecision::Close { mark_looted: false })
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            adoption_phase(Some(close), Ok(close)),
+            Ok(Phase::Present)
+        ));
     }
 
     #[tokio::test]

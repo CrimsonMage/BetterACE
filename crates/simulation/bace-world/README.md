@@ -123,15 +123,18 @@ complete object packet projection or stock-client readiness. The runtime's ignor
 The world caches sorted membership for up to 16 outdoor landblocks or exact
 indoor cells, with 32,768 IDs total (128 KiB). Larger sets use scratch storage.
 Admission, movement between cells, removal and metadata changes invalidate
-membership. Each query still checks portal state, dormancy, current positions
-and output limits. No per-observer knowledge or accepted poses are cached.
+membership. Consecutive reads for the same outdoor landblock or exact indoor
+cell share up to 4,096 accepted targets while the world is exclusively borrowed.
+Portal, dormancy and player entry checks run once per target in that group.
+Each observer keeps its own distances, capacity limit and output. Larger sets
+stream in full. Only empty scratch storage survives the group.
 
-Run `cargo test --release -p bace-world --test visibility -- --ignored --nocapture`
-for the 2,000 actor, 128 observer sample. Twelve alternating before/after runs
-pinned to one CPU gave median times of 77.16 ms and 58.86 ms per 1,280 queries
-respectively. Each produced 993,720 candidates with one reused output buffer.
-These local results cover stable membership across 16 landblocks. They do not
-measure moving crowds, packet delivery or end-to-end shard capacity.
+Run `cargo test --release -p bace-world --test visibility -- --ignored --nocapture --test-threads=1`
+for the 2,000-actor sample across 16 landblocks and the 255-player crowd.
+The crowd sample alternates individual reads and groups of up to 64. Both
+produce 64,770 directed candidate views per sweep. These timings exclude
+packet delivery and the rest of the simulation tick.
+
 Original GDLE `TryBeginCast` gate and queue methods qualify the distinction in
 `gdle_sequence_queue`; other cast, portal and durability checks remain separate.
 
@@ -170,7 +173,9 @@ Missing death assets stay blocked; unlike GDLE's immediate completion fallback o
 animation admission failure, they never fabricate an animation-done callback.
 Death admission uses a bounded round-robin sweep, and its already-admitted cursor
 and gravity continue during region draining so corpse completion cannot deadlock
-behind dormancy.
+behind dormancy. If an earlier interaction finishes during death, World
+checks its last admitted token, epoch and the dead actor's current motion
+owner before allowing the NPC service to leave the death transition intact.
 
 `begin_style_action` admits an authored style transition and immediate action as
 one bounded operation. Both source-state transitions, token ownership, playback

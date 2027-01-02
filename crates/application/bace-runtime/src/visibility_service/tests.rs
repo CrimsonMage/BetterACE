@@ -3,6 +3,7 @@ mod doors;
 mod dwelling;
 mod ground;
 mod retirements;
+mod trade;
 use bace_gameplay_api::SessionId;
 use bace_types::AccountId;
 use bace_wire::*;

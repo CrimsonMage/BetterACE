@@ -2,6 +2,7 @@
 //! Two authenticated UDP sessions share an isolated native SQLite database.
 use super::*;
 mod attunement;
+mod privacy;
 use bace_storage_codec::{ItemPlacementV2, ItemSaveV5};
 use bace_wire::opcode::{GameActionType as A, GameEventType as E};
 

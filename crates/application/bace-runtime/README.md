@@ -125,6 +125,15 @@ order; the current 450-tick timeout and authoritative swept approach are
 BetterACE bounds. Signed portal-radius sources retain their separate path.
 Synthetic arrival testing passes; retail greeter interaction remains pending.
 
+[ACE DeleteSelf](https://github.com/ACEmulator/ACE/blob/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/WorldObjects/Managers/EmoteManager.cs#L313-L324)
+removes the source object. For a generated item, BetterACE checks the archived
+source and its removal row, then submits the frozen placement under the world
+epoch. The source remains held until the matching receipt arrives. An uncertain
+write reuses the original operation. A script-only deletion without item rows
+keeps the resident checkpoint path. Ordinary player stages still reject source
+ownership changes. Run `cargo test -p bace-runtime --lib delete_self` for the
+routing, rejection and lost-reply checks.
+
 The Society Greeter could finish a skipped motion row while retaining its
 temporary source inventory reservation. The next row or terminal checkpoint
 then waited on the prior ticket. Committing the skipped motion now releases
@@ -1313,8 +1322,22 @@ player and item state, corpse creation, inventory losses, registry purge/Vitae a
 final respawn state in one world-epoch placement transaction. An uncertain result
 retains identical operation bytes; neither SQL receipt nor animation alone releases
 the player's routine-save barrier. The actual accepted respawn completes the
-baseline handoff. Corpse expiry uses a separate retained world-epoch tombstone
-operation. Transient descendants are frozen from their original retained source
+baseline handoff.
+
+Before a death proposal exists, the runtime retries the exact returned command
+on inventory pressure, pending registry writes, reserved vitals or a full health
+notification queue. It keeps the save barrier and the original operation ID.
+Each retry uses a new correlation ID. The delay starts at 50 ms and doubles up
+to one second. After eight retries the owner remains held for intervention.
+Invalid state and receipt failures never take this retry path.
+[Death and logout ordering](../../../docs/bonded-death.md#death-and-logout)
+documents the ACE comparison and tests.
+
+Corpse expiry uses a separate retained world-epoch tombstone
+operation. If a simulation ticket arrives before the saved expiry second, the
+runtime validates its source and operation, holds the reservation and waits
+until that deadline to reload. The final write still checks both identity and
+time. No item is expired early. Transient descendants are frozen from their original retained source
 archive, including construction metadata; a missing archive remains held.
 Player-corpse expiry prepares actual DAT-backed world item bodies before saving:
 direct contents move to the source spill poses while their descendant trees stay
@@ -1379,7 +1402,11 @@ The final-item inventory transaction shortens a corpse's persisted deadline to
 branch cases and 24 original spill-position/resting-placement/delay statement
 cases supplement the owner and freezer tests. Authenticated corpse Use now
 checks authoritative range and access, freezes Open/Close state and defers expiry
-for an active viewer. Open projects direct contents and one nested level under
+for an active viewer. Inventory and kill rewards wait at their save barrier
+when the other owns the player baseline. If the same bound character has a
+pending durable change during corpse adoption, the runtime retries only the
+simulation handoff with the original decision and committed revision. A
+session mismatch still blocks adoption. Open projects direct contents and one nested level under
 each subcontainer in pinned ACE's ViewContents and CreateObject order; deeper
 content requires a later container Use. Repeated Open resends CreateObject for
 known direct/nested children with their canonical sequence owners, matching
@@ -1658,3 +1685,19 @@ The separate [CP04 session worker](src/journal_players.rs) implements the
 native account repository, login leases, contained inventory transfers and
 fenced routine save dispatcher for standalone testing. It does not select
 the live game backend.
+
+### Trade privacy
+
+BetterACE silently consumes trade opens for absent, hidden or stale players.
+Both authenticated sessions must currently see each other before submission.
+The simulation also checks physical reach and line of sight. This is a
+BetterACE privacy rule. The pinned ACE trade flow is documented in
+`Source/ACE.Server/WorldObjects/Player_Trade.cs` at the revision in
+`docs/baselines.toml`.
+
+The approved-asset UDP tests `distant_trade_requests_disclose_no_position_to_either_player`
+and `two_players_gift_and_trade` cover opposite parts of the world and a
+nearby exchange. Run each filter in its own `cargo test -p bace-runtime --lib
+FILTER -- --ignored` process because the fixture installs global treasure tables.
+The visibility service tests cover the 25-second retention
+window and queued output.

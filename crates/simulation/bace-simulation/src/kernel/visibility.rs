@@ -1,22 +1,43 @@
 //! Immutable visibility evidence. Packet knowledge remains in bace-replication.
 use super::*;
 use bace_gameplay_api::visibility::{
-    VisibilityCandidate, VisibilityOutcome, VisibilityRejection, VisibilitySnapshot,
+    VisibilityCandidate, VisibilityOutcome, VisibilityRejection, VisibilityRequest,
+    VisibilitySnapshot,
 };
 impl Kernel {
-    pub(super) fn handle_visibility_request(
+    // Only coalesce adjacent reads. Even within a tick, an intervening
+    // command can change an actor's position, entry fence or cell membership.
+    pub(super) fn handle_visibility_requests(
         &mut self,
-        request: bace_gameplay_api::visibility::VisibilityRequest,
+        mut request: VisibilityRequest,
+        capacity: usize,
     ) {
-        let result = self.visibility_snapshot_with_buffer(
-            request.binding,
-            request.limit,
-            request.candidates,
-        );
-        self.visibility_outcomes.push_back(VisibilityOutcome {
-            correlation: request.correlation,
-            result,
-        });
+        let entered = |id| self.characters.entered(id);
+        let mut pass = self.world.visibility_pass(&entered);
+        loop {
+            let result = snapshot(
+                &self.characters,
+                &mut pass,
+                self.tick,
+                request.binding,
+                request.limit,
+                request.candidates,
+            );
+            self.visibility_outcomes.push_back(VisibilityOutcome {
+                correlation: request.correlation,
+                result,
+            });
+            if self.visibility_outcomes.len() >= capacity {
+                break;
+            }
+            let Some(Command::Visibility(next)) = self
+                .commands
+                .pop_front_if(|cmd| matches!(cmd, Command::Visibility(_)))
+            else {
+                break;
+            };
+            request = *next;
+        }
     }
     pub fn peek_visibility_outcome(&self) -> Option<&VisibilityOutcome> {
         self.visibility_outcomes.front()
@@ -60,46 +81,48 @@ impl Kernel {
         &mut self,
         binding: CharacterBinding,
         limit: usize,
-        mut candidates: Vec<VisibilityCandidate>,
+        candidates: Vec<VisibilityCandidate>,
     ) -> Result<VisibilitySnapshot, (VisibilityRejection, Vec<VisibilityCandidate>)> {
-        let result = (|| {
-            match self.characters.can_take_complete(binding) {
-                Ok(()) | Err(CharacterRegistrationError::DurabilityPending) => {}
-                _ => return Err(VisibilityRejection::NotBound),
-            }
-            let (_, state) = self
-                .world
-                .actor_state(binding.actor)
-                .map_err(|_| VisibilityRejection::MissingActor)?;
-            self.world
-                .visibility_candidates(binding.actor, &mut candidates, limit)
-                .map_err(|e| match e {
-                    bace_world::VisibilityError::MissingActor => VisibilityRejection::MissingActor,
-                    bace_world::VisibilityError::MissingCell => {
-                        VisibilityRejection::MissingGeometry
-                    }
-                    bace_world::VisibilityError::Capacity => VisibilityRejection::Capacity,
-                    _ => VisibilityRejection::InvalidState,
-                })?;
-            // Physics admission precedes durable login/self-entry. Other clients
-            // may observe a player only after that player's entered fence.
-            candidates.retain(|candidate| {
-                !self
-                    .world
-                    .combatant(candidate.entity)
-                    .is_some_and(|actor| actor.profile().player)
-                    || self.characters.entered(candidate.entity)
-            });
-            Ok(state.epoch())
-        })();
-        match result {
-            Ok(epoch) => Ok(VisibilitySnapshot {
-                binding,
-                observer_epoch: epoch,
-                tick: self.tick,
-                candidates,
-            }),
-            Err(error) => Err((error, candidates)),
+        let entered = |id| self.characters.entered(id);
+        snapshot(
+            &self.characters,
+            &mut self.world.visibility_pass(&entered),
+            self.tick,
+            binding,
+            limit,
+            candidates,
+        )
+    }
+}
+
+fn snapshot(
+    characters: &crate::characters::Characters,
+    pass: &mut bace_world::VisibilityPass<'_>,
+    tick: u64,
+    binding: CharacterBinding,
+    limit: usize,
+    mut candidates: Vec<VisibilityCandidate>,
+) -> Result<VisibilitySnapshot, (VisibilityRejection, Vec<VisibilityCandidate>)> {
+    let result = (|| {
+        match characters.can_take_complete(binding) {
+            Ok(()) | Err(CharacterRegistrationError::DurabilityPending) => {}
+            _ => return Err(VisibilityRejection::NotBound),
         }
+        pass.candidates(binding.actor, &mut candidates, limit)
+            .map_err(|e| match e {
+                bace_world::VisibilityError::MissingActor => VisibilityRejection::MissingActor,
+                bace_world::VisibilityError::MissingCell => VisibilityRejection::MissingGeometry,
+                bace_world::VisibilityError::Capacity => VisibilityRejection::Capacity,
+                _ => VisibilityRejection::InvalidState,
+            })
+    })();
+    match result {
+        Ok(epoch) => Ok(VisibilitySnapshot {
+            binding,
+            observer_epoch: epoch,
+            tick,
+            candidates,
+        }),
+        Err(error) => Err((error, candidates)),
     }
 }

@@ -10,6 +10,10 @@ use crate::{
 use bace_simulation::{CorpseExpiryEvent, CorpseExpiryTicket};
 use bace_storage_codec::{CorpseSaveV5, ItemSaveV5};
 mod spill;
+enum LoadOutcome {
+    WaitUntil(u64),
+    Ready(Box<Loaded>),
+}
 struct Loaded {
     frozen: FrozenCorpseExpiry,
     prepared: Option<bace_simulation::PreparedCorpseSpill>,
@@ -28,6 +32,7 @@ struct LoadedSources {
 struct Pending {
     ticket: CorpseExpiryTicket,
     frozen: Option<FrozenCorpseExpiry>,
+    not_before_seconds: u64,
     submitted: bool,
     correlation: Option<u64>,
     command: Option<PlayerDeathCommand>,
@@ -39,7 +44,7 @@ struct Pending {
 }
 pub(super) struct Expiry {
     pending: Option<Pending>,
-    load: Option<Job<Result<Loaded, String>>>,
+    load: Option<Job<Result<LoadOutcome, String>>>,
     blocked: Option<String>,
 }
 impl Expiry {
@@ -115,6 +120,7 @@ impl GameRuntime {
             self.deaths.expiry.pending = Some(Pending {
                 ticket,
                 frozen: None,
+                not_before_seconds: 0,
                 submitted: false,
                 correlation: None,
                 command: None,
@@ -142,7 +148,16 @@ impl GameRuntime {
         }
         if let Some(result) = ready(&mut self.deaths.expiry.load) {
             match result {
-                Ok(loaded) => {
+                Ok(LoadOutcome::WaitUntil(deadline)) => {
+                    let p = self
+                        .deaths
+                        .expiry
+                        .pending
+                        .as_mut()
+                        .expect("retained expiry read");
+                    p.not_before_seconds = deadline;
+                }
+                Ok(LoadOutcome::Ready(loaded)) => {
                     let p = self
                         .deaths
                         .expiry
@@ -209,7 +224,7 @@ impl GameRuntime {
             .as_mut()
             .expect("retained expiry");
         if p.frozen.is_none() {
-            if self.deaths.expiry.load.is_none() {
+            if self.deaths.expiry.load.is_none() && unix / 1000 >= p.not_before_seconds {
                 let ticket = p.ticket.clone();
                 let mut transient = Vec::with_capacity(ticket.transient.len());
                 let mut transient_corpse = None;
@@ -278,6 +293,16 @@ impl GameRuntime {
                     else {
                         return Err("expiry root not in world".into());
                     };
+                    // A tick deadline can precede the persisted second. Keep the
+                    // same reservation and re-read the root only when due.
+                    if unix / 1000
+                        < u64::try_from(corpse.corpse.expires_at)
+                            .map_err(|_| "negative corpse expiry")?
+                    {
+                        let deadline =
+                            crate::corpse_expiry_saves::expiry_deadline(epoch, &ticket, &corpse)?;
+                        return Ok(LoadOutcome::WaitUntil(deadline));
+                    }
                     let rows = store
                         .load_world_item_tree(
                             position.obj_cell_id,
@@ -301,6 +326,7 @@ impl GameRuntime {
                             },
                             unix,
                         )
+                        .map(|loaded| LoadOutcome::Ready(Box::new(loaded)))
                     })
                     .await
                     .map_err(|e| e.to_string())?
@@ -571,6 +597,7 @@ mod tests {
                 enchantments: BTreeMap::new(),
             },
             frozen: None,
+            not_before_seconds: 0,
             submitted: false,
             correlation: None,
             command: None,
@@ -585,7 +612,23 @@ mod tests {
         assert!(runtime.deaths.expiry.pending.is_some());
         assert!(runtime.deaths.expiry.load.is_none());
         runtime.deaths.viewers.remove(&key);
+        runtime.deaths.expiry.load = Some(Box::pin(async { Ok(LoadOutcome::WaitUntil(2)) }));
         runtime.poll_corpse_expiry(1800).unwrap();
+        runtime.poll_corpse_expiry(1999).unwrap();
+        assert!(runtime.deaths.expiry.load.is_none());
+        assert!(runtime.deaths.expiry.blocked.is_none());
+        assert_eq!(
+            runtime
+                .deaths
+                .expiry
+                .pending
+                .as_ref()
+                .unwrap()
+                .ticket
+                .death_operation,
+            77
+        );
+        runtime.poll_corpse_expiry(2000).unwrap();
         assert!(runtime.deaths.expiry.pending.is_some());
         assert!(runtime.deaths.expiry.load.is_some());
     }

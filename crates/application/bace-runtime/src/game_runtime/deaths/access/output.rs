@@ -47,6 +47,7 @@ impl GameRuntime {
                 bace_simulation::CorpseAccessError::Capacity => 29,
                 bace_simulation::CorpseAccessError::Invalid
                 | bace_simulation::CorpseAccessError::Stale
+                | bace_simulation::CorpseAccessError::DurabilityPending
                 | bace_simulation::CorpseAccessError::Ownership => 2,
             };
             let replica = self

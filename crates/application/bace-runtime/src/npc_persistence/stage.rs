@@ -152,11 +152,52 @@ impl PendingNpcStage {
     pub fn operation(&self) -> &NpcStageOperation {
         &self.operation
     }
+    fn retirement_epoch(&self) -> Result<Option<u64>, SaveSubmitError> {
+        let inventory = &self.operation.inventory;
+        if !matches!(
+            self.proposal.effect,
+            bace_simulation::NpcEffect::Service(bace_gameplay_api::NpcOperation::DeleteSelf)
+        ) || (inventory.snapshots.is_empty() && inventory.changes.is_empty())
+        {
+            return Ok(None);
+        }
+        let source = self.proposal.context.source.0;
+        let workflow = &self.operation.workflow;
+        let checkpoint =
+            bace_storage_codec::NpcWorkflowSaveV3::decode_or_migrate(&workflow.checkpoint)
+                .map_err(|_| SaveSubmitError::Invalid)?;
+        if checkpoint.source != source
+            || checkpoint.invocation != workflow.invocation
+            || workflow.expected_version < 0
+            || checkpoint
+                .archive
+                .as_ref()
+                .is_none_or(|archive| archive.source != source || archive.player)
+            || !inventory.participants.contains(&source)
+            || !inventory
+                .snapshots
+                .iter()
+                .any(|row| row.object_id == source)
+            || !inventory.changes.iter().any(|change| {
+                change.item == source
+                    && change.destination == bace_persistence::DurableItemPlace::Removed
+            })
+        {
+            return Err(SaveSubmitError::Invalid);
+        }
+        Ok(Some(workflow.world_epoch))
+    }
     pub fn submit(&mut self, saves: &SaveHandle) -> Result<(), SaveSubmitError> {
         if self.terminal || self.receiver.is_some() {
             return Err(SaveSubmitError::Invalid);
         }
-        self.receiver = Some(saves.try_npc_stage(&self.operation)?);
+        // Only the validated DeleteSelf stage can retire a generated source.
+        // Its rows are a world placement, never a player inventory mutation.
+        self.receiver = Some(if let Some(epoch) = self.retirement_epoch()? {
+            saves.try_world_placement_rows(epoch, &self.operation.inventory)?
+        } else {
+            saves.try_npc_stage(&self.operation)?
+        });
         Ok(())
     }
     pub fn poll(&mut self) -> Option<NpcStageResolution> {

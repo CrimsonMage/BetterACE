@@ -611,6 +611,19 @@ impl PlayerService {
         session.entered = true;
         Ok(key)
     }
+    pub(crate) fn entered_binding(&self, key: SessionKey) -> Option<CharacterBinding> {
+        let session = self.sessions.get(&key)?;
+        session
+            .entered
+            .then_some(session.replication.as_ref()?.binding)
+    }
+
+    pub(crate) fn entered_actor(&self, id: EntityId) -> Option<(SessionKey, CharacterBinding)> {
+        let key = *self.actors.get(&id)?;
+        let binding = self.entered_binding(key)?;
+        (binding.actor == id).then_some((key, binding))
+    }
+
     pub fn entered(&self, actor: EntityId) -> bool {
         self.actors
             .get(&actor)
