@@ -654,3 +654,149 @@ async fn ephemeral_npc_stage_skips_sql_and_player_stage_uses_exact_placement_ret
     saves.handle.close();
     assert_eq!(saves.task.await.unwrap().valuable_completed, 1);
 }
+
+#[test]
+fn delete_self_keeps_the_archive_bound_across_region_handoff() {
+    use bace_content::{Emote, EmoteAction};
+    use bace_emotes::{NativeLimits, NativeProgram};
+    use bace_runtime::npc_persistence::{freeze_checkpoint, restore_checkpoint};
+    use bace_runtime::npc_service::NpcCoordinator;
+    use bace_simulation::Kernel;
+    use std::sync::Arc;
+
+    // Patches v0.9.295, WCID 73224: either branch ends in DeleteSelf.
+    // Restore the adopted stage exactly as it is after removal of the body,
+    // before an idle checkpoint can be captured by the region owner.
+    let fixture = input();
+    let mut checkpoint = fixture.committed_checkpoint;
+    let source = checkpoint.source;
+    let proposal = &mut checkpoint.pending[0];
+    proposal.adopted = true;
+    proposal.detached = false;
+    proposal.proposal.context.target = None;
+    proposal.proposal.effect = NpcEffect::Service(bace_gameplay_api::NpcOperation::DeleteSelf);
+    checkpoint.vm.detached.clear();
+    checkpoint.vm.pending.push(bace_emotes::NativePendingRow {
+        ticket: proposal.proposal.ticket,
+        row: bace_emotes::NativeScheduledRow {
+            inline: true,
+            depth: 0,
+            set: 0,
+            action: 0,
+            due: 3.,
+            order: 1,
+            context: proposal.proposal.context,
+        },
+    });
+    checkpoint.archive = Some(bace_simulation::NpcSourceArchive {
+        source,
+        facts: bace_emotes::NpcActorFacts {
+            player: false,
+            creature: true,
+        },
+        cell: bace_types::CellId(0xe74e_0001),
+        position: bace_geometry::Vec3::new(2., 0., 0.5),
+        heading: 0.,
+        properties: bace_entity::EntityProperties::new(16).unwrap(),
+    });
+    let stage = freeze_checkpoint(fixture.binding, 0, checkpoint).unwrap();
+    assert!(!stage.completed);
+    let mut binding = fixture.binding;
+    binding.source_version = stage.source_version;
+    let mut kernel = Kernel::new(bace_world::World::default(), 16).unwrap();
+    kernel
+        .configure_npc_services_without_catalogs(
+            Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+            1000,
+        )
+        .unwrap();
+    let program = NativeProgram::prepare(
+        vec![Emote {
+            category: 32,
+            probability: 1.,
+            actions: vec![EmoteAction {
+                r#type: 77,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        NativeLimits::default(),
+    )
+    .unwrap();
+    kernel
+        .register_archived_npc(
+            restore_checkpoint(binding, stage).unwrap(),
+            Arc::new(program),
+            3.,
+        )
+        .unwrap();
+    kernel.acknowledge_npc_recovery_ready(source).unwrap();
+    kernel.step().unwrap();
+    assert!(kernel.world().body(source).is_err());
+    assert!(kernel.discard_idle_npc_sources().is_err());
+
+    // A borrowed world delays FreezeIdle. In the meantime the region can be
+    // evicted and the stale-registration sweep can try to release this source.
+    let mut owner = NpcCoordinator::new(1).unwrap();
+    owner.bind(binding, 1).unwrap();
+    assert!(owner.needs_terminal(source));
+    assert!(!owner.busy(source));
+    assert!(owner.release_source(source).is_err());
+    assert!(owner.has_pending());
+    assert_eq!(owner.binding(source), Some((binding, 1)));
+
+    // The surviving binding permits the normal idle capture and release.
+    use bace_simulation::{NpcServiceAction as A, NpcServiceCommand, NpcServiceResult};
+    let dispatch = |kernel: &mut Kernel, correlation, action| {
+        kernel
+            .dispatch_npc_service(NpcServiceCommand {
+                correlation,
+                action,
+            })
+            .result
+            .unwrap()
+    };
+    let NpcServiceResult::Checkpoint(idle) = dispatch(
+        &mut kernel,
+        1,
+        A::FreezeIdle {
+            source,
+            operation: 8,
+        },
+    ) else {
+        panic!("missing idle capture")
+    };
+    let (retained, version) = owner.binding(source).unwrap();
+    let terminal =
+        bace_runtime::npc_persistence::freeze_terminal_checkpoint(retained, version, 5, idle)
+            .unwrap();
+    let receipt =
+        bace_storage_codec::NpcWorkflowSaveV3::decode(&terminal.operation().workflow.checkpoint)
+            .unwrap();
+    assert!(receipt.completed && receipt.archive.is_some());
+    dispatch(
+        &mut kernel,
+        2,
+        A::CommitIdle {
+            source,
+            operation: 8,
+        },
+    );
+    dispatch(&mut kernel, 3, A::ReleaseArchive { source });
+    kernel.discard_idle_npc_sources().unwrap();
+}
+
+#[test]
+fn ordinary_registration_can_unload_with_or_without_a_previous_source_head() {
+    use bace_runtime::npc_service::NpcCoordinator;
+    let mut owner = NpcCoordinator::new(1).unwrap();
+    let mut binding = input().binding;
+    let source = EntityId(binding.source);
+    for source_version in [0, 12] {
+        binding.source_version = source_version;
+        owner.bind(binding, 0).unwrap();
+        assert!(!owner.needs_terminal(source));
+        assert!(!owner.has_pending());
+        assert_eq!(owner.release_source(source).unwrap(), (binding, 0));
+    }
+}

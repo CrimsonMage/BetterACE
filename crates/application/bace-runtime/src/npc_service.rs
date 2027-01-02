@@ -225,6 +225,15 @@ struct Source {
     retained_bytes: usize,
     submission_failure: Option<String>,
 }
+impl Source {
+    // DeleteSelf can remove the body before the terminal checkpoint is
+    // captured. Keep its workflow bound even between delivery attempts.
+    // New registrations (including previously completed heads) start at
+    // version zero. Keep this separate from busy so FreezeIdle can run.
+    fn unfinished_workflow(&self) -> bool {
+        self.workflow_version > 0 && !self.completed
+    }
+}
 pub struct NpcCoordinator {
     capacity: usize,
     next_correlation: u64,
@@ -339,7 +348,11 @@ impl NpcCoordinator {
     pub fn has_pending(&self) -> bool {
         !self.events.is_empty()
             || self.sources.values().any(|s| {
-                s.external.is_some() || s.recovering || s.delivery.is_some() || s.write.is_some()
+                s.unfinished_workflow()
+                    || s.external.is_some()
+                    || s.recovering
+                    || s.delivery.is_some()
+                    || s.write.is_some()
             })
     }
     pub fn enqueue(&mut self, source: EntityId, action: A) -> Result<(), Box<A>> {
@@ -791,6 +804,10 @@ impl NpcCoordinator {
         source: EntityId,
     ) -> Result<(NpcCheckpointBinding, i64), String> {
         if self.busy(source)
+            || self
+                .sources
+                .get(&source)
+                .is_some_and(Source::unfinished_workflow)
             || self.events.iter().any(|e| match e {
                 NpcCoordinatorEvent::Checkpoint { source: s, .. }
                 | NpcCoordinatorEvent::Command { source: s, .. }
