@@ -94,7 +94,7 @@ impl VerifiedRegionAssets {
             .map_or(1.0, |p| p.value) as f32;
         let mut shape = crate::world_admission::prepare_collision_shape(&setup, scale)?;
         super::restoration::apply_ground_friction(&mut shape, source);
-        let locomotion = crate::world_admission::prepare_animated_locomotion(
+        let locomotion = crate::world_admission::prepare_player_locomotion(
             &motions,
             0x8000003d,
             &animations,

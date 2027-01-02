@@ -8,12 +8,22 @@ impl Body {
         self.authorized_jump.is_some() || self.jump_pending
     }
 
-    /// Excludes animation roots, knockback and server-owned approaches.
+    /// Excludes server action roots, knockback and server-owned approaches.
+    /// A released key can still have a physical Run→Ready link to finish.
     pub fn has_manual_translation(&self) -> bool {
-        self.translates(self.intent)
+        self.root_cursor.in_manual_link()
+            || self.translates(self.intent)
             || self
                 .locomotion_controls
                 .is_some_and(|axes| axes.forward != 0. || axes.sidestep != 0.)
+    }
+
+    /// An approved action or charge takes ownership immediately. Do not
+    /// resume a partly played launch or stop when the action completes.
+    pub fn cancel_manual_link(&mut self) {
+        if self.root_cursor.in_manual_link() {
+            self.root_cursor = Default::default();
+        }
     }
 
     pub fn translates(&self, intent: MotionIntent) -> bool {
@@ -108,14 +118,32 @@ impl Body {
             run_rate,
             manual_heading,
         )?;
-        let same = self
+        // The initial avatar and selectable style can be separate Arcs of
+        // the same stance. Select the edge, never reuse a foreign frame.
+        let cursor = self
             .animated
             .as_ref()
-            .is_some_and(|old| std::sync::Arc::ptr_eq(old, &profile))
-            && self
-                .locomotion
-                .is_some_and(|old| old.forward_motion == drive.forward_motion);
-        let cursor = self.root_cursor;
+            .zip(self.locomotion)
+            .filter(|(old, _)| old.profile.style == profile.profile.style)
+            .map(|(old, previous)| {
+                let cursor = if std::sync::Arc::ptr_eq(old, &profile) {
+                    self.root_cursor
+                } else {
+                    Default::default()
+                };
+                profile.manual_cursor(cursor, previous, drive)
+            })
+            .unwrap_or_default();
+        // Only queue the verified full-key transitions. A fractional axis
+        // must not stretch a released link over an unbounded duration.
+        let full_key = |axes: bace_motion::LocomotionAxes| axes.forward == 0. || axes.forward == 1.;
+        let allow_link = self.accepted.grounded
+            && !self.jump_pending()
+            && full_key(controls)
+            && self.locomotion_controls.is_some_and(full_key)
+            && self.motion_root.is_none()
+            && self.server_move.is_none()
+            && self.server_turn.is_none();
         self.submit_intent(epoch, sequence, MotionIntent::new(Vec3::ZERO, false)?)?;
         if let Some(heading) = manual_heading {
             self.adopt_client_heading(heading);
@@ -127,7 +155,7 @@ impl Body {
         self.locomotion_controls = Some(controls);
         self.animated = Some(profile);
         self.locomotion_autonomous = true;
-        if same {
+        if allow_link || !cursor.in_manual_link() {
             self.root_cursor = cursor;
         }
         Ok(drive)

@@ -83,6 +83,7 @@ impl Body {
             drive.jump_planar_velocity(run_rate, self.accepted.heading)
         });
         launch.z = (2.0 * GRAVITY * height).sqrt();
+        self.cancel_manual_link();
         self.leave_rest();
         self.authorized_jump = Some(launch);
         Ok(())

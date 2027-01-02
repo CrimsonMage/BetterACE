@@ -120,7 +120,15 @@ fn retail_avatar_style(
             animations.insert(segment.animation_id, animation);
         }
     }
-    bace_runtime::world_admission::prepare_animated_locomotion(&table, style, &animations, 1.0)
+    for (source, destination) in [(3, 0x4400_0007), (7, 0x4100_0003)] {
+        let key = style.wrapping_shl(16) | source;
+        for segment in &table.links[&key][&destination].animations {
+            let animation =
+                bace_dat::Animation::decode(&portal.read(segment.animation_id).unwrap()).unwrap();
+            animations.insert(segment.animation_id, animation);
+        }
+    }
+    bace_runtime::world_admission::prepare_player_locomotion(&table, style, &animations, 1.0)
         .unwrap()
 }
 
@@ -404,4 +412,69 @@ fn retail_sidestep_displacement_uses_stance_frames_and_keeps_jump_speed() {
     sample(&noncombat, 1., &[(25, 1.), (60, 2.352)]);
     sample(&magic, -1., &[(1, -0.00316875), (10, -0.2437496)]);
     sample(&magic, 1., &[(1, 0.0340437), (10, 0.4062498), (20, 0.65)]);
+}
+
+// Indexed retail CMotionTable.cpp:407–479, 568–575 and CSequence.cpp:824–860.
+// Academy replay reference distances in the starting local frame. Use
+// equivalent frame counts to avoid asserting packet interarrival times.
+#[test]
+#[ignore = "requires approved retail DATs"]
+fn retail_run_links_match_academy_launch_and_short_magic_press() {
+    use bace_motion::{AnimatedLocomotion, LocomotionAxes, RootCursor};
+    let manifest = retail_manifest();
+    let run_and_release = |model: &AnimatedLocomotion, rate: f32, held: usize| {
+        let ready = model
+            .profile
+            .interpret_axes(Default::default(), rate)
+            .unwrap();
+        let run = model
+            .profile
+            .interpret_axes(
+                LocomotionAxes {
+                    forward: 1.,
+                    forward_run: true,
+                    ..Default::default()
+                },
+                rate,
+            )
+            .unwrap();
+        let mut cursor = model.manual_cursor(RootCursor::default(), ready, run);
+        let mut position = Vec3::ZERO;
+        for _ in 0..held {
+            cursor = model.manual_cursor(cursor, run, run);
+            position = position
+                + model
+                    .advance(&mut cursor, 1. / 30., run)
+                    .unwrap()
+                    .translation;
+        }
+        let at_release = position;
+        cursor = model.manual_cursor(cursor, run, ready);
+        assert!(cursor.in_manual_link());
+        for _ in 0..32 {
+            cursor = model.manual_cursor(cursor, ready, ready);
+            position = position
+                + model
+                    .advance(&mut cursor, 1. / 30., ready)
+                    .unwrap()
+                    .translation;
+        }
+        assert!(!cursor.in_manual_link());
+        (at_release, position)
+    };
+    let (start, stop) = run_and_release(&retail_avatar_locomotion(&manifest), 1.5, 32);
+    assert!((start.y - 5.83293).abs() < 0.0001, "{start:?}");
+    assert!((stop.y - start.y - 0.788439).abs() < 0.0001, "{stop:?}");
+
+    // Magic release occurs within the second launch clip. Retail retains
+    // the two start clips, replaces the cyclic tail and appends both stops.
+    let (start, stop) = run_and_release(&retail_avatar_style(&manifest, 0x8000_0049), 1.3, 12);
+    assert!(
+        (start.x + 0.14).abs() < 0.0001 && (start.y - 0.301684).abs() < 0.0001,
+        "{start:?}"
+    );
+    assert!(
+        (stop.x - 0.00392).abs() < 0.0001 && (stop.y - 1.687245).abs() < 0.0001,
+        "{stop:?}"
+    );
 }

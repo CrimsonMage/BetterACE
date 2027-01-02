@@ -307,3 +307,69 @@ fn zero_translation_action_after_touchdown_decays_like_released_run() {
     }
     assert_eq!(body.accepted().velocity(), Vec3::ZERO);
 }
+
+#[test]
+fn manual_link_displacement_is_swept_and_cleared_on_takeover_or_jump() {
+    let mut style = locomotion();
+    let profile = Arc::make_mut(&mut style);
+    profile.profile.run.velocity = Vec3::ZERO;
+    let link = RootCycle::prepare(vec![RootSegment {
+        low: 0,
+        high: 3,
+        frame_count: 4,
+        framerate: 30.,
+        frames: vec![
+            bace_motion::RootFrame {
+                translation: Vec3::new(0., 0.1, 0.),
+                heading: 0.,
+            };
+            4
+        ],
+    }])
+    .unwrap();
+    profile.run = profile.run.clone().with_manual_entry(link.clone()).unwrap();
+    profile.ready = profile.ready.clone().with_manual_entry(link).unwrap();
+    let region = chamber(true);
+    let run = LocomotionAxes {
+        forward: 1.,
+        forward_run: true,
+        ..Default::default()
+    };
+    let start_stop = |y| {
+        let mut body = spawn(&region, 0., None);
+        body.teleport_geometry(&region, 1, Vec3::new(0., y, 0.), 7, &[])
+            .unwrap();
+        step(&mut body, &region);
+        body.adopt_animated_style(style.clone(), true).unwrap();
+        body.submit_animated_axes(1, 1, style.clone(), run, 1., None)
+            .unwrap();
+        step(&mut body, &region);
+        body.submit_animated_axes(1, 2, style.clone(), Default::default(), 1., None)
+            .unwrap();
+        assert!(body.has_manual_translation());
+        body
+    };
+    let mut blocked = start_stop(5.6);
+    for _ in 0..10 {
+        step(&mut blocked, &region);
+    }
+    assert!(!blocked.has_manual_translation());
+    assert!(blocked.accepted().position().y <= 5.751);
+
+    let mut charging = start_stop(0.);
+    let y = charging.accepted().position().y;
+    assert!((y - 0.1).abs() < 0.0001);
+    charging.cancel_manual_link();
+    assert!(!charging.has_manual_translation());
+    for _ in 0..10 {
+        step(&mut charging, &region);
+    }
+    assert_eq!(charging.accepted().position().y, y);
+    let mut jumping = start_stop(0.);
+    jumping.authorize_jump_command(1, 3, 1.).unwrap();
+    for _ in 0..40 {
+        step(&mut jumping, &region);
+    }
+    assert!(jumping.accepted().grounded());
+    assert_eq!(jumping.accepted().position().y, y);
+}

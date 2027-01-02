@@ -197,7 +197,7 @@ pub fn prepare_locomotion_styles(
     styles
         .into_iter()
         .map(|style| {
-            crate::world_admission::prepare_animated_locomotion(table, style, animations, scale)
+            crate::world_admission::prepare_player_locomotion(table, style, animations, scale)
         })
         .collect()
 }

@@ -251,7 +251,9 @@ impl World {
             (token, playback)
         };
         self.reserve_motion_buffers();
-        self.body_mut(actor)?.leave_rest();
+        let body = self.body_mut(actor)?;
+        body.cancel_manual_link();
+        body.leave_rest();
         if let Some(style) = style_asset {
             self.body_mut(actor)?
                 .adopt_animated_style(style, clear_modifiers)

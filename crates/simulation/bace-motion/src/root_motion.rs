@@ -32,6 +32,7 @@ pub struct RootSegment {
 #[derive(Clone, Debug)]
 pub struct RootCycle {
     segments: Vec<RootSegment>,
+    cycle_start: usize,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RootCursor {
@@ -40,8 +41,15 @@ pub struct RootCursor {
     initialized: bool,
     negative: bool,
     sidestep: bool,
+    entering: bool,
+    release_rate: Option<f32>,
 }
 impl RootCursor {
+    /// A manual start/stop link still owns translation even after key-up.
+    pub fn in_manual_link(&self) -> bool {
+        self.entering
+    }
+
     pub fn phase(&self) -> (usize, f32) {
         (self.segment, self.frame)
     }
@@ -85,8 +93,39 @@ impl RootCycle {
             };
             segment.high = segment.high.max(segment.low);
         }
-        Ok(Self { segments })
+        Ok(Self {
+            segments,
+            cycle_start: 0,
+        })
     }
+
+    /// Install a one-shot transition before the usual repeating clips. Only
+    /// a matching manual input edge selects it. All other users start directly
+    /// in the original cycle, including server-owned movement.
+    pub fn with_manual_entry(mut self, mut link: Self) -> Result<Self, TimelineError> {
+        if self.cycle_start != 0
+            || link.cycle_start != 0
+            || link.segments.iter().any(|s| s.framerate.abs() <= 0.0002)
+        {
+            return Err(TimelineError::InvalidRange);
+        }
+        if self.segments.len() + link.segments.len() > 255
+            || self
+                .segments
+                .iter()
+                .chain(&link.segments)
+                .map(|s| s.frames.len())
+                .sum::<usize>()
+                > 65536
+        {
+            return Err(TimelineError::Capacity);
+        }
+        self.cycle_start = link.segments.len();
+        link.segments.append(&mut self.segments);
+        self.segments = link.segments;
+        Ok(self)
+    }
+
     fn repeating_horizontal_speed(&self) -> f32 {
         let segment = self.segments.last().expect("validated cyclic segment");
         let mut root = RootFrame::default();
@@ -111,6 +150,17 @@ impl RootCycle {
         speed: f32,
         drive: MotionDrive,
     ) -> Result<RootFrame, TimelineError> {
+        self.advance_sequence(cursor, seconds, speed, drive, None)
+    }
+
+    fn advance_sequence<'a>(
+        &'a self,
+        cursor: &mut RootCursor,
+        seconds: f32,
+        mut speed: f32,
+        drive: MotionDrive,
+        stop: Option<&'a RootCycle>,
+    ) -> Result<RootFrame, TimelineError> {
         if !seconds.is_finite()
             || !(0.0..=0.1).contains(&seconds)
             || !speed.is_finite()
@@ -123,22 +173,26 @@ impl RootCycle {
         {
             return Err(TimelineError::InvalidRange);
         }
+        let mut active = self;
         let mut next = *cursor;
         let mut result = RootFrame::default();
         let mut remaining = seconds;
         let mut budget = 1024usize;
         if !next.initialized || next.negative != (speed < 0.0) {
+            let entering = !next.initialized && next.entering && self.cycle_start != 0;
+            let segment = if entering { 0 } else { self.cycle_start };
             next = RootCursor {
-                segment: 0,
-                frame: starting(&self.segments[0], speed),
+                segment,
+                frame: starting(&self.segments[segment], speed),
                 initialized: true,
                 negative: speed < 0.0,
-                sidestep: false,
+                entering,
+                ..RootCursor::default()
             };
         }
         loop {
             budget = budget.checked_sub(1).ok_or(TimelineError::Capacity)?;
-            let segment = &self.segments[next.segment];
+            let segment = &active.segments[next.segment];
             let rate = segment.framerate * speed;
             let elapsed = rate * remaining;
             let mut last = next.frame.floor() as i32;
@@ -183,8 +237,18 @@ impl RootCycle {
             }
             // append_animation makes the last node FirstCyclic. Earlier nodes
             // are a one-time warmup, not a repeating multi-clip cycle.
-            next.segment = (next.segment + 1).min(self.segments.len() - 1);
-            let segment = &self.segments[next.segment];
+            next.segment = (next.segment + 1).min(active.segments.len() - 1);
+            if next.entering && next.segment == active.cycle_start {
+                // A short tap can release before Ready→Run finishes. Retail
+                // keeps the in-flight link and replaces just the cyclic tail.
+                if next.release_rate.take().is_some() {
+                    active = stop.ok_or(TimelineError::InvalidRange)?;
+                    speed = 1.;
+                    next.segment = 0;
+                }
+                next.entering = next.segment < active.cycle_start;
+            }
+            let segment = &active.segments[next.segment];
             next.frame = starting(segment, speed);
             let rate = segment.framerate * speed;
             if rate > 0.0 {
@@ -235,6 +299,41 @@ pub struct AnimatedLocomotion {
     pub run: RootCycle,
 }
 impl AnimatedLocomotion {
+    /// Indexed CMotionTable.cpp:407–479, 568–575. Restrict links to
+    /// unmodified Ready and positive Run. Do not queue input history.
+    pub fn manual_cursor(
+        &self,
+        cursor: RootCursor,
+        old: MotionDrive,
+        new: MotionDrive,
+    ) -> RootCursor {
+        const READY: u32 = 0x4100_0003;
+        const RUN: u32 = 0x4400_0007;
+        let plain = |d: MotionDrive| d.forward_rate > 0. && d.side_rate == 0. && d.turn_rate == 0.;
+        if old.forward_motion == new.forward_motion {
+            return if cursor.entering && !plain(new) {
+                RootCursor::default()
+            } else {
+                cursor
+            };
+        }
+        let mut next = RootCursor::default();
+        if plain(old) && plain(new) {
+            match (old.forward_motion, new.forward_motion) {
+                (READY, RUN) => next.entering = self.run.cycle_start != 0,
+                (RUN, READY) if cursor.initialized && self.ready.cycle_start != 0 => {
+                    next.entering = true;
+                    if cursor.entering {
+                        next = cursor;
+                        next.release_rate = Some(old.forward_rate);
+                    }
+                }
+                _ => {}
+            }
+        }
+        next
+    }
+
     /// Indexed retail CMotionTable.cpp:202–223,407–470 and Vitaeum a8b6e6cf2
     /// motion_table_manager.rs:438–512 select an allowed cycle before the
     /// modifier. Retain the interpreted drive for replication and takeoff.
@@ -244,6 +343,11 @@ impl AnimatedLocomotion {
         seconds: f32,
         mut drive: MotionDrive,
     ) -> Result<RootFrame, TimelineError> {
+        if let Some(rate) = cursor.release_rate {
+            return self
+                .run
+                .advance_sequence(cursor, seconds, rate, drive, Some(&self.ready));
+        }
         let side = self.sidestep.as_ref().filter(|_| {
             drive.forward_motion == 0x4100_0003 && drive.side_rate != 0. && drive.turn_rate == 0.
         });

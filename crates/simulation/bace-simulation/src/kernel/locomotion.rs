@@ -153,18 +153,19 @@ impl Kernel {
                         .map_err(physics_error)?;
                     self.admit_player_translation(actor)?;
                 }
-                self.world
-                    .body_mut(actor)
-                    .map_err(|_| E::NotBound)?
-                    .submit_animated_axes(
-                        command.teleport,
-                        context.sequence,
-                        profile,
-                        controls,
-                        run,
-                        command.manual_heading,
-                    )
-                    .map_err(physics_error)?;
+                let body = self.world.body_mut(actor).map_err(|_| E::NotBound)?;
+                body.submit_animated_axes(
+                    command.teleport,
+                    context.sequence,
+                    profile,
+                    controls,
+                    run,
+                    command.manual_heading,
+                )
+                .map_err(physics_error)?;
+                if raw.standing_long_jump {
+                    body.cancel_manual_link();
+                }
                 self.combat.stop_physical_approach(&mut self.world, actor);
                 // Pinned ACE GameActionMoveToState stops a pending MoveToObject
                 // use chain when the player resumes manual movement. The body

@@ -133,4 +133,24 @@ the lateral modifier. Takeoff continues to use the interpreted drive.
 movement and a missing cycle. The approved-DAT `indoors_settle` test
 checks human motion table 0x09000001 against observed NonCombat
 displacements and asymmetric Magic animation frame sums. Concurrent
-strafe and turn ordering and player start/stop links remain unqualified.
+strafe and turn ordering remains unqualified.
+
+## Player run transitions
+
+Indexed retail da50a013 `CMotionTable.cpp:407–479,568–575`,
+`CSequence.cpp:824–860` and Vitaeum a8b6e6cf2
+`motion_table_manager.rs:458–502` select authored links before the cyclic
+tail. Grounded, full-key Ready ↔ Run in NonCombat and Magic uses the
+destination rate. One release during startup retains the active launch,
+then enters the stop at unit rate. The cursor carries no unbounded queue.
+A new press supersedes the stop. The ordinary collision sweep still gates
+every root frame. Charge, jump, airborne contact loss, teleport and server
+action takeover discard unfinished manual links. A pending stop counts
+as manual translation for attack and cast arbitration.
+
+The approved-DAT `retail_run_links_match_academy_launch_and_short_magic_press`
+regression checks local displacements observed in the retail client,
+including a Magic release within the second start clip. The physics
+`landing` tests check wall contact and cancellation. Fractional controls,
+compound movement, Walk transitions, other stances and rapid repeated
+press sequences remain outside the verified link playback cases.

@@ -304,7 +304,18 @@ pub fn prepare_animated_locomotion(
     animations: &BTreeMap<u32, Animation>,
     scale: f32,
 ) -> Result<std::sync::Arc<bace_motion::AnimatedLocomotion>, String> {
-    prepare_animated_locomotion_for(table, style, animations, scale, false)
+    prepare_animated_locomotion_for(table, style, animations, scale, false, false)
+}
+
+/// Player assets include the animation references of transition links.
+/// NPC and generic cycle-only preparation must not require those records.
+pub fn prepare_player_locomotion(
+    table: &MotionTable,
+    style: u32,
+    animations: &BTreeMap<u32, Animation>,
+    scale: f32,
+) -> Result<std::sync::Arc<bace_motion::AnimatedLocomotion>, String> {
+    prepare_animated_locomotion_for(table, style, animations, scale, false, true)
 }
 
 /// The approved Mite table has Ready but no Walk or Run in NonCombat.
@@ -325,7 +336,7 @@ pub(crate) fn prepare_npc_animated_locomotion(
     animations: &BTreeMap<u32, Animation>,
     scale: f32,
 ) -> Result<std::sync::Arc<bace_motion::AnimatedLocomotion>, String> {
-    prepare_animated_locomotion_for(table, style, animations, scale, true)
+    prepare_animated_locomotion_for(table, style, animations, scale, true, false)
 }
 
 fn prepare_animated_locomotion_for(
@@ -334,6 +345,7 @@ fn prepare_animated_locomotion_for(
     animations: &BTreeMap<u32, Animation>,
     scale: f32,
     allow_missing_sidestep: bool,
+    player_links: bool,
 ) -> Result<std::sync::Arc<bace_motion::AnimatedLocomotion>, String> {
     use bace_motion::{AnimatedLocomotion, RootCycle, RootFrame, RootSegment};
     if !scale.is_finite() || !(0.001..=100.0).contains(&scale) {
@@ -359,8 +371,7 @@ fn prepare_animated_locomotion_for(
                     .get(&(table.default_style.wrapping_shl(16) | (motion & 0xffffff)))
             })
     };
-    let cycle = |motion: u32| -> Result<RootCycle, String> {
-        let data = cycle_data(motion).ok_or("missing root cycle")?;
+    let prepare = |data: &MotionData| -> Result<RootCycle, String> {
         let mut segments = Vec::new();
         for segment in &data.animations {
             let animation = animations
@@ -404,6 +415,22 @@ fn prepare_animated_locomotion_for(
         }
         RootCycle::prepare(segments).map_err(|e| format!("invalid root animation: {e:?}"))
     };
+    let cycle = |motion: u32| prepare(cycle_data(motion).ok_or("missing root cycle")?);
+    // Only verified upright Ready↔Run transitions. Both commands use
+    // positive rates, with the destination rate applied on playback.
+    let source = DatMotionSource(table);
+    let with_entry = |from, to| -> Result<RootCycle, String> {
+        let target = cycle(to)?;
+        if player_links
+            && matches!(style, 0x8000_003d | 0x8000_0049)
+            && let Some(link) = bace_motion::resolve_link(&source, style, from, 1., to, 1.)
+        {
+            return target
+                .with_manual_entry(prepare(link)?)
+                .map_err(|e| format!("invalid manual run link: {e:?}"));
+        }
+        Ok(target)
+    };
     // Human movement tables mark this cycle Ready-only (bit 1), with
     // all lateral translation in position frames. Keep the ordinary
     // modifier for compound input and for NPC motion profiles.
@@ -424,9 +451,9 @@ fn prepare_animated_locomotion_for(
         } else {
             Default::default()
         },
-        ready: cycle(0x41000003)?,
+        ready: with_entry(0x4400_0007, 0x4100_0003)?,
         walk: cycle(0x45000005)?,
-        run: cycle(0x44000007)?,
+        run: with_entry(0x4100_0003, 0x4400_0007)?,
     }))
 }
 

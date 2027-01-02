@@ -418,6 +418,7 @@ impl Body {
         };
         self.root_cursor = root_cursor;
         if !next.grounded {
+            self.cancel_manual_link();
             self.leave_rest();
         }
         self.motion_root = None;
@@ -684,7 +685,8 @@ impl Body {
         self.motion_root = None;
     }
     pub fn has_locomotion_intent(&self) -> bool {
-        self.intent.velocity(self.capabilities).length_squared() > 0.0
+        self.root_cursor.in_manual_link()
+            || self.intent.velocity(self.capabilities).length_squared() > 0.0
             || self
                 .locomotion_controls
                 .is_some_and(|c| c.forward != 0.0 || c.sidestep != 0.0 || c.turn != 0.0)
