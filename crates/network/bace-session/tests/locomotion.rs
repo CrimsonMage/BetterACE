@@ -159,6 +159,7 @@ fn original_csharp_wire_prefixes_bind_actor_and_keep_observations_separate() {
             "raw" => assert_eq!(
                 output.request,
                 LocomotionRequest::State(RawLocomotionState {
+                    standing_long_jump: true,
                     style: 0x8000003d,
                     current_hold: 1,
                     forward: (0x41000003, 0, 1.),
@@ -233,5 +234,32 @@ fn source_position_jump_and_non_autonomous_extent_route_without_inventing_epochs
                 LocomotionObservations::NonAutonomousJump
             );
         }
+    }
+}
+
+#[test]
+fn standing_charge_and_contact_bits_are_independent() {
+    // Extend the ACE C# prefix with the raw SidestepCommand field.
+    let source = include_str!("fixtures/locomotion.csv")
+        .lines()
+        .find_map(|l| l.strip_prefix("raw,"))
+        .unwrap();
+    let mut bytes = hex(source);
+    bytes[12] = 0x20;
+    bytes.splice(16..16, 0x6500_000fu32.to_le_bytes());
+    let flags = bytes.len() - 4;
+    for bits in 0..4 {
+        bytes[flags] = bits;
+        let output =
+            decode_locomotion(SessionState::WorldConnected, binding(), &bytes, 512).unwrap();
+        let LocomotionRequest::State(raw) = output.request else {
+            panic!()
+        };
+        assert_eq!(raw.standing_long_jump, bits & 2 != 0);
+        assert_eq!(raw.sidestep, (0x6500_000f, 0, 1.));
+        let LocomotionObservations::State { contact, .. } = output.observations else {
+            panic!()
+        };
+        assert_eq!(contact, bits & 1 != 0);
     }
 }

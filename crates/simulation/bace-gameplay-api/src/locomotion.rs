@@ -3,6 +3,8 @@
 use crate::ActionContext;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RawLocomotionState {
+    /// Suppress translation during the charge. Never grants contact or a jump.
+    pub standing_long_jump: bool,
     pub style: u32,
     pub current_hold: u32,
     pub forward: (u32, u32, f32),

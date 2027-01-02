@@ -90,13 +90,20 @@ impl Kernel {
                 }
             }
             LocomotionRequest::State(raw) => {
-                let controls = interpret_raw_controls(RawLocomotion {
+                let mut controls = interpret_raw_controls(RawLocomotion {
                     current_hold: raw.current_hold,
                     forward: raw.forward,
                     sidestep: raw.sidestep,
                     turn: raw.turn,
                 })
                 .map_err(|_| E::Invalid)?;
+                // ACE 47edade3 Player_Tick.OnMoveToState_ServerMethod clears stale movement
+                // during a standing charge. Validate all axes first and keep turn.
+                if raw.standing_long_jump {
+                    controls.forward = 0.;
+                    controls.forward_scale = 1.;
+                    controls.sidestep = 0.;
+                }
                 let style = self
                     .world
                     .source_motion_state(actor)

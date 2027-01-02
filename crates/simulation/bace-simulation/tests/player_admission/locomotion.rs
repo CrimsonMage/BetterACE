@@ -105,6 +105,7 @@ pub(super) fn command(
 }
 pub(super) fn state() -> RawLocomotionState {
     RawLocomotionState {
+        standing_long_jump: false,
         style: 0x8000003d,
         current_hold: 2,
         forward: (0x45000005, 0, 1.),

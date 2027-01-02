@@ -144,10 +144,11 @@ fn move_to_state(
     {
         return Err(WireError::InvalidEncoding);
     }
+    let standing_long_jump = input.reported_standing_long_jump();
     let observations = LocomotionObservations::State {
         position: input.reported_position,
         contact: input.reported_contact(),
-        standing_long_jump: input.reported_standing_long_jump(),
+        standing_long_jump,
         action_count: input.motion.commands.len(),
     };
     let raw = input.motion;
@@ -155,6 +156,7 @@ fn move_to_state(
     Ok((
         input.epochs,
         LocomotionRequest::State(RawLocomotionState {
+            standing_long_jump,
             style: raw.current_style.unwrap_or(0x8000003d),
             current_hold: raw.current_hold_key.unwrap_or(1),
             forward: (

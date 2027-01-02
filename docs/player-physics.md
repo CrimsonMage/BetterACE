@@ -21,6 +21,15 @@ a one-point deficit for both formulas.
 
 ## Takeoff
 
+ACE `WorldObjects/Player_Tick.cs:272–289` applies Ready and clears
+sidestep when the MoveToState standing long jump flag is set. Preserve
+turn and validate the original commands and rates before suppressing
+translation. The contact bit is independent. Neither bit supplies a
+launch, a landing or an impulse. The session regression checks all four
+flag combinations against the C# decoder prefix. The simulation test
+`standing_charge_masks_stale_translation_but_keeps_turn_and_speed_checks`
+holds a stale sidestep for 17 ticks and checks the vertical launch.
+
 Indexed retail `CMotionInterp.cpp:242–272,502–535,1125–1145`, ACE
 `Physics/Animation/MotionInterp.cs:654–699` and Vitaeum
 `live_movement/jump.rs:110–171` use interpreted forward and sidestep

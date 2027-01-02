@@ -297,3 +297,56 @@ fn jump_captures_live_burden_cap_and_facing_before_same_tick_ready() {
     assert!(launched.velocity().y.abs() < 1e-5);
     assert_eq!(stamina(&kernel, binding), 32);
 }
+
+#[test]
+fn standing_charge_masks_stale_translation_but_keeps_turn_and_speed_checks() {
+    // ACE 47edade3 Player_Tick.OnMoveToState_ServerMethod. A rejected
+    // sidestep during a cast can still be present on the next standing charge.
+    for forward in [0x4100_0003, 0x4500_0005] {
+        let (mut kernel, binding) = grounded();
+        let initial = accepted(&kernel, binding);
+        let raw = RawLocomotionState {
+            standing_long_jump: true,
+            forward: (forward, 0, 1.),
+            sidestep: (0x6500_000f, 0, 1.),
+            turn: (0x6500_000d, 0, 1.),
+            ..state()
+        };
+        let mut invalid = raw;
+        invalid.sidestep.2 = 1.001;
+        assert_eq!(
+            kernel
+                .apply_locomotion(command(binding, 1, LocomotionRequest::State(invalid)))
+                .result,
+            Err(LocomotionRejection::Invalid)
+        );
+        kernel
+            .apply_locomotion(command(binding, 2, LocomotionRequest::State(raw)))
+            .result
+            .unwrap();
+        for _ in 0..17 {
+            kernel.step().unwrap();
+            let charged = accepted(&kernel, binding);
+            assert_eq!(charged.position(), initial.position());
+            assert!(charged.grounded());
+        }
+        assert_ne!(
+            accepted(&kernel, binding).heading_radians(),
+            initial.heading_radians()
+        );
+        assert_eq!(stamina(&kernel, binding), 50);
+        kernel
+            .apply_locomotion(command(
+                binding,
+                3,
+                LocomotionRequest::Jump { extent: 0.55 },
+            ))
+            .result
+            .unwrap();
+        kernel.step().unwrap();
+        let jump = accepted(&kernel, binding);
+        assert!(!jump.grounded());
+        assert_eq!((jump.velocity().x, jump.velocity().y), (0., 0.));
+        assert!(jump.velocity().z > 0.);
+    }
+}

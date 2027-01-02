@@ -72,7 +72,8 @@ the runtime/simulation owners. Decoder coverage does not establish playable reca
 session and preserves wire epochs for the canonical replication owner to check.
 MoveToState and AutonomousPosition supply manual facing as yaw from the pinned
 ACE WXYZ rotation fields. Client origin, cell, velocity, contact, object IDs and
-spell IDs remain observations. Raw physics
+spell IDs remain observations. The standing long jump bit asks the simulation
+to suppress translation while charging. Only Jump can request a launch. Raw physics
 state defaults follow the pinned ACE physics `RawMotionState.InitDefaults`.
 Action nodes are observation-only on this path; client emote admission is not
 implemented by the locomotion adapter. Nonfinite observations, excessive action

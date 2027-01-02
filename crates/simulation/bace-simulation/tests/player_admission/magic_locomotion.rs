@@ -182,6 +182,7 @@ fn begin(kernel: &mut Kernel, binding: CharacterBinding) {
 }
 fn run() -> RawLocomotionState {
     RawLocomotionState {
+        standing_long_jump: false,
         style: 0x80000049,
         current_hold: 2,
         forward: (0x45000005, 0, 1.),
@@ -459,6 +460,7 @@ fn cast_turn_ignores_autonomous_yaw_but_fresh_manual_turn_takes_control() {
         &mut k,
         3,
         LocomotionRequest::State(RawLocomotionState {
+            standing_long_jump: false,
             style: 0x80000049,
             current_hold: 0,
             forward: (0x41000003, 0, 1.),
