@@ -1,6 +1,10 @@
 //! Offline structural validation of the pinned networking coverage register.
 use serde::Deserialize;
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 #[derive(Deserialize)]
 struct Inventory {
@@ -20,6 +24,13 @@ struct Source {
     evidence: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct Fixture {
+    commit: Option<String>,
+    #[serde(default)]
+    source_sha256: BTreeMap<String, String>,
+}
+
 pub fn check() -> Result<(), Vec<String>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let inspect = || -> Result<(), Box<dyn std::error::Error>> {
@@ -36,18 +47,58 @@ pub fn check() -> Result<(), Vec<String>> {
             .iter()
             .filter_map(|v| v["name"].as_str())
             .collect();
-        let errors = validate(
+        let mut errors = validate(
             &root,
             &manifest,
             baseline["ace"]["commit"].as_str().ok_or("ACE pin absent")?,
             &owners,
         );
+        errors.extend(check_fixture_sources(
+            &root.join("tools/bace-compat/fixtures"),
+            &manifest,
+        )?);
         if !errors.is_empty() {
             return Err(errors.join("\n").into());
         }
         Ok(())
     };
     inspect().map_err(|e| vec![format!("network coverage: {e}")])
+}
+
+// Match network_inventory.py's fixture selection without a network or ACE checkout.
+fn check_fixture_sources(
+    directory: &Path,
+    inventory: &Inventory,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let sources: BTreeMap<_, _> = inventory
+        .sources
+        .iter()
+        .map(|row| (row.source.as_str(), row.sha256.as_str()))
+        .collect();
+    let mut errors = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let fixture: Fixture = serde_json::from_slice(&fs::read(&path)?)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        if fixture.commit.as_deref() != Some(inventory.commit.as_str()) {
+            continue;
+        }
+        for (source, hash) in fixture.source_sha256 {
+            let issue = match sources.get(source.as_str()) {
+                None => "missing from docs/network-coverage.toml",
+                Some(expected) if *expected != hash => {
+                    "SHA-256 differs from docs/network-coverage.toml"
+                }
+                Some(_) => continue,
+            };
+            errors.push(format!("{}: {source} {issue}", path.display()));
+        }
+    }
+    errors.sort();
+    Ok(errors)
 }
 
 fn hex(value: &str, width: usize) -> bool {

@@ -8,7 +8,7 @@ jobs:
   workspace:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.1
@@ -22,8 +22,8 @@ jobs:
   official-oracle:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
       - name: Regenerate fixtures from pinned official source
@@ -37,7 +37,7 @@ jobs:
           python3 crates/gameplay/bace-quests/oracle/generate.py --dotnet dotnet
       - name: Require checked-in oracle fixtures to match
         run: git diff --exit-code -- tools/bace-compat/fixtures crates/gameplay/bace-character/tests/fixtures crates/gameplay/bace-quests/tests/fixtures
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           repository: ACEmulator/ACE
           ref: 47edade3bd3f6044b676d4eb877c4965c7eda62b

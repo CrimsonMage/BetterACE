@@ -477,4 +477,4 @@ layer = "verification"
 purpose = "Architecture, file size and coverage enforcement"
 status = "implemented"
 allowed_dependencies = []
-allowed_external_dependencies = ["cargo_metadata", "proc-macro2", "serde", "syn", "tempfile", "toml"]
+allowed_external_dependencies = ["cargo_metadata", "proc-macro2", "serde", "serde_json", "syn", "tempfile", "toml"]

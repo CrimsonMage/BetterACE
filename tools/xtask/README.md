@@ -11,6 +11,15 @@ See root ARCHITECTURE.md and AGENTS.md for MUST rules.
 
 The checker also validates `docs/network-coverage.toml`: official pin, source
 fingerprints, unique entries, inventoried owners, explicit statuses and existing
-evidence paths. CI additionally verifies the inventory against the complete pinned
-Git tree using the official-source generator. An unsupported entry is visible
-remaining work, not a test skip or a passing compatibility claim.
+evidence paths. It checks each source path and SHA-256 from the pinned ACE
+fixtures in `tools/bace-compat/fixtures` against the inventory offline. CI also
+checks the complete pinned network subtree and dependency blobs.
+
+When fixtures add ACE dependencies, regenerate the inventory from the official
+checkout at the commit in `docs/baselines.toml` and review the diff. New entries
+default to `unsupported` until their evidence is reviewed.
+
+```sh
+python3 tools/bace-compat/oracle/network_inventory.py --source .reference/ACE-pinned
+cargo xtask check
+```
