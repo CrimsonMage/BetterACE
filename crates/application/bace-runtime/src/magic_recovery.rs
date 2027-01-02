@@ -1,6 +1,40 @@
 //! Frozen cast recovery conversion; the caller supplies trusted explicit clocks.
 use bace_magic::{CastRecovery, MagicSchool};
-use bace_storage_codec::{FrozenCombatRecoveryV1, SaveCodecError};
+use bace_storage_codec::{CombatRecoverySaveV1, FrozenCombatRecoveryV1, SaveCodecError};
+
+/// Player and component captures use the same recovery history. At 30 Hz two
+/// snapshots can span more simulation time than the interval between adapter
+/// receipts. Persist the slower aging of those two clocks. A retry at the
+/// same timestamp must not shorten a lock again.
+pub(crate) fn capture_recovery(
+    previous: Option<CombatRecoverySaveV1>,
+    value: CastRecovery,
+    captured_unix_millis: u64,
+) -> Result<CombatRecoverySaveV1, SaveCodecError> {
+    let mut state = freeze_cast_recovery(value)?;
+    if let Some(old) = previous
+        && old.state.revision == state.revision
+        && let Some(ms) = captured_unix_millis.checked_sub(old.captured_unix_millis)
+    {
+        let elapsed = ms as f64 / 1000.0;
+        state.minimum_remaining = state
+            .minimum_remaining
+            .max(old.state.minimum_remaining - elapsed);
+        state.streak_remaining = state
+            .streak_remaining
+            .max(old.state.streak_remaining - elapsed);
+        state.last_success_age = state
+            .last_success_age
+            .min(old.state.last_success_age + elapsed);
+    }
+    let captured = CombatRecoverySaveV1 {
+        captured_unix_millis,
+        state,
+    };
+    bace_storage_codec::validate_recovery_transition(previous, Some(captured))?;
+    Ok(captured)
+}
+
 pub fn freeze_cast_recovery(value: CastRecovery) -> Result<FrozenCombatRecoveryV1, SaveCodecError> {
     value
         .validate()

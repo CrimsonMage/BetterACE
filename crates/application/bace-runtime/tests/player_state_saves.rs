@@ -389,3 +389,50 @@ fn accepted_player_age_is_frozen_without_regression_or_unrevisioned_change() {
     owned.chat_age = Some(50);
     assert!(freeze_player_state(&frozen, &owned, 1000).is_err());
 }
+
+#[test]
+fn recovery_recapture_limits_tick_aging_to_the_receipt_interval() {
+    let (saved, mut owned) = fixture();
+    owned.recovery = Some(bace_magic::CastRecovery {
+        revision: 1,
+        minimum_remaining: 2.0,
+        streak_remaining: 2.0,
+        last_success_school: Some(bace_magic::MagicSchool::Item),
+        last_success_age: 0.0,
+    });
+    let before = freeze_player_state(&saved, &owned, 10_000).unwrap();
+    let mut live = owned.recovery.unwrap();
+    live.last_success_age = 46.0 / 30.0;
+    live.minimum_remaining -= live.last_success_age;
+    live.streak_remaining -= live.last_success_age;
+    owned.recovery = Some(live);
+    let after = freeze_player_state(&before, &owned, 11_528).unwrap();
+    let saved_clock = after.combat_recovery.unwrap().state;
+    assert!((saved_clock.minimum_remaining - 0.472).abs() < 1e-9);
+    assert!((saved_clock.streak_remaining - 0.472).abs() < 1e-9);
+    assert_eq!(saved_clock.last_success_age, 1.528);
+    assert_eq!(freeze_player_state(&after, &owned, 11_528).unwrap(), after);
+    assert!(freeze_player_state(&after, &owned, 11_527).is_err());
+
+    for invalid in [
+        bace_magic::CastRecovery {
+            minimum_remaining: 1.0,
+            ..live
+        },
+        bace_magic::CastRecovery {
+            streak_remaining: f64::NAN,
+            ..live
+        },
+        bace_magic::CastRecovery {
+            last_success_age: 0.0,
+            ..live
+        },
+        bace_magic::CastRecovery {
+            last_success_school: Some(bace_magic::MagicSchool::Life),
+            ..live
+        },
+    ] {
+        owned.recovery = Some(invalid);
+        assert!(freeze_player_state(&after, &owned, 11_600).is_err());
+    }
+}

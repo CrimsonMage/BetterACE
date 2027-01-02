@@ -356,3 +356,32 @@ fn targeted_item_debit_has_no_component_or_personal_mana_loss_and_retries_identi
     resource.item_mana.as_mut().unwrap().after.current = Some(-1);
     assert!(freeze_item(&resource).is_err());
 }
+
+#[test]
+fn component_debit_cannot_double_age_recovery_at_the_same_capture_time() {
+    let mut saved = player();
+    let mut resource = resources();
+    resource.recovery = bace_magic::CastRecovery {
+        revision: 1,
+        minimum_remaining: 0.5,
+        streak_remaining: 0.0,
+        last_success_school: Some(bace_magic::MagicSchool::Item),
+        last_success_age: 1.5,
+    };
+    saved.combat_recovery = Some(bace_storage_codec::CombatRecoverySaveV1 {
+        captured_unix_millis: 11_000,
+        state: bace_runtime::magic_recovery::freeze_cast_recovery(resource.recovery).unwrap(),
+    });
+    resource.recovery.minimum_remaining -= 1.0 / 30.0;
+    resource.recovery.last_success_age += 1.0 / 30.0;
+    let pending = freeze(&ticket(), &resource, &saved, &[frozen()]).unwrap();
+    let snapshot = pending
+        .operation()
+        .snapshots
+        .iter()
+        .find(|s| s.object_id == PLAYER)
+        .unwrap();
+    let debited = PlayerSaveV6::decode(&snapshot.bytes).unwrap();
+    assert_eq!(debited.combat_recovery, saved.combat_recovery);
+    assert_eq!(debited.player.entity.mutation_revision, 5);
+}

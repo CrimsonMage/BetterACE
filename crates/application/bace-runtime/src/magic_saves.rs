@@ -8,7 +8,7 @@ use bace_persistence::{
     CharacterLease, OperationOutcome, OwnershipState, PlacementOperation, SaveAck, SaveSnapshot,
 };
 use bace_simulation::{InventoryReceipt, InventoryTicket, MagicResourceCommit};
-use bace_storage_codec::{CombatRecoverySaveV1, PlayerSaveV6, SaveCodecError};
+use bace_storage_codec::{PlayerSaveV6, SaveCodecError};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MagicOperationId([u8; 16]);
 impl MagicOperationId {
@@ -198,12 +198,11 @@ pub fn freeze_magic_inventory(
         return Err(MagicSaveError::Identity);
     }
     mana.value.current_level = resources.mana.after;
-    let recovery = CombatRecoverySaveV1 {
-        captured_unix_millis: input.captured_unix_millis,
-        state: crate::magic_recovery::freeze_cast_recovery(resources.recovery)?,
-    };
-    bace_storage_codec::validate_recovery_transition(player.combat_recovery, Some(recovery))?;
-    player.combat_recovery = Some(recovery);
+    player.combat_recovery = Some(crate::magic_recovery::capture_recovery(
+        player.combat_recovery,
+        resources.recovery,
+        input.captured_unix_millis,
+    )?);
     player.player.entity.mutation_revision = resources.after_revision;
     let snapshot = SaveSnapshot {
         object_id: resources.actor.0,

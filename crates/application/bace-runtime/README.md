@@ -468,7 +468,13 @@ These tested adapter paths do not remove the existing stock-client service gates
 Player schema 4 carries an explicitly versioned cast-recovery supplement and
 contract states. `restore_player_at` requires an explicit trusted clock when
 recovery exists; elapsed offline time ages the remaining recovery without
-resetting it. `freeze_player_state` composes the drained player, accepted world
+resetting it. When recapturing the same cast revision, the player and
+component save paths cap timer aging at the time between UTC receipts.
+The 30 Hz simulation can cross more tick boundaries than that interval.
+The storage validator still rejects a revised school, clock reversal or
+timer reset. See `tests/player_state_saves.rs` and `tests/magic_saves.rs`.
+
+`freeze_player_state` composes the drained player, accepted world
 pose/vitals, portal links, registries and recovery. These adapters are not yet a
 complete online routine-save/lifecycle service. `tests/world_saves.rs` checks
 binary reload, preservation of unrelated fields and atomic rejection of invalid

@@ -556,12 +556,11 @@ fn freeze_supplements(
         crate::world_saves::freeze_world(next, world)?;
     }
     if let Some(state) = state.recovery {
-        let frozen = bace_storage_codec::CombatRecoverySaveV1 {
-            captured_unix_millis: now_unix_millis,
-            state: crate::magic_recovery::freeze_cast_recovery(state)?,
-        };
-        bace_storage_codec::validate_recovery_transition(saved.combat_recovery, Some(frozen))?;
-        next.combat_recovery = Some(frozen);
+        next.combat_recovery = Some(crate::magic_recovery::capture_recovery(
+            saved.combat_recovery,
+            state,
+            now_unix_millis,
+        )?);
     } else if saved.combat_recovery.is_some() {
         return Err(SaveCodecError::Invalid("missing cast recovery owner").into());
     }
