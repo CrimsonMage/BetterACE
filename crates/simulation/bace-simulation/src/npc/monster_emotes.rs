@@ -11,6 +11,37 @@ pub(super) struct MonsterEmoteIds {
 }
 
 impl Npcs {
+    /// ACE 47edade3 ServerManager.cs:178–198 unloads the landblocks before
+    /// stopping the world. Landblock.cs:1130–1155 clears queued actions after
+    /// SaveDB. EventManager.cs:23–36 rebuilds the event catalog on startup.
+    /// During full shutdown finish the already-started event, without
+    /// scheduling its next iteration or publishing a persistent checkpoint.
+    /// The caller has temporarily removed this source from the VM map, so
+    /// can_retire_idle_source checks the *other* owners and references.
+    pub(super) fn finish_shutdown_rotation(&mut self, actor: EntityId, source: &mut Source) {
+        let operation = source.active_operation;
+        if operation & !SEQUENCE_MASK != OPERATION_PREFIX
+            || source.event_id[..8] != operation.to_le_bytes()
+            || source.event_id[8..12] != self.monster_emote_ids.epoch.to_le_bytes()
+            || source.event_id[12..] != actor.0.to_le_bytes()
+            || source.admission_hold.is_some()
+            || !source.invocations.is_empty()
+        {
+            return;
+        }
+        let context = NpcContext {
+            source: actor,
+            target: None,
+            operation,
+        };
+        if let Some(name) = source.manager.pending_generation_event_stop(context)
+            && self.can_retire_idle_source(actor)
+            && self.events.set(name, false).is_ok()
+        {
+            source.manager.cancel();
+        }
+    }
+
     pub(crate) fn monster_emote_invocation(
         &mut self,
         actor: EntityId,

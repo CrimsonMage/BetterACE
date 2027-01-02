@@ -30,5 +30,12 @@ async fn demanded_academy_entry_and_permanent_preload_admit_approved_geometry() 
     assert!(academy.geometry.cell_ids().any(|id| id == 0x8602_01b0));
     assert!(hebian_to.geometry.cell_ids().any(|id| id == 0xe74e_0001));
     assert!(hebian_to.geometry.cell_ids().count() >= 64);
+    // Patches v0.9.295, WCID 70820, rows 150321–150336. RecoveryReady
+    // releases the Viridian Stopgap's OnGeneration event rotation. Shutting
+    // down before that receipt misses the 900-second StopEvent/Goto wait.
+    poll_until(&mut fixture.runtime, &mut fixture.client, |runtime, _| {
+        runtime.npc_template_ready(0xe74e, 70820)
+    })
+    .await;
     fixture.shutdown().await;
 }

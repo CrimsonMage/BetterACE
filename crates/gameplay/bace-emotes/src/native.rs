@@ -74,6 +74,7 @@ impl From<NpcFailure> for NativeError {
 pub struct NativeProgram {
     pub(crate) sets: Vec<Emote>,
     limits: NativeLimits,
+    generation_rotation: bool,
 }
 /// This port never grants success merely for emitting an effect. A mutable owner
 /// applies a change or returns Pending until its real/durable completion arrives.
@@ -155,7 +156,12 @@ impl NativeProgram {
                 }
             }
         }
-        Ok(Self { sets, limits })
+        let generation_rotation = Self::generation_rotation(&sets);
+        Ok(Self {
+            sets,
+            limits,
+            generation_rotation,
+        })
     }
     pub fn select(
         &self,
@@ -306,6 +312,47 @@ impl NativeProgram {
         }
         Ok(result)
     }
+    // Classify once at preparation. An extra service or reward on any path
+    // must stay under the normal durable owner, even after a long delay.
+    fn generation_rotation(sets: &[Emote]) -> bool {
+        let Some(branch) = sets
+            .iter()
+            .find(|s| s.category == 32)
+            .and_then(|s| s.quest.as_deref())
+            .filter(|name| !name.is_empty())
+        else {
+            return false;
+        };
+        let mut generation = false;
+        for set in sets {
+            let jump = match (set.category, set.actions.as_slice()) {
+                (9, [jump]) => {
+                    generation = true;
+                    jump
+                }
+                (32, [start, stop, jump])
+                    if set.quest.as_deref() == Some(branch)
+                        && start.r#type == 23
+                        && start.delay == 0.
+                        && stop.r#type == 24
+                        && stop.delay > 0.
+                        && start.message == stop.message
+                        && start
+                            .message
+                            .as_deref()
+                            .is_some_and(|name| !name.is_empty()) =>
+                {
+                    jump
+                }
+                _ => return false,
+            };
+            if jump.r#type != 67 || jump.delay != 0. || jump.message.as_deref() != Some(branch) {
+                return false;
+            }
+        }
+        generation
+    }
+
     pub fn set_count(&self) -> usize {
         self.sets.len()
     }
@@ -352,6 +399,33 @@ impl NativeEmoteManager {
             order: 0,
         }
     }
+    /// Recognize a targetless Generation -> GotoSet rotation paused between
+    /// StartEvent and its paired StopEvent. No side effects or VM mutation.
+    /// ACE 47edade3 WorldObjects/Managers/EmoteManager.cs:396–401,1287–1295,1933.
+    pub fn pending_generation_event_stop(&self, context: NpcContext) -> Option<&str> {
+        let [row] = self.work.as_slice() else {
+            return None;
+        };
+        if context.target.is_some()
+            || context != row.context
+            || row.action != 1
+            || !self.pending.is_empty()
+            || !self.detached.is_empty()
+        {
+            return None;
+        }
+        if !self.program.generation_rotation {
+            return None;
+        }
+        self.program
+            .sets
+            .get(row.set)?
+            .actions
+            .get(1)?
+            .message
+            .as_deref()
+    }
+
     pub fn busy(&self) -> bool {
         !self.work.is_empty() || !self.pending.is_empty()
     }

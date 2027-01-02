@@ -10,6 +10,15 @@ fn same(a: &PreparedNpcRegistration, b: &PreparedNpcRegistration) -> bool {
         && a.source.properties == b.source.properties
 }
 impl GameRuntime {
+    #[cfg(test)]
+    pub(in crate::game_runtime) fn npc_template_ready(&self, block: u16, template: u32) -> bool {
+        self.npc.definitions.values().any(|d| {
+            d.landblock == block
+                && d.source.template == template
+                && self.npc_source_ready(d.actor, d.script_identity())
+        })
+    }
+
     pub(in crate::game_runtime) fn npc_source_ready(
         &self,
         actor: EntityId,

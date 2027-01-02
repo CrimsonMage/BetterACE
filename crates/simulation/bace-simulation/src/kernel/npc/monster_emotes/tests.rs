@@ -515,3 +515,114 @@ fn death_without_an_attacker_starts_a_targetless_script() {
     assert!(kernel.step_native_npcs().is_empty());
     assert_eq!(pulse_text(&mut kernel).as_deref(), Some("no killer"));
 }
+
+// Patches v0.9.295 WCID 70820, generation row 150321 and rotation rows
+// 150322–150336. One branch is sufficient for deterministic reselection.
+fn rotating_event(extra_effect: bool) -> Kernel {
+    let mut kernel = emote_kernel();
+    let events = bace_world_events::Events::prepare(
+        vec![bace_world_events::EventDefinition {
+            name: "statue".into(),
+            state: bace_world_events::EventState::Off,
+            start: -1,
+            end: -1,
+        }],
+        false,
+    )
+    .unwrap();
+    kernel
+        .configure_npc_services(
+            std::sync::Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()),
+            1000,
+            vec![],
+            events,
+        )
+        .unwrap();
+    add_combatant(&mut kernel, MONSTER, Vec3::new(9., 8., 0.4), false);
+    let jump = EmoteAction {
+        r#type: 67,
+        message: Some("choose".into()),
+        ..Default::default()
+    };
+    let mut branch = Emote {
+        category: 32,
+        probability: 1.,
+        quest: Some("choose".into()),
+        actions: vec![
+            EmoteAction {
+                r#type: 23,
+                message: Some("statue".into()),
+                ..Default::default()
+            },
+            EmoteAction {
+                r#type: 24,
+                message: Some("statue".into()),
+                delay: 900.,
+                ..Default::default()
+            },
+            jump.clone(),
+        ],
+        ..Default::default()
+    };
+    if extra_effect {
+        branch.actions.insert(
+            2,
+            EmoteAction {
+                r#type: 3,
+                weenie_class_id: Some(10),
+                stack_size: Some(1),
+                ..Default::default()
+            },
+        );
+    }
+    register_monster_emotes(
+        &mut kernel,
+        vec![
+            Emote {
+                category: 9,
+                probability: 1.,
+                actions: vec![jump],
+                ..Default::default()
+            },
+            branch,
+        ],
+    );
+    kernel.npcs.queue_generation(MONSTER);
+    assert!(kernel.step_native_npcs().is_empty());
+    assert!(statue_started(&mut kernel));
+    assert!(!kernel.npcs.can_retire_idle_source(MONSTER));
+    kernel
+}
+
+fn statue_started(kernel: &mut Kernel) -> bool {
+    matches!(
+        kernel.npcs.generator_event("statue", 1000).unwrap(),
+        bace_gameplay_api::GeneratorEventState::Available { started: true, .. }
+    )
+}
+
+#[test]
+fn shutdown_finishes_autonomous_event_rotation_without_waiting_for_its_timer() {
+    let mut kernel = rotating_event(false);
+    // Normal operation reaches StopEvent and chooses another statue.
+    kernel.tick = 27000;
+    assert!(kernel.step_native_npcs().is_empty());
+    assert!(statue_started(&mut kernel));
+    assert!(!kernel.npcs.can_retire_idle_source(MONSTER));
+    kernel.quiesce_regions().unwrap();
+    assert!(kernel.step_native_npcs().is_empty());
+    assert!(!statue_started(&mut kernel));
+    assert!(kernel.npcs.can_retire_idle_source(MONSTER));
+    kernel.tick = 54000;
+    assert!(kernel.step_native_npcs().is_empty());
+    assert!(!statue_started(&mut kernel));
+}
+
+#[test]
+fn shutdown_retains_delayed_event_work_with_a_give_continuation() {
+    let mut kernel = rotating_event(true);
+    kernel.quiesce_regions().unwrap();
+    assert!(kernel.step_native_npcs().is_empty());
+    assert!(statue_started(&mut kernel));
+    assert!(!kernel.npcs.can_retire_idle_source(MONSTER));
+}

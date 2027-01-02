@@ -650,6 +650,7 @@ impl Npcs {
         self.sources.insert(actor, source);
         result
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &mut self,
         world: &mut World,
@@ -658,6 +659,7 @@ impl Npcs {
         tick: u64,
         services: &dyn NpcServiceView,
         population: &crate::pve::Population,
+        quiescing: bool,
     ) -> Vec<(EntityId, NativeError)> {
         self.resumed.clear();
         self.resumed.extend(
@@ -697,6 +699,13 @@ impl Npcs {
                 Err(error) => errors.push((id, error)),
             }
             let mut source = self.sources.remove(&id).expect("owned source");
+            if quiescing
+                && source.recovery_ready
+                && source.journal_hold.is_none()
+                && source.manager.busy()
+            {
+                self.finish_shutdown_rotation(id, &mut source);
+            }
             if source.recovery_ready
                 && source.journal_hold.is_none()
                 && source.manager.busy()

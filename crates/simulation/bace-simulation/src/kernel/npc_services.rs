@@ -137,6 +137,7 @@ impl Kernel {
             self.tick,
             &services,
             &self.population,
+            self.region_residency.is_quiescing(),
         );
         self.flush_fellowship_locks();
         self.flush_npc_questions();
