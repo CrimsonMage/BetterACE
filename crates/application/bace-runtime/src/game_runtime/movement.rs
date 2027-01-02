@@ -69,39 +69,6 @@ fn rejection_diagnostic_kind(reason: LocomotionRejection) -> u8 {
     }
 }
 impl GameRuntime {
-    pub(super) fn handle_priority_cast_cancel(
-        &mut self,
-        key: SessionKey,
-        message: &bace_transport::ReceivedMessage,
-    ) -> Result<MovementIngress, String> {
-        let envelope = match bace_wire::GameActionEnvelope::decode(
-            &message.bytes,
-            self.limits.message_bytes,
-        ) {
-            Ok(value) => value,
-            Err(_) => return Ok(MovementIngress::Unsupported),
-        };
-        if envelope.action != bace_wire::opcode::GameActionType::CancelAttack {
-            return Ok(MovementIngress::Unsupported);
-        }
-        let Some(binding) = self.players.binding_for(key) else {
-            return Ok(MovementIngress::Accepted);
-        };
-        if !self.players.entered(binding.actor) {
-            return Ok(MovementIngress::Blocked);
-        }
-        let result = self.handle_player_magic_cancel(ActionContext {
-            actor: binding.actor,
-            account: binding.account,
-            session: binding.session,
-            sequence: message.sequence,
-        })?;
-        Ok(match result {
-            magic::MagicIngress::Accepted => MovementIngress::Accepted,
-            magic::MagicIngress::Blocked => MovementIngress::Blocked,
-            magic::MagicIngress::Unsupported => MovementIngress::Unsupported,
-        })
-    }
     pub(super) fn movement_pending(&self, key: SessionKey) -> bool {
         self.movement.pending.contains_key(&key)
     }

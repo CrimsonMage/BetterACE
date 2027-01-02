@@ -395,20 +395,6 @@ impl GameRuntime {
                         return Err(NetworkEvent::Message { key, message });
                     }
                 }
-                match self.handle_priority_cast_cancel(key, &message) {
-                    Ok(movement::MovementIngress::Accepted) => return Ok(()),
-                    Ok(movement::MovementIngress::Blocked) => {
-                        return Err(NetworkEvent::Message { key, message });
-                    }
-                    Ok(movement::MovementIngress::Unsupported) => {}
-                    Err(error) => {
-                        self.sessions
-                            .get_mut(&key)
-                            .expect("retained session")
-                            .failure = Some(error);
-                        return Err(NetworkEvent::Message { key, message });
-                    }
-                }
                 match self.handle_creation_message(key, &message) {
                     Ok(creation::CreationIngress::Accepted) => return Ok(()),
                     Ok(creation::CreationIngress::Blocked) => {

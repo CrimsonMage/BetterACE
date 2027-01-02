@@ -62,9 +62,7 @@ impl GameRuntime {
             .pending
             .iter()
             .filter(|(key, p)| {
-                matches!(p.phase, Phase::Terminal(_))
-                    && !self.magic.resources.owns_session(**key)
-                    && !self.magic.cancellations.contains_key(*key)
+                matches!(p.phase, Phase::Terminal(_)) && !self.magic.resources.owns_session(**key)
             })
             .take(self.limits.work_per_poll)
             .map(|(key, _)| *key)

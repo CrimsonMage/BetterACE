@@ -3,9 +3,10 @@
 use super::*;
 use bace_gameplay_api::SessionId;
 use bace_types::{AccountId, EntityId};
+use movement::MovementIngress;
 
 #[tokio::test]
-async fn preparing_cast_precedes_priority_cancel_in_the_same_worker_fifo() {
+async fn physical_cancel_leaves_the_cast_and_explicit_magic_cancel_in_order() {
     // The idle fixture has no bound actors. Both results should be NotBound.
     // The worker receipts establish the exact ordering without a spell pack.
     let (_cluster, _directory, mut runtime) =
@@ -42,10 +43,9 @@ async fn preparing_cast_precedes_priority_cancel_in_the_same_worker_fifo() {
     ] {
         runtime.magic.pending.get_mut(&key).unwrap().phase = phase;
         assert!(matches!(
-            runtime.handle_player_magic_cancel(cancel).unwrap(),
-            MagicIngress::Blocked
+            runtime.magic.intercept_attack_cancel(key, cancel),
+            Some(MovementIngress::Blocked)
         ));
-        assert!(runtime.magic.cancellations.is_empty());
         assert_eq!(runtime.magic.pending[&key].context, cast);
     }
     for other in [
@@ -62,25 +62,38 @@ async fn preparing_cast_precedes_priority_cancel_in_the_same_worker_fifo() {
             ..cancel
         },
     ] {
-        assert!(matches!(
-            runtime.handle_player_magic_cancel(other).unwrap(),
-            MagicIngress::Unsupported
-        ));
+        assert!(runtime.magic.intercept_attack_cancel(key, other).is_none());
     }
     runtime.advance_magic_ingress(key).unwrap();
     assert!(matches!(
         runtime.magic.pending[&key].phase,
         Phase::AwaitingCast
     ));
-    assert!(matches!(
-        runtime.handle_player_magic_cancel(cancel).unwrap(),
-        MagicIngress::Accepted
-    ));
-    assert!(matches!(
-        runtime.handle_player_magic_cancel(cancel).unwrap(),
-        MagicIngress::Blocked
-    ));
-    for expected in [cast, cancel] {
+    for phase in [Phase::AwaitingCast, Phase::Active(7)] {
+        runtime.magic.pending.get_mut(&key).unwrap().phase = phase;
+        assert!(matches!(
+            runtime.magic.intercept_attack_cancel(key, cancel),
+            Some(MovementIngress::Accepted)
+        ));
+        assert_eq!(runtime.magic.pending[&key].context, cast);
+    }
+    // Use a distinct typed cancellation as a FIFO barrier. There must be
+    // no cast cancellation receipt for the physical control between them.
+    let explicit = ActionContext {
+        sequence: 70,
+        ..cast
+    };
+    assert!(
+        runtime
+            .simulation
+            .input()
+            .try_submit(Command::Cast {
+                context: explicit,
+                request: CastRequest::Cancel,
+            })
+            .is_ok()
+    );
+    for expected in [cast, explicit] {
         let result = runtime
             .simulation
             .cast_outcomes()
@@ -89,15 +102,11 @@ async fn preparing_cast_precedes_priority_cancel_in_the_same_worker_fifo() {
         assert_eq!(result.context, expected);
         assert!(matches!(result.result, Err(CastRejection::NotBound)));
     }
-    assert_eq!(runtime.magic.cancellations.remove(&key), Some(cancel));
     runtime.magic.pending.get_mut(&key).unwrap().phase = Phase::Terminal(CastOutcome {
         context: cast,
         result: Err(CastRejection::NotBound),
     });
-    assert!(matches!(
-        runtime.handle_player_magic_cancel(cancel).unwrap(),
-        MagicIngress::Unsupported
-    ));
+    assert!(runtime.magic.intercept_attack_cancel(key, cancel).is_none());
     runtime.magic.pending.remove(&key);
     runtime.quiesce_now().unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -123,25 +132,28 @@ async fn disconnect_drains_while_cancel_waits_for_spell_capture() {
     let mut fixture = Box::pin(crate::game_runtime::tests::entered::fixture()).await;
     let key = fixture.key;
     let runtime = &mut fixture.runtime;
-    let cast = ActionContext {
-        actor: fixture.binding.actor,
-        account: fixture.binding.account,
-        session: fixture.binding.session,
+    // Decode an authenticated untargeted request and retain its real
+    // capture owner. This unavailable spell will drain on disconnect.
+    let request = bace_transport::ReceivedMessage {
         sequence: 100,
+        queue: 3,
+        id: 1,
+        bytes: GameActionEnvelope {
+            sequence: 1,
+            action: GameActionType::CastUntargetedSpell,
+            payload: &u32::MAX.to_le_bytes(),
+        }
+        .encode(128)
+        .unwrap(),
     };
-    // An unavailable spell terminates at capture without an admitted action.
-    // The deferred input must not outlive its session while the owner drains.
-    let token = runtime.token().unwrap();
-    runtime.magic.pending.insert(
-        key,
-        Pending {
-            activation: None,
-            context: cast,
-            request: CastRequest::Untargeted { spell: u32::MAX },
-            token,
-            phase: Phase::Capture,
-        },
-    );
+    assert!(matches!(
+        runtime.handle_magic_message(key, &request).unwrap(),
+        MagicIngress::Accepted
+    ));
+    assert!(matches!(runtime.magic.pending[&key].phase, Phase::Capture));
+    let cast = runtime.magic.pending[&key].context;
+    assert_eq!(cast.sequence, 100);
+    assert_eq!(binding(cast), fixture.binding);
     let bytes = GameActionEnvelope {
         sequence: 1,
         action: GameActionType::CancelAttack,
@@ -162,6 +174,7 @@ async fn disconnect_drains_while_cancel_waits_for_spell_capture() {
     runtime.poll_ingress().unwrap();
     assert!(runtime.input.iter().any(|event| matches!(event,
         NetworkEvent::Message { key: k, message } if *k == key && message.sequence == 101)));
-    assert!(runtime.magic.cancellations.is_empty());
+    assert_eq!(runtime.magic.pending[&key].context, cast);
+    assert!(!runtime.combat_ingress_blocked(key));
     fixture.shutdown().await;
 }

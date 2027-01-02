@@ -43,7 +43,6 @@ pub(super) enum MagicIngress {
 }
 pub(super) struct MagicRuntime {
     pending: BTreeMap<SessionKey, Pending>,
-    cancellations: BTreeMap<SessionKey, ActionContext>,
     native: Option<StaffNativeMagicWorker>,
     unexpected: Option<CastOutcome>,
     event: Option<bace_simulation::MagicEvent>,
@@ -61,7 +60,6 @@ impl MagicRuntime {
     pub(super) fn new() -> Self {
         Self {
             pending: BTreeMap::new(),
-            cancellations: BTreeMap::new(),
             native: None,
             unexpected: None,
             event: None,
@@ -76,9 +74,26 @@ impl MagicRuntime {
             projectiles: BTreeMap::new(),
         }
     }
+    /// GDLE 353cbab5 WeenieObject.cpp:3830–3841 ignores physical
+    /// CancelAttack in Magic mode. A cancel arriving during preparation
+    /// must wait until the earlier request reaches the simulation FIFO.
+    pub(super) fn intercept_attack_cancel(
+        &self,
+        key: SessionKey,
+        context: ActionContext,
+    ) -> Option<movement::MovementIngress> {
+        let pending = self.pending.get(&key)?;
+        if binding(pending.context) != binding(context) {
+            return None;
+        }
+        match pending.phase {
+            Phase::Active(_) | Phase::AwaitingCast => Some(movement::MovementIngress::Accepted),
+            Phase::Terminal(_) => None,
+            _ => Some(movement::MovementIngress::Blocked),
+        }
+    }
     pub(super) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
-            || !self.cancellations.is_empty()
             || self.native.as_ref().is_some_and(|w| w.has_pending())
             || self.unexpected.is_some()
             || self.event.is_some()
@@ -311,28 +326,6 @@ impl GameRuntime {
             let Ok(outcome) = self.simulation.cast_outcomes().try_recv() else {
                 break;
             };
-            if let Some(key) = self
-                .magic
-                .cancellations
-                .iter()
-                .find_map(|(key, c)| (*c == outcome.context).then_some(*key))
-            {
-                self.magic.cancellations.remove(&key);
-                if let Ok(CastChange::Cancelled { .. }) = outcome.result {
-                    let p = self
-                        .magic
-                        .pending
-                        .get_mut(&key)
-                        .ok_or("cancelled cast owner missing")?;
-                    p.context = outcome.context;
-                    p.phase = Phase::Terminal(outcome);
-                } else if let Err(error) = outcome.result {
-                    self.magic
-                        .failures
-                        .insert(key, format!("cast cancellation: {error:?}"));
-                }
-                continue;
-            }
             let Some((_, p)) = self.magic.pending.iter_mut().find(|(_, p)| {
                 p.context == outcome.context
                     && matches!(p.phase, Phase::AwaitingCast | Phase::Active(_))
@@ -479,48 +472,6 @@ fn binding(context: ActionContext) -> CharacterBinding {
         actor: context.actor,
         account: context.account,
         session: context.session,
-    }
-}
-
-impl GameRuntime {
-    /// Called before the general active-action gate. Only an actually submitted
-    /// cast takes ownership; other cancellation remains with combat/movement.
-    pub(super) fn handle_player_magic_cancel(
-        &mut self,
-        context: ActionContext,
-    ) -> Result<MagicIngress, String> {
-        let Some((&key, pending)) = self.magic.pending.iter().find(|(_, p)| {
-            p.context.actor == context.actor
-                && p.context.account == context.account
-                && p.context.session == context.session
-        }) else {
-            return Ok(MagicIngress::Unsupported);
-        };
-        // Indexed retail ClientCombatSystem::CommenceJump can emit CancelAttack
-        // before the charge. During cold preparation, falling through to combat
-        // would consume a newer gameplay sequence ahead of the pending cast.
-        // Retain the original control until the cast is in the simulation FIFO.
-        match pending.phase {
-            Phase::Active(_) | Phase::AwaitingCast => {}
-            Phase::Terminal(_) => return Ok(MagicIngress::Unsupported),
-            _ => return Ok(MagicIngress::Blocked),
-        }
-        if self.magic.cancellations.contains_key(&key) {
-            return Ok(MagicIngress::Blocked);
-        }
-        match self.simulation.input().try_submit(Command::Cast {
-            context,
-            request: CastRequest::Cancel,
-        }) {
-            Ok(()) => {
-                self.magic.cancellations.insert(key, context);
-                Ok(MagicIngress::Accepted)
-            }
-            Err(TrySendError::Full(_)) => Ok(MagicIngress::Blocked),
-            Err(TrySendError::Disconnected(_)) => {
-                Err("cast cancellation owner ingress closed".into())
-            }
-        }
     }
 }
 

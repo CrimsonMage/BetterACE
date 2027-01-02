@@ -1282,9 +1282,14 @@ Indexed retail da50a013 `JumpPack::Pack` includes velocity and pose.
 observations. Only physics supplies launch velocity, gravity and landing.
 A correction uses the accepted pose. See `game_runtime/tests/entered/flight.rs`
 and simulation `tests/player_admission/{flight,attack_locomotion,magic_locomotion}.rs`.
-A manual run or strafe interrupts a pending physical attack. A committed cast
-blocks new manual translation and jump while a server approach or facing
-adjustment can still finish.
+A manual run or strafe interrupts a pending physical attack. A cast stops
+the current drive. Fresh controls during supported gestures remain subject
+to the simulation's displacement and jump checks. Pinned ACE
+`GameActionCancelAttack.cs` routes 0x01B7 to physical combat. GDLE
+`353cbab5` `WeenieObject.cpp:3830–3841` ignores it in Magic mode. During
+cold spell preparation the runtime retains the control in order. Once
+the cast is submitted, a physical cancel cannot abort the spell or consume
+its completion receipt. See `game_runtime/magic/cancellation_tests.rs`.
 
 The worker recovery tests preserve every PVS/object-view correlation under output
 pressure; Loading players stay invisible until their entered fence. These source

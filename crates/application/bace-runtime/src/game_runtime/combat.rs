@@ -100,6 +100,11 @@ impl GameRuntime {
             }
             Err(error) => return Err(format!("combat dispatch: {error:?}")),
         };
+        if matches!(request, bace_gameplay_api::CombatRequest::CancelAttack)
+            && let Some(result) = self.magic.intercept_attack_cancel(key, context)
+        {
+            return Ok(result);
+        }
         // The accepted reliable sequence shares the simulation action fence with
         // other families. The independent client GameAction counter is untrusted.
         match self
