@@ -128,3 +128,31 @@ pub struct OwnedPlayerState {
     pub item_experience: Vec<crate::PreparedItemExperience>,
     pub item_enchantments: Vec<(EntityId, bace_magic::EnchantmentRegistry)>,
 }
+
+impl Characters {
+    pub(crate) fn chess_score_ready(&self, binding: CharacterBinding) -> bool {
+        !self.reserved(binding.actor)
+            && self.entered_binding(binding.actor) == Some(binding)
+            && self
+                .entries
+                .get(&binding.actor)
+                .is_some_and(|e| e.progression.revision() != u64::MAX)
+    }
+
+    /// Preflight both seats before advancing either revision on the simulation owner.
+    pub(crate) fn record_chess_score(
+        &mut self,
+        binding: CharacterBinding,
+        score: [Option<i32>; 4],
+    ) {
+        let entry = self
+            .entries
+            .get_mut(&binding.actor)
+            .expect("preflighted chess player");
+        entry
+            .progression
+            .touch_revision()
+            .expect("preflighted revision");
+        entry.ui.as_mut().expect("entered chess player").state.chess = score;
+    }
+}

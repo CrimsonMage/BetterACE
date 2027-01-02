@@ -97,3 +97,12 @@ uses `Source/Chest.cpp`, `Source/Container.cpp` and `Source/Lockpick.cpp`.
 
 A full chest open, loot, logout and relog over UDP and retail-client
 playback remain unverified.
+
+## Authored slot limits
+
+Pinned ACE `WorldObject_Properties.cs` exposes ItemCapacity and ContainerCapacity
+as nullable bytes. `Chest.cs` supplies defaults only for missing values.
+Holtburg's gambler chest (WCID 9460) has -1 in both fields, meaning 255 slots
+each. BetterACE applies this to placed and generated chests. The pack test
+`holtburg_gambler_chest_has_the_authored_byte_capacities` checks the actual
+template. The nearby chess replay also checks that the region drains on logout.

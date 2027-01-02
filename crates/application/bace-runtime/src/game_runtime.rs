@@ -5,6 +5,7 @@ mod appraisal;
 mod combat;
 mod contracts;
 pub use contracts::ContractCatalog;
+mod chess;
 mod crafting;
 mod ddd;
 mod deaths;
@@ -190,6 +191,7 @@ pub struct GameRuntime {
     creation: creation::CreationRuntime,
     npc: npc::NpcRuntime,
     doors: doors::DoorRuntime,
+    chess: chess::ChessRuntime,
     magic: magic::MagicRuntime,
     visibility: visibility::VisibilityRuntime,
     movement: movement::MovementRuntime,
@@ -353,6 +355,7 @@ impl GameRuntime {
             creation,
             npc: npc::NpcRuntime::new(),
             doors: doors::DoorRuntime::default(),
+            chess: chess::ChessRuntime::default(),
             magic: magic::MagicRuntime::new(),
             visibility,
             movement: movement::MovementRuntime::new(),
@@ -562,13 +565,14 @@ impl GameRuntime {
             self.poll_portal_publications(),
             self.poll_observer_outputs(),
             self.poll_doors(),
+            self.poll_chess(),
             self.poll_visibility(),
             self.poll_movement(),
             self.poll_publication(elapsed),
             self.poll_social_ingress(),
             self.poll_progression(),
-            self.poll_appraisal(),
-            self.poll_inventory(),
+            self.poll_appraisal(unix),
+            self.poll_inventory(unix),
             self.poll_healing_kits(),
             self.poll_mana_stones(),
             self.poll_vendors(),
@@ -666,6 +670,7 @@ impl GameRuntime {
             || self.rewards.has_pending()
             || self.observer_output.has_pending()
             || self.staff.has_pending()
+            || self.chess.has_pending()
             || (self.shard.has_pending() && !self.shard.terminal_stop_pending())
             || self.players.requires_drain()
             || self.online_saves.requires_drain()

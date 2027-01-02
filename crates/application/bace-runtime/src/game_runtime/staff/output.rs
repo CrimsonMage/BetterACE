@@ -126,13 +126,23 @@ impl GameRuntime {
                         || *actor != Some(pending.context.actor)
                         || !matches!(
                             pending.phase,
-                            Phase::Awaiting | Phase::AwaitingTeleport | Phase::AwaitingBarber
+                            Phase::Awaiting
+                                | Phase::AwaitingForget(_)
+                                | Phase::AwaitingTeleport
+                                | Phase::AwaitingBarber
+                                | Phase::AwaitingOptions
                         )
                     {
                         return Err("staff outcome correlation".into());
                     }
                     let key = pending.key;
                     let sequence = pending.context.sequence;
+                    if matches!(pending.phase, Phase::AwaitingOptions) && result.is_ok() {
+                        self.staff.pending.as_mut().expect("matched config").phase =
+                            Phase::Capture(StaffRequest::RefreshOptions);
+                        self.staff.event = None;
+                        continue;
+                    }
                     let teleport = matches!(pending.phase, Phase::AwaitingTeleport);
                     // ACE DeveloperCommands.BarberShop opens the caller's
                     // own window. Keep this exact receipt until output fits.
@@ -195,6 +205,27 @@ impl GameRuntime {
                 StaffEvent::TitleProposal(ticket) => {
                     self.retain_staff_book(StaffBookTicket::Titles(ticket.clone()))?
                 }
+                StaffEvent::PlayerOption {
+                    context,
+                    text,
+                    changed,
+                } => {
+                    if self.staff.pending.as_ref().is_none_or(|p| {
+                        p.context != *context || !matches!(p.phase, Phase::Awaiting)
+                    }) {
+                        return Err("config confirmation correlation".into());
+                    }
+                    if *changed {
+                        self.online_saves
+                            .mark_dirty(context.actor.0, self.last_elapsed)?;
+                    }
+                    self.staff_confirmation(*context, text, limits)?;
+                    self.staff.pending.as_mut().expect("matched config").phase =
+                        Phase::AwaitingOptions;
+                }
+                StaffEvent::QuestLog { context, rows } => {
+                    self.quest_report(*context, rows, limits)?
+                }
                 StaffEvent::Inspection { context, .. } => {
                     let r = self
                         .players
@@ -233,15 +264,46 @@ impl GameRuntime {
                         limits,
                     )?;
                 }
-                StaffEvent::Spellbook { context, .. } => {
+                StaffEvent::Spellbook {
+                    context,
+                    spell,
+                    learn,
+                    changed,
+                    ..
+                } => {
                     let r = self
                         .players
                         .replication(context.actor)
                         .ok_or("staff spell recipient missing")?;
-                    let batch = r
-                        .events
-                        .project_staff_spellbook(r.binding, &event, limits)
-                        .map_err(|e| format!("staff spellbook projection: {e:?}"))?;
+                    let batch = if let Some(Pending {
+                        phase: Phase::AwaitingForget(expected),
+                        context: request,
+                        key,
+                        ..
+                    }) = self.staff.pending.as_ref()
+                    {
+                        if *request != *context
+                            || r.key != *key
+                            || r.binding.session != context.session
+                            || r.binding.account != context.account
+                            || *spell != u32::from(*expected)
+                            || *learn
+                            || !*changed
+                        {
+                            return Err("player spell removal correlation".into());
+                        }
+                        // Player.HandleActionMagicRemoveSpellId sends a private
+                        // event after mutation. Staff @removespell remains text-only.
+                        r.events.project_magic(
+                            r.binding,
+                            &[bace_wire::MagicEvent::RemoveSpell { spell: *expected }],
+                            0,
+                            limits,
+                        )
+                    } else {
+                        r.events.project_staff_spellbook(r.binding, &event, limits)
+                    }
+                    .map_err(|e| format!("spellbook projection: {e:?}"))?;
                     self.staff.output.push_back(
                         crate::game_messages::session_batch_command(r.key, batch)
                             .map_err(|e| e.to_string())?,

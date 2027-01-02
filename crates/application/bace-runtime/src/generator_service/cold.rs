@@ -3,6 +3,7 @@ use super::*;
 use std::{sync::mpsc, thread};
 pub(super) enum Job {
     Materialize {
+        unix_millis: u64,
         request: GeneratorHostRequest,
         region: Arc<PreparedRegionActivation>,
         budget: usize,
@@ -49,18 +50,20 @@ impl Worker {
                 while let Ok(job) = inbox.recv() {
                     let (key, value) = match job {
                         Job::Materialize {
+                            unix_millis,
                             request,
                             region,
                             budget,
                         } => {
                             let result = (|| {
-                                let raw = materialization::materialize(
+                                let mut raw = materialization::materialize(
                                     &region,
                                     &request,
                                     &treasure,
                                     &random,
                                     drop_plain_wield,
                                 )?;
+                                raw.stamp_new(unix_millis);
                                 let bytes = raw.bytes()?;
                                 if bytes > budget {
                                     return Err(

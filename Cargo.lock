@@ -656,6 +656,7 @@ dependencies = [
  "bace-types",
  "bace-wire",
  "bace-world",
+ "base64",
  "clap",
  "hmac",
  "rand_core",
@@ -689,6 +690,7 @@ dependencies = [
 name = "bace-simulation"
 version = "0.1.0"
 dependencies = [
+ "bace-activities",
  "bace-ai",
  "bace-allegiance",
  "bace-character",

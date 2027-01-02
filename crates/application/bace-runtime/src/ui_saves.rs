@@ -9,6 +9,17 @@ pub fn restore_ui(saved: &PlayerSaveV6) -> Result<CharacterUi, SaveCodecError> {
     let mut value = CharacterUi {
         barber: barber_appearance(saved),
         display_title: display_title(saved)?,
+        chess: [181, 182, 183, 184].map(|id| {
+            saved
+                .player
+                .entity
+                .state
+                .properties
+                .ints
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.value)
+        }),
         options1: metadata.options1,
         options2: metadata.options2,
         filters: saved.ui.spellbook_filters,
@@ -63,6 +74,7 @@ pub fn freeze_ui(
         return Err(SaveCodecError::Invalid("UI revision must advance"));
     }
     let mut next = saved.clone();
+    set_chess_stats(&mut next, value.chess);
     if value.display_title != display_title(saved)? {
         set_display_title(&mut next, value.display_title)?;
     }
@@ -207,4 +219,12 @@ pub(crate) fn set_barber_appearance(
     crate::game_inventory::set(ids, 2, appearance.motion);
     saved.player.metadata.hair_texture = fields[2];
     saved.player.metadata.default_hair_texture = fields[3];
+}
+
+pub(crate) fn set_chess_stats(saved: &mut PlayerSaveV6, stats: [Option<i32>; 4]) {
+    for (id, value) in [181, 182, 183, 184].into_iter().zip(stats) {
+        if let Some(value) = value {
+            crate::game_inventory::set(&mut saved.player.entity.state.properties.ints, id, value);
+        }
+    }
 }

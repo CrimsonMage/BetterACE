@@ -34,6 +34,7 @@ fn pending() -> Magic {
     magic.attempts.insert(
         EntityId(1),
         Attempt {
+            timing: crate::magic::player_commands::Timing::new(1.),
             player_mana_cost: 0,
             item_cast: None,
             item_target: None,
@@ -162,4 +163,84 @@ fn recovery_retry_never_releases_again_or_changes_the_accepted_result() {
             .revision,
         1
     );
+}
+
+#[test]
+fn fixcast_cannot_discard_paid_portals_and_meter_is_delivered_once_under_pressure() {
+    let mut magic = pending();
+    let mut world = World::default();
+    let context = ActionContext {
+        actor: EntityId(1),
+        account: bace_types::AccountId(7),
+        session: bace_gameplay_api::SessionId(2),
+        sequence: 43,
+    };
+    let attempt = magic.attempts.get_mut(&context.actor).unwrap();
+    attempt.origin = CastOrigin::Player(context);
+    attempt.timing.gesture = Some((2.0, 0.5));
+    assert!(!magic.fix_cast(context, &mut world, 9.0).unwrap());
+    let mut attempt = magic.attempts.remove(&context.actor).unwrap();
+    assert_eq!(attempt.portal_operation, Some(5));
+    assert!(magic.outcomes.is_empty());
+    magic.set_cast_meter(context.actor, Some(true));
+    magic.capacity = 1;
+    magic.events.push_back(MagicEvent::Turning {
+        actor: context.actor,
+        cast: 1,
+        target: context.actor,
+    });
+    assert!(!magic.report_cast_efficiency(&mut attempt, 2.25));
+    magic.take_event().unwrap();
+    assert!(!magic.report_cast_efficiency(&mut attempt, 2.25));
+    assert_eq!(
+        magic.take_event(),
+        Some(MagicEvent::CastEfficiency {
+            context,
+            percent: 50.
+        })
+    );
+    assert!(magic.report_cast_efficiency(&mut attempt, 2.5));
+    assert!(magic.take_event().is_none());
+}
+
+#[test]
+fn fixcast_requires_same_generation_and_strictly_more_than_five_seconds() {
+    let mut magic = pending();
+    let mut world = super::super::periodic_tests::world(false, 100);
+    let context = ActionContext {
+        actor: EntityId(1),
+        account: bace_types::AccountId(7),
+        session: bace_gameplay_api::SessionId(2),
+        sequence: 43,
+    };
+    let attempt = magic.attempts.get_mut(&context.actor).unwrap();
+    attempt.origin = CastOrigin::Player(context);
+    attempt.driver = CastDriver::default();
+    attempt.mana_applied = false;
+    attempt.portal_request_sent = false;
+    attempt.portal_operation = None;
+    let request = ActionContext {
+        sequence: 44,
+        ..context
+    };
+    assert!(!magic.fix_cast(request, &mut world, 6.0).unwrap());
+    assert!(
+        !magic
+            .fix_cast(
+                ActionContext {
+                    session: bace_gameplay_api::SessionId(3),
+                    ..request
+                },
+                &mut world,
+                6.1
+            )
+            .unwrap()
+    );
+    assert!(magic.fix_cast(request, &mut world, 6.1).unwrap());
+    assert!(!magic.busy(context.actor));
+    let outcome = magic.take_outcome().unwrap();
+    assert_eq!(outcome.context, context);
+    assert_eq!(outcome.result, Ok(CastChange::Cancelled { cast: 1 }));
+    assert!(!magic.fix_cast(request, &mut world, 6.2).unwrap());
+    assert!(magic.take_outcome().is_none());
 }

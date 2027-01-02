@@ -33,6 +33,7 @@ pub enum SocialRequest {
         token: u32,
         accepted: bool,
     },
+    QueryAge,
     ChannelIndex,
     ChannelList(u32),
     Talk(String),
@@ -183,6 +184,10 @@ pub enum SocialEvent {
         binding: crate::CharacterBinding,
         token: u32,
         text: Option<String>,
+    },
+    Age {
+        binding: crate::CharacterBinding,
+        seconds: u64,
     },
     ChannelIndex {
         binding: crate::CharacterBinding,

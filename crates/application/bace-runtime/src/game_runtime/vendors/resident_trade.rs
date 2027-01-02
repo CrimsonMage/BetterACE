@@ -214,6 +214,7 @@ impl Plan {
         actor: EntityId,
         ids: Vec<u32>,
         assets: &mut VerifiedRegionAssets,
+        unix_millis: u64,
     ) -> Result<Prepared, String> {
         if self.grants.is_empty() != self.order.service.is_some() || self.grants.len() != ids.len()
         {
@@ -238,6 +239,7 @@ impl Plan {
         let mut fresh = Vec::with_capacity(ids.len());
         for ((template, source_destination, stack), id) in self.grants.into_iter().zip(ids) {
             let mut state = (*template).clone();
+            bace_inventory::lifespan::stamp_new(&mut state, unix_millis);
             if int(&state, 11).unwrap_or(0) > 0 {
                 let unit = int(&state, 15).unwrap_or(0);
                 if unit < 0 {

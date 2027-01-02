@@ -31,11 +31,18 @@ impl Kernel {
         guest: Option<EntityId>,
         home: PortalPosition,
         destination: Option<PortalPosition>,
+        revoked: Option<&bace_housing::HousingProposal>,
     ) -> Result<HousingDecision, E> {
         let state = &registration.state;
         let owner = state.owner.ok_or(E::NotOwner)?;
-        if registration.owner_account != Some(context.account.0)
-            || !self.characters.entered(context.actor)
+        let delegated = revoked.is_some() && self.house_monarch(context) == Ok(owner);
+        if (!delegated && registration.owner_account != Some(context.account.0))
+            || self
+                .characters
+                .entered_binding(context.actor)
+                .is_none_or(|binding| {
+                    binding.account != context.account || binding.session != context.session
+                })
         {
             return Err(E::NotOwner);
         }
@@ -57,12 +64,22 @@ impl Kernel {
             .actors()
             .filter(|id| guest.is_none_or(|g| g == *id))
             .filter_map(|id| self.characters.entered_binding(id))
-            .filter(|b| can_boot(owner, context, *b))
+            .filter(|b| {
+                can_boot(owner, context, *b) && Some(b.account.0) != registration.owner_account
+            })
             .filter_map(|b| {
                 let (cell, pose) = self.world.actor_state(b.actor).ok()?;
                 let p = pose.position();
-                property(home, registration.rules.apartment, cell.0, p.x, p.y)
-                    .then_some((b.actor, pose.epoch()))
+                if !property(home, registration.rules.apartment, cell.0, p.x, p.y) {
+                    return None;
+                }
+                if let Some(change) = revoked {
+                    let monarch = self.allegiance_relation(b.actor).map(|a| a.monarch);
+                    if !change.removes_visitor(b.actor, monarch) {
+                        return None;
+                    }
+                }
+                Some((b.actor, pose.epoch()))
             })
             .take(257)
             .collect();

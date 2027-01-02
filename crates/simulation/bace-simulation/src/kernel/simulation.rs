@@ -625,6 +625,14 @@ impl Kernel {
                     }
                     Ok(())
                 }
+                Command::Chess(command) => {
+                    if !self.chess_room() {
+                        self.commands.push_front(Command::Chess(command));
+                        break;
+                    }
+                    self.handle_chess(*command);
+                    Ok(())
+                }
                 Command::Staff(command) => {
                     if let Err(command) = self.apply_staff_command(command) {
                         self.commands.push_front(Command::Staff(*command));
@@ -1083,6 +1091,7 @@ impl Kernel {
             rejected.push(format!("NPC {}: {error:?}", actor.0));
         }
         self.doors.step(&mut self.world, self.tick);
+        self.step_chess();
         self.poll_chests();
         while self.door_outcomes.len() < self.outcome_capacity {
             let Some(outcome) = self.doors.take_completion() else {

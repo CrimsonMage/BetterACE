@@ -14,6 +14,8 @@ pub enum ActivationObject {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActivationRequirements {
+    /// IID 31. The display name (String 25) never grants access.
+    pub allowed_activator: Option<u32>,
     pub difficulty: Option<i32>,
     pub item_skill: Option<i32>,
     pub item_skill_level: Option<i32>,
@@ -31,12 +33,14 @@ pub struct ActivationRequirements {
     pub object: ActivationObject,
 }
 pub trait ActivationValues: WieldValues {
+    fn actor_id(&self) -> u32;
     fn heritage(&self) -> u32;
     fn mapped_skill(&self, skill: i32) -> Option<u32>;
     fn cooldown_ready(&self, group: Option<i32>) -> bool;
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivationFailure {
+    NotOwner,
     SkillLow(u32),
     SkillUntrained(u32),
     SkillUnspecialized(u32),
@@ -55,6 +59,9 @@ pub fn check_item_activation(
     r: &ActivationRequirements,
     v: &impl ActivationValues,
 ) -> Result<(), ActivationFailure> {
+    if r.allowed_activator.is_some_and(|id| id != v.actor_id()) {
+        return Err(ActivationFailure::NotOwner);
+    }
     let skill = |key: i32| -> Result<(u32, u32, u32), ActivationFailure> {
         let id = v.mapped_skill(key).ok_or(ActivationFailure::MissingValue)?;
         let (_, current, advancement) = v.skill(key).ok_or(ActivationFailure::MissingValue)?;

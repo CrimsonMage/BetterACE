@@ -191,6 +191,10 @@ impl GameRuntime {
         let store = self.bootstrap.store.clone();
         let manifest = self.bootstrap.assets.clone();
         let actor = begin.context.actor;
+        let created = self
+            .clock
+            .unix_millis
+            .saturating_add(self.last_elapsed.as_millis() as u64);
         let owned = if begin.selling {
             self.online_saves.inventory_baselines(actor.0)
         } else {
@@ -225,7 +229,7 @@ impl GameRuntime {
                 tokio::task::spawn_blocking(move || {
                     let mut assets =
                         crate::region_activation::VerifiedRegionAssets::open(&manifest)?;
-                    plan.materialize(actor, ids, &mut assets)
+                    plan.materialize(actor, ids, &mut assets, created)
                 })
                 .await
                 .map_err(|e| e.to_string())?

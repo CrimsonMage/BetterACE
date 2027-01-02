@@ -63,3 +63,4 @@ pub use vendor_purchase::{
 mod exchange;
 pub use exchange::{ExchangeOffer, ExchangePlan};
 pub mod books;
+pub mod lifespan;

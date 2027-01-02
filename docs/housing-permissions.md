@@ -18,6 +18,24 @@ The simulation derives the monarchy from current allegiance membership for
 the owning character. Instance property 26 identifies the guest row representing
 the monarchy. The access record exposes this row through the allegiance flags.
 A bulk storage change applies to the current list.
+If the monarch also owns the dwelling, members only inherit the permissions
+on the group row. The owner's automatic storage access remains personal.
+
+The client sends `@allegiance house` actions through `DoAllegianceHouseAction`
+(0x0042). A Castellan or the monarch can request status, open or close guest
+access, and open or close storage in the monarch's villa or mansion. The
+simulation checks the entered session, officer level and current monarch
+before a lookup and again before authorizing the operation. The officer gets
+a status message without the owner's personal guest list. A repeated grant
+or revocation returns the existing status without a write.
+
+After a commit, online guests receive direct notices of personal invitations,
+removals and storage changes, including bulk changes. A notice belongs to the
+original session. Removing a personal guest can also boot that character.
+Closing public or allegiance access preserves remaining guest permissions.
+Revoking storage alone leaves entry intact and invalidates the storage view.
+See [house finder and activation](house-finder-and-activation.md) for property
+and travel limits.
 
 ## Durability and expiry
 
@@ -97,6 +115,8 @@ The official ACE pin is `47edade3bd3f6044b676d4eb877c4965c7eda62b`.
 The following paths are relative to `Source/ACE.Server`.
 
 - `WorldObjects/Player_House.cs` defines guest, allegiance, storage and hook commands.
+- `HandleActionDoAllegianceHouseAction` in that file uses
+  `ACE.Entity/Enum/AllegiancePermissionLevel.cs` for officer authority.
 - `WorldObjects/House.cs` defines `MaxGuests` as 128 and checks access.
 - `Network/Structure/HouseAccess.cs` defines roommates and allegiance flags.
 - `Network/GameAction/Actions/GameActionHouse*.cs` and
@@ -105,13 +125,15 @@ The following paths are relative to `Source/ACE.Server`.
 The `bace-wire` golden fixtures `housing.csv` and `housing_output.csv` cover
 the wire contracts. `bace-housing/tests/lifecycle.rs` covers ownership transitions,
 monarchy grants and the guest limit. `bace-simulation/tests/housing.rs` covers
-pending and committed receipts. `bace-db-sqlite/tests/sqlite/placements/housing.rs`
+pending and committed receipts, stale sessions and officer delegation.
+`bace-db-sqlite/tests/sqlite/placements/housing.rs`
 covers rollback, restart, stale views and guest deposits and withdrawals.
 `bace-runtime/tests/game_housing.rs` covers offline maintenance. The opt-in
 `authenticated_dwelling_purchase_rent_and_renewal` test exercises owner commands
 over authenticated UDP with the approved data pack. Its checks include guest
 IDs, names, storage bits, public flags and rejection after abandonment.
 
-This scope excludes booting players from the dwelling,
-visitor notifications and the available-house finder. The UDP fixture does not
-exercise the retail UI.
+The opt-in `authenticated_guest_permissions_and_mounted_soundmaker` test uses
+two entered sessions and checks direct notices, storage revocation, hidden
+hook access, owner list updates, nonmember command rejection and visitor
+removal from the dwelling. These tests do not exercise the retail UI.

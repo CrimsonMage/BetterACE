@@ -274,7 +274,7 @@ async fn salvage_commits_consumption_and_fresh_complete_bag_before_publishing() 
         .unwrap();
     assert_eq!(saved.persisted_version, 1);
     assert_eq!(saved.entity.state.weenie_id, 123);
-    for (id, expected) in [(91, 100), (92, 1), (131, 61), (170, 1)] {
+    for (id, expected) in [(91, 100), (92, 1), (98, 10), (131, 61), (170, 1)] {
         assert_eq!(
             saved
                 .entity
@@ -292,4 +292,40 @@ async fn salvage_commits_consumption_and_fresh_complete_bag_before_publishing() 
     assert_eq!(online.baseline(binding.actor.0).unwrap().1, 3);
     worker.handle.close();
     worker.task.await.unwrap();
+}
+
+#[test]
+fn salvage_does_not_write_the_same_revision_when_only_recovery_aged() {
+    let recovery = bace_storage_codec::PhysicalRecoverySaveV1 {
+        captured_unix_millis: 9_000,
+        remaining_seconds: 0.5,
+    };
+    let (mut kernel, mut online, work) = salvage_with_recovery(Some(recovery));
+    let actor = work.binding.actor.0;
+    let operation = PlayerSnapshotOperation::Crafting(work.ticket.operation);
+    let before = revision(&work.ticket);
+    online.begin_critical(&[actor]).unwrap();
+    let snapshot = kernel
+        .read_player_operation_snapshot(work.binding, operation, before)
+        .unwrap();
+    let baseline = online.baseline(actor).unwrap().0;
+    let aged = crate::player_saves::freeze_player_operation_baseline(
+        baseline, &snapshot, operation, before, 10_000,
+    )
+    .unwrap();
+    assert_eq!(baseline.physical_recovery, Some(recovery));
+    assert_eq!(aged.physical_recovery.unwrap().remaining_seconds, 0.0);
+    assert_eq!(
+        aged.player.entity.mutation_revision,
+        baseline.player.entity.mutation_revision
+    );
+
+    let save = freezing::freeze(&work, &snapshot, 10_000, &online).unwrap();
+    let rows = &save.operation().snapshots;
+    assert!(
+        rows.iter()
+            .any(|r| r.object_id == work.generated[0].object_id)
+    );
+    assert!(rows.iter().any(|r| r.object_id == TARGET.0));
+    assert!(!rows.iter().any(|r| r.object_id == actor));
 }

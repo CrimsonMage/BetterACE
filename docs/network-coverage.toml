@@ -2551,8 +2551,8 @@ git_blob = "1c6a4e4e8863280caca7356c4e2a4d24141cb5da"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.ChessJoin"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionChessMove.cs"
@@ -2561,8 +2561,8 @@ git_blob = "766c7f2dd858b46b70d41d1e2839afdbf56129b1"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.ChessMove"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionChessMovePass.cs"
@@ -2571,8 +2571,8 @@ git_blob = "b5a11ec7c5237366108237459b6cef559901ae0d"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.ChessMovePass"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionChessQuit.cs"
@@ -2581,8 +2581,8 @@ git_blob = "bdbf62ed3133c2ce53aa0d51eca72877bb22d3e7"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.ChessQuit"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionChessStalemate.cs"
@@ -2591,8 +2591,8 @@ git_blob = "0474ff6078f5e1a5e07b93d260635206455bc307"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.ChessStalemate"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionClearAllegianceName.cs"
@@ -2672,7 +2672,7 @@ owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.CreateTinkeringTool"]
 status = "foundation"
-evidence = ["crates/network/bace-wire/tests/crafting.rs"]
+evidence = ["crates/network/bace-wire/tests/crafting.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/salvage.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionDeclineTrade.cs"
@@ -2711,8 +2711,8 @@ git_blob = "e4da5f75affcea1ec8da666c1e4a3dc5660024f3"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.DoAllegianceHouseAction"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/application/bace-runtime/src/game_runtime/housing/allegiance.rs", "crates/simulation/bace-simulation/tests/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionDoAllegianceLockAction.cs"
@@ -2861,8 +2861,8 @@ git_blob = "e74cb7ff73c5e034e040dc359131ab0f7ae65847"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.AbandonHouse"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseAddAllStoragePermission.cs"
@@ -2871,8 +2871,8 @@ git_blob = "45496fba7f686995e9e330825f17a89f85441fb5"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.AddAllStoragePermission"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseAddPermanentGuest.cs"
@@ -2881,8 +2881,8 @@ git_blob = "d443993606b1c44a3d4df2af028684397463c7a5"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.AddPermanentGuest"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseBootEveryone.cs"
@@ -2891,8 +2891,8 @@ git_blob = "0f8aceb4f4f7f13b530cf2e8cc60b39a8c6510c0"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.BootEveryone"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseBootSpecificGuest.cs"
@@ -2901,8 +2901,8 @@ git_blob = "246660a8be7bb576cc0d352fd4b2270acf74d857"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.BootSpecificHouseGuest"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseBuyHouse.cs"
@@ -2911,8 +2911,8 @@ git_blob = "3861b8b05057b07edfb27bd533ac8be934ebfdaa"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.BuyHouse"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseChangeStoragePermission.cs"
@@ -2921,8 +2921,8 @@ git_blob = "95e273acc48b46743b243597ffebe3aa04dee37b"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.ChangeStoragePermission"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseListAvailable.cs"
@@ -2931,8 +2931,8 @@ git_blob = "0ceffdf8daee278141eaa64305649127ac33cf15"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.ListAvailableHouses"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseModifyAllegianceGuestPermission.cs"
@@ -2941,8 +2941,8 @@ git_blob = "375f6812f13478da2daa344a167cde1ec097243e"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.ModifyAllegianceGuestPermission"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseModifyAllegianceStoragePermission.cs"
@@ -2951,8 +2951,8 @@ git_blob = "58dc72291b61e6cbeefd93f2a996d1998114bf3f"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.ModifyAllegianceStoragePermission"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseQuery.cs"
@@ -2961,8 +2961,8 @@ git_blob = "84c8c013fb3a45b7ad72fd3021fccaef8c81a8a7"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.HouseQuery"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseQueryLord.cs"
@@ -2971,8 +2971,8 @@ git_blob = "3b5088d9f2049cb2593652d8152bf4c78c033147"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.QueryLord"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseRemoveAllPermanentGuests.cs"
@@ -2981,8 +2981,8 @@ git_blob = "b280652ea953ff2a1f442b829291a73195e89561"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.RemoveAllPermanentGuests"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseRemoveAllStoragePermission.cs"
@@ -2991,8 +2991,8 @@ git_blob = "f337793bd16070407a1495b0327f3698bb73db51"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.RemoveAllStoragePermission"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseRemovePermanentGuest.cs"
@@ -3001,8 +3001,8 @@ git_blob = "1b88dcc65985dc4d97acf970f0c15c3167fc0749"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.RemovePermanentGuest"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseRentHouse.cs"
@@ -3011,8 +3011,8 @@ git_blob = "9930935987496be5b809701ea2c18fdb621bf187"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.RentHouse"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseRequestFullGuestList.cs"
@@ -3021,8 +3021,8 @@ git_blob = "bd3e618e6ff91ebce0e3a140a785a38ca3975271"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.RequestFullGuestList"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseSetHooksVisibility.cs"
@@ -3031,8 +3031,8 @@ git_blob = "a71b6e04d25259fa33b7abe9029b081fd6a2f164"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.SetHooksVisibility"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionHouseSetOpenStatus.cs"
@@ -3041,8 +3041,8 @@ git_blob = "d0648eec9025981476b69931bf108ac64de683cc"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.SetOpenHouseStatus"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/housing_vectors.rs", "crates/application/bace-runtime/src/game_runtime/housing.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/housing.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionIdentifyObject.cs"
@@ -3131,8 +3131,8 @@ git_blob = "eadaaf0f0016aca84aee379b0e8c700b79149353"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.RemoveSpellC2S"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/src/magic_input.rs", "crates/application/bace-runtime/src/game_runtime/staff/player/tests.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionModifyAccountSquelch.cs"
@@ -3221,8 +3221,8 @@ git_blob = "3247e2d0eade9bae507d09461aa0885d070f0f2a"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.QueryAge"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/application/bace-runtime/src/game_runtime/ping/tests.rs", "crates/network/bace-wire/src/target_query.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionQueryAllegianceName.cs"
@@ -3241,8 +3241,8 @@ git_blob = "c0f2cd901b8e3daa3958b8c1d270c5fe0ee3bdf9"
 owner = "bace-session"
 identifiers = []
 handlers = ["GameActionType.QueryBirth"]
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/application/bace-runtime/src/game_runtime/ping/tests.rs", "crates/network/bace-wire/src/target_query.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameAction/Actions/GameActionQueryHealth.cs"
@@ -4151,8 +4151,8 @@ git_blob = "db3061f9c442c52599a3825e902922a4a4066150"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventHouseAvailableHouses.cs"
@@ -4301,8 +4301,8 @@ git_blob = "908925bd97d82f24c9855dd4423e3c61192f00eb"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventKillerNotification.cs"
@@ -4381,8 +4381,8 @@ git_blob = "e58f53f7f30316ed43d5f1871083d78655d04be9"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/src/magic_input.rs", "crates/application/bace-runtime/src/game_runtime/staff/player/tests.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventMagicUpdateEnchantment.cs"
@@ -4421,8 +4421,8 @@ git_blob = "de8a93c660c93dcb150bbd8cea4bbb2cddeb1366"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventOpponentStalemate.cs"
@@ -4431,8 +4431,8 @@ git_blob = "6c04fba12906b98207ac422571d3e3522067536c"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventOpponentTurn.cs"
@@ -4441,8 +4441,8 @@ git_blob = "7eb32c01e7bd80375e66f9a5cf2b93eab4b3e827"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventPingResponse.cs"
@@ -4521,8 +4521,8 @@ git_blob = "923c4966961674bf622a480229acad422c5bc267"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/application/bace-runtime/src/game_runtime/ping/tests.rs", "crates/network/bace-wire/src/target_query.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventQueryItemManaResponse.cs"
@@ -4562,7 +4562,7 @@ owner = "bace-wire"
 identifiers = []
 handlers = []
 status = "foundation"
-evidence = ["crates/network/bace-wire/tests/crafting.rs"]
+evidence = ["crates/network/bace-wire/tests/crafting.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/salvage.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventSendClientContractTracker.cs"
@@ -4611,8 +4611,8 @@ git_blob = "95a032912f1e93a9a7eff6eb3e965d53cbcdfe28"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/GameEvent/Events/GameEventTell.cs"
@@ -6011,8 +6011,8 @@ git_blob = "a22b008057029bb9339e91cc759e7e0bb19e8fad"
 owner = "bace-wire"
 identifiers = []
 handlers = []
-status = "unsupported"
-evidence = []
+status = "foundation"
+evidence = ["crates/network/bace-wire/tests/chess.rs", "crates/application/bace-runtime/src/game_runtime/tests/entered/chess.rs"]
 
 [[sources]]
 source = "Source/ACE.Server/Network/Structure/ContractTracker.cs"

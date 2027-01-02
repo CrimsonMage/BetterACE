@@ -76,7 +76,7 @@ pub fn prepare_player_inventory(
         identity
             .properties
             .ints
-            .retain(|p| !matches!(p.id, 5 | 12 | 19 | 10 | 53));
+            .retain(|p| !matches!(p.id, 5 | 12 | 19 | 10 | 53 | 98 | 268));
         identity
             .properties
             .instance_ids

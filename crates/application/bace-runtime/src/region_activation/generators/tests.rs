@@ -529,3 +529,25 @@ fn approved_steep_encounters_retain_their_cells_and_collision_shapes() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires approved retail DATs and accepted world pack"]
+fn holtburg_gambler_chest_has_the_authored_byte_capacities() {
+    let (_, region) = approved_assets(0xa9b2);
+    let batch = region
+        .prepare_generator_admission(&BTreeMap::new(), Default::default())
+        .unwrap();
+    let root = batch
+        .admission
+        .roots
+        .iter()
+        .find(|r| r.entity == EntityId(0x7a9b_200a))
+        .unwrap();
+    let container = batch
+        .admission
+        .containers
+        .iter()
+        .find(|c| c.id == root.entity)
+        .unwrap();
+    assert_eq!((container.slots, container.pack_slots), (255, 255));
+}

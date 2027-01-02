@@ -4,6 +4,7 @@ use bace_gameplay_api::social::{SocialEvent, SocialOutcome};
 use bace_simulation::{AllegianceTicket, SocialControlOutcome};
 #[derive(Default)]
 pub struct RecoveredSocial {
+    pub chess: Vec<bace_simulation::ChessEvent>,
     pub events: Vec<SocialEvent>,
     pub outcomes: Vec<SocialOutcome>,
     pub controls: Vec<SocialControlOutcome>,
@@ -11,37 +12,43 @@ pub struct RecoveredSocial {
 }
 impl RecoveredSocial {
     pub(super) fn has_state(&self) -> bool {
-        !self.events.is_empty()
+        !self.chess.is_empty()
+            || !self.events.is_empty()
             || !self.outcomes.is_empty()
             || !self.controls.is_empty()
             || !self.allegiance.is_empty()
     }
 }
 pub(super) struct SocialReceivers {
+    chess: mpsc::Receiver<bace_simulation::ChessEvent>,
     events: mpsc::Receiver<SocialEvent>,
     outcomes: mpsc::Receiver<SocialOutcome>,
     controls: mpsc::Receiver<SocialControlOutcome>,
     allegiance: mpsc::Receiver<AllegianceTicket>,
 }
 pub(super) struct SocialSenders {
+    chess: mpsc::SyncSender<bace_simulation::ChessEvent>,
     events: mpsc::SyncSender<SocialEvent>,
     outcomes: mpsc::SyncSender<SocialOutcome>,
     controls: mpsc::SyncSender<SocialControlOutcome>,
     allegiance: mpsc::SyncSender<AllegianceTicket>,
 }
 pub(super) fn channels(capacity: usize) -> (SocialSenders, SocialReceivers) {
+    let (chess, chess_rx) = mpsc::sync_channel(capacity.min(1024));
     let (events, er) = mpsc::sync_channel(capacity);
     let (outcomes, or) = mpsc::sync_channel(capacity);
     let (controls, cr) = mpsc::sync_channel(capacity);
     let (allegiance, ar) = mpsc::sync_channel(capacity);
     (
         SocialSenders {
+            chess,
             events,
             outcomes,
             controls,
             allegiance,
         },
         SocialReceivers {
+            chess: chess_rx,
             events: er,
             outcomes: or,
             controls: cr,
@@ -51,6 +58,15 @@ pub(super) fn channels(capacity: usize) -> (SocialSenders, SocialReceivers) {
 }
 impl SocialSenders {
     pub(super) fn flush(&self, kernel: &mut Kernel, budget: usize) {
+        for _ in 0..budget {
+            let Some(event) = kernel.peek_chess_event() else {
+                break;
+            };
+            if self.chess.try_send(event.clone()).is_err() {
+                break;
+            }
+            kernel.take_chess_event();
+        }
         for _ in 0..budget {
             let Some(event) = kernel.peek_social_event() else {
                 break;
@@ -87,6 +103,7 @@ impl SocialSenders {
 }
 impl SocialReceivers {
     pub(super) fn recover(&self, out: &mut RecoveredSocial) {
+        out.chess.extend(self.chess.try_iter());
         out.events.extend(self.events.try_iter());
         out.outcomes.extend(self.outcomes.try_iter());
         out.controls.extend(self.controls.try_iter());
@@ -94,6 +111,9 @@ impl SocialReceivers {
     }
 }
 impl SimulationWorker {
+    pub fn chess_events(&self) -> &mpsc::Receiver<bace_simulation::ChessEvent> {
+        &self.social.chess
+    }
     pub fn social_events(&self) -> &mpsc::Receiver<SocialEvent> {
         &self.social.events
     }

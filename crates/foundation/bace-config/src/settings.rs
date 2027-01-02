@@ -19,6 +19,8 @@ pub enum PlayerStorage {
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     #[serde(default)]
+    pub player_commands: PlayerCommandsConfig,
+    #[serde(default)]
     pub chat_policy: crate::ChatPolicyConfig,
     #[serde(default)]
     pub chat_api: crate::ChatApiConfig,
@@ -66,6 +68,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             chat_policy: crate::ChatPolicyConfig::default(),
+            player_commands: PlayerCommandsConfig::default(),
             chat_api: crate::ChatApiConfig::default(),
             storage_api: Default::default(),
             world: crate::WorldConfig::default(),
@@ -261,4 +264,15 @@ pub enum ConfigError {
     Invalid(&'static str),
     #[error("{0} is not set and database_url is not configured")]
     MissingDatabaseUrl(String),
+}
+
+/// Restart-only self-service policy. All four switches default off in the
+/// pinned ACE PropertyManager. Report URLs are displayed privately only.
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlayerCommandsConfig {
+    pub quest_info_enabled: bool,
+    pub player_config_command: bool,
+    pub version_info_enabled: bool,
+    pub reportbug_enabled: bool,
 }

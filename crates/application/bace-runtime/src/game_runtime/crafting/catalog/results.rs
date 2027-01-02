@@ -1,7 +1,9 @@
 //! Cold immutable output candidates. Neither candidate is visible to the player
 //! until the simulation chooses a branch and its exact save receipt arrives.
 use super::*;
-use bace_crafting::{CraftOutput, craft_result_template, crafted_quantity, prepare_trade_recipe};
+use bace_crafting::{
+    CraftOutput, craft_result_template, crafted_quantity, prepare_trade_recipe_for_actor,
+};
 use bace_storage_codec::EntitySaveV1;
 use bace_types::EntityId;
 
@@ -121,8 +123,9 @@ impl Catalog {
             let Some(mut template) = template else {
                 return Ok(None);
             };
-            if let Some(name) = craft_result_template(row, &rows, success, player, &mut template)
-                .map_err(|e| format!("craft result modifier {e:?}"))?
+            if let Some(name) =
+                craft_result_template(row, &rows, success, actor.0, player, &mut template)
+                    .map_err(|e| format!("craft result modifier {e:?}"))?
             {
                 craftsman = Some(name);
             }
@@ -149,8 +152,16 @@ impl Catalog {
         };
         let success = prepare(true, success, row.success_amount)?;
         let failure = prepare(false, failure, row.fail_amount)?;
-        let native = prepare_trade_recipe(row, self.revision, rows, success, failure, craftsman)
-            .map_err(|e| format!("trade skill recipe {id}: {e:?}"))?;
+        let native = prepare_trade_recipe_for_actor(
+            row,
+            self.revision,
+            rows,
+            success,
+            failure,
+            craftsman,
+            Some(actor.0),
+        )
+        .map_err(|e| format!("trade skill recipe {id}: {e:?}"))?;
         Ok((native, entities))
     }
 }

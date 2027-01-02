@@ -1,6 +1,7 @@
 //! Authenticated bounded social routing, with accepted output retained until delivery.
 mod directory;
 mod emotes;
+mod friends;
 use super::Kernel;
 use bace_gameplay_api::{
     ActionContext,
@@ -161,7 +162,10 @@ impl Kernel {
         self.social.outcomes.pop_front()
     }
     pub fn has_social_state(&self) -> bool {
-        self.social.has_state() || self.fellowships.has_state() || self.allegiances.has_state()
+        self.has_chess_work()
+            || self.social.has_state()
+            || self.fellowships.has_state()
+            || self.allegiances.has_state()
     }
     pub(in crate::kernel) fn social_now(&self) -> Result<i64, E> {
         self.social
@@ -243,6 +247,14 @@ impl Kernel {
         match request {
             SocialRequest::AnswerNpc { token, accepted } => {
                 self.answer_npc_question(actor, token, accepted)
+            }
+            SocialRequest::QueryAge => {
+                let binding = self.characters.entered_binding(actor).ok_or(E::Offline)?;
+                let seconds = self.social_player_age(actor).ok_or(E::Invalid)?;
+                self.social
+                    .events
+                    .push_back(SocialEvent::Age { binding, seconds });
+                Ok(())
             }
             SocialRequest::ChannelList(channel) => {
                 self.request_channel_directory(actor, Some(channel))
@@ -630,52 +642,6 @@ impl Kernel {
                 Ok(())
             }
         }
-    }
-    fn emit_friend_entry(
-        &mut self,
-        recipient: EntityId,
-        actor: EntityId,
-        kind: u32,
-    ) -> Result<(), E> {
-        if self.social.events.len() >= self.social.capacity {
-            return Err(E::Capacity);
-        }
-        let p = self.social.directory.presence(actor).ok_or(E::Missing)?;
-        self.social.events.push_back(SocialEvent::Friends {
-            recipient,
-            kind,
-            entries: vec![SocialFriend {
-                character: actor,
-                name: p.identity.name.clone(),
-                online: p.online && !p.appear_offline,
-            }],
-        });
-        Ok(())
-    }
-    pub(in crate::kernel) fn emit_friends(&mut self, actor: EntityId, kind: u32) -> Result<(), E> {
-        if self.social.events.len() >= self.social.capacity {
-            return Err(E::Capacity);
-        }
-        let prefs = self.social.directory.preferences(actor).ok_or(E::Missing)?;
-        let entries = prefs
-            .friends
-            .iter()
-            .map(|id| self.social.directory.presence(*id).ok_or(E::Missing))
-            .map(|p| {
-                let p = p?;
-                Ok(SocialFriend {
-                    character: p.identity.character,
-                    name: p.identity.name.clone(),
-                    online: p.online && !p.appear_offline,
-                })
-            })
-            .collect::<Result<Vec<_>, E>>()?;
-        self.social.events.push_back(SocialEvent::Friends {
-            recipient: actor,
-            kind,
-            entries,
-        });
-        Ok(())
     }
     pub(in crate::kernel) fn route_social(
         &mut self,

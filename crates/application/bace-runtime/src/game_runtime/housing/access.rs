@@ -14,6 +14,14 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn notice(text: String) -> Self {
+        Self {
+            names: BTreeMap::new(),
+            roommates: vec![],
+            feedback: Some(text),
+        }
+    }
+
     pub fn bitmask(state: &HousingState) -> u32 {
         let mut mask = if state.open {
             bace_wire::HAR_OPEN_HOUSE
@@ -54,6 +62,14 @@ impl Panel {
     }
 }
 
+pub(super) fn position(p: bace_wire::WirePosition) -> bace_interactions::PortalPosition {
+    bace_interactions::PortalPosition {
+        cell: p.cell,
+        origin: p.origin,
+        rotation: p.rotation,
+    }
+}
+
 pub(super) async fn prepare(
     store: &SqliteStore,
     context: ActionContext,
@@ -89,6 +105,37 @@ pub(super) async fn prepare(
     }
     // A repeated command must not advance the access generation and
     // invalidate a current storage view if the permissions are unchanged.
+    let group = state.allegiance_monarch;
+    let storage = group.is_some_and(|id| state.permits_allegiance(id, true));
+    let repeated = match &action {
+        Action::ModifyAllegianceGuestPermission(true) if group.is_some() => {
+            Some("The monarchy already has access to your dwelling.".into())
+        }
+        Action::ModifyAllegianceGuestPermission(false) if group.is_none() => {
+            Some("The monarchy did not have access to your dwelling.".into())
+        }
+        Action::ModifyAllegianceStoragePermission(true) if storage => {
+            Some("The monarchy already has storage access in your dwelling.".into())
+        }
+        Action::ModifyAllegianceStoragePermission(false) if !storage => {
+            Some("The monarchy did not have storage access to your dwelling.".into())
+        }
+        Action::ModifyAllegianceGuestPermission(true)
+        | Action::ModifyAllegianceStoragePermission(true)
+            if group.is_none() && state.guests.len() >= bace_housing::MAX_GUESTS =>
+        {
+            Some(format!(
+                "Your guest list has already reached the maximum limit ({})",
+                bace_housing::MAX_GUESTS
+            ))
+        }
+        _ => None,
+    };
+    if repeated.is_some() {
+        // Even a read of this status requires the owner and live membership.
+        panel.feedback = repeated;
+        return Ok((panel, HousingInteraction::OwnerAllegianceQuery));
+    }
     let unchanged = match &action {
         Action::SetOpenHouseStatus(true) if state.open => "You already have an open house.",
         Action::SetOpenHouseStatus(false) if !state.open => {
@@ -135,11 +182,6 @@ pub(super) async fn prepare(
                 Some(EntityId(player.object_id))
             } else {
                 None
-            };
-            let position = |p: bace_wire::WirePosition| bace_interactions::PortalPosition {
-                cell: p.cell,
-                origin: p.origin,
-                rotation: p.rotation,
             };
             return Ok((
                 panel,
@@ -306,5 +348,57 @@ fn guest_request(
             ),
         ),
         _ => (None, format!("{name} is not on your guest list.")),
+    }
+}
+
+// Direct messages in ACE Player_House.HandleActionAddGuest, RemoveGuest
+// and ModifyStorage. Capture the exact recipient session after confirmation.
+pub(super) struct Notice {
+    pub key: SessionKey,
+    pub binding: CharacterBinding,
+    pub bytes: Vec<u8>,
+}
+
+impl GameRuntime {
+    pub(super) fn guest_notices(
+        &self,
+        work: &Pending,
+        proposal: &bace_housing::HousingProposal,
+    ) -> Result<VecDeque<Notice>, String> {
+        use bace_housing::GuestChange::*;
+        let prepared = work.prepared.as_ref().ok_or("missing access source")?;
+        let actor = self
+            .sessions
+            .get(&work.key)
+            .and_then(|s| s.loading.as_ref())
+            .filter(|l| l.loaded.binding == work.binding)
+            .map_or(prepared.owner_name.as_str(), |l| {
+                l.loaded.player.player.name.as_str()
+            });
+        let mut notices = VecDeque::new();
+        for (id, change) in proposal.guest_changes() {
+            let Some((key, binding)) = self.players.entered_actor(id) else {
+                continue;
+            };
+            let message = match change {
+                Invited => "has added you to their house guest list.",
+                InvitedWithStorage => "has granted you access to their house and storage.",
+                StorageGranted => "has granted you access to their house storage.",
+                StorageRevoked => "has revoked access to their house storage.",
+                Removed => "has removed you from their house guest list.",
+            };
+            let bytes = bace_wire::ChatMessage::System {
+                text: &format!("{actor} {message}"),
+                chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+            }
+            .encode()
+            .map_err(|e| e.to_string())?;
+            notices.push_back(Notice {
+                key,
+                binding,
+                bytes,
+            });
+        }
+        Ok(notices)
     }
 }

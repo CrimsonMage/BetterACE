@@ -1,6 +1,9 @@
 //! Equipment cold work is bounded to the one retained inventory request. All
 //! effects and placement are revalidated by simulation before saving.
 use super::*;
+mod expiration;
+#[cfg(test)]
+mod expiry_tests;
 mod preparation;
 mod speech;
 use bace_inventory::ItemPlace;
@@ -10,6 +13,7 @@ use bace_simulation::{
 use bace_storage_codec::{ItemPlacementV2, ItemSaveV2};
 pub(super) use speech::attach_speeches;
 pub(super) struct EquipmentRuntime {
+    expiry: Option<(u64, bace_inventory::lifespan::Lifespan, u64)>,
     approaching: bool,
     ground: Option<(
         Box<bace_simulation::InventoryInspection>,
@@ -115,6 +119,7 @@ impl EquipmentRuntime {
 }
 pub(super) fn new_lane(intent: EquipmentIntent, correlation: u64) -> InventoryLane {
     let EquipmentIntent {
+        expiry,
         ground,
         key,
         binding,
@@ -122,6 +127,7 @@ pub(super) fn new_lane(intent: EquipmentIntent, correlation: u64) -> InventoryLa
         request,
     } = intent;
     let equipment = EquipmentRuntime {
+        expiry,
         approaching: ground,
         ground: None,
         visibility: None,
@@ -328,6 +334,7 @@ impl GameRuntime {
             )?;
             let speeches = self.equipment_speeches(&evidence.items)?;
             let ground = gear.ground.clone();
+            let expiry = gear.expiry;
             let evidence = Arc::new(evidence);
             let manifest = self.bootstrap.assets.clone();
             let rows = self.assets.spell_rows.clone();
@@ -455,6 +462,13 @@ impl GameRuntime {
                         .iter()
                         .find(|i| i.entity.object_id == target_id.0)
                         .ok_or("equipment target is not owned")?;
+                    if let Some((revision, lifespan, _)) = expiry
+                        && (revision != target.entity.mutation_revision
+                            || bace_inventory::lifespan::Lifespan::from_item(&target.entity.state)
+                                != Some(lifespan))
+                    {
+                        return Err("stale equipped item lifespan".into());
+                    }
                     let wield = crate::player_assets::prepare_wield_policy(
                         context.actor,
                         &target.entity.state,
@@ -495,7 +509,20 @@ impl GameRuntime {
                             InventoryCommandKind::ProposeGroundEquipment(equipment, proof),
                             vec![source],
                         ),
-                        None => (InventoryCommandKind::ProposeEquipment(equipment), vec![]),
+                        None => (
+                            match expiry {
+                                Some((revision, lifespan, unix_millis)) => {
+                                    InventoryCommandKind::DequipExpired {
+                                        request: equipment,
+                                        revision,
+                                        lifespan,
+                                        unix_millis,
+                                    }
+                                }
+                                None => InventoryCommandKind::ProposeEquipment(equipment),
+                            },
+                            vec![],
+                        ),
                     };
                     Ok(cold::Prepared {
                         request: Some(command),
@@ -570,7 +597,8 @@ impl GameRuntime {
             gear.ground.as_ref().map(|(_, s)| s),
         )?;
         let revision = snapshot.character().progression().revision();
-        let (InventoryCommandKind::ProposeEquipment(request)
+        let (InventoryCommandKind::DequipExpired { request, .. }
+        | InventoryCommandKind::ProposeEquipment(request)
         | InventoryCommandKind::ProposeGroundEquipment(request, _)) = &mut pending
             .request
             .as_mut()
@@ -706,13 +734,14 @@ impl GameRuntime {
                 .find(|i| i.entity.object_id == change.after.id.0)
                 .ok_or("equipment proposal item missing")?;
             if change.after.place == ItemPlace::Removed
-                && matches!(
-                    snapshot.operation(),
-                    Some((
-                        bace_simulation::PlayerSnapshotOperation::NpcHandIn { .. },
-                        _
+                && (expiration::retirement(&work.operation).is_some()
+                    || matches!(
+                        snapshot.operation(),
+                        Some((
+                            bace_simulation::PlayerSnapshotOperation::NpcHandIn { .. },
+                            _
+                        ))
                     ))
-                )
             {
                 // Keep the immutable source available to Unwield scripts below.
                 // Exclude it from the resulting physical equipment profile.

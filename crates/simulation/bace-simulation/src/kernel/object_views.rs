@@ -30,7 +30,14 @@ impl Kernel {
             .epoch();
         let views = entities
             .iter()
-            .map(|id| (*id, self.world.accepted_object_view(*id)))
+            .map(|id| {
+                (
+                    *id,
+                    self.chess
+                        .view(&self.world, *id)
+                        .unwrap_or_else(|| self.world.accepted_object_view(*id)),
+                )
+            })
             .collect();
         Ok(ObjectViewSnapshot {
             binding,

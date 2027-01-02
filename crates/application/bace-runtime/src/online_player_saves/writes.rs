@@ -296,6 +296,7 @@ impl OnlinePlayerSaveService {
         }
         for (id, saved, version) in items {
             let i = self.items.get_mut(&id).ok_or("routine item missing")?;
+            self.lifespans.update(&saved.previous);
             i.saved = saved.previous;
             i.source_destination = saved.source_destination;
             i.version = version;

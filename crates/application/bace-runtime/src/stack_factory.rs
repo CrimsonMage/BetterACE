@@ -135,7 +135,9 @@ fn prepare_new_item(
     // Int33 (Bonded) and Int114 (Attuned) are part of both the frozen item
     // and its merge identity. Do not replace sticky or destroy-on-death
     // instance values with those from a newer accepted template.
-    for id in [33, 114] {
+    // Splitting or gifting part of an existing stack cannot start a new
+    // lifespan. Neither a new template nor a different owner can rebind it.
+    for id in [33, 114, 98, 267] {
         let observed = source
             .properties
             .ints
@@ -150,6 +152,19 @@ fn prepare_new_item(
             }
         }
     }
+    state.properties.ints.retain(|p| p.id != 268);
+    for id in [17, 31, 38] {
+        copy_optional(
+            &mut state.properties.instance_ids,
+            &source.properties.instance_ids,
+            id,
+        );
+    }
+    copy_optional(
+        &mut state.properties.strings,
+        &source.properties.strings,
+        25,
+    );
     state
         .properties
         .instance_ids
@@ -163,7 +178,7 @@ fn prepare_new_item(
     identity
         .properties
         .ints
-        .retain(|p| ![5, 12, 19].contains(&p.id));
+        .retain(|p| ![5, 12, 19, 98, 268].contains(&p.id));
     let bytes = bace_content_tools::compile_template(&identity).map_err(|e| e.to_string())?;
     let hash = Sha256::digest(bytes);
     let item = InventoryItem {
@@ -224,6 +239,38 @@ fn prepare_new_item(
     })
 }
 
+fn copy_optional<T: Clone>(
+    to: &mut Vec<bace_content::Property<T>>,
+    from: &[bace_content::Property<T>],
+    id: u32,
+) {
+    if let Some(row) = from.iter().find(|p| p.id == id) {
+        crate::game_inventory::set(to, id, row.value.clone());
+    } else {
+        to.retain(|p| p.id != id);
+    }
+}
+
+/// A merge keeps the target row. It must not extend a lifetime, erase
+/// crafting credit or rebind the source to a different character.
+pub(crate) fn same_stack_bindings(a: &WeenieV1, b: &WeenieV1) -> bool {
+    fn value<T>(rows: &[bace_content::Property<T>], id: u32) -> Option<&T> {
+        rows.iter().find(|p| p.id == id).map(|p| &p.value)
+    }
+    let bindings = |state: &WeenieV1| {
+        let int = |id| value(&state.properties.ints, id).copied().unwrap_or(0);
+        let lifetime = value(&state.properties.ints, 267).map(|seconds| (*seconds, int(98)));
+        let identities = [17, 31, 38].map(|id| {
+            value(&state.properties.instance_ids, id)
+                .copied()
+                .unwrap_or(0)
+        });
+        (state.weenie_id, int(33), int(114), lifetime, identities)
+    };
+    bindings(a) == bindings(b)
+        && value(&a.properties.strings, 25) == value(&b.properties.strings, 25)
+}
+
 /// Recheck both exact rows before the durable write. The simulation's
 /// coarse attuned flag cannot distinguish Sticky, and neither flag captures
 /// a changed death policy. A same-template check alone is insufficient.
@@ -232,25 +279,18 @@ pub(crate) fn check_stack_bindings(
     source: EntityId,
     target: EntityId,
 ) -> Result<(), String> {
-    let bindings = |item: EntityId| {
-        let state = &items
+    let state = |item: EntityId| {
+        items
             .iter()
             .find(|row| row.entity.object_id == item.0)
-            .ok_or("stack binding baseline missing")?
-            .entity
-            .state;
-        let property = |id| {
-            state
-                .properties
-                .ints
-                .iter()
-                .find(|p| p.id == id)
-                .map_or(0, |p| p.value)
-        };
-        Ok::<_, String>((state.weenie_id, property(33), property(114)))
+            .map(|row| &row.entity.state)
+            .ok_or("stack binding baseline missing")
     };
-    if bindings(source)? != bindings(target)? {
+    if !same_stack_bindings(state(source)?, state(target)?) {
         return Err("inventory stack binding mismatch".into());
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

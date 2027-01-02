@@ -3,6 +3,7 @@ use crate::opcode::GameEventType;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimpleGameEvent {
+    Chess(crate::chess::ChessEvent),
     WeenieError(u32),
     UseDone(u32),
     PingResponse,
@@ -13,6 +14,7 @@ pub enum SimpleGameEvent {
 impl SimpleGameEvent {
     pub fn encode(self, object_id: u32, sequence: u32) -> Vec<u8> {
         let (event, value) = match self {
+            Self::Chess(event) => return event.encode(object_id, sequence),
             Self::WeenieError(value) => (GameEventType::WeenieError, Some(value)),
             Self::UseDone(value) => (GameEventType::UseDone, Some(value)),
             Self::PingResponse => (GameEventType::PingResponse, None),

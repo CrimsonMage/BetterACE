@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod authored_descriptions;
 mod creatures;
+mod item_metadata;
 #[cfg(test)]
 mod shield_tests;
 mod weapon;
@@ -138,7 +139,7 @@ impl GameRuntime {
         Ok(I::Accepted)
     }
 
-    pub(super) fn poll_appraisal(&mut self) -> Result<(), String> {
+    pub(super) fn poll_appraisal(&mut self, unix_millis: u64) -> Result<(), String> {
         if self.appraisal.unexpected.is_some() {
             return Err("unmatched live item query retained".into());
         }
@@ -194,7 +195,7 @@ impl GameRuntime {
                 continue;
             }
             if let Some(assessment) = pending.assessment {
-                self.complete_assessment(&pending, assessment, outcome)?;
+                self.complete_assessment(&pending, assessment, outcome, unix_millis)?;
                 continue;
             }
             let private = pending.owner == pending.binding;
@@ -221,6 +222,7 @@ impl GameRuntime {
                 } else {
                     source_profile(source)
                 };
+                item_metadata::apply(&mut profile, source, unix_millis);
                 if let Some(details) = outcome.shield {
                     overlay_shield(&mut profile, &item.entity.state, Some(details));
                 }

@@ -17,6 +17,7 @@ use tokio::time::Instant;
 pub(crate) mod age_evidence;
 mod identities;
 mod inventory;
+mod lifespans;
 mod resolution;
 pub use resolution::{RoutineResolutionOutcome, RoutineResolutionRequest};
 mod writes;
@@ -68,6 +69,7 @@ pub struct OnlinePlayerSaveService {
     players: BTreeMap<u32, Player>,
     dirty: DirtySaves,
     items: BTreeMap<u32, Item>,
+    lifespans: lifespans::Deadlines,
     acquisitions: identities::Acquisitions,
     writes: BTreeMap<u32, PendingWrite>,
     captures: Vec<PendingCapture>,
@@ -90,6 +92,7 @@ impl OnlinePlayerSaveService {
             players: BTreeMap::new(),
             dirty: DirtySaves::with_byte_limit(65536, byte_limit),
             items: BTreeMap::new(),
+            lifespans: Default::default(),
             acquisitions: Default::default(),
             writes: BTreeMap::new(),
             captures: Vec::with_capacity(MIN_ROUTINE_CAPTURES),
@@ -517,6 +520,7 @@ impl OnlinePlayerSaveService {
             .map_err(|e| e.to_string())?;
         for id in ids {
             self.items.remove(&id);
+            self.lifespans.remove(id);
             self.acquisitions.pending.remove(&id);
         }
         self.players.remove(&actor);

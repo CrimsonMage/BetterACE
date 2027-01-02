@@ -219,10 +219,9 @@ pub fn prepare_inventory_item(
         .instance_ids
         .retain(|p| ![1, 2, 3, 6].contains(&p.id));
     stack_identity.properties.positions.retain(|p| p.id != 1);
-    stack_identity
-        .properties
-        .ints
-        .retain(|p| ![10, 53].contains(&p.id) && (!stackable || ![5, 12, 19].contains(&p.id)));
+    stack_identity.properties.ints.retain(|p| {
+        ![10, 53, 98, 268].contains(&p.id) && (!stackable || ![5, 12, 19].contains(&p.id))
+    });
     let bytes = bace_content_tools::compile_template(&stack_identity).map_err(|e| e.to_string())?;
     let hash = Sha256::digest(&bytes);
     let item = InventoryItem {
@@ -248,19 +247,8 @@ pub fn prepare_inventory_item(
         wield_requirements_met: false,
     };
     let container = if is_container {
-        let capacity = |property, fallback| match int(property) {
-            // Pinned GDLE CContainerWeenie::ApplyQualityOverrides applies
-            // these defaults to the authored corpse's negative capacities.
-            Some(-1) if template.weenie_type == 14 => Ok(fallback),
-            // ACE 47edade3 WorldObject_Properties.cs:1203–1212 reads the two
-            // capacities as nullable bytes. Patches chests and containers
-            // author -1, which is 255 in the object description. Do not
-            // truncate other negative inputs or grant unbounded storage.
-            Some(-1) if matches!(template.weenie_type, 20 | 21) => Ok(u32::from(u8::MAX)),
-            // Chest.cs:79–80 supplies defaults only for absent qualities.
-            None if template.weenie_type == 20 => Ok(fallback),
-            _ => positive(property, 0),
-        };
+        let capacity =
+            |property, fallback| item_capacity(template.weenie_type, int(property), fallback);
         let creature_capacity = |property| match int(property).unwrap_or(0) {
             -1 => Ok(0),
             value => u32::try_from(value).map_err(|_| "invalid creature container capacity"),
@@ -292,6 +280,18 @@ pub fn prepare_inventory_item(
         None
     };
     Ok((item, container))
+}
+
+/// ACE WorldObject_Properties.cs:1203–1212 exposes nullable byte capacities.
+/// Chest.cs:79–80 fills only absent values. Patches uses -1 for 255 slots in
+/// both placed and generated chests. Other negative values remain invalid.
+pub(crate) fn item_capacity(kind: u32, value: Option<i32>, fallback: u32) -> Result<u32, String> {
+    match (kind, value) {
+        // GDLE CContainerWeenie::ApplyQualityOverrides for authored corpses.
+        (14, Some(-1)) | (20, None) => Ok(fallback),
+        (20 | 21, Some(-1)) => Ok(u32::from(u8::MAX)),
+        (_, v) => u32::try_from(v.unwrap_or(0)).map_err(|_| "negative container capacity".into()),
+    }
 }
 
 #[cfg(test)]

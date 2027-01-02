@@ -22,6 +22,15 @@ pub struct InventoryCommand {
     pub kind: InventoryCommandKind,
 }
 pub enum InventoryCommandKind {
+    /// Trusted timer derived from the saved item at this exact revision.
+    /// Server-only and independent of client action sequences.
+    ExpireItem {
+        binding: CharacterBinding,
+        item: EntityId,
+        revision: u64,
+        lifespan: bace_inventory::lifespan::Lifespan,
+        unix_millis: u64,
+    },
     WriteItem {
         binding: CharacterBinding,
         sequence: u32,
@@ -38,6 +47,13 @@ pub enum InventoryCommandKind {
     },
     ProposeLive(Box<InventoryLivePrepared>),
     ProposeEquipment(Box<crate::PreparedEquipmentRequest>),
+    /// Server-only. Retire the spent stack and all equipment effects in one receipt.
+    DequipExpired {
+        request: Box<crate::PreparedEquipmentRequest>,
+        revision: u64,
+        lifespan: bace_inventory::lifespan::Lifespan,
+        unix_millis: u64,
+    },
     ProposeGroundEquipment(
         Box<crate::PreparedEquipmentRequest>,
         Box<InventoryInspection>,
@@ -86,6 +102,7 @@ pub struct InventoryOperation {
 }
 #[derive(Clone, Debug)]
 pub enum InventoryDecision {
+    Expiring(Box<InventoryTicket>),
     Writing(Box<InventoryTicket>),
     Exchange(Box<exchange::ExchangeDecision>),
     Proposed(Box<InventoryOperation>),
@@ -112,7 +129,9 @@ impl InventoryCommand {
         self.correlation != 0
             && match &self.kind {
                 InventoryCommandKind::Exchange(c) => c.bounded(),
-                InventoryCommandKind::WriteItem {
+                InventoryCommandKind::ExpireItem {
+                    binding, item, revision, ..
+                } | InventoryCommandKind::WriteItem {
                     binding,
                     item,
                     revision,
@@ -141,7 +160,11 @@ impl InventoryCommand {
                             || matches!(p.evidence.request, InventoryRequest::Move { .. }))
                 }
                 InventoryCommandKind::ProposeGroundEquipment(_, proof) if proof.rows.len() != 1 => false,
-                InventoryCommandKind::ProposeEquipment(p) | InventoryCommandKind::ProposeGroundEquipment(p, _) => {
+                InventoryCommandKind::DequipExpired { request, revision, .. }
+                    if *revision == 0 || request.request.context.sequence != 0
+                        || !matches!(request.request.request, InventoryRequest::Move {..}) => false,
+                InventoryCommandKind::DequipExpired{request:p,..}
+                | InventoryCommandKind::ProposeEquipment(p) | InventoryCommandKind::ProposeGroundEquipment(p, _) => {
                     p.request.context.actor.0 != 0
                         && p.effects.items.len() <= 128
                         && p.slots.len() <= 65

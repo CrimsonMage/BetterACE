@@ -1,4 +1,5 @@
 //! Offline structural validation of the pinned networking coverage register.
+mod actions;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,6 +23,8 @@ struct Source {
     owner: String,
     status: String,
     evidence: Vec<String>,
+    identifiers: Vec<String>,
+    handlers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +56,8 @@ pub fn check() -> Result<(), Vec<String>> {
             baseline["ace"]["commit"].as_str().ok_or("ACE pin absent")?,
             &owners,
         );
+        let ledger = toml::from_str(&fs::read_to_string(root.join("docs/action-coverage.toml"))?)?;
+        errors.extend(actions::validate(&root, &manifest, &ledger));
         errors.extend(check_fixture_sources(
             &root.join("tools/bace-compat/fixtures"),
             &manifest,

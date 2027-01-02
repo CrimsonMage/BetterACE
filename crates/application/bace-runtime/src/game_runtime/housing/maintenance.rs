@@ -146,6 +146,9 @@ impl GameRuntime {
                         }
                     }
                 }
+                Offline::RevealHooks(house) if self.world.is_none() && self.world_job.is_some() => {
+                    Some(Offline::RevealHooks(house))
+                }
                 Offline::RevealHooks(house) => {
                     if let Err(error) = self.apply_hook_visibility(house, true) {
                         self.housing.maintenance.work = Some(Offline::RevealHooks(house));

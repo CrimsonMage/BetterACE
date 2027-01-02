@@ -148,6 +148,15 @@ PlayerDescription test joins the independent upstream fresh description and
 registry vector at the source insertion point. These are codec results, not a
 claim of full spell-effect or login transcript qualification.
 
+The separate client spellbook deletion action follows ACE 47edade3
+`GameActionMagicRemoveSpellId`, `Player_Spells.HandleActionMagicRemoveSpellId`
+and `GameEventMagicRemoveSpell`. The request carries one UInt32. The UI queue
+reply carries the accepted UInt16 spell and a zero layer. Both use 0x01A8.
+[Literal request and response vectors](tests/magic.rs) cover byte order,
+length and limits. Hardening rejects trailing bytes. The live server ignores
+unknown or out-of-range IDs and sends the event only after durable self-removal.
+The elevated `@removespell` command retains its separate text response.
+
 Fellowship/allegiance codecs now cover 35 request layouts, full/delta fellowship
 records, departed-member bucket order, lock records, full allegiance hierarchy,
 update/info prefixes, completion and confirmation output. Twelve unchanged C#
@@ -192,4 +201,27 @@ they do not qualify profile calculation, live assessment rolls or NPC wake-up.
 The owner must supply a fully prepared profile before this codec can be used.
 IdentifyObject request decoding now requires exactly one little-endian u32 GUID;
 zero is preserved for source selection clear. Truncation and trailing bytes
-reject before any simulation state can change. Live Identify routing remains held.
+reject before any simulation state can change. The live adapter rechecks the
+examiner, visibility and inventory ownership before sending a private reply.
+
+ACE 47edade3 `Network/Structure/AppraiseInfo.cs` lines 79–96 and
+`WorldObjects/WorldObject_Tick.cs` lines 211–220 supply the timed item and
+personalization fields. Identify includes the creation time (Int 98) and, for
+timed items, lifespan (Int 267) and signed remaining seconds (Int 268). The
+server recomputes Int 268 for each response. String 25 names the maker.
+Positive AllowedWielder and AllowedActivator IDs set Bool 85 and 94 unless the
+corresponding bit was explicitly supplied. The client receives the public name
+and flags. The adapter keeps the bound IDs and scribe account private, including
+for staff. This narrows ACE's privileged scribe-account exception.
+
+SharedCooldown (Int 280) and CooldownDuration (Float 167) use the existing
+conditional ObjectCreate layout in `WorldObject_Networking.cs` lines 211–215
+and 833–837. These values and RareUsesTimer (Bool 108) have assessment
+attributes. TimeToRot (Float 44) and HeartbeatLifespan (Int 363) are private
+server state. See [literal appraisal vectors](../../application/bace-runtime/src/game_runtime/appraisal/item_metadata.rs)
+and the [authenticated item replay](../../application/bace-runtime/src/game_runtime/appraisal/item_metadata/replay.rs).
+
+[Chess](../../../docs/chess.md) has five checked client actions and six board
+event layouts. The wire crate parses squares and fields. Match permissions,
+legal moves and scores belong to the simulation and activities owners.
+The age query and spell removal responses use the caller's private event stream.

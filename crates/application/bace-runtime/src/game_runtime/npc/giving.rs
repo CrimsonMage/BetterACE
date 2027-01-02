@@ -164,7 +164,12 @@ impl GameRuntime {
                 }
             });
         }
-        if let Some((source, ticket, plan, result)) = ready(&mut self.npc.gift_ids) {
+        if let Some((source, ticket, mut plan, result)) = ready(&mut self.npc.gift_ids) {
+            let unix = self
+                .clock
+                .unix_millis
+                .saturating_add(self.last_elapsed.as_millis() as u64);
+            bace_inventory::lifespan::stamp_new(Arc::make_mut(&mut plan.template), unix);
             let work = self
                 .npc
                 .work

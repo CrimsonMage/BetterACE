@@ -3,6 +3,13 @@ use super::*;
 pub(super) struct TerminalCast {
     result: Result<CastChange, CastRejection>,
 }
+impl TerminalCast {
+    pub(super) fn cancelled(cast: u64) -> Self {
+        Self {
+            result: Ok(CastChange::Cancelled { cast }),
+        }
+    }
+}
 impl Magic {
     pub(super) fn finish_attempt(
         &mut self,

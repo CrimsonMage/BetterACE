@@ -62,6 +62,12 @@ pub(super) fn freeze(
         .iter()
         .map(|(id, _)| id.0)
         .collect();
+    // Stamp the selected products after the actual operation is admitted.
+    // Quotes can wait a minute. Their preview must never age the final item.
+    let mut products = work.generated.clone();
+    for product in &mut products {
+        bace_inventory::lifespan::stamp_new(&mut product.state, unix);
+    }
     let mut operation = match &work.ticket.decision {
         CraftingDecision::Tinker(proposal) => {
             let source = items
@@ -81,7 +87,7 @@ pub(super) fn freeze(
                 })
                 .collect::<Vec<_>>();
             crafting_saves::freeze_craft(CraftFreezeInput {
-                ammunition: &work.generated,
+                ammunition: &products,
                 proposal,
                 player: &player,
                 source,
@@ -104,8 +110,7 @@ pub(super) fn freeze(
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            let generated = work
-                .generated
+            let generated = products
                 .iter()
                 .map(|entity| {
                     let change = work
@@ -155,21 +160,17 @@ pub(super) fn freeze(
     .map_err(|e| e.to_string())?;
     operation = crafting_saves::join_proficiency(operation, &player, &work.ticket)
         .map_err(|e| e.to_string())?;
-    // Both salvage and unchanged-player tinkering still capture all pre-existing
-    // dirty state in this transaction. A routine baseline cannot be marked clean
-    // merely because the crafting delta did not change the player's revision.
+    // Recovery clocks can age without advancing a player revision. Keep an
+    // equal-revision dirty player queued at its original deadline and only
+    // include a player capture that advances the reserved revision.
     if !operation
         .snapshots
         .iter()
         .any(|s| s.object_id == work.binding.actor.0)
-        && player.saved != *baseline
     {
-        operation.snapshots.push(SaveSnapshot {
-            object_id: work.binding.actor.0,
-            mutation_revision: player.saved.player.entity.mutation_revision,
-            expected_version: version,
-            bytes: player.saved.encode().map_err(|e| e.to_string())?,
-        });
+        operation
+            .snapshots
+            .extend(online.inventory_operation_player_row(&player.saved)?);
     }
     let previous = online.inventory_baselines(work.binding.actor.0);
     for item in items.values() {

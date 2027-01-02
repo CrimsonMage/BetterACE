@@ -32,6 +32,16 @@ pub fn decode_social_action(
     }
     let e = GameActionEnvelope::decode(bytes, max_payload).map_err(DispatchError::Wire)?;
     binding.sequence = e.sequence;
+    if e.action == bace_wire::opcode::GameActionType::QueryAge {
+        // The retail DWORD never selects a different character.
+        bace_wire::TargetQueryInput::decode(e.action, e.payload, max_payload)
+            .map_err(DispatchError::Wire)?;
+        return Ok(DispatchedSocial {
+            context: binding,
+            request: SocialDispatch::Social(SocialRequest::QueryAge),
+            trailing_bytes: 0,
+        });
+    }
     if matches!(
         e.action,
         bace_wire::opcode::GameActionType::ListChannels

@@ -21,12 +21,14 @@ mod listplayers;
 mod mrt;
 mod native;
 mod output;
+mod player;
 mod spell;
 mod teleport;
 mod time;
 mod titles;
 #[derive(Clone)]
 pub(super) enum StaffRequest {
+    RefreshOptions,
     Query(
         bace_gameplay_api::selection::TargetQueryKind,
         bace_types::EntityId,
@@ -40,6 +42,8 @@ pub(super) enum Phase {
     Awaiting,
     AwaitingTeleport,
     AwaitingBarber,
+    AwaitingOptions,
+    AwaitingForget(u16),
     Notice(String),
     Lookup(teleport::Lookup),
     Account(Box<account::AccountPending>),
@@ -89,6 +93,8 @@ pub(super) struct StaffRuntime {
     output: VecDeque<NetworkCommand>,
     failure: Option<String>,
     last_password: BTreeMap<SessionKey, Duration>,
+    last_resend: BTreeMap<SessionKey, Duration>,
+    pub(super) quest_reports: BTreeMap<String, bace_content::QuestRowV1>,
 }
 impl StaffRuntime {
     pub(super) fn new(definitions: Arc<[StaffSpellDefinition]>) -> Self {
@@ -108,6 +114,8 @@ impl StaffRuntime {
             output: VecDeque::new(),
             failure: None,
             last_password: BTreeMap::new(),
+            last_resend: BTreeMap::new(),
+            quest_reports: BTreeMap::new(),
         }
     }
     pub(super) fn has_pending(&self) -> bool {
@@ -237,9 +245,11 @@ impl GameRuntime {
         Some(match &pending.phase {
             Phase::Command(_) => "command",
             Phase::Native(_) => "native",
-            Phase::Awaiting | Phase::AwaitingTeleport | Phase::AwaitingBarber => {
-                "awaiting simulation receipt"
-            }
+            Phase::Awaiting
+            | Phase::AwaitingTeleport
+            | Phase::AwaitingBarber
+            | Phase::AwaitingForget(_)
+            | Phase::AwaitingOptions => "awaiting simulation receipt",
             Phase::Notice(_) => "private response",
             Phase::Lookup(_) => "destination lookup",
             Phase::Account(_) => "account",
@@ -259,6 +269,7 @@ impl GameRuntime {
             return Err("staff action still owns session".into());
         }
         self.staff.last_password.remove(&key);
+        self.staff.last_resend.remove(&key);
         Ok(())
     }
     pub(super) fn staff_owns_capture(
@@ -460,6 +471,8 @@ impl GameRuntime {
                         Phase::AwaitingTeleport
                     } else if matches!(command.action, StaffAction::Barber { .. }) {
                         Phase::AwaitingBarber
+                    } else if let StaffAction::ForgetSpell { spell, .. } = command.action {
+                        Phase::AwaitingForget(spell)
                     } else {
                         Phase::Awaiting
                     };
@@ -579,6 +592,8 @@ impl GameRuntime {
             | Phase::GagLookup(_)
             | Phase::Awaiting
             | Phase::AwaitingTeleport
+            | Phase::AwaitingForget(_)
+            | Phase::AwaitingOptions
             | Phase::AwaitingBarber
             | Phase::Lookup(_)
             | Phase::Capturing { .. }

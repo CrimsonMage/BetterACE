@@ -19,6 +19,7 @@ pub use chat_feed::{
 pub use chat_http::{chat_router, serve_chat};
 pub mod command_catalog;
 mod command_parser;
+pub mod player_options;
 mod shard_commands;
 mod staff_operations;
 pub use command_parser::{

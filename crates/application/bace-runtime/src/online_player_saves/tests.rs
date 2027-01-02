@@ -995,3 +995,5 @@ async fn orphan_is_reported_without_stranding_an_earlier_eligible_save() {
     assert!(saves.dirty.is_object_clean(actor));
     assert_eq!(saves.dirty.dirty_since(orphan), Some(Duration::ZERO));
 }
+
+mod lifespans;

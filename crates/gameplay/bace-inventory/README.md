@@ -136,3 +136,15 @@ reserves the affected stone/target item revisions in one proposal. The runtime
 currently routes only one owned-item target per UseWithTarget. Full equipped-item
 distribution and consuming an equipped target are still unsupported live actions;
 the pure decision tests alone do not qualify a retail transcript.
+
+## Item lifespan
+
+At ACE `47edade3`, `WorldObject.cs` sets Int98 on creation.
+`WorldObject_Tick.GetRemainingLifespan` subtracts current UTC from that timestamp
+plus Int267 seconds. Offline time counts. The signed result truncates to whole
+seconds before the spent check. `AppraiseInfo.cs` derives Int268 when examining
+the item. Neither Int268 nor Int363 supplies a separate countdown.
+
+`tests/lifespan.rs` covers timestamps, missing values, rounding and the
+separate `WorldObject_Decay.cs` policy for Float44. The ground rot helper is
+reference policy only. Generic dropped-item removal is still unsupported.

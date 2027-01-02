@@ -111,7 +111,7 @@ impl Kernel {
             unclaimed: 0,
         })
     }
-    fn apply_allegiance(&mut self, actor: EntityId, request: R) -> Result<(), E> {
+    pub(super) fn apply_allegiance(&mut self, actor: EntityId, request: R) -> Result<(), E> {
         let now = self.social_now()?;
         match request {
             R::Swear(patron) => {
@@ -297,13 +297,23 @@ impl Kernel {
             R::ApproveVassal(name) => {
                 self.allegiance_manage(actor, M::Approve(self.allegiance_named(&name)?))
             }
-            R::ChatBoot { name, reason: _ } => self.allegiance_manage(
-                actor,
-                M::ChatGag {
-                    actor: self.allegiance_named(&name)?,
-                    until: Some(i64::MAX),
-                },
-            ),
+            R::ChatBoot { name, reason } => {
+                let target = self.allegiance_named(&name)?;
+                let text = format!("You have been booted from Allegiance chat ({reason})");
+                // Even the longest accepted reason must fit the private output.
+                if text.chars().count() > 4096 {
+                    return Err(E::Invalid);
+                }
+                self.allegiance_manage(
+                    actor,
+                    M::ChatGag {
+                        actor: target,
+                        until: Some(i64::MAX),
+                    },
+                )?;
+                self.allegiances.chat_boot = Some((target, text));
+                Ok(())
+            }
             R::ChatGag { name, enabled } => self.allegiance_manage(
                 actor,
                 M::ChatGag {

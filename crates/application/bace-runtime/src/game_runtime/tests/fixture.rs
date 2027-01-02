@@ -131,6 +131,7 @@ pub(in crate::game_runtime) async fn fixture_with_limits(
             is_level8_aura: false,
             metadata: Default::default(),
         },
+        quest_reports: Default::default(),
         quests: vec![],
         events: vec![],
         contracts: vec![],

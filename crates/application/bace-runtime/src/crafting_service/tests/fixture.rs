@@ -86,6 +86,16 @@ pub(super) fn fixture_with_dirty_ui(
     OnlinePlayerSaveService,
     CraftingWork,
 ) {
+    fixture_with_recovery(dirty, None)
+}
+fn fixture_with_recovery(
+    dirty: bool,
+    recovery: Option<bace_storage_codec::PhysicalRecoverySaveV1>,
+) -> (
+    bace_simulation::Kernel,
+    OnlinePlayerSaveService,
+    CraftingWork,
+) {
     let binding = CharacterBinding {
         actor: ACTOR,
         account: AccountId(1),
@@ -223,7 +233,8 @@ pub(super) fn fixture_with_dirty_ui(
         .configure_crafting_random(Arc::new(bace_random::RandomRoot::new([7; 32], 1).unwrap()))
         .unwrap();
     let before = kernel.read_player_snapshot(binding).unwrap();
-    let saved = crate::player_saves::freeze_player_snapshot(&saved, &before, 10_000).unwrap();
+    let mut saved = crate::player_saves::freeze_player_snapshot(&saved, &before, 10_000).unwrap();
+    saved.physical_recovery = recovery;
     let mut online =
         OnlinePlayerSaveService::new(2, 1024 * 1024, tokio::time::Instant::now()).unwrap();
     online
@@ -325,7 +336,16 @@ pub(super) fn salvage_fixture() -> (
     OnlinePlayerSaveService,
     CraftingWork,
 ) {
-    let (mut kernel, online, work) = fixture_with_dirty_ui(false);
+    salvage_with_recovery(None)
+}
+pub(super) fn salvage_with_recovery(
+    recovery: Option<bace_storage_codec::PhysicalRecoverySaveV1>,
+) -> (
+    bace_simulation::Kernel,
+    OnlinePlayerSaveService,
+    CraftingWork,
+) {
+    let (mut kernel, online, work) = fixture_with_recovery(false, recovery);
     kernel.reject_crafting(work.ticket.operation).unwrap();
     let binding = work.binding;
     let generated_id = EntityId(0x80000003);

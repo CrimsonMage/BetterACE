@@ -99,6 +99,11 @@ impl GameRuntime {
         if self.network_output.len() >= self.limits.messages || !self.observer_room(1, 4096) {
             return Ok(false);
         }
+        // poll_world lends the region owner to an asynchronous job. Wait for
+        // its return before rechecking custody, without consuming the result.
+        if self.world.is_none() && self.world_job.is_some() {
+            return Ok(false);
+        }
         if !self.visibility.service.knows(work.key, hook.id)
             || self
                 .world
@@ -112,9 +117,36 @@ impl GameRuntime {
             return Err("invalid hook phase".into());
         };
         let Some(index) = *index else {
-            self.open_hidden_book(work.key, hook.id, source)?;
+            // ACE Book.ActOnUse responds with the book GUID, independent of
+            // the hook GUID used as the original Use target.
+            match work.mode {
+                Mode::Container(_, false, Some(read)) => {
+                    if let Some(page) = read.page {
+                        self.read_book_page(work.key, *item, source, page)?;
+                    } else {
+                        self.read_book(work.key, *item, source, false)?;
+                    }
+                }
+                Mode::Container(_, false, None) => {
+                    self.read_book(work.key, *item, source, true)?;
+                    let state = &prepared.entry.registration.state;
+                    self.housing.books.insert(
+                        work.key.id,
+                        books::Mounted {
+                            binding: work.binding,
+                            hook: hook.id,
+                            item: *item,
+                            revision: *revision,
+                            house: state.house,
+                            generation: state.generation,
+                        },
+                    );
+                }
+                _ => return Err("unexpected mounted book action".into()),
+            }
             return Ok(true);
         };
+        self.housing.books.remove(&work.key.id);
         let actions = &source
             .properties
             .emotes

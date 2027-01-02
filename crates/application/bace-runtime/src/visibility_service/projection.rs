@@ -276,8 +276,19 @@ impl VisibilityService {
                 );
                 continue;
             }
+            // PlayerCommands.HandleObjSend removes tracked objects, then tracks
+            // them again. Only replay objects still in the accepted view. An
+            // ordinary create (including an incarnation replacement) wins.
             let create = delta.creates.binary_search(id).is_ok();
-            if create && object.dropper != Some(key) {
+            let resend = !create
+                && o.resend_creatures_only.is_some_and(|creatures_only| {
+                    !creatures_only || object.blueprint.description.game.item_type & 0x10 != 0
+                })
+                && o.sent.contains_key(id);
+            if resend {
+                delivery::append_deletes(&mut messages, &o.sent[id].blueprint);
+            }
+            if resend || (create && object.dropper != Some(key)) {
                 messages.push(ReplicationMessage {
                     queue: 10,
                     bytes: if let Some(door) = &object.door {
@@ -363,6 +374,7 @@ impl VisibilityService {
             }
             let door_order = object.door.as_ref().map_or(0, |d| d.order);
             if !create
+                && !resend
                 && let Some(door) = &object.door
                 && let Some(old) = o.sent.get(id)
             {
@@ -399,6 +411,10 @@ impl VisibilityService {
                 Ok(())
             }
             Ok(()) => {
+                self.observers
+                    .get_mut(&key)
+                    .expect("published observer")
+                    .resend_creatures_only = None;
                 // Only the initial transition reuses the inventory object.
                 // Later re-entry must get a normal ObjectCreate.
                 for id in delta.creates {

@@ -47,9 +47,14 @@ view revocation boundaries. The opt-in runtime test
 `authenticated_owned_storage_and_floor_hook` uses approved DATs and pack
 templates for storage 9687 and floor hook 11697, with a synthetic dwelling
 and a fixture payment stack tagged for floor display. It checks the
-serialized inventory exchange against SQLite. Hidden-hook redirection to a
-book or hookable activation and ambiguous or cross-region parent links are
-unsupported. Container interaction tests do not verify retail rendering.
+serialized inventory exchange against SQLite. The opt-in
+`authenticated_guest_permissions_and_mounted_soundmaker` uses the pack's
+soundmaker 11935. It checks that an uninvited character cannot trigger it,
+both clients hear the sound after invitation, the guest never receives the
+item, and the item remains stored in the hook. The same session checks
+storage denial, grant, opening and revocation. Ambiguous or cross-region
+parent links remain unsupported. See [hidden hook activation](house-finder-and-activation.md)
+for mounted book and Hooker limits. These tests do not verify retail rendering.
 
 ## World display and contact
 

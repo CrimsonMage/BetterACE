@@ -281,6 +281,14 @@ impl EventSequencer {
                 };
                 bace_wire::SocialEvent::Squelch(&table).encode(binding.actor.0, self.next, l)?
             }
+            SocialEvent::Age {
+                binding: intended,
+                seconds,
+            } => {
+                self.check_binding(*intended)?;
+                event_count = 1;
+                bace_wire::SocialEvent::Age(*seconds).encode(binding.actor.0, self.next, l)?
+            }
             SocialEvent::ChannelList {
                 binding: intended,
                 names,

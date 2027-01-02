@@ -13,6 +13,8 @@ fn inventory() -> Inventory {
             owner: "bace-wire".into(),
             status: "unsupported".into(),
             evidence: vec![],
+            identifiers: vec![],
+            handlers: vec![],
         }],
     }
 }

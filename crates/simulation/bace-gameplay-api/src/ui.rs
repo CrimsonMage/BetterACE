@@ -8,6 +8,8 @@ pub struct UiShortcut {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CharacterUi {
+    /// ACE PropertyInt 181..184, preserving absent values on untouched players.
+    pub chess: [Option<i32>; 4],
     /// Accepted appearance. Session permission to use the barber is never saved.
     pub barber: Option<BarberAppearance>,
     /// Display choice (Int261). The title book belongs to character services.
@@ -24,6 +26,7 @@ impl Default for CharacterUi {
     fn default() -> Self {
         Self {
             display_title: 0,
+            chess: [None; 4],
             barber: None,
             options1: 0,
             options2: 0,

@@ -26,6 +26,34 @@ pub(super) struct NestedCreatureMaterialization {
     pub gear: Vec<PreparedCreatureEquipment>,
 }
 impl Materialized {
+    /// Apply once before accounting and binding. A placement retry keeps
+    /// this same materialization, including its original expiration.
+    pub(super) fn stamp_new(&mut self, unix_millis: u64) {
+        let stamp = |gear: &mut [PreparedCreatureEquipment]| {
+            for item in gear {
+                bace_inventory::lifespan::stamp_new(&mut item.source, unix_millis);
+            }
+        };
+        match self {
+            Self::Mixed(roots) => {
+                for root in roots {
+                    root.stamp_new(unix_millis);
+                }
+            }
+            Self::Creature { gear, .. } => stamp(gear),
+            Self::Items(items) | Self::NestedItems { items, .. } => {
+                for item in items {
+                    bace_inventory::lifespan::stamp_new(&mut item.source, unix_millis);
+                }
+                if let Self::NestedItems { creatures, .. } = self {
+                    for creature in creatures {
+                        stamp(&mut creature.gear);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn count(&self) -> usize {
         match self {
             Self::Mixed(roots) => roots.iter().map(Self::count).sum(),

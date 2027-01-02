@@ -190,6 +190,21 @@ impl EventSequencer {
         self.next = self.next.wrapping_add(events.len() as u32);
         Ok(SessionBatch { binding, messages })
     }
+    /// PlayerCommands.HandleConfig sends only the refreshed private description.
+    pub fn project_player_description(
+        &mut self,
+        binding: CharacterBinding,
+        description: &PlayerDescription,
+        limits: LoginProjectionLimits,
+    ) -> Result<SessionBatch, SessionProjectionError> {
+        self.check_binding(binding)?;
+        let bytes = description.encode(binding.actor.0, self.next, limits.description)?;
+        let mut messages = Vec::new();
+        let mut total = 0;
+        push(&mut messages, &mut total, 9, bytes, limits.batch)?;
+        self.next = self.next.wrapping_add(1);
+        Ok(SessionBatch { binding, messages })
+    }
     pub fn project_login(
         &mut self,
         binding: CharacterBinding,

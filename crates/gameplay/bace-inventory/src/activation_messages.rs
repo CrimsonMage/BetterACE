@@ -131,6 +131,7 @@ impl ActivationFailure {
             Self::Cooldown => {
                 return Some(M::Transient("You have used this item too recently".into()));
             }
+            Self::NotOwner => return Some(M::Error(0x4be)),
             Self::OlthoiInteract => return Some(M::Error(0x587)),
             Self::OlthoiLifestone => return Some(M::Error(0x588)),
             Self::OlthoiVendor => return Some(M::Error(0x589)),

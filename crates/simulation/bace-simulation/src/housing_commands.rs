@@ -42,14 +42,25 @@ pub enum HousingInteraction {
     Container(crate::HouseContainer, bool),
     Profile,
     Query,
+    AllegianceQuery,
+    OwnerAllegianceQuery,
     Change(HousingRequest, Vec<bace_housing::PaymentItem>),
     Due {
         enabled: bool,
     },
 }
 
+/// Authored link positions for removing visitors after a permission receipt.
+#[derive(Clone, Copy)]
+pub struct HousingBootSite {
+    pub issuer: ActionContext,
+    pub home: bace_interactions::PortalPosition,
+    pub destination: Option<bace_interactions::PortalPosition>,
+}
+
 #[derive(Clone)]
 pub enum HousingAction {
+    ResolveAllegiance(ActionContext),
     /// Server-only notification after a durable eviction of an offline owner.
     Evict {
         house: bace_types::EntityId,
@@ -66,6 +77,7 @@ pub enum HousingAction {
         grants: Vec<bace_inventory::InventoryItem>,
     },
     Confirm {
+        boot: Option<HousingBootSite>,
         actor_revision: u64,
         household: HousingReceipt,
         inventory: Option<(HousingPaymentBinding, crate::InventoryReceipt)>,
@@ -77,7 +89,9 @@ pub enum HousingAction {
 }
 
 pub enum HousingDecision {
+    AllegianceMonarch(bace_types::EntityId),
     ApproachingDeed,
+    AccessEnforcementFailed(HousingRejection),
     HiddenHook(Option<usize>),
     Boot {
         submitted: u32,
@@ -100,6 +114,7 @@ impl HousingCommand {
     pub fn valid_bounds(&self) -> bool {
         self.correlation != 0
             && match &self.action {
+                HousingAction::ResolveAllegiance(context) => context.actor.0 != 0,
                 HousingAction::Evict { house, generation } => {
                     house.0 != 0 && (1..=i64::MAX as u64).contains(generation)
                 }

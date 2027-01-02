@@ -1,5 +1,5 @@
 //! ACE 47edade3 RecipeManager.HasDifficulty, GetRecipeChance, CreateDestroyItems,
-//! CreateItem and ModifyString. Both candidate results are bound before the
+//! CreateItem, ModifyString and ModifyInstanceIDRuleSet. Both candidate results are bound before the
 //! quote. Only the rolled branch is ever passed to inventory and persistence.
 use crate::{
     ChanceInput, CraftContext, CraftError, CraftOutput, NativeRecipe, NativeRecipeRows,
@@ -15,6 +15,7 @@ pub struct TradeRecipe {
     success: Option<CraftOutput>,
     failure: Option<CraftOutput>,
     craftsman: Option<String>,
+    restricted_to: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +38,9 @@ impl TradeRecipe {
     }
 
     pub(crate) fn check_actor(&self, context: &CraftContext) -> Result<(), CraftError> {
+        if self.restricted_to.is_some_and(|id| id != context.actor) {
+            return Err(CraftError::StaleConfirmation);
+        }
         if let Some(name) = &self.craftsman {
             let string = |id| {
                 context.properties.get(&PropertyKey {
@@ -102,6 +106,7 @@ pub fn craft_result_template(
     row: &RecipeRowV1,
     rows: &NativeRecipeRows<'_>,
     success: bool,
+    actor_id: u32,
     actor: &WeenieV1,
     result: &mut WeenieV1,
 ) -> Result<Option<String>, CraftError> {
@@ -112,6 +117,28 @@ pub fn craft_result_template(
     };
     if template == 0 || result.weenie_id != template {
         return Err(CraftError::InvalidState);
+    }
+    // ACE ModifyInstanceIDRuleSet uses the authenticated player GUID,
+    // independent of the recipe's Source value on CopyFromSourceToResult.
+    for entry in rows
+        .iid_mods
+        .iter()
+        .filter(|m| m.index == if success { 3 } else { 7 } && m.r#enum == 4)
+    {
+        if !matches!(entry.stat, 31 | 38) || matches!(actor_id, 0 | u32::MAX) {
+            return Err(CraftError::Unsupported);
+        }
+        let id = entry.stat as u32;
+        let fields = &mut result.properties.instance_ids;
+        if let Some(field) = fields.iter_mut().find(|p| p.id == id) {
+            field.value = actor_id;
+        } else {
+            fields.push(bace_content::Property {
+                id,
+                value: actor_id,
+            });
+            fields.sort_by_key(|field| field.id);
+        }
     }
     if !rows
         .string_mods
@@ -155,6 +182,45 @@ pub fn prepare_trade_recipe(
     failure: Option<CraftOutput>,
     craftsman: Option<String>,
 ) -> Result<NativeRecipe, CraftError> {
+    prepare_trade_recipe_for_actor(row, revision, rows, success, failure, craftsman, None)
+}
+
+/// A result with AllowedActivator or AllowedWielder binds the quote to the
+/// same actor that supplied the fresh item's instance properties.
+pub fn prepare_trade_recipe_for_actor(
+    row: &RecipeRowV1,
+    revision: u64,
+    rows: NativeRecipeRows<'_>,
+    success: Option<CraftOutput>,
+    failure: Option<CraftOutput>,
+    craftsman: Option<String>,
+    actor: Option<u32>,
+) -> Result<NativeRecipe, CraftError> {
+    let mut restricted_to = None;
+    for field in rows.iid_mods.iter().filter(|entry| entry.r#enum == 4) {
+        let parent = rows
+            .mods
+            .iter()
+            .find(|p| p.id == field.recipe_mod_id)
+            .ok_or(CraftError::InvalidState)?;
+        if !matches!(field.stat, 31 | 38)
+            || field.index != if parent.executes_on_success { 3 } else { 7 }
+        {
+            return Err(CraftError::Unsupported);
+        }
+        if (if parent.executes_on_success {
+            success
+        } else {
+            failure
+        })
+        .is_some()
+        {
+            let owner = actor
+                .filter(|id| !matches!(*id, 0 | u32::MAX))
+                .ok_or(CraftError::InvalidState)?;
+            restricted_to = Some(owner);
+        }
+    }
     if !matches!(row.skill, 0 | 37..=39) || row.salvage_type != 0 || row.data_id != 0 {
         return Err(CraftError::Unsupported);
     }
@@ -240,6 +306,7 @@ pub fn prepare_trade_recipe(
         success,
         failure,
         craftsman,
+        restricted_to,
     };
     crate::native_recipe::prepare(row, revision, rows, vec![], Some(trade))
 }

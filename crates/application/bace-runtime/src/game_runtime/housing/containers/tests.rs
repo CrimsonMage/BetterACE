@@ -5,7 +5,7 @@ use bace_content::{InstanceLinkTargetV1, WorldRecordV1};
 use bace_storage_codec::{ItemSaveV5, PackKey, PackLookup, PackRecord};
 use bace_wire::opcode::GameEventType;
 
-fn with_container(
+pub(in crate::game_runtime) fn with_container(
     records: &mut Vec<PackRecord>,
     house: u32,
     crystal: u32,
@@ -64,7 +64,10 @@ fn with_container(
     records.sort_by_key(|r| r.key);
 }
 
-fn container_positions(generation: &PackGeneration, area: u32) -> [(u32, bace_geometry::Vec3); 2] {
+pub(in crate::game_runtime) fn container_positions(
+    generation: &PackGeneration,
+    area: u32,
+) -> [(u32, bace_geometry::Vec3); 2] {
     use bace_geometry::Vec3;
     let dat = std::path::PathBuf::from(std::env::var_os("BACE_DAT_DIRECTORY").unwrap());
     let manifest = crate::region_activation::RegionAssetManifest {

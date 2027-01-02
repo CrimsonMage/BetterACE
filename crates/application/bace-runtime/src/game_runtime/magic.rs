@@ -109,6 +109,48 @@ impl GameRuntime {
     pub(super) fn magic_ingress_blocked(&self, key: SessionKey) -> bool {
         self.magic.pending.contains_key(&key) || self.magic.resources.owns_session(key)
     }
+    /// Spell recovery must be reachable even if normal ingress is waiting
+    /// for a stuck cast. Keep preparations, resource receipts and all other
+    /// actions behind the original barrier. Normal role checks still apply.
+    pub(super) fn magic_blocks_message(
+        &self,
+        key: SessionKey,
+        message: &bace_transport::ReceivedMessage,
+    ) -> bool {
+        if !self.magic_ingress_blocked(key) {
+            return false;
+        }
+        if self.magic.resources.owns_session(key)
+            || !self
+                .magic
+                .pending
+                .get(&key)
+                .is_some_and(|pending| matches!(pending.phase, Phase::Active(_)))
+        {
+            return true;
+        }
+        let Ok(envelope) =
+            bace_wire::GameActionEnvelope::decode(&message.bytes, self.limits.message_bytes)
+        else {
+            return true;
+        };
+        if envelope.action != bace_wire::opcode::GameActionType::Talk {
+            return true;
+        }
+        let Ok(line) = bace_wire::Reader::new(envelope.payload).client_string16(4096) else {
+            return true;
+        };
+        let Some(name) = line
+            .split(' ')
+            .next()
+            .and_then(|s| s.strip_prefix(['@', '/']))
+        else {
+            return true;
+        };
+        !["fixcast", "debugcast", "fixbusy", "castmeter"]
+            .iter()
+            .any(|command| name.eq_ignore_ascii_case(command))
+    }
     pub(super) fn forget_magic_session(&mut self, key: SessionKey) -> Result<(), String> {
         if self.magic_ingress_blocked(key) {
             return Err("spell still owns session".into());
@@ -150,6 +192,37 @@ impl GameRuntime {
             self.limits.message_bytes,
         ) {
             Ok(value) => value.request,
+            Err(bace_session::DispatchError::UnsupportedAction(op))
+                if op == bace_wire::opcode::GameActionType::RemoveSpellC2S.0 =>
+            {
+                let Ok(request) = bace_wire::RemoveSpellRequest::decode(
+                    &message.bytes,
+                    self.limits.message_bytes,
+                ) else {
+                    self.sessions
+                        .get_mut(&key)
+                        .ok_or("spellbook session disappeared")?
+                        .terminated = true;
+                    return Ok(MagicIngress::Accepted);
+                };
+                // The action has a UInt32 ID. The response uses a UInt16 ID.
+                // Never truncate an unknown ID into a different, known spell.
+                let Ok(spell @ 1..) = u16::try_from(request.spell_id) else {
+                    return Ok(MagicIngress::Accepted);
+                };
+                if binding.account != session.account.id || binding.session.0 != key.generation {
+                    return Err("spellbook authenticated binding mismatch".into());
+                }
+                if !self.players.entered(binding.actor)
+                    || session.terminated
+                    || session.disconnected
+                    || self.magic_ingress_blocked(key)
+                {
+                    return Ok(MagicIngress::Blocked);
+                }
+                // As with casts, only the authenticated reliable sequence is authoritative.
+                return self.start_player_forget(key, context, spell);
+            }
             Err(bace_session::DispatchError::UnsupportedAction(_)) => {
                 return Ok(MagicIngress::Unsupported);
             }

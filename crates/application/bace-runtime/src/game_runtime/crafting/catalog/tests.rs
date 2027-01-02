@@ -651,3 +651,121 @@ fn approved_trade_skill_pairs_bind_both_authored_results() {
     assert_eq!(pairs, [610, 501, 7007]);
     assert_eq!(failure_items, [6, 6, 3345]);
 }
+
+#[test]
+#[ignore = "requires the pinned v0.9.295 complete BACE_WORLD_MANIFEST"]
+fn craft_creator_and_activation_follow_ace_result_rules() {
+    // Patches 2779 (mod 249) combines CopyFromSourceToResult String25
+    // and IID31. RecipeManager uses the player's name and authenticated GUID.
+    let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let manifest = bace_storage_codec::load_manifest(&path, Default::default()).unwrap();
+    let generation = manifest
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    let catalog = Catalog::load(&generation).unwrap();
+    let mut player = item(1);
+    player.properties.strings.push(Property {
+        id: 1,
+        value: "Baker".into(),
+    });
+    let (&(source, target), _) = catalog
+        .cookbook
+        .iter()
+        .find(|(_, id)| **id == 2779)
+        .unwrap();
+    let plan = catalog.plan(&generation, source, target).unwrap();
+    let (native, products) = catalog
+        .bind(
+            plan,
+            &item(source),
+            &item(target),
+            bace_types::EntityId(0x5000_0001),
+            &player,
+            &[0x8000_0001],
+        )
+        .unwrap();
+    assert_eq!(native.source.id, 2779);
+    assert_eq!(products.len(), 1);
+    let gorget = &products[0].state;
+    assert_eq!(gorget.weenie_id, 19586);
+    assert!(
+        gorget
+            .properties
+            .strings
+            .iter()
+            .any(|p| p.id == 25 && p.value == "Baker")
+    );
+    assert!(
+        gorget
+            .properties
+            .instance_ids
+            .iter()
+            .any(|p| p.id == 31 && p.value == 0x5000_0001)
+    );
+    assert!(!gorget.properties.instance_ids.iter().any(|p| p.id == 38));
+}
+
+#[test]
+fn craft_creator_and_activation_apply_only_to_selected_result() {
+    use bace_crafting::{NativeRecipeRows, craft_result_template};
+    let recipe = RecipeRowV1 {
+        success_w_c_i_d: 2,
+        fail_w_c_i_d: 3,
+        ..source()
+    };
+    let mut actor = item(1);
+    actor.properties.strings.extend([
+        Property {
+            id: 1,
+            value: "Player".into(),
+        },
+        Property {
+            id: 25,
+            value: "Artisan".into(),
+        },
+    ]);
+    let rows = NativeRecipeRows {
+        string_mods: &[RecipeModsStringRowV1 {
+            id: 243,
+            recipe_mod_id: 249,
+            index: 3,
+            stat: 25,
+            value: None,
+            r#enum: 4,
+            source: 1,
+        }],
+        iid_mods: &[31, 38].map(|stat| RecipeModsIIDRowV1 {
+            id: stat as u32,
+            recipe_mod_id: 249,
+            index: 3,
+            stat,
+            value: 0,
+            r#enum: 4,
+            source: 1,
+        }),
+        ..Default::default()
+    };
+    let guid = 0x5000_0001;
+    let mut result = item(2);
+    assert!(craft_result_template(&recipe, &rows, true, 0, &actor, &mut result).is_err());
+    assert_eq!(result, item(2));
+    let creator = craft_result_template(&recipe, &rows, true, guid, &actor, &mut result).unwrap();
+    assert_eq!(creator.as_deref(), Some("Artisan"));
+    assert_eq!(
+        result.properties.strings,
+        [Property {
+            id: 25,
+            value: "Artisan".into()
+        }]
+    );
+    assert_eq!(
+        result.properties.instance_ids,
+        [31, 38].map(|id| Property { id, value: guid })
+    );
+    let mut failure = item(3);
+    assert_eq!(
+        craft_result_template(&recipe, &rows, false, guid, &actor, &mut failure),
+        Ok(None)
+    );
+    assert_eq!(failure, item(3));
+}

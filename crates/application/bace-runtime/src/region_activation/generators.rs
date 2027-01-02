@@ -379,22 +379,28 @@ impl PreparedRegionActivation {
         let container = if crate::generator_preparation::is_container_template(template.weenie_type)
             && loadout.is_none()
         {
-            let capacity = int(6).unwrap_or(if template.weenie_type == 20 { 120 } else { 0 });
-            let pack_capacity = int(7).unwrap_or(if template.weenie_type == 20 { 10 } else { 0 });
+            let slots = |property, fallback| {
+                if matches!(template.weenie_type, 20 | 21) {
+                    crate::generator_items::item_capacity(
+                        template.weenie_type,
+                        int(property),
+                        fallback,
+                    )
+                } else {
+                    match int(property) {
+                        Some(-1) | None => Ok(0),
+                        Some(value) => {
+                            u32::try_from(value).map_err(|_| "negative root capacity".to_owned())
+                        }
+                    }
+                }
+            };
             Some(bace_inventory::InventoryContainer {
                 id: entity,
                 revision: 1,
                 root_owner: None,
-                slots: if capacity == -1 {
-                    0
-                } else {
-                    u32::try_from(capacity).map_err(|_| "negative root capacity")?
-                },
-                pack_slots: if pack_capacity == -1 {
-                    0
-                } else {
-                    u32::try_from(pack_capacity).map_err(|_| "negative pack capacity")?
-                },
+                slots: slots(6, 120)?,
+                pack_slots: slots(7, 10)?,
                 burden_limit: u64::try_from(int(96).unwrap_or(i32::MAX))
                     .map_err(|_| "negative burden limit")?,
                 accessible: true,

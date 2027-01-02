@@ -56,6 +56,10 @@ impl Kernel {
             *reason = "player killer timer";
             return Err(E::DurabilityPending);
         }
+        if !self.leave_chess(request.binding) {
+            *reason = "chess settlement";
+            return Err(E::DurabilityPending);
+        }
         // Synchronize registry timers, age and accepted physics before comparing
         // the durable receipt fences. A late mutation requires another save.
         let actor = request.binding.actor;

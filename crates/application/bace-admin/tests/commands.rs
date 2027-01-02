@@ -429,3 +429,43 @@ fn typed_commands_preserve_source_position_order_and_redact_passwords() {
         !format!("{:?}", prepare_staff_operation(&command).unwrap()).contains("sentinel-secret")
     );
 }
+
+#[test]
+fn player_aliases_use_the_pinned_catalog_without_granting_staff_authority() {
+    let player = StaffPrincipal {
+        account_access: AccessLevel::Player,
+        character: CharacterPrivileges::from_account(AccessLevel::Player),
+        in_world: true,
+    };
+    for spec in commands().filter(|spec| spec.access == AccessLevel::Player) {
+        let args = " a".repeat(spec.min_args.max(0) as usize);
+        for prefix in ["/", "@"] {
+            let parsed =
+                parse_command(&format!("{prefix}{}{args}", spec.name.to_ascii_uppercase()))
+                    .unwrap();
+            let authorized = authorize_command(parsed.clone(), Some(player)).unwrap();
+            assert_eq!(authorized.spec.name, spec.name);
+            if spec.requires_world {
+                assert!(matches!(
+                    authorize_command(
+                        parsed,
+                        Some(StaffPrincipal {
+                            in_world: false,
+                            ..player
+                        })
+                    ),
+                    Err(CommandError::NotInWorld)
+                ));
+            }
+        }
+    }
+    for line in ["/sudo heal", "/heal", "@grantxp 100", "/sudo listplayers"] {
+        assert!(
+            matches!(
+                authorize_command(parse_command(line).unwrap(), Some(player)),
+                Err(CommandError::NotAuthorized)
+            ),
+            "{line}"
+        );
+    }
+}

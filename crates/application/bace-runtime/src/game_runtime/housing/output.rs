@@ -36,6 +36,12 @@ impl GameRuntime {
     }
 
     pub(super) fn publish_housing(&mut self, work: &mut Pending) -> Result<bool, String> {
+        // A rejected LastUsedHook lookup is silent (Player_Book.ReadBookPage).
+        // Never fall back to a container view or send an unrelated UseDone.
+        if matches!(work.mode, Mode::Container(_, _, Some(_))) {
+            self.housing.books.remove(&work.key.id);
+            return Ok(true);
+        }
         if let Phase::Publishing(expected) = work.phase {
             if let Some(index) = self
                 .reliable_admissions
@@ -58,9 +64,15 @@ impl GameRuntime {
             if work.failure.is_none()
                 && let Some((ticket, _)) = &work.ticket
             {
+                if matches!(work.mode, Mode::Access(_)) {
+                    work.notices = self.guest_notices(work, &ticket.proposal)?;
+                }
                 let before = &ticket.proposal.before;
                 let after = &ticket.proposal.after;
                 if before.owner != after.owner || before.hooks_visible != after.hooks_visible {
+                    if self.world.is_none() && self.world_job.is_some() {
+                        return Ok(false);
+                    }
                     self.apply_hook_visibility(after.house, after.hooks_visible)?;
                 }
             }
@@ -84,6 +96,26 @@ impl GameRuntime {
                     .finish_critical_for(&[work.context.actor.0], &rows)?;
             }
             work.critical = false;
+        }
+        // Keep unsent messages across output backpressure and never retarget a
+        // notice to a later login. Owner logout cannot cancel a committed grant.
+        while let Some(notice) = work.notices.front() {
+            if self.network_output.len() >= self.limits.messages {
+                return Ok(false);
+            }
+            let current = self.players.entered_binding(notice.key) == Some(notice.binding)
+                && self
+                    .sessions
+                    .get(&notice.key)
+                    .is_some_and(|s| !s.terminated && !s.disconnected);
+            let notice = work.notices.pop_front().expect("pending guest notice");
+            if current {
+                self.network_output
+                    .push_back(NetworkCommand::SendOrderedBatch {
+                        key: notice.key,
+                        messages: vec![(9, notice.bytes)],
+                    });
+            }
         }
         if self
             .sessions
@@ -170,6 +202,7 @@ fn render(
     };
     if work.failure.is_some() {
         let error = match work.mode {
+            Mode::Allegiance(..) => allegiance::error(work),
             Mode::Buy(..) => WeenieError::HouseBuyFailed,
             Mode::Rent(..) => WeenieError::HouseRentFailed,
             Mode::Abandon(_) | Mode::Access(_)
@@ -190,7 +223,10 @@ fn render(
         };
         // Player_House.HandleActionGuestList and the permission commands
         // report owner and allegiance errors through GameEventWeenieError.
-        let failure = if matches!(work.mode, Mode::Abandon(_) | Mode::Access(_)) {
+        let failure = if matches!(
+            work.mode,
+            Mode::Abandon(_) | Mode::Access(_) | Mode::Allegiance(..)
+        ) {
             P::Simple(SimpleGameEvent::WeenieError(error.value()))
         } else {
             P::Housing(HousingEvent::Status(error))
@@ -379,6 +415,17 @@ fn render(
         Mode::Container(..) => return Err("unexpected housing container profile".into()),
         Mode::Profile(_) => steps.push(P::Housing(profile)),
         Mode::Query => steps.push(P::Housing(data)),
+        Mode::Allegiance(..) => {
+            let text = prepared
+                .access
+                .as_ref()
+                .and_then(|p| p.feedback.as_deref())
+                .ok_or("missing allegiance dwelling reply")?;
+            steps.push(P::System {
+                text,
+                chat_type: bace_wire::ChatMessageType::Broadcast as u32,
+            });
+        }
         Mode::Access(_) => {
             let panel = prepared.access.as_ref().ok_or("missing access panel")?;
             guest_list = panel.guests(state)?;

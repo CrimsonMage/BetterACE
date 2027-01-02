@@ -12,6 +12,7 @@ use std::{path::PathBuf, sync::atomic::AtomicBool};
 mod academy_jonathan;
 #[path = "entered/appraisal.rs"]
 mod appraisal;
+mod chess;
 mod client;
 mod comparison;
 #[path = "entered/door_switches.rs"]
@@ -21,6 +22,7 @@ mod facility_hub;
 mod flight;
 #[path = "entered/healing.rs"]
 mod healing;
+mod housing;
 #[path = "entered/inventory.rs"]
 mod inventory;
 mod mixed_load;
@@ -31,6 +33,7 @@ mod quickslots;
 mod rest;
 #[path = "entered/retaliation.rs"]
 mod retaliation;
+mod salvage;
 #[path = "entered/tutorial_relogin.rs"]
 mod tutorial_relogin;
 pub(in crate::game_runtime) struct EnteredFixture {
@@ -195,7 +198,7 @@ async fn fixture_with_starting_weapon(
     early_login_complete: bool,
     starter_healer: bool,
     weapon_skill: Option<u32>,
-    currency: Option<u32>,
+    items: impl IntoIterator<Item = u32>,
     entry_seed: Option<EntrySeed>,
     sessions: usize,
     permanent_preload: Option<FixturePreload>,
@@ -223,11 +226,10 @@ async fn fixture_with_starting_weapon(
         }
         _ => panic!("unknown BACE_TEST_PLAYER_STORAGE"),
     };
-    let currency = if let Some(currency) = currency {
-        Some((currency, store.allocate_dynamic_ids(1).await.unwrap()[0]))
-    } else {
-        None
-    };
+    let mut grants = Vec::new();
+    for template in items {
+        grants.push((template, store.allocate_dynamic_ids(1).await.unwrap()[0]));
+    }
     let fixture_root = std::env::var_os("BACE_ENTRY_TMPDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -694,11 +696,11 @@ async fn fixture_with_starting_weapon(
         };
         save_fixture_character(&mut runtime, &mut client, lease, snapshot).await;
     }
-    if let Some((currency, id)) = currency {
+    for (offset, (currency, id)) in grants.into_iter().enumerate() {
         let store = runtime.bootstrap.store.clone();
         // Aluvian Missile Weapons adds a bow and arrow stack to the
         // twelve ordinary starter slots. Seed behind both when present.
-        let slot = if weapon_skill == Some(47) { 14 } else { 12 };
+        let slot = (if weapon_skill == Some(47) { 14 } else { 12 }) + offset as u32;
         let seed = seed_trade_funds(&store, &generation, actor, currency, id, slot);
         tokio::pin!(seed);
         loop {
@@ -975,7 +977,7 @@ async fn seed_trade_funds(
     };
     store
         .placement_operation(&PlacementOperation {
-            operation_id: "entered-shop-fixture-funds".into(),
+            operation_id: format!("entered-shop-fixture-funds-{id}"),
             snapshots: vec![SaveSnapshot {
                 object_id: id,
                 mutation_revision: 1,

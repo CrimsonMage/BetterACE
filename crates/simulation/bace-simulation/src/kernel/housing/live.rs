@@ -16,6 +16,9 @@ impl Kernel {
         command: HousingCommand,
     ) -> HousingCommandOutcome {
         let result = match command.action {
+            HousingAction::ResolveAllegiance(context) => self
+                .house_monarch(context)
+                .map(HousingDecision::AllegianceMonarch),
             HousingAction::Evict { house, generation } => {
                 self.evict_house_access(house, generation);
                 Ok(HousingDecision::Finished)
@@ -38,12 +41,14 @@ impl Kernel {
                 self.prepare_live_housing(operation, &grants)
             }
             HousingAction::Confirm {
+                boot,
                 actor_revision,
                 household,
                 inventory,
             } => self.finish_live_housing(
                 household.operation,
-                Some((household, actor_revision)),
+                boot,
+                (household, actor_revision),
                 inventory,
             ),
             HousingAction::Reject {
@@ -62,6 +67,24 @@ impl Kernel {
             None => Ok(HousingDecision::ApproachingDeed),
             Some(entry) => self.enter_housing(*entry),
         }
+    }
+
+    pub(super) fn house_monarch(&self, context: ActionContext) -> Result<EntityId, E> {
+        let binding = self
+            .characters
+            .entered_binding(context.actor)
+            .ok_or(E::NotBound)?;
+        if binding.account != context.account || binding.session != context.session {
+            return Err(E::NotBound);
+        }
+        let relation = self
+            .allegiance_relation(context.actor)
+            .ok_or(E::AccessDenied)?;
+        // ACE.Entity/Enum/AllegiancePermissionLevel.cs, Castellan=3 and Monarch=4.
+        if relation.officer_level < 3 {
+            return Err(E::NotOwner);
+        }
+        Ok(relation.monarch)
     }
 
     fn enter_housing(&mut self, entry: HousingEntry) -> Result<HousingDecision, E> {
@@ -130,9 +153,23 @@ impl Kernel {
             destination,
         } = interaction
         {
-            return self.boot_house_guests(context, &registration, guest, home, destination);
+            return self.boot_house_guests(context, &registration, guest, home, destination, None);
+        }
+        if matches!(interaction, HousingInteraction::AllegianceQuery) {
+            return (registration.state.owner == Some(self.house_monarch(context)?))
+                .then_some(HousingDecision::Read)
+                .ok_or(E::NotOwner);
         }
         let owns_this = registration.state.owner == Some(context.actor);
+        if matches!(interaction, HousingInteraction::OwnerAllegianceQuery) {
+            if !owns_this || registration.owner_account != Some(context.account.0) {
+                return Err(E::NotOwner);
+            }
+            return self
+                .allegiance_relation(context.actor)
+                .map(|_| HousingDecision::Read)
+                .ok_or(E::AccessDenied);
+        }
         let interaction = if let HousingInteraction::GiveDeed { recipient, deed } = interaction {
             if !owns_this || registration.owner_account != Some(context.account.0) {
                 return Err(E::NotOwner);
@@ -294,10 +331,11 @@ impl Kernel {
     fn finish_live_housing(
         &mut self,
         operation: u64,
-        receipt: Option<(crate::HousingReceipt, u64)>,
+        boot: Option<crate::HousingBootSite>,
+        receipt: (crate::HousingReceipt, u64),
         inventory: Option<(crate::HousingPaymentBinding, crate::InventoryReceipt)>,
     ) -> Result<HousingDecision, E> {
-        let (household, actor_revision) = receipt.ok_or(E::StaleView)?;
+        let (household, actor_revision) = receipt;
         let ticket = self.housing.pending_ticket(operation).ok_or(E::StaleView)?;
         let actor = ticket.actor;
         if self.characters.reserved(actor)
@@ -308,17 +346,39 @@ impl Kernel {
         {
             return Err(E::StaleView);
         }
-        if let Some((binding, inventory)) = inventory {
+        let confirmed = if let Some((binding, inventory)) = inventory {
             self.confirm_housing_payment(&binding, household, &inventory)
                 .map_err(|_| E::StaleView)?;
+            None
         } else {
-            self.confirm_housing_committed(household)?;
-        }
+            Some(self.confirm_housing_committed(household)?)
+        };
         self.characters
             .touch_auxiliary(actor)
             .map_err(|_| E::Overflow)?;
         self.invalidate_house_containers(household.house, household.generation);
-        self.housing.unregister(household.house)?;
+        let registration = self.housing.unregister(household.house)?;
+        if let Some(ticket) = confirmed
+            && ticket.proposal.revoked_entry()
+        {
+            // This is already committed. A missing boot spot or full portal queue
+            // must not turn the save into a failed or retryable transaction.
+            let Some(site) = boot.filter(|site| {
+                site.issuer.actor == ticket.actor && site.issuer.account.0 == ticket.actor_account
+            }) else {
+                return Ok(HousingDecision::AccessEnforcementFailed(E::StaleView));
+            };
+            return Ok(self
+                .boot_house_guests(
+                    site.issuer,
+                    &registration,
+                    None,
+                    site.home,
+                    site.destination,
+                    Some(&ticket.proposal),
+                )
+                .unwrap_or_else(HousingDecision::AccessEnforcementFailed));
+        }
         Ok(HousingDecision::Finished)
     }
 }

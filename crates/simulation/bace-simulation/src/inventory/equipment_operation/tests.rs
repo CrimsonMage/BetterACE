@@ -204,3 +204,102 @@ fn ground_equipment_is_one_transfer_and_rejects_stale_or_overweight_requests() {
     );
     assert_eq!(inventory.item(heavy.id), Some(&heavy));
 }
+
+#[test]
+fn full_pack_equipment_expiry_fences_other_gear_and_requires_an_exact_receipt() {
+    let actor = EntityId(1);
+    let mut inventory = Inventory::new(8);
+    inventory
+        .register_container(InventoryContainer {
+            id: actor,
+            revision: 1,
+            root_owner: Some(actor),
+            slots: 1,
+            pack_slots: 0,
+            burden_limit: 1000,
+            accessible: true,
+            open: true,
+            generation: 1,
+        })
+        .unwrap();
+    let packed = source();
+    let worn = |id, location| InventoryItem {
+        id: EntityId(id),
+        valid_wield: location,
+        place: ItemPlace::Contained {
+            container: actor,
+            slot: location,
+            equipped: location,
+        },
+        ..source()
+    };
+    let spent = worn(0x8000_0002, 0x100000);
+    let retained = worn(0x8000_0003, 0x0100_0000);
+    for item in [&packed, &spent, &retained] {
+        inventory.register_item(item.clone()).unwrap();
+    }
+
+    let ordinary = inventory.apply_equipment(
+        InventoryRequest::Move {
+            item: spent.id,
+            container: actor,
+            placement: 0,
+        },
+        InventoryAuthority {
+            actor,
+            busy: false,
+            in_range: true,
+            clear_path: true,
+            geometry_ready: true,
+            drop_validated: false,
+            source_view: None,
+            destination_view: None,
+            new_item: None,
+        },
+        None,
+        false,
+    );
+    assert_eq!(ordinary, Err(Error::Capacity));
+    assert_eq!(
+        inventory.expire_equipment(actor, packed.id, packed.revision),
+        Err(Error::InvalidEquip)
+    );
+    assert_eq!(
+        inventory.expire_equipment(actor, spent.id, spent.revision - 1),
+        Err(Error::InvalidEquip)
+    );
+
+    let operation = inventory
+        .expire_equipment(actor, spent.id, spent.revision)
+        .unwrap();
+    assert!(inventory.reserved(retained.id));
+    assert!(inventory.reserved(spent.id));
+    let ticket = inventory.pending_ticket(operation).unwrap();
+    assert_eq!(ticket.proposal.actor_burden, 100);
+    assert_eq!(ticket.proposal.changes.len(), 1);
+    let change = &ticket.proposal.changes[0];
+    assert_eq!(change.before.as_ref(), Some(&spent));
+    assert_eq!(change.after.place, ItemPlace::Removed);
+    assert_eq!(change.after.stack, 0);
+
+    inventory.claim(operation).unwrap();
+    inventory.reject(operation).unwrap();
+    assert_eq!(inventory.item(spent.id), Some(&spent));
+    assert!(!inventory.reserved(retained.id));
+    let operation = inventory
+        .expire_equipment(actor, spent.id, spent.revision)
+        .unwrap();
+    inventory.claim(operation).unwrap();
+    let mut receipt = InventoryReceipt {
+        operation,
+        revisions: vec![(spent.id, spent.revision)],
+    };
+    assert_eq!(inventory.confirm(&receipt), Err(Error::InvalidState));
+    assert_eq!(inventory.item(spent.id), Some(&spent));
+    receipt.revisions[0].1 += 1;
+    inventory.confirm(&receipt).unwrap();
+    assert!(inventory.item(spent.id).is_none());
+    assert!(!inventory.reserved(retained.id));
+    assert_eq!(inventory.item(retained.id), Some(&retained));
+    assert_eq!(inventory.item(packed.id), Some(&packed));
+}

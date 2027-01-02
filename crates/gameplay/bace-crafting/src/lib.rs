@@ -4,6 +4,7 @@
 mod trade_skill;
 pub use trade_skill::{
     AlchemyCost, TradeRecipe, craft_result_template, crafted_quantity, prepare_trade_recipe,
+    prepare_trade_recipe_for_actor,
 };
 mod ammunition;
 pub use ammunition::{CraftOutput, CraftOutput as AmmunitionStack};

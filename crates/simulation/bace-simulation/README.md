@@ -886,3 +886,22 @@ player. Only admitted manual movement can start a trace. Reconciliation
 uses the character binding, cell and teleport epoch. It waits through the
 release of a slide and abandons an idle countdown when another action
 takes over. See `tests/player_admission/idle_stop.rs`.
+
+## Inventory expiry
+
+ACE `47edade3` checks inventory and worn lifespans in `Container_Tick.cs` and
+`Creature_Tick.cs`. A trusted UTC deadline and the stored item revision enter
+the inventory command lane. The owner rechecks the live character binding
+and placement. A spent stack and its reindexed neighbors wait for one exact
+receipt. The equipment transaction removes a worn stack and its effects in
+one receipt, even with a full pack. Other gear remains reserved until commit
+or rejection. Busy items and active devices retain their holds. Containers and generic
+world-item expiry remain outside this path.
+
+See `tests/inventory_commands/lifespan.rs` for stale proposals, rejection,
+retries and slot changes. The full-pack test in
+`src/inventory/equipment_operation/tests.rs` checks rollback and exact receipts.
+The opt-in runtime test
+`equipped_lifespan_expires_wand_and_retires_passive_spell` uses a private
+starter wand fixture with Strength Self I and an explicit UTC clock. It
+checks removal in one item revision with no transient placement event.

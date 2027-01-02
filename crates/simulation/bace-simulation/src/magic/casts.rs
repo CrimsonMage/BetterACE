@@ -448,6 +448,7 @@ impl Magic {
                 .map_err(rejection)?;
         }
         let mut attempt = Attempt {
+            timing: player_commands::Timing::new(now),
             player_mana_cost,
             item_target,
             origin,

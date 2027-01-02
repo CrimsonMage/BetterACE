@@ -69,6 +69,22 @@ async fn physical_cancel_leaves_the_cast_and_explicit_magic_cancel_in_order() {
         runtime.magic.pending[&key].phase,
         Phase::AwaitingCast
     ));
+    let talk = |line: &str| {
+        let mut writer = bace_wire::Writer::new();
+        writer.string16(line).unwrap();
+        bace_transport::ReceivedMessage {
+            sequence: 69,
+            queue: 3,
+            id: 1,
+            bytes: bace_wire::GameActionEnvelope {
+                sequence: 2,
+                action: bace_wire::opcode::GameActionType::Talk,
+                payload: &writer.into_bytes(),
+            }
+            .encode(256)
+            .unwrap(),
+        }
+    };
     for phase in [Phase::AwaitingCast, Phase::Active(7)] {
         runtime.magic.pending.get_mut(&key).unwrap().phase = phase;
         assert!(matches!(
@@ -76,6 +92,21 @@ async fn physical_cancel_leaves_the_cast_and_explicit_magic_cancel_in_order() {
             Some(MovementIngress::Accepted)
         ));
         assert_eq!(runtime.magic.pending[&key].context, cast);
+        for command in ["@fixcast", "/debugcast", "@FIXBUSY", "/castmeter on"] {
+            assert_eq!(
+                runtime.magic_blocks_message(key, &talk(command)),
+                !matches!(runtime.magic.pending[&key].phase, Phase::Active(_))
+            );
+        }
+        for command in [
+            "@sudo fixcast",
+            "@fixcaster",
+            "/config AllowGive",
+            "fixcast",
+            "Hello",
+        ] {
+            assert!(runtime.magic_blocks_message(key, &talk(command)));
+        }
     }
     // Use a distinct typed cancellation as a FIFO barrier. There must be
     // no cast cancellation receipt for the physical control between them.

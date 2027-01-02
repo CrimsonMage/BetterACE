@@ -24,6 +24,7 @@ pub(super) fn materialize(
     random: &bace_random::RandomRoot,
     world_epoch: u64,
     drop_plain_wield: bool,
+    unix_millis: u64,
 ) -> Result<RegionEquipment, String> {
     let roots = prepared
         .content
@@ -121,7 +122,7 @@ pub(super) fn materialize(
             .and_then(|id| prepared.catalog.wielded.get(&id))
             .map_or(&[][..], Vec::as_slice);
         let inventory = did(33).and_then(|id| prepared.catalog.treasure.get(&id));
-        let items = crate::generator_equipment::materialize_creature_equipment_with_inventory(
+        let mut items = crate::generator_equipment::materialize_creature_equipment_with_inventory(
             &source,
             &prepared.catalog.templates,
             wielded,
@@ -142,6 +143,10 @@ pub(super) fn materialize(
             .ok_or("region equipment count overflow")?;
         if result.count > 4096 {
             return Err("region equipment count exceeds admission capacity".into());
+        }
+        // Restored gear takes its existing source path above.
+        for item in &mut items {
+            bace_inventory::lifespan::stamp_new(&mut item.source, unix_millis);
         }
         result.roots.push(RootEquipment {
             restored: None,

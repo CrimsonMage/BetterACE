@@ -139,6 +139,11 @@ pub(super) fn death_world_id_count(proposal: &DeathProposal) -> usize {
 
 fn prepare_blocking(mut input: Input) -> Result<Prepared, String> {
     scope_death_receipt(&mut input.proposal, input.epoch)?;
+    let created = u64::try_from(input.unix_seconds)
+        .ok()
+        .and_then(|s| s.checked_mul(1000))
+        .ok_or("PVE item creation clock")?;
+    stamp_new_loot(&mut input.proposal, created);
     let proposal = &input.proposal;
     let native = proposal
         .native
@@ -188,6 +193,7 @@ fn prepare_blocking(mut input: Input) -> Result<Prepared, String> {
         let victim = lookup(&input.region.generation, appearance.game.class_id)?;
         let mut state = lookup(&input.generation, proposal.corpse_template)?;
         corpse::freeze_appearance(&mut state, appearance, &victim)?;
+        bace_inventory::lifespan::stamp_new(&mut state, created);
         Some(EntitySaveV1 {
             object_id: id.0,
             template_revision: input.generation.revision(),
@@ -203,7 +209,9 @@ fn prepare_blocking(mut input: Input) -> Result<Prepared, String> {
                 .ok_or("PVE exact selected source item missing")?
                 .clone()
         } else {
-            lookup(&input.generation, drop.template)?
+            let mut template = lookup(&input.generation, drop.template)?;
+            bace_inventory::lifespan::stamp_new(&mut template, created);
+            template
         };
         items.push(EntitySaveV1 {
             object_id: input.ids[at].0,
@@ -221,6 +229,7 @@ fn prepare_blocking(mut input: Input) -> Result<Prepared, String> {
         )
         .ok_or("PVE expiry overflow")?;
     let loot = Arc::new(FrozenLoot {
+        created,
         corpse,
         items,
         expires_at,
@@ -320,7 +329,25 @@ fn prepare_blocking(mut input: Input) -> Result<Prepared, String> {
     })
 }
 
+// Exact native sources are compared with the frozen rows on both the
+// staging and reward writes. Stamp the persistence copy at the same instant
+// on each pass. Transferred creature equipment already has a clock.
+fn stamp_new_loot(proposal: &mut DeathProposal, created: u64) {
+    if let Some(items) = proposal
+        .native
+        .as_mut()
+        .and_then(|native| native.source_items.as_mut())
+    {
+        for item in items {
+            if !item.properties.ints.iter().any(|p| p.id == 98) {
+                bace_inventory::lifespan::stamp_new(item, created);
+            }
+        }
+    }
+}
+
 pub(super) struct FrozenLoot {
+    created: u64,
     corpse: Option<EntitySaveV1>,
     items: Vec<EntitySaveV1>,
     expires_at: i64,
@@ -413,9 +440,12 @@ pub(super) async fn freeze_rewards(
 ) -> Result<FrozenPlacement, String> {
     scope_death_receipt(&mut proposal, input.epoch)?;
     load_reward_leases(&store, &proposal, &mut input).await?;
-    tokio::task::spawn_blocking(move || freeze_placement(&proposal, &loot, &input))
-        .await
-        .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || {
+        stamp_new_loot(&mut proposal, loot.created);
+        freeze_placement(&proposal, &loot, &input)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn freeze_placement(

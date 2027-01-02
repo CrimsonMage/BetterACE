@@ -392,6 +392,7 @@ impl SimulationExit {
                             | Command::PlayerDeathService(_)
                             | Command::Recall(_)
                             | Command::PortalResolution(_)
+                            | Command::Chess(_)
                             | Command::Social { .. }
                             | Command::Fellowship { .. }
                             | Command::Allegiance { .. }

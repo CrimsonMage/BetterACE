@@ -32,6 +32,7 @@ pub enum SocialEvent<'a> {
     },
     Friends(&'a FriendsUpdate),
     Squelch(&'a SquelchDatabase),
+    Age(u64),
     ChannelList(&'a [String]),
     /// Original ChannelIndex can emit zero, one or several privilege lists.
     /// Projection supplies those lists in the source's admin/sentinel/advocate order.
@@ -51,6 +52,7 @@ impl SocialEvent<'_> {
             Self::TurbineChannels { .. } => GameEventType::SetTurbineChatChannels,
             Self::Friends(_) => GameEventType::FriendsListUpdate,
             Self::Squelch(_) => GameEventType::SetSquelchDB,
+            Self::Age(_) => GameEventType::QueryAgeResponse,
             Self::ChannelList(_) => GameEventType::ChannelList,
             Self::ChannelIndex(_) => GameEventType::ChannelIndex,
         };
@@ -99,6 +101,11 @@ impl SocialEvent<'_> {
                 limits.max_filters,
                 limits.max_string_bytes,
             )?,
+            Self::Age(seconds) => {
+                // ACE GameEventQueryAgeResponse uses an empty target for the requesting player.
+                string(&mut writer, "", limits.max_string_bytes)?;
+                string(&mut writer, &age_message(*seconds), limits.max_string_bytes)?;
+            }
             Self::ChannelList(names) => write_names(&mut writer, names, limits)?,
             Self::ChannelIndex(lists) => {
                 if lists.len() > 3 {
@@ -128,4 +135,24 @@ fn write_names(
         string(writer, name, limits.max_string_bytes)?;
     }
     Ok(())
+}
+
+/// GameActionQueryAge.CalculateAgeMessage at ACE 47edade3 uses fixed 30-day months.
+fn age_message(mut seconds: u64) -> String {
+    let mut fields = Vec::with_capacity(7);
+    for (unit, name) in [
+        (31_536_000, "y"),
+        (2_592_000, "mo"),
+        (604_800, "w"),
+        (86_400, "d"),
+        (3600, "h"),
+        (60, "m"),
+        (1, "s"),
+    ] {
+        if seconds >= unit {
+            fields.push(format!("{}{name}", seconds / unit));
+            seconds %= unit;
+        }
+    }
+    fields.join(" ")
 }

@@ -23,3 +23,8 @@ default to `unsupported` until their evidence is reviewed.
 python3 tools/bace-compat/oracle/network_inventory.py --source .reference/ACE-pinned
 cargo xtask check
 ```
+
+The offline check also compares `docs/action-coverage.toml` with every pinned
+GameActionType name, opcode and registered handler. It rejects missing and
+duplicate actions, stale counts and missing route files. A route still needs
+its own behavior and authorization tests.

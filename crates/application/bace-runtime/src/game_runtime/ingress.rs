@@ -432,7 +432,7 @@ impl GameRuntime {
                     || self.attribute_transfer_ingress_blocked(key)
                     || self.pet_ingress_blocked(key)
                     || self.creation_ingress_blocked(key)
-                    || self.magic_ingress_blocked(key)
+                    || self.magic_blocks_message(key, &message)
                     || self.combat_ingress_blocked(key)
                     || self.npc_session_pending(key)
                     || self.death_session_pending(key)
@@ -440,6 +440,17 @@ impl GameRuntime {
                     || self.recall_ingress_blocked(key)
                 {
                     return Err(NetworkEvent::Message { key, message });
+                }
+                match self.check_owned_action(key, &message) {
+                    Ok(inventory::InventoryIngress::Accepted) => return Ok(()),
+                    Ok(inventory::InventoryIngress::Blocked) => {
+                        return Err(NetworkEvent::Message { key, message });
+                    }
+                    Ok(inventory::InventoryIngress::Unsupported) => {}
+                    Err(error) => {
+                        self.failure = Some(error);
+                        return Err(NetworkEvent::Message { key, message });
+                    }
                 }
                 match self.handle_recall_message(key, &message) {
                     Ok(progression::ProgressionIngress::Accepted) => return Ok(()),
@@ -531,6 +542,20 @@ impl GameRuntime {
                         return Err(NetworkEvent::Message { key, message });
                     }
                     Ok(inventory::InventoryIngress::Unsupported) => {}
+                    Err(error) => {
+                        self.sessions
+                            .get_mut(&key)
+                            .expect("retained session")
+                            .failure = Some(error);
+                        return Err(NetworkEvent::Message { key, message });
+                    }
+                }
+                match self.handle_chess_message(key, &message) {
+                    Ok(doors::DoorIngress::Accepted) => return Ok(()),
+                    Ok(doors::DoorIngress::Blocked) => {
+                        return Err(NetworkEvent::Message { key, message });
+                    }
+                    Ok(doors::DoorIngress::Unsupported) => {}
                     Err(error) => {
                         self.sessions
                             .get_mut(&key)

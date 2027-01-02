@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorldConfig {
+    /// Join the second chess seat after this delay in seconds. Zero disables AI.
+    pub chess_ai_delay_seconds: u16,
     pub zones: ZoneRulesConfig,
     pub preloading: PreloadingConfig,
     pub recalls: RecallConfig,

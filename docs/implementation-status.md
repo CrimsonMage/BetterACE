@@ -11,6 +11,25 @@ This file records verified capability, not the architecture's intended outcome.
 
 The crate inventory uses `scaffolded`, `foundation`, and `implemented` to distinguish declared ownership, partial working foundations, and a completed stated crate scope. Protocol compatibility is assessed separately; no whole-server parity is claimed.
 
+## Entered player actions
+
+The [action ledger](action-coverage.toml) tracks every GameActionType and the
+source of each registered ACE handler. The [gameplay tracker](gameplay-gap-tracker.md)
+separates observed behavior from remaining work.
+
+* [Player commands](player-commands.md) include both chat prefixes and optional
+  character settings. [Chess](chess.md) supports human or computer opponents.
+* [Housing](housing-containers.md) supports guest and storage permissions,
+  mounting items and selected hidden hook uses, including read-only book pages.
+* [Salvaging](salvage.md) and removing a known spell use durable transactions.
+  Allegiance chat boots send the reason only to the affected online character
+  after the permission change commits.
+* Age and birth replies are private. The server accepts the four-byte target
+  documented in the [client fixtures](../crates/network/bace-wire/tests/age_query.rs).
+  The pinned ACE handlers read an unused String16L instead. Birth timestamps
+  display in UTC for consistency with the saved date. ACE uses host local time.
+  Saves without a usable timestamp fall back to the saved date when available.
+
 ## Combat modifiers
 
 BetterACE uses ACE Armor Rending and Cleaving percentages inside GDLE's

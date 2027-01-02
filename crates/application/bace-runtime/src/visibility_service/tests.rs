@@ -2,6 +2,7 @@ use super::*;
 mod doors;
 mod dwelling;
 mod ground;
+mod resend;
 mod retirements;
 mod trade;
 use bace_gameplay_api::SessionId;

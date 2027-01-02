@@ -55,6 +55,12 @@ pub fn prepare_item_activation_requirements(
         _ => ActivationObject::RestrictedOlthoi,
     };
     Ok(ActivationRequirements {
+        allowed_activator: item
+            .properties
+            .instance_ids
+            .iter()
+            .find(|p| p.id == 31 && p.value != 0)
+            .map(|p| p.value),
         difficulty: int(109),
         item_skill: did(37),
         item_skill_level: int(115),

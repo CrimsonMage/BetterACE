@@ -30,6 +30,23 @@ pub fn project_crafting_outcome(
         }
         _ => return Ok(None),
     };
+    let (unsuitable, bags) = salvage_results(binding, proposal)?;
+    sequencer
+        .project_salvage_results(
+            binding,
+            proposal.reporting_skill,
+            &unsuitable,
+            &bags,
+            proposal.augmentation_bonus,
+            limits,
+        )
+        .map(Some)
+}
+
+pub(crate) fn salvage_results(
+    binding: CharacterBinding,
+    proposal: &bace_crafting::SalvageProposal,
+) -> Result<(Vec<u32>, Vec<SalvageWireResult>), SessionProjectionError> {
     if proposal.actor != binding.actor.0
         || proposal.bags.len() != proposal.results.len()
         || proposal.bags.len() > 300
@@ -53,15 +70,6 @@ pub fn project_crafting_outcome(
             workmanship: result.workmanship,
         });
     }
-    let unsuitable: Vec<_> = proposal.unsuitable.iter().map(|(id, _)| *id).collect();
-    sequencer
-        .project_salvage_results(
-            binding,
-            proposal.reporting_skill,
-            &unsuitable,
-            &bags,
-            proposal.augmentation_bonus,
-            limits,
-        )
-        .map(Some)
+    let unsuitable = proposal.unsuitable.iter().map(|(id, _)| *id).collect();
+    Ok((unsuitable, bags))
 }

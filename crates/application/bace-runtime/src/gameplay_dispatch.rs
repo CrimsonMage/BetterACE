@@ -1,4 +1,5 @@
-//! Authenticated social ingress. Pinned GameActionTalk intercepts only '@';
+//! ACE GameActionTalk intercepts '@'. Accept the slash form advertised by
+//! HandleACEHelp for known commands delivered verbatim by alternate clients;
 //! commands never enter ordinary/public chat or bypass live role authorization.
 use bace_gameplay_api::{
     ActionContext, corpse_consent::CorpseConsentRequest, social::SocialRequest,
@@ -83,7 +84,7 @@ pub fn decode_turbine_gameplay(
 fn route(input: DispatchedSocial) -> GameplayDispatch {
     let context = input.context;
     let command = match input.request {
-        SocialDispatch::Social(SocialRequest::Talk(text)) if text.starts_with('@') => {
+        SocialDispatch::Social(SocialRequest::Talk(text)) if command_text(&text) => {
             return GameplayDispatch::StaffLine {
                 context,
                 line: text,
@@ -136,6 +137,40 @@ impl std::fmt::Debug for GameplayDispatch {
                 .field("context", context)
                 .field("request", request)
                 .finish(),
+        }
+    }
+}
+
+fn command_text(text: &str) -> bool {
+    if text.starts_with('@') {
+        return true;
+    }
+    let Some(rest) = text.strip_prefix('/') else {
+        return false;
+    };
+    let name = rest.split_ascii_whitespace().next().unwrap_or("");
+    name.len() <= 128
+        && (name.eq_ignore_ascii_case("sudo")
+            || bace_admin::command_catalog::command(name).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn slash_and_at_command_forms_stay_out_of_public_chat() {
+        for line in [
+            "@pop",
+            "/pOp",
+            "/PaSsWd secret replacement",
+            "/sudo pop",
+            "/ACEHELP",
+            "/config list",
+        ] {
+            assert!(command_text(line));
+        }
+        for line in ["Hello", "/me waves", "//pop", "I typed /pop", "/"] {
+            assert!(!command_text(line));
         }
     }
 }

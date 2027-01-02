@@ -9,68 +9,69 @@ use bace_admin::{
 /// ingress list aligned with the concrete simulation, staff service and shard
 /// dispatchers below; a newly imported ACE command starts unsupported.
 pub(super) fn live_in_world_name(name: &str) -> bool {
-    matches!(
-        name,
-        "time"
-            | "home"
-            | "save"
-            | "teletype"
-            | "teleto"
-            | "teletome"
-            | "telereturn"
-            | "telepoi"
-            | "teledungeon"
-            | "teleloc"
-            | "telexyz"
-            | "listplayers"
-            | "ban"
-            | "unban"
-            | "banlist"
-            | "boot"
-            | "grantxp"
-            | "grantluminance"
-            | "acecommands"
-            | "acehelp"
-            | "myiid"
-            | "barbershop"
-            | "whoami"
-            | "pk"
-            | "pktimer"
-            | "myloc"
-            | "gps"
-            | "dist"
-            | "fellow-dist"
-            | "targetloc"
-            | "getenchantments"
-            | "heal"
-            | "accountcreate"
-            | "accountget"
-            | "set-accountaccess"
-            | "set-accountpassword"
-            | "passwd"
-            | "gag"
-            | "ungag"
-            | "gamecast"
-            | "gamecastlocal"
-            | "gamecastemote"
-            | "gamecastlocalemote"
-            | "we"
-            | "castspell"
-            | "mrt"
-            | "run"
-            | "buff"
-            | "fellowbuff"
-            | "removespell"
-            | "addspell"
-            | "addtitle"
-            | "addalltitles"
-            | "regen"
-            | "cancel-shutdown"
-            | "set-shutdown-interval"
-            | "stop-now"
-            | "shutdown"
-            | "world"
-    )
+    player::handles(name)
+        || matches!(
+            name,
+            "time"
+                | "home"
+                | "save"
+                | "teletype"
+                | "teleto"
+                | "teletome"
+                | "telereturn"
+                | "telepoi"
+                | "teledungeon"
+                | "teleloc"
+                | "telexyz"
+                | "listplayers"
+                | "ban"
+                | "unban"
+                | "banlist"
+                | "boot"
+                | "grantxp"
+                | "grantluminance"
+                | "acecommands"
+                | "acehelp"
+                | "myiid"
+                | "barbershop"
+                | "whoami"
+                | "pk"
+                | "pktimer"
+                | "myloc"
+                | "gps"
+                | "dist"
+                | "fellow-dist"
+                | "targetloc"
+                | "getenchantments"
+                | "heal"
+                | "accountcreate"
+                | "accountget"
+                | "set-accountaccess"
+                | "set-accountpassword"
+                | "passwd"
+                | "gag"
+                | "ungag"
+                | "gamecast"
+                | "gamecastlocal"
+                | "gamecastemote"
+                | "gamecastlocalemote"
+                | "we"
+                | "castspell"
+                | "mrt"
+                | "run"
+                | "buff"
+                | "fellowbuff"
+                | "removespell"
+                | "addspell"
+                | "addtitle"
+                | "addalltitles"
+                | "regen"
+                | "cancel-shutdown"
+                | "set-shutdown-interval"
+                | "stop-now"
+                | "shutdown"
+                | "world"
+        )
 }
 fn status(spec: &CommandSpec) -> String {
     match command_compatibility(spec) {
@@ -79,6 +80,9 @@ fn status(spec: &CommandSpec) -> String {
             format!("intentionally incompatible: {reason}")
         }
         CommandCompatibility::NativeOwnerRequired => match spec.name {
+            "house-select" => "ACE legacy multihouse migration unavailable".into(),
+            "reportbug" | "myquests" | "config" | "aceversion" => "optional player command".into(),
+            name if player::handles(name) => "native player command".into(),
             "teledist" => "parsed only; live owner route unavailable".into(),
             "save" => "native durable Sanctuary and Save1 through Save9".into(),
             "teletype" => {
@@ -165,7 +169,11 @@ impl GameRuntime {
         if !self.staff.output.is_empty() {
             return Err("staff help output is still pending".into());
         }
-        let query = command.arguments.first().map(|s| s.to_lowercase());
+        let query = command
+            .arguments
+            .first()
+            .map(|s| s.trim_start_matches(['@', '/']).to_lowercase());
+        let specific = command.spec.name == "acehelp" && query.as_deref() != Some("commands");
         let exact_access = query
             .as_deref()
             .and_then(|q| match q {
@@ -177,7 +185,7 @@ impl GameRuntime {
                 "admin" | "5" => Some(5),
                 _ => None,
             })
-            .filter(|level| *level <= principal.account_access as u8);
+            .filter(|level| !specific && *level <= principal.account_access as u8);
         let mut specs: Vec<_> = commands()
             .filter(|spec| {
                 !spec.console_only
@@ -187,6 +195,9 @@ impl GameRuntime {
                     )
             })
             .filter(|spec| {
+                if specific {
+                    return query.as_deref() == Some(spec.name);
+                }
                 exact_access.is_some()
                     || query.as_ref().is_none_or(|query| {
                         query == "commands"
@@ -197,21 +208,22 @@ impl GameRuntime {
             })
             .collect();
         specs.sort_by_key(|s| s.name);
-        let mut lines=vec!["BetterACE command catalog: source metadata is not a parity or execution claim. Status labels below describe the currently wired native routes.".into()];
-        for spec in specs {
-            lines.push(format!(
-                "@{} [{}] - {}",
-                spec.name,
-                status(spec),
-                spec.description
-            ));
-            if command.spec.name == "acehelp"
-                && query.as_deref() == Some(spec.name)
-                && !spec.usage.is_empty()
-            {
-                lines.push(spec.usage.into());
+        let lines = if specific {
+            match (query.as_deref(), specs.first()) {
+                (None, _) => vec!["Note: You may substitute a forward slash (/) for the at symbol (@).\nUse @help for client commands, @acecommands for server commands and @acehelp <command> for details.".into()],
+                (_, Some(spec)) => vec![format!("@{} - {}\nUsage: @{} {}\n{}", spec.name, spec.description, spec.name, spec.usage, status(spec))],
+                (_, None) => vec!["Unknown command. Use @acecommands to list available commands.".into()],
             }
-        }
+        } else {
+            let mut lines =
+                vec!["BetterACE command catalog. Use @acehelp <command> for details.".into()];
+            lines.extend(
+                specs.into_iter().map(|spec| {
+                    format!("@{} [{}] - {}", spec.name, status(spec), spec.description)
+                }),
+            );
+            lines
+        };
         let replica = self
             .players
             .replication(context.actor)
@@ -222,25 +234,16 @@ impl GameRuntime {
         {
             return Err("staff help binding mismatch".into());
         }
-        let event = StaffEvent::Inspection {
+        self.player_text(
             context,
-            target: context.actor,
             lines,
-        };
-        let batch = bace_replication::project_staff_text(
-            replica.binding,
-            &event,
             bace_replication::BatchLimits {
-                max_messages: 1024,
+                max_messages: 64,
                 max_bytes: self.limits.message_bytes,
                 max_message_bytes: self.limits.message_bytes,
                 max_string_bytes: 8192,
             },
-        )
-        .map_err(|e| format!("staff help bounds: {e:?}"))?;
-        self.staff.output.push_back(
-            crate::game_messages::session_batch_command(key, batch).map_err(|e| e.to_string())?,
-        );
+        )?;
         Ok(true)
     }
 }

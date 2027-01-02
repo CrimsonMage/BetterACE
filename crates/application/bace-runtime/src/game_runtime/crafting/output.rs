@@ -10,6 +10,9 @@ impl GameRuntime {
         let Some(p) = self.crafting.pending.as_ref() else {
             return Ok(());
         };
+        if p.salvage.is_some() {
+            return self.project_salvage_output();
+        }
         let key = p.key;
         let binding = p.binding;
         if let Some((style, command)) = p.motion {
@@ -566,7 +569,7 @@ impl GameRuntime {
         Ok(())
     }
 }
-fn objects(max: usize) -> ObjectCodecLimits {
+pub(super) fn objects(max: usize) -> ObjectCodecLimits {
     ObjectCodecLimits {
         max_message_bytes: max,
         max_model_entries: 255,
@@ -576,7 +579,7 @@ fn objects(max: usize) -> ObjectCodecLimits {
         max_string_bytes: 1024,
     }
 }
-fn limits(max: usize) -> BatchLimits {
+pub(super) fn limits(max: usize) -> BatchLimits {
     BatchLimits {
         max_messages: 4096,
         max_bytes: 64 * 1024 * 1024,

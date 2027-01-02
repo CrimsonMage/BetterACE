@@ -116,3 +116,57 @@ fn online(kernel: &mut Kernel, node: &AllegianceNode) {
 }
 
 mod rewards;
+
+#[test]
+fn chat_boot_reason_is_private_and_requires_the_matching_commit() {
+    use bace_gameplay_api::social::AllegianceRequest;
+    let mut k = Kernel::new(bace_world::World::default(), 16).unwrap();
+    let vassal = node(1, "Traveling Vassal");
+    let patron = node(2, "Local Patron");
+    for n in [&vassal, &patron] {
+        online(&mut k, n);
+    }
+    let patch = k
+        .allegiances
+        .registry
+        .propose_swear(vassal, patron, 10, 100)
+        .unwrap();
+    k.allegiances.registry.adopt(patch).unwrap();
+    let boot = |reason: &str| AllegianceRequest::ChatBoot {
+        name: "traveling vassal".into(),
+        reason: reason.into(),
+    };
+    assert!(
+        k.apply_allegiance(EntityId(1), boot("unauthorized"))
+            .is_err()
+    );
+    assert!(
+        k.apply_allegiance(EntityId(2), boot(&"a".repeat(4096)))
+            .is_err()
+    );
+    assert!(k.take_allegiance_proposal().is_none());
+    k.apply_allegiance(EntityId(2), boot("old reason")).unwrap();
+    let rejected = k.take_allegiance_proposal().unwrap();
+    k.reject_allegiance_proposal(&rejected).unwrap();
+    assert!(k.take_social_event().is_none());
+    assert!(k.allegiances.chat_boot.is_none());
+    k.apply_allegiance(EntityId(2), boot("spamming")).unwrap();
+    let ticket = k.take_allegiance_proposal().unwrap();
+    assert!(k.confirm_allegiance_committed(&rejected).is_err());
+    assert!(k.take_social_event().is_none());
+    k.confirm_allegiance_committed(&ticket).unwrap();
+    assert!(matches!(
+        k.take_social_event(),
+        Some(SocialEvent::Allegiance {
+            recipient: EntityId(2),
+            ..
+        })
+    ));
+    assert!(matches!(k.take_social_event(), Some(SocialEvent::System{
+        recipient: EntityId(2), text, chat_type:0
+    }) if text == "Traveling Vassal has been booted from allegiance chat."));
+    assert!(matches!(k.take_social_event(), Some(SocialEvent::System{
+        recipient: EntityId(1), text, chat_type:0
+    }) if text == "You have been booted from Allegiance chat (spamming)"));
+    assert!(k.take_social_event().is_none());
+}

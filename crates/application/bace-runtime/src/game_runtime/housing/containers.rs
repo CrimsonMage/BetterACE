@@ -152,8 +152,13 @@ pub(super) fn render(
     chargen: Option<&bace_dat::CharGen>,
     max: usize,
 ) -> Result<bace_replication::SessionBatch, String> {
-    let Mode::Container(id, close_only) = work.mode else {
+    let Mode::Container(id, close_only, _) = work.mode else {
         return Err("unexpected housing panel".into());
+    };
+    let denial = if !close_only && work.container_open.is_none() {
+        denied_use(work)
+    } else {
+        None
     };
     ContainerOutput {
         activation_talk: None,
@@ -163,7 +168,54 @@ pub(super) fn render(
         open: work.container_open,
         panel: work.prepared.as_ref().and_then(|p| p.contents.as_ref()),
     }
-    .render(events, props, items, chargen, max)
+    .render_response(events, props, items, chargen, max, denial.as_ref())
+}
+
+enum Denial<'a> {
+    Error(bace_wire::WeenieError),
+    Named(bace_wire::WeenieErrorWithString, &'a str),
+    Storage(String),
+}
+
+// ACE Hook.CheckUseRequirements, Hooker.CheckUseRequirements and
+// Storage.CheckUseRequirements. Never return item detail on a stale view,
+// unknown object, rejected sequence or failed range check.
+fn denied_use(work: &Pending) -> Option<Denial<'_>> {
+    use bace_gameplay_api::HousingRejection;
+    use bace_wire::{WeenieError as Error, WeenieErrorWithString as Named};
+    match work.rejection? {
+        HousingRejection::Olthoi => {
+            return Some(Denial::Error(Error::OlthoiCannotInteractWithThat));
+        }
+        HousingRejection::AccessDenied => {}
+        _ => return None,
+    }
+    let name = work.container_name.as_deref()?;
+    let prepared = work.prepared.as_ref()?;
+    let mounted = match &prepared.entry.interaction {
+        HousingInteraction::HiddenHook { source, .. } => source.weenie_type,
+        HousingInteraction::Container(container, _) => {
+            if container.kind == HouseContainerKind::Storage {
+                return Some(Denial::Storage(format!(
+                    "You do not have permission to access {name}"
+                )));
+            }
+            let Some(child) = prepared.contents.as_ref()?.children.first() else {
+                return Some(Denial::Error(Error::HookItemNotUsableCannotOpen));
+            };
+            child.item.entity.state.weenie_type
+        }
+        _ => return None,
+    };
+    if mounted == 64 {
+        return Some(Denial::Error(Error::YouAreNotPermittedToUseThatHook));
+    }
+    let code = if prepared.entry.registration.owner_account == Some(work.binding.account.0) {
+        Named::ItemUnusableOnHookCanOpen
+    } else {
+        Named::ItemUnusableOnHookCannotOpen
+    };
+    Some(Denial::Named(code, name))
 }
 
 pub(in crate::game_runtime) struct ContainerOutput<'a> {
@@ -183,6 +235,18 @@ impl ContainerOutput<'_> {
         items: &mut BTreeMap<EntityId, Sequences>,
         chargen: Option<&bace_dat::CharGen>,
         max: usize,
+    ) -> Result<bace_replication::SessionBatch, String> {
+        self.render_response(events, props, items, chargen, max, None)
+    }
+
+    fn render_response(
+        self,
+        events: &mut bace_replication::EventSequencer,
+        props: &mut Sequences,
+        items: &mut BTreeMap<EntityId, Sequences>,
+        chargen: Option<&bace_dat::CharGen>,
+        max: usize,
+        denial: Option<&Denial<'_>>,
     ) -> Result<bace_replication::SessionBatch, String> {
         let Self {
             activation_talk,
@@ -260,10 +324,22 @@ impl ContainerOutput<'_> {
             None if close_only => steps.push(P::Event(InventoryEvent::CloseContainer {
                 container_id: id.0,
             })),
-            None => steps.push(P::System {
-                text: "You do not have permission to access this container, or it is unavailable.",
-                chat_type: 0,
-            }),
+            None => match denial {
+                Some(Denial::Storage(text)) => {
+                    steps.push(P::Social(bace_wire::SocialEvent::Transient(text)));
+                    steps.push(P::Effect(bace_wire::CombatEffect::Sound {
+                        object_id: id.0,
+                        sound_id: 0x94, // ACE.Entity/Enum/Sound.OpenFailDueToLock
+                        volume: 1.,
+                    }));
+                }
+                Some(Denial::Error(error)) => steps.push(P::Simple(SimpleGameEvent::WeenieError(error.value()))),
+                Some(Denial::Named(code, text)) => steps.push(P::Group(bace_wire::GroupEvent::ErrorWithString {code: code.value(), text})),
+                None => steps.push(P::System {
+                    text: "You do not have permission to access this container, or it is unavailable.",
+                    chat_type: 0,
+                }),
+            },
         }
         if !close_only {
             if open == Some(true)
@@ -302,7 +378,7 @@ impl ContainerOutput<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::game_runtime) mod tests;
 
 #[cfg(test)]
 mod talk_tests;

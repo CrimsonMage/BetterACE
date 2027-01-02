@@ -89,6 +89,7 @@ impl Kernel {
         correlation: u64,
         mut p: crate::PreparedEquipmentRequest,
         ground: bool,
+        expiry: Option<(u64, bace_inventory::lifespan::Lifespan, u64)>,
     ) -> Result<InventoryDecision, E> {
         let actor = p.request.context.actor;
         if self.inventory_commands.pending.len() >= self.inventory_commands.capacity
@@ -295,9 +296,16 @@ impl Kernel {
         p.request.authority.source_view = None;
         p.request.authority.destination_view = None;
         p.request.authority.actor = actor;
-        self.authorize_inventory(p.request.context, p.request.authority)?;
+        if let Some(proof) = expiry {
+            self.authorize_expired_dequip(&p.request, proof)?;
+        } else {
+            self.authorize_inventory(p.request.context, p.request.authority)?;
+        }
         let split = p.request.split.take();
         let operation = self.stage_inventory(actor, |inventory| {
+            if let Some((revision, ..)) = expiry {
+                return inventory.expire_equipment(actor, item, revision);
+            }
             inventory.apply_equipment(p.request.request, p.request.authority, split, ground)
         })?;
         let binding = CharacterBinding {
@@ -337,7 +345,7 @@ impl Kernel {
                                 )
                             }) != matches!(
                                 c.after.place,
-                                ItemPlace::Contained { equipped: 0, .. }
+                                ItemPlace::Removed | ItemPlace::Contained { equipped: 0, .. }
                             ))
                 });
             value.equipment = Some(std::sync::Arc::new(effects));

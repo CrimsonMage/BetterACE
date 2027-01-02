@@ -218,3 +218,62 @@ async fn entered_ping_request_receives_exactly_one_ping_response() {
     assert_eq!(sequences[1], sequences[0].wrapping_add(1));
     assert_eq!(fixture.runtime.progression_failure(key), None);
 }
+
+#[test]
+fn creation_seconds_use_utc_calendar_and_twelve_hour_time() {
+    assert_eq!(
+        birth_message(0).unwrap(),
+        "You were born on 1/1/1970 12:00:00 AM."
+    );
+    assert_eq!(
+        birth_message(951_825_600).unwrap(),
+        "You were born on 2/29/2000 12:00:00 PM."
+    );
+    assert_eq!(
+        birth_message(86_399).unwrap(),
+        "You were born on 1/1/1970 11:59:59 PM."
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
+async fn entered_age_and_birth_ignore_untrusted_target() {
+    use bace_wire::opcode::{GameActionType as A, GameEventType as E};
+    let mut f = Box::pin(entered::fixture()).await;
+    let start = f.client.messages.len();
+    let target = 0x5000beef_u32.to_le_bytes();
+    for (sequence, action, payload) in [
+        (1, A::QueryAge, &target[..2]),
+        (2, A::QueryBirth, &target[..2]),
+        (3, A::QueryAge, &target[..]),
+        (4, A::QueryBirth, &target[..]),
+    ] {
+        let request = bace_wire::GameActionEnvelope {
+            sequence,
+            action,
+            payload,
+        }
+        .encode(1024)
+        .unwrap();
+        f.client
+            .send_message_on_queue(&f.runtime, f.key, 3, &request);
+    }
+    let actor = f.binding.actor.0;
+    let prefix = b"You were born on ";
+    poll_until(&mut f.runtime, &mut f.client, |_, client| {
+        let messages = &client.messages[start..];
+        messages
+            .iter()
+            .any(|m| m.queue == 9 && m.bytes.windows(prefix.len()).any(|w| w == prefix))
+            && messages.iter().any(|m| {
+                m.queue == 9
+                    && bace_wire::GameEventEnvelope::decode(&m.bytes, 1024).is_ok_and(|e| {
+                        e.object_id == actor
+                            && e.event == E::QueryAgeResponse
+                            && e.payload.starts_with(&[0; 4])
+                    })
+            })
+    })
+    .await;
+    f.shutdown().await;
+}

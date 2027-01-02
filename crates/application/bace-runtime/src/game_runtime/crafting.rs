@@ -3,6 +3,7 @@
 mod catalog;
 mod inputs;
 mod output;
+mod salvage;
 use super::*;
 use crate::crafting_service::{CraftingCompletion, CraftingService, CraftingWork};
 use bace_gameplay_api::{ActionContext, CharacterBinding};
@@ -26,6 +27,7 @@ enum Phase {
     Capturing(u64),
     Captured(Arc<bace_simulation::PlayerReadSnapshot>, u64),
     Preparing,
+    SalvageEmpty(Box<bace_crafting::SalvageProposal>),
     Ready(Box<CraftingCommand>),
     Submitted,
     Saving,
@@ -51,6 +53,7 @@ struct Pending {
     ticket: Option<CraftingTicket>,
     assets: Option<Arc<ColdAssets>>,
     completion: Option<CraftingCompletion>,
+    salvage: Option<Box<salvage::State>>,
 }
 struct ColdAssets {
     products: Vec<bace_storage_codec::EntitySaveV1>,
@@ -69,7 +72,7 @@ pub(super) struct CraftingRuntime {
     pub(super) service: CraftingService,
     pending: Option<Pending>,
     quotes: BTreeMap<SessionKey, Quote>,
-    // Reserved by SQLite, never sent to a client or committed to an item.
+    // Reserved by the player store, never sent to a client or committed to an item.
     // One cold job at a time. No synchronization with the simulation owner.
     unused_ids: std::collections::BTreeSet<u32>,
     catalog: Option<Arc<catalog::Catalog>>,
@@ -108,10 +111,14 @@ impl CraftingRuntime {
             None if p.pending_operation.is_none() && p.ticket.is_none() => &[],
             _ => return,
         };
-        if let Some(assets) = p.assets {
+        let products = p
+            .assets
+            .as_ref()
+            .map(|a| &a.products)
+            .or_else(|| p.salvage.as_ref()?.assets.as_ref().map(|a| &a.products));
+        if let Some(products) = products {
             self.unused_ids.extend(
-                assets
-                    .products
+                products
                     .iter()
                     .map(|s| s.object_id)
                     .filter(|id| !used.iter().any(|v| v.object_id == *id)),
@@ -139,6 +146,17 @@ impl CraftingRuntime {
                 command,
             }) if actor == p.binding.actor && p.motion.is_none() => {
                 p.motion = Some((style, command));
+            }
+            Ok(CraftingResult::SalvageEmpty(result))
+                if p.salvage.is_some()
+                    && result.actor == p.binding.actor.0
+                    && result.operation_id == p.operation
+                    && result.tool.id == p.source
+                    && result.consumed.is_empty()
+                    && result.bags.is_empty()
+                    && result.results.is_empty() =>
+            {
+                p.phase = Phase::SalvageEmpty(result);
             }
             Ok(CraftingResult::Quoted(chance)) => p.phase = Phase::Quoted(chance),
             Ok(CraftingResult::Pending(op))
@@ -255,15 +273,25 @@ impl GameRuntime {
             &message.bytes,
             self.limits.message_bytes,
         ) {
-            Ok(v) => v,
+            Ok(v) => Ok(v.request),
             Err(bace_session::DispatchError::UnsupportedAction(_)) => {
                 return Ok(CraftingIngress::Unsupported);
             }
+            // A malformed list is a permanent rejection. Retaining it at
+            // ingress would block every subsequent action from this session.
+            Err(e)
+                if bace_wire::GameActionEnvelope::decode(
+                    &message.bytes,
+                    self.limits.message_bytes,
+                )
+                .is_ok_and(|action| {
+                    action.action == bace_wire::opcode::GameActionType::CreateTinkeringTool
+                }) =>
+            {
+                Err(format!("invalid salvage input: {e:?}"))
+            }
             Err(e) => return Err(format!("crafting input: {e:?}")),
         };
-        if matches!(decoded.request, bace_wire::CraftingAction::Salvage { .. }) {
-            return Ok(CraftingIngress::Unsupported);
-        }
         if self.crafting.pending.is_some()
             || self.crafting.cold.is_some()
             || self.crafting.service.requires_drain()
@@ -278,22 +306,37 @@ impl GameRuntime {
         if binding.account != session.account.id || binding.session.0 != key.generation {
             return Err("crafting authenticated binding mismatch".into());
         }
-        let (source, target, operation, confirm, phase, native) = match decoded.request {
-            bace_wire::CraftingAction::UseWithTarget {
+        let mut salvage = None;
+        let (source, target, operation, confirm, phase, native) = match decoded {
+            Err(error) => {
+                salvage = Some(Box::new(salvage::State::new(Vec::new())));
+                (0, 0, [0; 16], false, Phase::Failed(error), None)
+            }
+            Ok(bace_wire::CraftingAction::Salvage { tool_id, items }) => {
+                let mut operation = [0; 16];
+                OsRng
+                    .try_fill_bytes(&mut operation)
+                    .map_err(|e| e.to_string())?;
+                let state = salvage::State::new(items);
+                let phase = state.validate_request(tool_id, binding.actor.0);
+                salvage = Some(Box::new(state));
+                (tool_id, 0, operation, false, phase, None)
+            }
+            Ok(bace_wire::CraftingAction::UseWithTarget {
                 source_id,
                 target_id,
-            } => {
+            }) => {
                 let mut operation = [0; 16];
                 OsRng
                     .try_fill_bytes(&mut operation)
                     .map_err(|e| e.to_string())?;
                 (source_id, target_id, operation, false, Phase::Capture, None)
             }
-            bace_wire::CraftingAction::Confirmation {
+            Ok(bace_wire::CraftingAction::Confirmation {
                 context: token,
                 accepted,
                 ..
-            } => {
+            }) => {
                 let Some(q) = self.crafting.quotes.get(&key).filter(|q| q.token == token) else {
                     self.crafting
                         .failures
@@ -316,18 +359,22 @@ impl GameRuntime {
                     Some(q.native.clone()),
                 )
             }
-            _ => return Ok(CraftingIngress::Unsupported),
         };
-        if !confirm && self.crafting.quotes.len() >= 64 && !self.crafting.quotes.contains_key(&key)
+        if salvage.is_none()
+            && !confirm
+            && self.crafting.quotes.len() >= 64
+            && !self.crafting.quotes.contains_key(&key)
         {
             return Ok(CraftingIngress::Blocked);
         }
-        if source == 0 || target == 0 || source == target {
+        if salvage.is_none() && (source == 0 || target == 0 || source == target) {
             return Err("invalid crafting identities".into());
         }
         // Move the quote reservation to this operation. Expiry can no
         // longer recycle it during animation or while waiting for storage.
-        let assets = if confirm {
+        let assets = if matches!(phase, Phase::Failed(_)) {
+            None
+        } else if confirm {
             self.crafting.quotes.remove(&key).map(|q| q.assets)
         } else {
             self.crafting.release_quote(key);
@@ -351,6 +398,7 @@ impl GameRuntime {
             ticket: None,
             assets,
             completion: None,
+            salvage,
         });
         Ok(CraftingIngress::Accepted)
     }
@@ -384,7 +432,19 @@ impl GameRuntime {
                 self.crafting.unexpected_ticket = Some(ticket);
                 return Err("unrelated crafting proposal".into());
             };
-            let matches = matches!(&ticket.decision,bace_simulation::CraftingDecision::Tinker(t) if t.operation_id==p.operation&&t.actor==p.binding.actor.0);
+            let matches = match &ticket.decision {
+                bace_simulation::CraftingDecision::Tinker(t) => {
+                    p.salvage.is_none()
+                        && t.operation_id == p.operation
+                        && t.actor == p.binding.actor.0
+                }
+                bace_simulation::CraftingDecision::Salvage(s) => {
+                    p.salvage.is_some()
+                        && s.operation_id == p.operation
+                        && s.actor == p.binding.actor.0
+                        && s.tool.id == p.source
+                }
+            };
             if !matches
                 || p.ticket.is_some()
                 || p.pending_operation.is_some_and(|op| op != ticket.operation)
@@ -417,6 +477,7 @@ impl GameRuntime {
                 }
             }
         }
+        self.poll_salvage();
         let token = self.token()?;
         if let Some(p) = self.crafting.pending.as_mut() {
             match &mut p.phase {
@@ -434,7 +495,7 @@ impl GameRuntime {
                         }
                     }
                 }
-                Phase::Captured(snapshot, unix) => {
+                Phase::Captured(snapshot, unix) if p.salvage.is_none() => {
                     let baseline = self
                         .online_saves
                         .baseline(p.binding.actor.0)
@@ -602,6 +663,12 @@ impl GameRuntime {
                                             })
                                             .unwrap_or_default()
                                     }
+                                    bace_simulation::CraftingDecision::Salvage(_) => p
+                                        .salvage
+                                        .as_ref()
+                                        .and_then(|s| s.assets.as_ref())
+                                        .map(|a| a.products.clone())
+                                        .unwrap_or_default(),
                                     _ => vec![],
                                 },
                                 ticket,

@@ -419,7 +419,7 @@ fn clone_identity(source: &bace_content::WeenieV1) -> bace_content::WeenieV1 {
     value
         .properties
         .ints
-        .retain(|entry| ![5, 10, 12, 19, 53].contains(&entry.id));
+        .retain(|entry| ![5, 10, 12, 19, 53, 98, 268].contains(&entry.id));
     value
 }
 

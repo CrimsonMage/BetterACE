@@ -28,8 +28,7 @@ fn context(sequence: u32) -> ActionContext {
         sequence,
     }
 }
-#[test]
-fn permissions_and_offline_due_effects_wait_for_exact_committed_receipts() {
+fn registered_kernel() -> bace_simulation::Kernel {
     let mut kernel = bace_simulation::synthetic_scenario(1, 0).unwrap();
     let ranks = bace_character::RankTable::new(&[0, 10]).unwrap();
     let character = bace_character::CharacterProgression::new(
@@ -54,27 +53,15 @@ fn permissions_and_offline_due_effects_wait_for_exact_committed_receipts() {
             character,
         )
         .unwrap();
-    let player = EntityId(1);
     kernel
-        .register_social_presence(presence(player.0), Default::default())
-        .unwrap();
-    kernel
-        .register_chat_eligibility(player, Default::default())
-        .unwrap();
-    kernel
-        .register_player_death_state(
-            player,
-            bace_simulation::PlayerDeathState {
-                protection_elapsed: Some(50.),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+}
+
+fn register_home(kernel: &mut bace_simulation::Kernel, owner: EntityId) -> HousingState {
     let house = EntityId(100);
     let state = HousingState {
         house,
         revision: 1,
-        owner: Some(EntityId(1)),
+        owner: Some(owner),
         allegiance_monarch: None,
         generation: 1,
         purchased_at: 1,
@@ -92,7 +79,6 @@ fn permissions_and_offline_due_effects_wait_for_exact_committed_receipts() {
             paid: 0,
         }],
     };
-    let view = state.open_view(EntityId(1), true).unwrap();
     kernel
         .register_housing(HousingRegistration {
             slumlord: EntityId(101),
@@ -106,9 +92,34 @@ fn permissions_and_offline_due_effects_wait_for_exact_committed_receipts() {
                 apartment: false,
                 buy: vec![],
             },
-            owner_account: Some(1),
+            owner_account: Some(u64::from(owner.0)),
         })
         .unwrap();
+    state
+}
+
+#[test]
+fn permissions_and_offline_due_effects_wait_for_exact_committed_receipts() {
+    let mut kernel = registered_kernel();
+    let player = EntityId(1);
+    kernel
+        .register_social_presence(presence(player.0), Default::default())
+        .unwrap();
+    kernel
+        .register_chat_eligibility(player, Default::default())
+        .unwrap();
+    kernel
+        .register_player_death_state(
+            player,
+            bace_simulation::PlayerDeathState {
+                protection_elapsed: Some(50.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let state = register_home(&mut kernel, player);
+    let house = state.house;
+    let view = state.open_view(player, true).unwrap();
     let operation = kernel
         .propose_housing(context(1), HousingRequest::SetOpen(true), actor(), &[], 1)
         .unwrap();
@@ -231,4 +242,120 @@ fn offline_eviction_requires_a_bounded_generation_and_a_correlated_receipt() {
     assert_eq!(outcome.correlation, 91);
     assert!(matches!(outcome.result, Ok(HousingDecision::Finished)));
     assert!(kernel.pop_housing_outcome().is_none());
+}
+
+fn officer_kernel(level: u32, owner: EntityId) -> bace_simulation::Kernel {
+    let mut kernel = registered_kernel();
+    kernel
+        .register_character_ui(
+            CharacterBinding {
+                session: SessionId(1),
+                account: AccountId(1),
+                actor: EntityId(1),
+            },
+            bace_simulation::OwnedUiState {
+                state: Default::default(),
+                entered: true,
+                known_spells: vec![],
+                component_templates: vec![],
+            },
+        )
+        .unwrap();
+    let monarch = bace_allegiance::AllegianceNode {
+        character: EntityId(2),
+        account: AccountId(2),
+        name: "Regent".into(),
+        gender: 1,
+        heritage: 1,
+        patron: None,
+        monarch: EntityId(2),
+        vassals: vec![EntityId(1)],
+        rank: 1,
+        followers: 1,
+        level: 1,
+        leadership: 7,
+        loyalty: 8,
+        sworn_at: 0,
+        online_seconds: 1,
+        may_pass_up: false,
+        received_total: 0,
+        tithed_total: 0,
+        unclaimed: 0,
+    };
+    let officer = bace_allegiance::AllegianceNode {
+        character: EntityId(1),
+        account: AccountId(1),
+        name: "Officer".into(),
+        patron: Some(EntityId(2)),
+        vassals: vec![],
+        followers: 0,
+        may_pass_up: true,
+        ..monarch.clone()
+    };
+    let mut group = bace_allegiance::AllegianceMetadata::new(EntityId(2), 0x8000_0001);
+    group.officers.insert(EntityId(1), level);
+    kernel
+        .register_allegiances(
+            bace_allegiance::AllegianceRegistry::restore(vec![monarch, officer], vec![group], 0, 8)
+                .unwrap(),
+            0.,
+        )
+        .unwrap();
+    register_home(&mut kernel, owner);
+    kernel
+}
+
+#[test]
+fn only_live_castellan_can_change_monarch_storage_and_only_after_receipt() {
+    use bace_gameplay_api::HousingRejection;
+    // ACE Player_House.HandleActionDoAllegianceHouseAction requires Castellan (3).
+    let house = EntityId(100);
+    let storage = |enabled| HousingRequest::AllegianceHouse {
+        house,
+        storage: true,
+        enabled,
+    };
+    for (level, owner) in [(2, 2), (3, 3)] {
+        let mut kernel = officer_kernel(level, EntityId(owner));
+        assert_eq!(
+            kernel.propose_housing(context(1), storage(true), actor(), &[], 1),
+            Err(HousingRejection::NotOwner),
+        );
+        assert!(kernel.take_housing_proposal().is_none());
+    }
+    let mut kernel = officer_kernel(3, EntityId(2));
+    let mut stale = context(1);
+    stale.session = SessionId(9);
+    assert_eq!(
+        kernel.propose_housing(stale, storage(true), actor(), &[], 1),
+        Err(HousingRejection::NotBound),
+    );
+    assert!(
+        kernel
+            .propose_housing(context(2), HousingRequest::SetOpen(true), actor(), &[], 1)
+            .is_err()
+    );
+    for (sequence, enabled) in [(3, true), (4, false)] {
+        let before = kernel.housing_state(house).unwrap().clone();
+        let operation = kernel
+            .propose_housing(context(sequence), storage(enabled), actor(), &[], 1)
+            .unwrap();
+        let ticket = kernel.take_housing_proposal().unwrap();
+        assert_eq!(kernel.housing_state(house), Some(&before));
+        kernel
+            .confirm_housing_committed(HousingReceipt {
+                operation,
+                house,
+                revision: ticket.proposal.after.revision,
+                generation: ticket.proposal.after.generation,
+                owner: Some(EntityId(2)),
+            })
+            .unwrap();
+        let state = kernel.housing_state(house).unwrap();
+        assert_eq!(state.allegiance_monarch, Some(EntityId(2)));
+        assert_eq!(state.guests.len(), 1);
+        assert_eq!(state.guests[0].player, EntityId(2));
+        assert_eq!(state.guests[0].storage, enabled);
+        assert!(!state.open);
+    }
 }

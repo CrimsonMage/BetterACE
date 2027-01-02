@@ -1,5 +1,7 @@
 # BetterACE staff command audit
 
+See [player commands and aliases](player-commands.md) for the Player access level.
+
 The [ACE pin](https://github.com/ACEmulator/ACE/tree/47edade3bd3f6044b676d4eb877c4965c7eda62b/Source/ACE.Server/Command) has **299 attributes and 296 unique names** at Sentinel through Admin. The rows count each spelling once at its minimum access. Both availability and evidence refer to entered game sessions. A separately authenticated host console does not grant a character game rights.
 
 | Minimum access | Attributes | Names | UDP | Owner | Untested | Unsupported |

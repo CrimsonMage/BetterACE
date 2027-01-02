@@ -275,6 +275,71 @@ fn text_request(seq: u32, op: A, id: u32, text: &str) -> Vec<u8> {
 
 #[tokio::test]
 #[ignore = "requires approved DATs and accepted full native pack"]
+async fn bound_book_rejects_direct_pages_and_writes() {
+    use bace_storage_codec::{PackKey, PackLookup, PackRecord};
+    let path = std::path::PathBuf::from(std::env::var_os("BACE_WORLD_MANIFEST").unwrap());
+    let generation = bace_storage_codec::load_manifest(&path, Default::default())
+        .unwrap()
+        .open(path.parent().unwrap(), Default::default())
+        .unwrap();
+    let key = PackKey {
+        namespace: 1,
+        id: 364,
+    };
+    let PackLookup::Record(row) = generation.lookup(key).unwrap() else {
+        panic!("missing blank book");
+    };
+    let mut book = bace_content_tools::decode(row.bytes()).unwrap();
+    crate::game_inventory::set(&mut book.properties.instance_ids, 31, 0x5abc_ffe9);
+    book.properties.book_pages.push(bace_content::BookPage {
+        author_id: 0x5abc_ffe9,
+        author_name: Some("Fixture".into()),
+        page_text: Some("Private book page".into()),
+        ..Default::default()
+    });
+    let overlay = PackRecord {
+        key,
+        schema: 1,
+        value: Some(bace_content_tools::compile_template(&book).unwrap()),
+    };
+    drop(generation);
+    let mut f = Box::pin(fixture_with_trade_funds(vec![overlay], 0, 364)).await;
+    let item = f
+        .runtime
+        .online_saves
+        .inventory_baselines(f.binding.actor.0)
+        .into_iter()
+        .find(|i| i.entity.state.weenie_id == 364)
+        .unwrap()
+        .entity
+        .object_id;
+    let store = f.runtime.bootstrap.store.clone();
+    let before = store.load(item).await.unwrap().unwrap();
+    let start = f.client.messages.len();
+    for bytes in [
+        action(1, A::BookData, &[item]),
+        action(2, A::BookPageData, &[item, 0]),
+        action(3, A::BookAddPage, &[item]),
+        text_request(4, A::SetInscription, item, "Tampered"),
+    ] {
+        f.client.send_message_on_queue(&f.runtime, f.key, 3, &bytes);
+    }
+    // A Use on the same ordered queue confirms processing reached this point.
+    let denial = request(&mut f, &action(5, A::Use, &[item]), E::UseDone).await;
+    assert_eq!(denial, 0x4beu32.to_le_bytes());
+    for response in [
+        E::BookDataResponse,
+        E::BookPageDataResponse,
+        E::BookAddPageResponse,
+    ] {
+        assert!(event(&f.client, start, response).is_none());
+    }
+    assert_eq!(store.load(item).await.unwrap().unwrap().bytes, before.bytes);
+    f.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires approved DATs and accepted full native pack"]
 async fn native_blank_book_and_inscription() {
     let mut f = Box::pin(fixture_with_trade_funds(vec![], 0, 364)).await;
     let actor = f.binding.actor.0;

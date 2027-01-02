@@ -408,6 +408,7 @@ impl Magic {
 
 pub(super) fn event_actor(event: &MagicEvent) -> EntityId {
     match event {
+        MagicEvent::CastEfficiency { context, .. } => context.actor,
         MagicEvent::EnchantmentExpired { actor, .. }
         | MagicEvent::Motion { actor, .. }
         | MagicEvent::Turning { actor, .. }

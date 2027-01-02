@@ -6,6 +6,29 @@ use crate::staff_game_dispatch::{
 use bace_admin::StaffTarget;
 use bace_auth::{CharacterPrivileges, StaffPrincipal};
 impl GameRuntime {
+    pub(in crate::game_runtime) fn start_player_forget(
+        &mut self,
+        key: SessionKey,
+        context: ActionContext,
+        spell: u16,
+    ) -> Result<crate::game_runtime::magic::MagicIngress, String> {
+        use crate::game_runtime::magic::MagicIngress;
+        if self.staff.has_pending() {
+            return Ok(MagicIngress::Blocked);
+        }
+        let token = self.token()?;
+        self.staff.pending = Some(Pending {
+            key,
+            context,
+            token,
+            phase: Phase::Command(Box::new(StaffCommand {
+                token,
+                action: bace_gameplay_api::staff::StaffAction::ForgetSpell { context, spell },
+            })),
+        });
+        self.staff.failure = None;
+        Ok(MagicIngress::Accepted)
+    }
     pub(in crate::game_runtime) fn handle_staff_dispatch(
         &mut self,
         key: SessionKey,
@@ -103,7 +126,7 @@ impl GameRuntime {
         Ok(SocialIngress::Accepted)
     }
     pub(super) fn prepare_staff_captured(
-        &self,
+        &mut self,
         pending: &Pending,
         request: &StaffRequest,
         snapshot: &bace_simulation::PlayerReadSnapshot,
@@ -132,6 +155,10 @@ impl GameRuntime {
         let context = pending.context;
         let token = pending.token;
         let phase = match request {
+            StaffRequest::RefreshOptions => {
+                self.refresh_player_options(pending, snapshot, unix)?;
+                return Ok(None);
+            }
             StaffRequest::Query(kind, target) => {
                 let mana = if *kind == bace_gameplay_api::selection::TargetQueryKind::ItemMana {
                     if let Some(item) = snapshot.items().iter().find(|i| i.id == *target) {
@@ -189,9 +216,24 @@ impl GameRuntime {
                 // GameActionTalk leaves unauthorized requests unanswered. Never
                 // keep an untrusted syntax or permission failure in the shared
                 // retry lane, where it would block every later staff command.
-                let Ok(operation) = prepare_staff_line(line, principal) else {
-                    return Ok(None);
+                let operation = match prepare_staff_line(line, principal) {
+                    Ok(operation) => operation,
+                    Err(bace_admin::CommandError::InvalidParameterCount) => {
+                        // Never include untrusted arguments (including credentials)
+                        // in the usage reply, or disclose elevated command names.
+                        let spec = bace_admin::parse_command(line)
+                            .ok()
+                            .and_then(|parsed| bace_admin::command_catalog::command(&parsed.name))
+                            .filter(|spec| spec.access == bace_auth::AccessLevel::Player);
+                        return Ok(spec.map(|spec| {
+                            Phase::Notice(format!("Usage: @{} {}", spec.name, spec.usage))
+                        }));
+                    }
+                    Err(_) => return Ok(None),
                 };
+                if player::handles(operation.command().spec.name) {
+                    return self.player_command(pending, snapshot, operation.command());
+                }
                 if let Some((teleport, sudo)) = operation.teleport() {
                     return Ok(Some(
                         self.prepare_staff_teleport(pending, snapshot, teleport, sudo),

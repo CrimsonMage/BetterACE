@@ -294,10 +294,12 @@ impl OnlinePlayerSaveService {
                 for id in installed {
                     self.dirty.forget_clean(id).expect("new clean baseline");
                     self.items.remove(&id);
+                    self.lifespans.remove(id);
                 }
                 return Err(error.to_string());
             }
             installed.push(id);
+            self.lifespans.update(&item.saved);
             self.items.insert(id, item);
         }
         Ok(())
@@ -490,6 +492,7 @@ impl OnlinePlayerSaveService {
         }
         for id in retired {
             self.items.remove(&id);
+            self.lifespans.remove(id);
             self.acquisitions.pending.remove(&id);
         }
         for (id, owner) in owners {
@@ -499,6 +502,7 @@ impl OnlinePlayerSaveService {
                     .find(|s| s.object_id == id)
                     .expect("decoded item");
                 let identity = self.items.get(&id).and_then(|item| item.identity);
+                self.lifespans.update(&next.previous);
                 self.items.insert(
                     id,
                     Item {

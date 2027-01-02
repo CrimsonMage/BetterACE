@@ -83,6 +83,50 @@ impl Kernel {
         sudo: bool,
     ) -> Result<(), E> {
         self.authorize_staff(context, 4, sudo)?;
+        self.reserve_book_registry(context, operation)
+    }
+
+    /// GameActionMagicRemoveSpellId and Player.HandleActionMagicRemoveSpellId.
+    /// Authorize the Player operation separately. Only the existing removal
+    /// transaction and registry reservation are shared with staff spell edits.
+    pub(super) fn prepare_player_forget_spell(
+        &mut self,
+        context: ActionContext,
+        operation: u64,
+        spell: u16,
+    ) -> Result<bool, E> {
+        if operation == 0 || spell == 0 {
+            return Err(E::Invalid);
+        }
+        self.authorize_staff(context, 0, false)?;
+        let spell = u32::from(spell);
+        if !self.characters.entered(context.actor) {
+            return Err(E::NotBound);
+        }
+        if !self
+            .characters
+            .knows_spell(context.actor, spell)
+            .ok_or(E::NotBound)?
+        {
+            return Ok(false);
+        }
+        self.reserve_book_registry(context, operation)?;
+        match self
+            .characters
+            .prepare_staff_spell(context, operation, spell, String::new(), false)
+        {
+            Ok(ticket) => {
+                self.staff.push(StaffEvent::SpellProposal(ticket));
+                Ok(true)
+            }
+            Err(error) => {
+                self.release_staff_book(context, operation)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn reserve_book_registry(&mut self, context: ActionContext, operation: u64) -> Result<(), E> {
         let actor = context.actor;
         let now = self.tick as f64 / 30.;
         if self.staff.spell_registries.contains_key(&operation)

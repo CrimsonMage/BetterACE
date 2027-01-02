@@ -9,12 +9,11 @@ use bace_wire::{
     opcode::GameActionType as Op,
 };
 
-mod writing;
-pub(super) use writing::Writing;
+use super::edits::{EditKind, ItemEdit};
 
 #[derive(Clone, Copy)]
-struct Response {
-    item: EntityId,
+pub(super) struct Response {
+    pub(super) item: EntityId,
     change: Option<(BookChange, u32)>,
 }
 fn page(p: &bace_content::BookPage) -> BookEntry<'_> {
@@ -77,7 +76,7 @@ impl GameRuntime {
         ) {
             return Ok(I::Unsupported);
         }
-        let Some((_, binding)) = self.players.entered_bindings().find(|(k, _)| *k == key) else {
+        let Some(binding) = self.players.entered_binding(key) else {
             return Ok(I::Unsupported);
         };
         let used = e.action == Op::Use;
@@ -106,6 +105,11 @@ impl GameRuntime {
             return Ok(if used { I::Unsupported } else { I::Accepted });
         };
         let source = &saved.entity.state;
+        // Direct page and writing requests can arrive without a preceding Use.
+        // Treat restricted items like inaccessible inventory for these opcodes.
+        if !used && self.item_denial(source, binding.actor, 31).is_some() {
+            return Ok(I::Accepted);
+        }
         if !matches!(request, A::SetInscription { .. })
             && (source.weenie_type != 8 || source.properties.book.is_none())
         {
@@ -123,7 +127,7 @@ impl GameRuntime {
             }
             A::BookPageData { page: index, .. } => {
                 if let Some(entry) = source.properties.book_pages.get(index as usize).cloned() {
-                    self.book_batch(
+                    self.private_item_batch(
                         key,
                         &[P::Book(BookEvent::Page {
                             book: item.0,
@@ -147,7 +151,7 @@ impl GameRuntime {
             ),
             A::SetInscription { text, .. } => (None, Edit::Inscribe(text)),
         };
-        if self.inventory.writing.is_some() {
+        if self.inventory.edit.is_some() {
             return Ok(I::Blocked);
         }
         let Some(session) = self.sessions.get(&key) else {
@@ -191,20 +195,37 @@ impl GameRuntime {
                 revision,
             },
         };
-        self.inventory.writing = Some(Box::new(Writing::new(
-            key, binding, response, state, command,
+        self.inventory.edit = Some(Box::new(ItemEdit::new(
+            key,
+            binding,
+            EditKind::Write(response, Box::new(state)),
+            command,
         )));
         Ok(I::Accepted)
     }
-    pub(in crate::game_runtime) fn open_hidden_book(
+    pub(in crate::game_runtime) fn read_book_page(
         &mut self,
         key: SessionKey,
         id: EntityId,
         book: &WeenieV1,
+        index: u32,
     ) -> Result<(), String> {
-        self.read_book(key, id, book, true)
+        if book.weenie_type == 8
+            && book.properties.book_pages.len() <= books::PAGE_LIMIT
+            && let Some(entry) = book.properties.book_pages.get(index as usize)
+        {
+            self.private_item_batch(
+                key,
+                &[P::Book(BookEvent::Page {
+                    book: id.0,
+                    index,
+                    entry: page(entry),
+                })],
+            )?;
+        }
+        Ok(())
     }
-    fn read_book(
+    pub(in crate::game_runtime) fn read_book(
         &mut self,
         key: SessionKey,
         id: EntityId,
@@ -220,16 +241,16 @@ impl GameRuntime {
         if used {
             steps.push(P::Simple(SimpleGameEvent::UseDone(0)))
         }
-        self.book_batch(key, &steps)
+        self.private_item_batch(key, &steps)
     }
-    fn book_result(
+    pub(super) fn book_result(
         &mut self,
         key: SessionKey,
         response: Response,
         success: bool,
     ) -> Result<(), String> {
         match response.change {
-            Some((kind, index)) => self.book_batch(
+            Some((kind, index)) => self.private_item_batch(
                 key,
                 &[P::Book(BookEvent::Changed {
                     book: response.item.0,
@@ -238,7 +259,7 @@ impl GameRuntime {
                     success,
                 })],
             ),
-            None if !success => self.book_batch(
+            None if !success => self.private_item_batch(
                 key,
                 &[P::System {
                     text: "Target item cannot be inscribed.",
@@ -250,9 +271,13 @@ impl GameRuntime {
             None => Ok(()),
         }
     }
-    fn book_batch(&mut self, key: SessionKey, steps: &[P<'_>]) -> Result<(), String> {
+    pub(super) fn private_item_batch(
+        &mut self,
+        key: SessionKey,
+        steps: &[P<'_>],
+    ) -> Result<(), String> {
         if self.network_output.len() >= self.limits.messages {
-            return Err("book output capacity".into());
+            return Err("private item output capacity".into());
         }
         let Some((_, binding)) = self.players.entered_bindings().find(|(k, _)| *k == key) else {
             return Ok(());
@@ -260,9 +285,9 @@ impl GameRuntime {
         let replica = self
             .players
             .replication(binding.actor)
-            .ok_or("missing writing replica")?;
+            .ok_or("missing item replica")?;
         if replica.key != key || replica.binding != binding {
-            return Err("book replica mismatch".into());
+            return Err("item replica mismatch".into());
         }
         let max = self.limits.message_bytes;
         let batch = replica
@@ -274,7 +299,7 @@ impl GameRuntime {
                 output::object_limits(max),
                 output::batch_limits(max),
             )
-            .map_err(|e| format!("book projection: {e:?}"))?;
+            .map_err(|e| format!("private item projection: {e:?}"))?;
         self.network_output
             .push_back(NetworkCommand::SendOrderedBatch {
                 key,

@@ -31,6 +31,9 @@ impl WieldValues for Values {
     }
 }
 impl ActivationValues for Values {
+    fn actor_id(&self) -> u32 {
+        0x50000003
+    }
     fn heritage(&self) -> u32 {
         self.heritage
     }
@@ -58,6 +61,7 @@ fn result(value: Result<(), F>) -> String {
             F::OlthoiLifestone => format!("error:{}", 0x588),
             F::OlthoiVendor => format!("error:{}", 0x589),
             F::OlthoiCreature => format!("error:{}:target", 0x58a),
+            F::NotOwner => "error:1214".into(),
             F::MissingValue => "missing".into(),
         },
     }
@@ -187,4 +191,22 @@ fn malformed_missing_stats_fail_closed_and_messages_remain_typed() {
         })
     );
     assert_eq!(F::OlthoiCreature.message(&"x".repeat(513)), None);
+}
+
+#[test]
+fn named_activation_uses_the_designated_character_id() {
+    let v = Values {
+        heritage: 3,
+        training: 2,
+        cooldown: true,
+    };
+    let mut r = R {
+        allowed_activator: Some(0x50000003),
+        ..R::default()
+    };
+    assert_eq!(check_item_activation(&r, &v), Ok(()));
+    r.allowed_activator = Some(0x50000004);
+    assert_eq!(check_item_activation(&r, &v), Err(F::NotOwner));
+    r.allowed_activator = None;
+    assert_eq!(check_item_activation(&r, &v), Ok(()));
 }

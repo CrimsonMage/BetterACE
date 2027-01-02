@@ -70,3 +70,56 @@ fn registry_limits_optional_consistency_and_bulk_limits_are_explicit() {
         Err(WireError::LimitExceeded)
     );
 }
+
+#[test]
+fn remove_spell_c2s_and_private_response_match_the_pinned_handlers() {
+    use bace_wire::RemoveSpellRequest;
+    // ACE 47edade3 GameActionMagicRemoveSpellId, GameActionPacket and
+    // GameEventMagicRemoveSpell: UInt32 action ID versus UInt16 ID + layer.
+    let request = [
+        0xb1, 0xf7, 0, 0, 7, 0, 0, 0, 0xa8, 1, 0, 0, 0x34, 0x12, 0, 0,
+    ];
+    assert_eq!(
+        RemoveSpellRequest::decode(&request, 4),
+        Ok(RemoveSpellRequest {
+            sequence: 7,
+            spell_id: 0x1234
+        })
+    );
+    for n in 0..request.len() {
+        assert!(RemoveSpellRequest::decode(&request[..n], 4).is_err());
+    }
+    assert_eq!(
+        RemoveSpellRequest::decode(&request, 3),
+        Err(WireError::LimitExceeded)
+    );
+    let mut extra = request.to_vec();
+    extra.push(0);
+    assert_eq!(
+        RemoveSpellRequest::decode(&extra, 5),
+        Err(WireError::InvalidLength)
+    );
+    let mut high = request;
+    high[14] = 1;
+    assert_eq!(
+        RemoveSpellRequest::decode(&high, 4).unwrap().spell_id,
+        0x11234
+    );
+    let mut other = request;
+    other[8] = 0xc1;
+    assert!(matches!(
+        RemoveSpellRequest::decode(&other, 4),
+        Err(WireError::UnexpectedOpcode(_))
+    ));
+    let removed = MagicEvent::RemoveSpell { spell: 0x1234 };
+    assert_eq!(
+        removed.encode(0x50000001, 8, 0, 20).unwrap(),
+        [
+            0xb0, 0xf7, 0, 0, 1, 0, 0, 0x50, 8, 0, 0, 0, 0xa8, 1, 0, 0, 0x34, 0x12, 0, 0
+        ]
+    );
+    assert_eq!(
+        removed.encode(0x50000001, 8, 0, 19),
+        Err(WireError::LimitExceeded)
+    );
+}

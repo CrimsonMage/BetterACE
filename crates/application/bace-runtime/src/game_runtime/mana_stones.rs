@@ -99,7 +99,14 @@ impl GameRuntime {
         key: SessionKey,
         message: &ReceivedMessage,
     ) -> Result<inventory::InventoryIngress, String> {
+        use bace_wire::opcode::GameActionType as Action;
         use inventory::InventoryIngress as I;
+        // Only the crafting owner decodes salvage lists and rejects bad counts.
+        if !bace_wire::GameActionEnvelope::decode(&message.bytes, self.limits.message_bytes)
+            .is_ok_and(|a| a.action == Action::UseWithTarget)
+        {
+            return Ok(I::Unsupported);
+        }
         let Some(session) = self.sessions.get(&key) else {
             return Ok(I::Blocked);
         };

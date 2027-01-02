@@ -49,6 +49,7 @@ fn freeze_death(epoch: u64, marker: u32) -> WorldPlacementOperation {
     let (mut inventory, _) = freeze_placement(
         &proposal,
         &FrozenLoot {
+            created: 1000,
             corpse: None,
             items: Vec::new(),
             expires_at: 1,
@@ -83,6 +84,7 @@ fn freeze_corpse(
     let (inventory, _) = freeze_placement(
         &proposal,
         &FrozenLoot {
+            created: 1000,
             corpse: Some(EntitySaveV1 {
                 object_id: corpse,
                 template_revision: 1,
@@ -236,6 +238,7 @@ fn zero_experience_keeps_its_lease_without_rewriting_the_player() {
     let (placement, _) = freeze_placement(
         &proposal,
         &FrozenLoot {
+            created: 1000,
             corpse: None,
             items: Vec::new(),
             expires_at: 1,

@@ -94,3 +94,55 @@ fn health_and_item_mana_readers_are_unchanged() {
         TargetQueryInput::ItemMana(2)
     );
 }
+
+#[test]
+fn ace_query_age_response_has_empty_target_and_calendar_remainders() {
+    use bace_wire::{SocialCodecLimits, SocialEvent};
+    let limits = SocialCodecLimits {
+        max_message_bytes: 128,
+        max_entries: 0,
+        max_filters: 0,
+        max_string_bytes: 64,
+    };
+    // GameActionQueryAge.CalculateAgeMessage and GameEventQueryAgeResponse at 47edade3.
+    for (seconds, age) in [
+        (0, ""),
+        (60, "1m"),
+        (86401, "1d 1s"),
+        (
+            31_536_000 + 2_592_000 + 604_800 + 86400 + 3600 + 60 + 1,
+            "1y 1mo 1w 1d 1h 1m 1s",
+        ),
+    ] {
+        let mut expected = vec![
+            0xb0,
+            0xf7,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            42,
+            0,
+            0,
+            0,
+            0xc3,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            age.len() as u8,
+            0,
+        ];
+        expected.extend_from_slice(age.as_bytes());
+        expected.resize(expected.len().next_multiple_of(4), 0);
+        assert_eq!(
+            SocialEvent::Age(seconds).encode(1, 42, limits).unwrap(),
+            expected
+        );
+    }
+}

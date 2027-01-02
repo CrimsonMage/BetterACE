@@ -10,6 +10,7 @@ mod quests;
 pub(crate) struct StartupWorldIndex {
     pub classes: bace_content::TemplateClassIndexV1,
     pub corpse_template: u32,
+    pub quest_reports: std::collections::BTreeMap<String, bace_content::QuestRowV1>,
     pub quests: Vec<(String, bace_quests::QuestDefinition)>,
     pub events: Vec<bace_content::EventRowV1>,
 }
@@ -69,16 +70,20 @@ pub(crate) fn load_startup_world_index(
         .find(|entry| entry.class_name == "corpse")
         .ok_or("accepted corpse class missing")?
         .template;
+    let mut quest_reports = std::collections::BTreeMap::new();
+    let quests = load_quest_definitions(generation, &mut quest_reports)?;
     Ok(StartupWorldIndex {
         classes,
         corpse_template,
-        quests: load_quest_definitions(generation)?,
+        quests,
+        quest_reports,
         events: load_event_definitions(generation)?,
     })
 }
 
 fn load_quest_definitions(
     generation: &PackGeneration,
+    quest_reports: &mut std::collections::BTreeMap<String, bace_content::QuestRowV1>,
 ) -> Result<Vec<(String, bace_quests::QuestDefinition)>, String> {
     load_catalog(generation, 23, |record| {
         let bace_content::WorldRecordV1::Quest(row) = record else {
@@ -86,7 +91,10 @@ fn load_quest_definitions(
         };
         let definition =
             bace_quests::QuestDefinition::new(&row.name, row.min_delta, row.max_solves);
-        Ok((row.id, (row.name, definition)))
+        let key = row.name.to_ascii_lowercase();
+        let entry = (row.id, (row.name.clone(), definition));
+        quest_reports.insert(key, row);
+        Ok(entry)
     })
 }
 
@@ -104,7 +112,7 @@ fn load_event_definitions(
 fn load_catalog<T>(
     generation: &PackGeneration,
     namespace: u16,
-    adapt: impl Fn(bace_content::WorldRecordV1) -> Result<(u32, T), String>,
+    mut adapt: impl FnMut(bace_content::WorldRecordV1) -> Result<(u32, T), String>,
 ) -> Result<Vec<T>, String> {
     let mut cursor = Some(PackKey {
         namespace: namespace - 1,
@@ -167,6 +175,7 @@ impl VerifiedRegionAssets {
         let StartupWorldIndex {
             classes,
             corpse_template,
+            quest_reports,
             quests,
             events,
         } = if let Some(index) = preloaded_world_index {
@@ -375,6 +384,7 @@ impl VerifiedRegionAssets {
             staff_magic,
             vitae_template,
             levels,
+            quest_reports,
             quests,
             events,
             contracts,

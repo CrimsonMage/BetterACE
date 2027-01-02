@@ -1,0 +1,140 @@
+# ACEmulator/ACE 47edade3bd3f6044b676d4eb877c4965c7eda62b
+start
+move 0 0 1 0 4 -1 RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr
+move 0 4 6 4 4 -103 RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr
+move 0 0 2 0 3 -102 RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr
+move 0 1 0 3 1 -1 RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr
+move 0 0 0 0 2 -1 RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr
+move 1 0 6 0 5 -3 RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr
+move 0 -2147483648 0 0 5 -104 RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr
+move 0 0 1 0 2147483647 -104 RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr
+start
+move 0 4 1 4 3 1 RNBQKBNRPPPP.PPP............P...................pppppppprnbqkbnr
+move 1 5 6 5 5 1 RNBQKBNRPPPP.PPP............P................p..ppppp.pprnbqkbnr
+move 0 3 0 7 4 1025 RNB.KBNRPPPP.PPP............P..........Q.....p..ppppp.pprnbqkbnr
+move 1 6 6 6 5 1 RNB.KBNRPPPP.PPP............P..........Q.....pp.ppppp..prnbqkbnr
+move 0 7 4 4 1 1 RNB.KBNRPPPPQPPP............P................pp.ppppp..prnbqkbnr
+start
+move 0 4 1 4 3 1 RNBQKBNRPPPP.PPP............P...................pppppppprnbqkbnr
+move 1 3 6 3 4 1 RNBQKBNRPPPP.PPP............P......p............ppp.pppprnbqkbnr
+move 0 4 3 3 4 2 RNBQKBNRPPPP.PPP...................P............ppp.pppprnbqkbnr
+move 1 3 7 3 4 2 RNBQKBNRPPPP.PPP...................q............ppp.pppprnb.kbnr
+move 0 1 0 2 2 1 R.BQKBNRPPPP.PPP..N................q............ppp.pppprnb.kbnr
+start
+move 0 4 1 4 3 1 RNBQKBNRPPPP.PPP............P...................pppppppprnbqkbnr
+move 1 0 6 0 4 1 RNBQKBNRPPPP.PPP............P...p................ppppppprnbqkbnr
+move 0 4 3 4 4 1 RNBQKBNRPPPP.PPP................p...P............ppppppprnbqkbnr
+move 1 3 6 3 4 1 RNBQKBNRPPPP.PPP................p..pP............pp.pppprnbqkbnr
+move 0 4 4 3 5 2 RNBQKBNRPPPP.PPP................p..........P.....pp.pppprnbqkbnr
+start
+move 0 0 1 0 2 1 RNBQKBNR.PPPPPPPP...............................pppppppprnbqkbnr
+move 1 4 6 4 4 1 RNBQKBNR.PPPPPPPP...................p...........pppp.ppprnbqkbnr
+move 0 0 2 0 3 1 RNBQKBNR.PPPPPPP........P...........p...........pppp.ppprnbqkbnr
+move 1 4 4 4 3 1 RNBQKBNR.PPPPPPP........P...p...................pppp.ppprnbqkbnr
+move 0 3 1 3 3 1 RNBQKBNR.PP.PPPP........P..Pp...................pppp.ppprnbqkbnr
+move 1 4 3 3 2 2 RNBQKBNR.PP.PPPP...p....P.......................pppp.ppprnbqkbnr
+start
+move 0 0 1 0 3 1 RNBQKBNR.PPPPPPP........P.......................pppppppprnbqkbnr
+move 1 7 6 7 4 1 RNBQKBNR.PPPPPPP........P..............p........ppppppp.rnbqkbnr
+move 0 0 3 0 4 1 RNBQKBNR.PPPPPPP................P......p........ppppppp.rnbqkbnr
+move 1 7 4 7 3 1 RNBQKBNR.PPPPPPP...............pP...............ppppppp.rnbqkbnr
+move 0 0 4 0 5 1 RNBQKBNR.PPPPPPP...............p........P.......ppppppp.rnbqkbnr
+move 1 7 3 7 2 1 RNBQKBNR.PPPPPPP.......p................P.......ppppppp.rnbqkbnr
+move 0 0 5 1 6 2 RNBQKBNR.PPPPPPP.......p........................pPppppp.rnbqkbnr
+move 1 7 2 6 1 2 RNBQKBNR.PPPPPpP................................pPppppp.rnbqkbnr
+move 0 1 6 0 7 4098 RNBQKBNR.PPPPPpP................................p.ppppp.Qnbqkbnr
+move 1 6 1 7 0 4098 RNBQKBNq.PPPPP.P................................p.ppppp.Qnbqkbnr
+start
+move 0 4 1 4 3 1 RNBQKBNRPPPP.PPP............P...................pppppppprnbqkbnr
+move 1 4 6 4 4 1 RNBQKBNRPPPP.PPP............P.......p...........pppp.ppprnbqkbnr
+move 0 6 0 5 2 1 RNBQKB.RPPPP.PPP.....N......P.......p...........pppp.ppprnbqkbnr
+move 1 6 7 5 5 1 RNBQKB.RPPPP.PPP.....N......P.......p........n..pppp.ppprnbqkb.r
+move 0 5 0 4 1 1 RNBQK..RPPPPBPPP.....N......P.......p........n..pppp.ppprnbqkb.r
+move 1 5 7 4 6 1 RNBQK..RPPPPBPPP.....N......P.......p........n..ppppbppprnbqk..r
+move 0 4 0 6 0 1 RNBQ.RK.PPPPBPPP.....N......P.......p........n..ppppbppprnbqk..r
+move 1 4 7 6 7 1 RNBQ.RK.PPPPBPPP.....N......P.......p........n..ppppbppprnbq.rk.
+start
+move 0 3 1 3 3 1 RNBQKBNRPPP.PPPP...........P....................pppppppprnbqkbnr
+move 1 3 6 3 4 1 RNBQKBNRPPP.PPPP...........P.......p............ppp.pppprnbqkbnr
+move 0 2 0 5 3 1 RN.QKBNRPPP.PPPP...........P.B.....p............ppp.pppprnbqkbnr
+move 1 2 7 5 4 1 RN.QKBNRPPP.PPPP...........P.B.....p.b..........ppp.pppprn.qkbnr
+move 0 3 0 3 1 1 RN..KBNRPPPQPPPP...........P.B.....p.b..........ppp.pppprn.qkbnr
+move 1 3 7 3 6 1 RN..KBNRPPPQPPPP...........P.B.....p.b..........pppqpppprn..kbnr
+move 0 1 0 2 2 1 R...KBNRPPPQPPPP..N........P.B.....p.b..........pppqpppprn..kbnr
+move 1 1 7 2 5 1 R...KBNRPPPQPPPP..N........P.B.....p.b....n.....pppqppppr...kbnr
+move 0 4 0 2 0 1 ..KR.BNRPPPQPPPP..N........P.B.....p.b....n.....pppqppppr...kbnr
+move 1 4 7 2 7 1 ..KR.BNRPPPQPPPP..N........P.B.....p.b....n.....pppqpppp..kr.bnr
+start ai
+move 0 0 1 0 2 1 RNBQKBNR.PPPPPPPP...............................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNR.PPPPPPPP.........................n.....ppppppppr.bqkbnr
+start ai
+move 0 0 1 0 3 1 RNBQKBNR.PPPPPPP........P.......................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNR.PPPPPPP........P.................n.....ppppppppr.bqkbnr
+start ai
+move 0 1 1 1 2 1 RNBQKBNRP.PPPPPP.P..............................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRP.PPPPPP.P........................n.....ppppppppr.bqkbnr
+start ai
+move 0 1 1 1 3 1 RNBQKBNRP.PPPPPP.........P......................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRP.PPPPPP.........P................n.....ppppppppr.bqkbnr
+start ai
+move 0 2 1 2 2 1 RNBQKBNRPP.PPPPP..P.............................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPP.PPPPP..P.......................n.....ppppppppr.bqkbnr
+start ai
+move 0 2 1 2 3 1 RNBQKBNRPP.PPPPP..........P.....................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPP.PPPPP..........P...............n.....ppppppppr.bqkbnr
+start ai
+move 0 3 1 3 2 1 RNBQKBNRPPP.PPPP...P............................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPP.PPPP...P......................n.....ppppppppr.bqkbnr
+start ai
+move 0 3 1 3 3 1 RNBQKBNRPPP.PPPP...........P....................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPP.PPPP...........P..............n.....ppppppppr.bqkbnr
+start ai
+move 0 4 1 4 2 1 RNBQKBNRPPPP.PPP....P...........................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPPP.PPP....P.....................n.....ppppppppr.bqkbnr
+start ai
+move 0 4 1 4 3 1 RNBQKBNRPPPP.PPP............P...................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPPP.PPP............P.............n.....ppppppppr.bqkbnr
+start ai
+move 0 5 1 5 2 1 RNBQKBNRPPPPP.PP.....P..........................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPPPP.PP.....P....................n.....ppppppppr.bqkbnr
+start ai
+move 0 5 1 5 3 1 RNBQKBNRPPPPP.PP.............P..................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPPPP.PP.............P............n.....ppppppppr.bqkbnr
+start ai
+move 0 6 1 6 2 1 RNBQKBNRPPPPPP.P......P.........................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPPPPP.P......P...................n.....ppppppppr.bqkbnr
+start ai
+move 0 6 1 6 3 1 RNBQKBNRPPPPPP.P..............P.................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPPPPP.P..............P...........n.....ppppppppr.bqkbnr
+start ai
+move 0 7 1 7 2 1 RNBQKBNRPPPPPPP........P........................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPPPPPP........P..................n.....ppppppppr.bqkbnr
+start ai
+move 0 7 1 7 3 1 RNBQKBNRPPPPPPP................P................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKBNRPPPPPPP................P..........n.....ppppppppr.bqkbnr
+start ai
+move 0 1 0 0 2 1 R.BQKBNRPPPPPPPPN...............................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 R.BQKBNRPPPPPPPPN.........................n.....ppppppppr.bqkbnr
+start ai
+move 0 1 0 2 2 1 R.BQKBNRPPPPPPPP..N.............................pppppppprnbqkbnr
+ai 1 0 6 0 5 1 R.BQKBNRPPPPPPPP..N.....................p........ppppppprnbqkbnr
+start ai
+move 0 6 0 5 2 1 RNBQKB.RPPPPPPPP.....N..........................pppppppprnbqkbnr
+ai 1 0 6 0 5 1 RNBQKB.RPPPPPPPP.....N..................p........ppppppprnbqkbnr
+start ai
+move 0 6 0 7 2 1 RNBQKB.RPPPPPPPP.......N........................pppppppprnbqkbnr
+ai 1 1 7 2 5 1 RNBQKB.RPPPPPPPP.......N..................n.....ppppppppr.bqkbnr
+ranks 1400 800 0 1402 798
+ranks 1400 800 1 1352 848
+ranks 1400 1100 0 1408 1092
+ranks 1400 1100 1 1358 1142
+ranks 1400 1399 0 1425 1374
+ranks 1400 1399 1 1375 1424
+ranks 1400 1400 0 1425 1375
+ranks 1400 1400 1 1375 1425
+ranks 1400 1500 0 1432 1468
+ranks 1400 1500 1 1382 1518
+ranks 1400 1795 0 1445 1750
+ranks 1400 1795 1 1395 1800
+ranks 1400 2010 0 1449 1961
+ranks 1400 2010 1 1399 2011

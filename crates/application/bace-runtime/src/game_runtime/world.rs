@@ -154,7 +154,7 @@ impl GameRuntime {
                     .await?;
                 world
                     .generators
-                    .poll(&worker, &mut world.regions, &saves)
+                    .poll_at(&worker, &mut world.regions, &saves, unix)
                     .await?;
                 for _ in 0..32 {
                     if world.events.len() >= 256 {

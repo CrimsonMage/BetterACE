@@ -197,7 +197,9 @@ impl StaffState {
                 }
                 StaffEvent::SpellProposal(ticket) => ticket.context.actor == actor,
                 StaffEvent::TitleProposal(ticket) => ticket.context.actor == actor,
-                StaffEvent::Spellbook { context, .. } => context.actor == actor,
+                StaffEvent::PlayerOption { context, .. }
+                | StaffEvent::QuestLog { context, .. }
+                | StaffEvent::Spellbook { context, .. } => context.actor == actor,
                 StaffEvent::Outcome { actor: target, .. } => *target == Some(actor),
                 StaffEvent::Inspection {
                     context, target, ..

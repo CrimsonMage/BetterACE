@@ -3,12 +3,25 @@ use crate::opcode::{GameEventType as Event, GameMessageOpcode};
 use crate::{Enchantment, WireError};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MagicEvent<'a> {
-    UpdateSpell { spell: u16, layer: u16 },
+    UpdateSpell {
+        spell: u16,
+        layer: u16,
+    },
+    /// GameEventMagicRemoveSpell writes a ushort ID and the unused zero layer.
+    RemoveSpell {
+        spell: u16,
+    },
     UpdateEnchantment(&'a Enchantment),
     UpdateMultiple(&'a [Enchantment]),
-    Remove { spell: u16, layer: u16 },
+    Remove {
+        spell: u16,
+        layer: u16,
+    },
     RemoveMultiple(&'a [(u16, u16)]),
-    Dispel { spell: u16, layer: u16 },
+    Dispel {
+        spell: u16,
+        layer: u16,
+    },
     DispelMultiple(&'a [(u16, u16)]),
     Purge,
     PurgeBad,
@@ -23,6 +36,7 @@ impl MagicEvent<'_> {
     ) -> Result<Vec<u8>, WireError> {
         let event = match self {
             Self::UpdateSpell { .. } => Event::MagicUpdateSpell,
+            Self::RemoveSpell { .. } => Event::MagicRemoveSpell,
             Self::UpdateEnchantment(_) => Event::MagicUpdateEnchantment,
             Self::UpdateMultiple(_) => Event::MagicUpdateMultipleEnchantments,
             Self::Remove { .. } => Event::MagicRemoveEnchantment,
@@ -37,6 +51,10 @@ impl MagicEvent<'_> {
             w.u32(value);
         }
         match self {
+            Self::RemoveSpell { spell } => {
+                w.u16(*spell);
+                w.u16(0);
+            }
             Self::UpdateSpell { spell, layer }
             | Self::Remove { spell, layer }
             | Self::Dispel { spell, layer } => {

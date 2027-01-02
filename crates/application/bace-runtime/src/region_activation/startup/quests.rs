@@ -42,7 +42,9 @@ fn restarted_quest_catalog_applies_the_authored_cooldown_to_a_saved_timestamp() 
         (3600, QuestEligibility::Ready),
     ] {
         let reopened = manifest.open(directory.path(), Default::default()).unwrap();
-        let quests = load_quest_definitions(&reopened).unwrap();
+        let mut reports = std::collections::BTreeMap::new();
+        let quests = load_quest_definitions(&reopened, &mut reports).unwrap();
+        assert_eq!(reports["timedquest"].min_delta, 3600);
         assert_eq!(quests.len(), 1);
         assert_eq!(quests[0].0, "TimedQuest");
         assert_eq!(

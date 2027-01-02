@@ -2,6 +2,8 @@
 
 Baseline review started at BetterACE a233f9e. ACE 47edade3 supplies the wire reference. GDLEnhanced 353cbab5 supplies the combat and monster reference. Keep the existing safeguards and original item text.
 
+The [action ledger](action-coverage.toml) indexes all 163 pinned enum members, including 149 registered GameAction handlers. Route coverage alone cannot establish gameplay parity.
+
 A row is verified only for the stated checks. Record untested parts separately. The queue is ordered by player impact and available file ownership.
 
 | Work | Status | Owner or next check |
@@ -41,12 +43,16 @@ A row is verified only for the stated checks. Record untested parts separately. 
 | Monster targeting | Simulation fixtures | Threat, tactics, combat pets, faction and Homesick. Cross-cell attacks and monster-only combat remain open. |
 | Assess Person and Assess Creature | Focused tests passed | [Contest, cooldown, body lifetime and wake](creature-assessment.md). Added player vital colors, level and display options with simulation and message tests. Partial profile and self-assessment in UDP. NPC highlight masks compare unenchanted and enchanted maxima using the portal DAT formulas. Pack tests cover initial admission and loadout changes. Retail rendering is unverified. |
 | Books and inscriptions | Verified in UDP | Owned blank book, edit permissions and SQLite saves. See [scope](player-exchange-and-books.md). |
-| House finder, guest boots and hidden hook use | Focused tests passed | [Housing coverage](house-finder-and-activation.md) includes UDP and SQLite for listing and storage. Live guest transit and mounted use unverified. |
+| Housing | Authenticated UDP and simulation | [Guest lists, storage, boots and allegiance access](housing-permissions.md). [Hook placement and mounted use](housing-containers.md) include a two-player soundmaker test. Linked dungeons and arbitrary mounted scripts remain open. |
 | Player /die | Verified in UDP | [Countdown, interruption and recall policy](die-command.md). Full death tested in simulation. |
 | Finish barber | Verified in UDP | [One MMD, one window, appearance validation, saved model and replay rejection](barber-services.md). Alternative body movement assets activate on re-entry. Developer opener checked separately. |
 | Abandon contract | Verified in UDP | Login tracker, abandon reply, retained quest history and regrant after a later stamp |
 | Channel index and list | Focused tests passed | Authorized requests, role checks, generation and packet layouts. Live playback pending. |
-| Chess | Queued | GamePiece admission and match actions |
+| Chess | ACE oracle, simulation and UDP | [Rules and play](chess.md) include two players, optional computer, visible pieces and saved scores. Piece animations and retail playback remain open. |
+| Player commands | Catalog and UDP | [Names, prefixes and option aliases](player-commands.md). Legacy multiple-house selection is unsupported. |
+| Age, birth and spell removal | Authenticated UDP | Queries ignore the target and return only the caller’s data. Spell removal waits for a committed save. |
+| Timed and character-bound items | [Inventory rules](item-lifetimes.md) | Lifespan, remaining time, craftsman credit and separate use and wield restrictions. Ordinary ground decay still needs durable world removal. |
+| Salvaging | Pack and inventory checks | [Ust and material bags](salvage.md). Equipped items and stacks remain ineligible. |
 | Sentinel buffs | UDP, SQLite and simulation | Self buffs and equipped clothing persisted separately after logout. [Remote and fellowship buffs](staff-command-matrix.md) check each wearer’s gear, shield and clothing eligibility, repeat use and stale member rejection. An optional trailing number selects the level for `@buff`. |
 | Compatible staff commands | Partial | [Command matrix](staff-command-matrix.md). Verified `@save`, `@home` and `@teletype` across the Academy and Holtburg with UDP and SQLite. `@dist` reports distances for live combatants and static objects. Identifying a carried item replaces the selection and produces no distance output, as in ACE. Verified self, Academy static and starter wand over UDP. `@fellow-dist` checks current members in simulation. Sentinel `@mrt` is [session-only](housing-permissions.md#sentinel-barrier-toggle). UDP covers the public property and private reply. Simulation covers threshold crossings and staff views. SQLite covers rank, generation and transfers. |
 | Four targeted items and spell 5370 | Pack and simulation tests | [Jester’s Baton, two Heartwood Wands and Rift Orb](world-object-data-audit.md#targeted-casters) have target handling. [Nether Streak 5370](world-object-data-audit.md#nether-streak-5370) uses ACE’s zero-duration enchantment. All 1,140 eligible monster spells prepare. |

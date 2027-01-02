@@ -11,6 +11,7 @@ description = "Tick phases and gameplay-system orchestration"
 workspace = true
 
 [dependencies]
+bace-activities.workspace = true
 bace-social.workspace = true
 bace-allegiance.workspace = true
 bace-economy.workspace = true

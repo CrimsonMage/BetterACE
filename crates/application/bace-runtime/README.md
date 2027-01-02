@@ -1,5 +1,28 @@
 # bace-runtime
 
+See [player commands](../../../docs/player-commands.md),
+[chess](../../../docs/chess.md), [housing](../../../docs/housing-containers.md),
+[item timers and restrictions](../../../docs/item-lifetimes.md)
+and [salvaging](../../../docs/salvage.md) for player actions and limitations.
+
+To run the focused UDP and content checks, set `BACE_WORLD_MANIFEST` and
+`BACE_DAT_DIRECTORY` to an accepted pack and approved client files. Each replay
+uses temporary accounts and saves. The same filters support both player stores.
+
+```sh
+for store in journal sqlite; do
+  BACE_TEST_PLAYER_STORAGE="$store" cargo test --locked -p bace-runtime --lib -- \
+    two_players_play_chess authenticated_owned_storage_and_floor_hook \
+    authenticated_guest_permissions_and_mounted_soundmaker authenticated_mounted_book \
+    authenticated_dwelling_purchase_rent_and_renewal two_players_gift_and_trade \
+    bound_book_rejects_direct_pages_and_writes native_blank_book_and_inscription \
+    entered_age_and_birth player_commands_over_udp remove_spell_c2s_over_udp \
+    timed_item_reappraisal_over_udp equipped_lifespan_expires_wand \
+    craft_creator_and_activation_follow_ace_result_rules \
+    salvage holtburg_gambler_chest --ignored --test-threads=1 || exit 1
+done
+```
+
 The approved DAT set is opened once. Each region worker retains bounded decoded
 Portal collision setups, motion tables, and animations across region loads;
 the cache is limited to 32 MiB of charged bytes and 2,048 records. Each entry
@@ -1156,8 +1179,7 @@ part of the same item/player transaction, including usage metadata, XP/skill
 spend, level-up vitals and Vitae. Its canonical output preserves immediate skill
 spend, optional no-dialog UseDone, then the queued XP grant. Original ACE numeric
 fixtures, owner rollback/backpressure tests and a real DAT ClapHands preparation
-regression cover these boundaries. Unreviewed recipe families and live salvage
-preparation remain integration gaps. Equipped and external-world targets are not
+regression cover these boundaries. The [live salvage route](../../../docs/salvage.md) prepares bag templates on a worker and waits for durable inventory adoption. Unreviewed recipe families remain an integration gap. Equipped and external-world targets are not
 admitted by this owned-inventory route. Legacy invalid workmanship values require
 a durable correction instead of a silent getter mutation. No stock-client testing
 or complete crafting playability is claimed.

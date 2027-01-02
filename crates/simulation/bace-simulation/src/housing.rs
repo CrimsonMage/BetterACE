@@ -100,6 +100,7 @@ impl Housing {
         actor: HousingActor,
     ) -> Result<EntityId, Error> {
         match request {
+            HousingRequest::AllegianceHouse { house, .. } => Ok(*house),
             HousingRequest::Buy { slumlord, .. } | HousingRequest::Rent { slumlord, .. } => self
                 .slumlords
                 .get(slumlord)
@@ -114,7 +115,7 @@ impl Housing {
     pub(crate) fn state(&self, id: EntityId) -> Option<&HousingState> {
         self.houses.get(&id).map(|r| &r.state)
     }
-    pub(crate) fn unregister(&mut self, house: EntityId) -> Result<(), Error> {
+    pub(crate) fn unregister(&mut self, house: EntityId) -> Result<HousingRegistration, Error> {
         if self.reserved(house) {
             return Err(Error::DurabilityPending);
         }
@@ -123,7 +124,7 @@ impl Housing {
         if registration.state.owner.is_some() {
             self.rent.acknowledge((registration.state.rent_due, house));
         }
-        Ok(())
+        Ok(registration)
     }
     pub(crate) fn reserved(&self, id: EntityId) -> bool {
         self.reserved.contains_key(&id)
@@ -160,12 +161,7 @@ impl Housing {
         if self.reserved(actor.actor) {
             return Err(Error::DurabilityPending);
         }
-        let id = match &request {
-            HousingRequest::Buy { slumlord, .. } | HousingRequest::Rent { slumlord, .. } => {
-                *self.slumlords.get(slumlord).ok_or(Error::MissingHouse)?
-            }
-            _ => self.query(actor).ok_or(Error::MissingHouse)?.house,
-        };
+        let id = self.request_house(&request, actor)?;
         let registered = self.houses.get(&id).ok_or(Error::MissingHouse)?;
         let proposal = match request {
             HousingRequest::Buy { payments, .. } => {
@@ -193,6 +189,20 @@ impl Housing {
             }
             HousingRequest::Abandon => registered.state.abandon_with_deed(actor.actor, items)?,
             HousingRequest::Query => return Err(Error::Requirements),
+            HousingRequest::AllegianceHouse {
+                storage, enabled, ..
+            } => {
+                // The kernel supplies the live relation after validating rank.
+                let monarch = monarch
+                    .filter(|id| Some(*id) == registered.state.owner)
+                    .ok_or(Error::NotOwner)?;
+                let change = if storage {
+                    PermissionChange::AllegianceStorage { monarch, enabled }
+                } else {
+                    PermissionChange::AllegianceGuest { monarch, enabled }
+                };
+                bace_housing::propose_permission(&registered.state, monarch, change)?
+            }
             other => {
                 let change = match other {
                     HousingRequest::SetOpen(v) => PermissionChange::Open(v),

@@ -1,5 +1,7 @@
 //! Receipt-gated retail Slumlord interaction and housing maintenance.
 mod access;
+mod allegiance;
+mod books;
 pub(super) mod containers;
 mod deed;
 mod finder;
@@ -34,6 +36,7 @@ const PUBLICATION_PREFIX: u64 = 0x4d00_0000_0000_0000;
 const PUBLICATION_MASK: u64 = 0xff00_0000_0000_0000;
 
 pub(super) struct HousingRuntime {
+    books: BTreeMap<u16, books::Mounted>,
     pending: Option<Pending>,
     finder: finder::Finder,
     maintenance: maintenance::Maintenance,
@@ -53,12 +56,13 @@ struct Prepared {
 
 #[derive(Clone)]
 enum Mode {
-    Container(EntityId, bool),
+    Container(EntityId, bool, Option<books::Read>),
     Profile(EntityId),
     Buy(EntityId, Vec<u32>),
     Rent(EntityId, Vec<u32>),
     Query,
     Access(bace_wire::HousingAction),
+    Allegiance(allegiance::Action, Option<EntityId>),
     Abandon(Option<deed::Offer>),
     Due(EntityId),
 }
@@ -66,7 +70,7 @@ enum Mode {
 impl Mode {
     fn crystal(&self) -> Option<EntityId> {
         match self {
-            Self::Container(id, _) | Self::Profile(id) | Self::Buy(id, _) | Self::Rent(id, _) => {
+            Self::Container(id, ..) | Self::Profile(id) | Self::Buy(id, _) | Self::Rent(id, _) => {
                 Some(*id)
             }
             _ => None,
@@ -82,7 +86,9 @@ impl Mode {
 }
 
 struct Pending {
+    notices: VecDeque<access::Notice>,
     container_open: Option<bool>,
+    container_name: Option<String>,
     key: SessionKey,
     context: ActionContext,
     binding: CharacterBinding,
@@ -101,6 +107,7 @@ struct Pending {
 
 #[derive(Clone, Copy)]
 enum Step {
+    ResolveAllegiance,
     Enter,
     Prepare,
     Confirm,
@@ -138,6 +145,7 @@ impl HousingRuntime {
     pub(super) fn new() -> Self {
         Self {
             pending: None,
+            books: BTreeMap::new(),
             finder: finder::Finder::default(),
             maintenance: maintenance::Maintenance::new(),
             next_publication: 0,
@@ -262,8 +270,27 @@ impl Pending {
                 self.inventory = Some(inventory);
                 Phase::Barrier
             }
+            (Step::Confirm, Ok(HousingDecision::AccessEnforcementFailed(_))) => {
+                if let Some(panel) = self.prepared.as_mut().and_then(|p| p.access.as_mut()) {
+                    panel
+                        .feedback
+                        .get_or_insert_default()
+                        .push_str(" Unable to move visitors from your property.");
+                }
+                Phase::Output
+            }
+            (Step::Confirm, Ok(HousingDecision::Boot { busy, .. })) => {
+                if busy > 0
+                    && let Some(panel) = self.prepared.as_mut().and_then(|p| p.access.as_mut())
+                {
+                    panel.feedback.get_or_insert_default().push_str(&format!(
+                        " Unable to move {busy} visitors from your property."
+                    ));
+                }
+                Phase::Output
+            }
             (Step::Confirm | Step::Reject, Ok(HousingDecision::Finished)) => Phase::Output,
-            (Step::Enter, Err(error)) => {
+            (Step::Enter | Step::ResolveAllegiance, Err(error)) => {
                 self.rejection = Some(error);
                 self.failure = Some(format!("housing admission: {error:?}"));
                 Phase::Output
@@ -290,12 +317,26 @@ impl GameRuntime {
         };
         let mode = if matches!(
             envelope.action,
+            GameActionType::BookData | GameActionType::BookPageData
+        ) {
+            let Some(read) = self.mounted_read(key, &envelope)? else {
+                return Ok(I::Unsupported);
+            };
+            Mode::Container(read.mounted.hook, false, Some(read))
+        } else if matches!(
+            envelope.action,
             GameActionType::Use | GameActionType::NoLongerViewingContents
         ) {
             let Ok(raw) = <[u8; 4]>::try_from(envelope.payload) else {
                 return Ok(I::Unsupported);
             };
             let id = EntityId(u32::from_le_bytes(raw));
+            if (0x7000_0000..0x8000_0000).contains(&id.0)
+                && self.world.is_none()
+                && self.world_job.is_some()
+            {
+                return Ok(I::Blocked);
+            }
             if (0x7000_0000..0x8000_0000).contains(&id.0)
                 && self
                     .world
@@ -306,6 +347,7 @@ impl GameRuntime {
                 Mode::Container(
                     id,
                     envelope.action == GameActionType::NoLongerViewingContents,
+                    None,
                 )
             } else if envelope.action == GameActionType::Use
                 && save::is_authored_slumlord(&self.bootstrap.pack.generation, id)?
@@ -314,6 +356,8 @@ impl GameRuntime {
             } else {
                 return Ok(I::Unsupported);
             }
+        } else if envelope.action == GameActionType::DoAllegianceHouseAction {
+            Mode::Allegiance(allegiance::decode(envelope.payload)?, None)
         } else {
             use bace_wire::HousingAction as A;
             if !matches!(
@@ -460,18 +504,22 @@ impl GameRuntime {
         );
         // Only choose the preparation path here. The simulation checks
         // the exact staff session again before allowing the container view.
-        let staff_view = matches!(mode, Mode::Container(_, false))
+        let staff_view = matches!(mode, Mode::Container(_, false, None))
             && self
                 .visibility
                 .service
                 .ignores_house_barriers(binding.actor, key.generation);
-        let contents = if let Mode::Container(id, false) = mode {
+        let contents = if let Mode::Container(id, false, _) = mode {
             Some((
                 containers::Panel::capture(self, id),
                 self.bootstrap.assets.clone(),
             ))
         } else {
             None
+        };
+        let read = match mode {
+            Mode::Container(_, _, read) => read,
+            _ => None,
         };
         let job = async move {
             let mut prepared = job.await?;
@@ -482,15 +530,51 @@ impl GameRuntime {
                     && let HousingInteraction::Container(hook, false) = prepared.entry.interaction
                     && matches!(hook.kind, bace_simulation::HouseContainerKind::Hook { .. })
                 {
+                    if let Some(read) = read {
+                        let [child] = panel.children.as_slice() else {
+                            return Err("mounted book removed".into());
+                        };
+                        let entity = &child.item.entity;
+                        if !read.mounted.current(
+                            &prepared.entry.registration.state,
+                            hook.id,
+                            EntityId(entity.object_id),
+                            entity.mutation_revision,
+                            entity.state.weenie_type,
+                        ) {
+                            return Err("stale mounted book".into());
+                        }
+                    }
                     prepared.entry.interaction =
                         hidden_hook::prepare(&prepared.source, hook, &panel, manifest).await?;
                 } else {
+                    if read.is_some() {
+                        return Err("book is no longer mounted for reading".into());
+                    }
                     prepared.contents = Some(panel.prepare(manifest).await?);
                 }
             }
             Ok(prepared)
         };
+        let container_name = if let Mode::Container(id, false, _) = mode {
+            self.visibility
+                .service
+                .registered_object_description(id)
+                .map(|d| d.game.name.clone())
+        } else {
+            None
+        };
+        let phase = if matches!(mode, Mode::Allegiance(..)) {
+            send(
+                Step::ResolveAllegiance,
+                HousingAction::ResolveAllegiance(context),
+            )
+        } else {
+            Phase::Load(Box::pin(job))
+        };
         self.housing.pending = Some(Pending {
+            container_name,
+            notices: VecDeque::new(),
             container_open: None,
             key,
             context,
@@ -505,7 +589,7 @@ impl GameRuntime {
             critical: false,
             rejection: None,
             failure: None,
-            phase: Phase::Load(Box::pin(job)),
+            phase,
         });
     }
 
@@ -615,7 +699,25 @@ impl GameRuntime {
             Phase::Await(step, correlation) => {
                 match self.simulation.housing_outcomes().try_recv() {
                     Ok(outcome) if outcome.correlation == correlation => {
-                        work.accept(step, outcome.result)
+                        if let (
+                            Step::ResolveAllegiance,
+                            Ok(HousingDecision::AllegianceMonarch(monarch)),
+                            Mode::Allegiance(_, owner),
+                        ) = (step, &outcome.result, &mut work.mode)
+                        {
+                            *owner = Some(*monarch);
+                            Phase::Load(Box::pin(save::load(
+                                self.bootstrap.store.clone(),
+                                self.bootstrap.pack.generation.clone(),
+                                work.context,
+                                work.mode.clone(),
+                                0,
+                                0,
+                                vec![],
+                            )))
+                        } else {
+                            work.accept(step, outcome.result)
+                        }
                     }
                     Ok(_) => Phase::Held("unexpected housing correlation".into()),
                     Err(std::sync::mpsc::TryRecvError::Empty) => Phase::Await(step, correlation),

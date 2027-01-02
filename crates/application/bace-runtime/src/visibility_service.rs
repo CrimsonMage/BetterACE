@@ -104,6 +104,9 @@ struct Observer {
     launches: std::collections::BTreeSet<EntityId>,
     self_sent: Option<SelfSent>,
     force_self: bool,
+    // @objsend is a one-shot request consumed by the next accepted view.
+    // No object IDs or old visibility results are retained for replay.
+    resend_creatures_only: Option<bool>,
     binding: CharacterBinding,
     knowledge: SpatialVisibility,
     buffer: Vec<VisibilityCandidate>,
@@ -449,6 +452,7 @@ impl VisibilityService {
                 launches: Default::default(),
                 self_sent: None,
                 force_self: false,
+                resend_creatures_only: None,
                 binding,
                 knowledge,
                 buffer: Vec::new(),
@@ -465,6 +469,27 @@ impl VisibilityService {
             },
         );
         Ok(())
+    }
+    pub(crate) fn request_object_resend(
+        &mut self,
+        key: SessionKey,
+        binding: CharacterBinding,
+        creatures_only: bool,
+    ) -> bool {
+        let Some(observer) = self
+            .observers
+            .get_mut(&key)
+            .filter(|o| o.binding == binding && o.failed.is_none())
+        else {
+            return false;
+        };
+        observer.resend_creatures_only = Some(
+            observer
+                .resend_creatures_only
+                .is_none_or(|previous| previous)
+                && creatures_only,
+        );
+        true
     }
     pub fn request_self_correction(
         &mut self,
@@ -614,6 +639,13 @@ impl VisibilityService {
                         sent.blueprint.incarnation == object.blueprint.incarnation
                     })
         })
+    }
+    pub(crate) fn known_object_template(&self, key: SessionKey, id: EntityId) -> Option<u32> {
+        let observer = self.observers.get(&key)?;
+        if !self.trade_target_visible(key, observer.binding, id) {
+            return None;
+        }
+        Some(observer.sent.get(&id)?.blueprint.description.game.class_id)
     }
     pub fn knows(&self, key: SessionKey, id: EntityId) -> bool {
         self.observers

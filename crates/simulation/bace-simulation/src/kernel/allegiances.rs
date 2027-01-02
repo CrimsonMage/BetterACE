@@ -143,7 +143,13 @@ impl Kernel {
             .collect::<Vec<_>>();
         self.validate_player_vitae_recoveries_after_item_xp(&ticket.vitae, &patches)
             .map_err(|_| SocialError::Capacity)?;
-        let social_events = if sworn_vassal(ticket).is_some() { 4 } else { 1 };
+        let social_events = if sworn_vassal(ticket).is_some() {
+            4
+        } else if self.allegiances.chat_boot.is_some() {
+            3
+        } else {
+            1
+        };
         if self.social.events.len().saturating_add(social_events) > self.social.capacity
             || self.social.outcomes.len() >= self.social.capacity
         {
@@ -248,6 +254,26 @@ impl Kernel {
         if let Some(vassal) = sworn_vassal(ticket) {
             self.emit_committed_oath(ticket.actor, vassal)?;
         }
+        // ACE Player_Allegiance.HandleActionAllegianceChatBoot. Only the
+        // booted character sees the reason, and only after receipt adoption.
+        if let Some((target, text)) = self.allegiances.chat_boot.take() {
+            if self.social_presence(ticket.actor).is_some_and(|p| p.online)
+                && let Some(node) = self.allegiances.registry.node(target)
+            {
+                self.social.events.push_back(SocialEvent::System {
+                    recipient: ticket.actor,
+                    text: format!("{} has been booted from allegiance chat.", node.name),
+                    chat_type: 0,
+                });
+            }
+            if self.social_presence(target).is_some_and(|p| p.online) {
+                self.social.events.push_back(SocialEvent::System {
+                    recipient: target,
+                    text,
+                    chat_type: 0,
+                });
+            }
+        }
         self.complete_staff_reward(ticket, true);
         Ok(())
     }
@@ -323,6 +349,7 @@ impl Kernel {
             .map_err(|_| SocialError::Stale)?;
         self.release_social_registries()?;
         self.allegiances.pending = None;
+        self.allegiances.chat_boot = None;
         self.allegiances.submitted = false;
         self.allegiances.checkpoint = None;
         self.allegiances.cache_operation = None;

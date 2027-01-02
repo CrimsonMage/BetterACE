@@ -78,6 +78,15 @@ impl Kernel {
             return Err(E::DurabilityPending);
         }
         let house = self.housing.request_house(&request, actor)?;
+        if matches!(
+            request,
+            bace_gameplay_api::HousingRequest::AllegianceHouse { .. }
+        ) {
+            let monarch = self.house_monarch(context)?;
+            if self.housing.state(house).and_then(|s| s.owner) != Some(monarch) {
+                return Err(E::NotOwner);
+            }
+        }
         if self.house_container_busy(house) {
             return Err(E::DurabilityPending);
         }

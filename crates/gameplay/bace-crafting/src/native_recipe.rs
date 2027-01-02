@@ -235,7 +235,22 @@ pub(crate) fn prepare(
             }
             branch.mutations.push(mutation);
         }
-        mods!(iid_mods, InstanceId, |v: &u32| *v);
+        for row in rows.iid_mods.iter().filter(|r| r.recipe_mod_id == m.id) {
+            if recipe.trade.is_some() && row.r#enum == 4 {
+                // Result-only restrictions were bound before stack identity.
+                continue;
+            }
+            if recipe.trade.is_some() && matches!(row.index, 3 | 7) {
+                return Err(CraftError::Unsupported);
+            }
+            branch.mutations.push(prepare_mod(
+                row.index,
+                row.stat,
+                row.r#enum,
+                row.source,
+                PropertyValue::InstanceId(row.value),
+            )?);
+        }
         mods!(did_mods, DataId, |v: &u32| *v);
         if m.data_id != 0 {
             let id = m.data_id as u32;

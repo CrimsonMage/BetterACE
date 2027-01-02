@@ -34,6 +34,7 @@ fn runtime() -> CraftingRuntime {
         ticket: None,
         assets: None,
         completion: None,
+        salvage: None,
     });
     runtime
 }

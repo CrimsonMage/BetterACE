@@ -692,7 +692,7 @@ impl PlayerService {
             .replication
             .as_mut()
             .ok_or("world actor awaiting durable online lease")?;
-        if matches!(event, SocialEvent::NpcQuestion{binding,..}|SocialEvent::ChannelList {binding,..} | SocialEvent::ChannelIndex {binding,..} if *binding != r.binding)
+        if matches!(event, SocialEvent::Age{binding,..}|SocialEvent::NpcQuestion{binding,..}|SocialEvent::ChannelList {binding,..} | SocialEvent::ChannelIndex {binding,..} if *binding != r.binding)
         {
             return Ok(None);
         }

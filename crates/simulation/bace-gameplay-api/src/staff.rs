@@ -68,6 +68,15 @@ pub enum StaffError {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum StaffEvent {
+    PlayerOption {
+        context: ActionContext,
+        text: String,
+        changed: bool,
+    },
+    QuestLog {
+        context: ActionContext,
+        rows: Vec<(String, i32, u32)>,
+    },
     HouseBarriers {
         binding: CharacterBinding,
         enabled: bool,
@@ -143,8 +152,27 @@ pub struct StaffCommand {
     pub token: u64,
     pub action: StaffAction,
 }
+/// Authenticated player-only actions. No caller-supplied target is permitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlayerCommand {
+    Quests,
+    DebugCast,
+    FixCast,
+    CastMeter(Option<bool>),
+    Configure {
+        name: String,
+        group: u8,
+        mask: u32,
+        enabled: Option<bool>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum StaffAction {
+    Player {
+        context: ActionContext,
+        command: PlayerCommand,
+    },
     PlayerKiller {
         context: ActionContext,
         mode: StaffPkMode,
@@ -203,6 +231,11 @@ pub enum StaffAction {
         fellowship: bool,
         maximum_level: u8,
         sudo: bool,
+    },
+    /// Player-only self-removal. No target, learn bit or permission override.
+    ForgetSpell {
+        context: ActionContext,
+        spell: u16,
     },
     Spellbook {
         context: ActionContext,

@@ -1,5 +1,6 @@
 //! Typed staff ingress. Runtime queue admission is not execution acknowledgment.
 use super::*;
+mod player;
 use bace_gameplay_api::staff::{StaffAction as A, StaffCommand, StaffError, StaffEvent};
 impl Kernel {
     pub fn apply_staff_command(&mut self, command: StaffCommand) -> Result<(), Box<StaffCommand>> {
@@ -57,9 +58,11 @@ impl Kernel {
             A::SpellCommitted(ticket) | A::SpellRejected(ticket) => Some(ticket.context.actor),
             A::TitlesResolved { ticket, .. } => Some(ticket.context.actor),
             A::AddTitles { context, .. }
+            | A::ForgetSpell { context, .. }
             | A::Spellbook { context, .. }
             | A::Buff { context, .. } => Some(context.actor),
-            A::PlayerKiller { context, .. }
+            A::Player { context, .. }
+            | A::PlayerKiller { context, .. }
             | A::Broadcast { context, .. }
             | A::Audit { context, .. }
             | A::Regenerate { context, .. }
@@ -89,6 +92,7 @@ impl Kernel {
             Err(StaffError::Invalid)
         } else {
             match command.action {
+                A::Player { context, command } => self.player_command(context, command),
                 A::QueryTarget {
                     context,
                     kind,
@@ -195,6 +199,9 @@ impl Kernel {
                         self.resolve_staff_titles(&ticket, committed)
                     }
                 }
+                A::ForgetSpell { context, spell } => self
+                    .prepare_player_forget_spell(context, command.token, spell)
+                    .map(|pending| proposal = pending),
                 A::Spellbook {
                     context,
                     spell,

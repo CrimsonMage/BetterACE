@@ -32,6 +32,9 @@ pub fn prepare_staff_game_command(
 
 pub(crate) struct PreparedStaffLine(AuthorizedCommand, Option<StaffOperation>);
 impl PreparedStaffLine {
+    pub(crate) fn command(&self) -> &AuthorizedCommand {
+        &self.0
+    }
     pub(crate) fn teleport(&self) -> Option<(&bace_admin::TeleportOperation, bool)> {
         match &self.1 {
             Some(StaffOperation::Teleport(operation)) => Some((operation, self.0.sudo)),

@@ -18,6 +18,13 @@ pub enum HousingRequest {
     /// Only the bound owner's live allegiance can supply the monarch.
     SetAllegianceGuest(bool),
     SetAllegianceStorage(bool),
+    /// Restricted to the current monarch or Castellan on the monarch's own
+    /// villa or mansion. This never delegates personal house access commands.
+    AllegianceHouse {
+        house: EntityId,
+        storage: bool,
+        enabled: bool,
+    },
     SetGuest {
         guest: EntityId,
         storage: bool,
@@ -37,6 +44,7 @@ pub enum HousingRejection {
     Requirements,
     OutOfRange,
     AccessDenied,
+    Olthoi,
     InvalidPayment,
     InsufficientPayment,
     StaleView,

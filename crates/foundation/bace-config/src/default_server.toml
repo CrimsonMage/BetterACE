@@ -42,3 +42,11 @@ bind_address = "127.0.0.1:8082"
 content = false
 player_summaries = false
 credentials_file = "state/storage-api/clients.toml"
+
+# ACE player text commands. These four are opt-in on the pinned server.
+[player_commands]
+quest_info_enabled = false
+player_config_command = false
+version_info_enabled = false
+# Shows an external bug report URL privately. No automatic submission.
+reportbug_enabled = false

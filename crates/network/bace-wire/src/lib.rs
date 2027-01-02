@@ -2,6 +2,7 @@
 //! Primitives, framing, complete named identifiers and selected message families.
 //! Identifier coverage does not imply payload or gameplay implementation.
 mod checksum;
+pub mod chess;
 mod error;
 mod framing;
 mod isaac;
@@ -102,7 +103,7 @@ mod magic_input;
 mod magic_output;
 pub use combat_input::{CombatAction, CombatRequest};
 pub use enchantment::{Enchantment, EnchantmentRegistry};
-pub use magic_input::{MagicAction, MagicRequest};
+pub use magic_input::{MagicAction, MagicRequest, RemoveSpellRequest};
 pub use magic_output::MagicEvent;
 mod combat_output;
 pub use combat_output::{CombatEffect, CombatEvent, DamageNotification};

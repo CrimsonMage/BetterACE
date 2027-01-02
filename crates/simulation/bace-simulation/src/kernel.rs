@@ -1,3 +1,5 @@
+mod chess;
+pub use chess::{ChessCommand, ChessEvent, ChessNotice, ChessRequest, chess_templates};
 mod inventory_placement;
 mod item_experience;
 mod player_admission_commands;
@@ -100,6 +102,7 @@ pub use live_vitals::PreparedVitalInputs;
 use std::collections::VecDeque;
 
 pub enum Command {
+    Chess(Box<ChessCommand>),
     AdmitPlayer(crate::PlayerAdmissionRequest),
     PlayerEntered(crate::PlayerEnteredRequest),
     DetachPlayer(crate::PlayerDetachRequest),
@@ -281,6 +284,7 @@ pub struct Kernel {
     pending_fall_damage: std::collections::BTreeMap<EntityId, u32>,
     generators: crate::generators::Generators,
     population: Population,
+    chess: chess::Boards,
     doors: Doors,
     pub(crate) chests: chests::Chests,
     npcs: crate::npc::Npcs,
@@ -447,6 +451,7 @@ impl Kernel {
             pending_fall_damage: Default::default(),
             generators: crate::generators::Generators::new(outcome_capacity),
             population: Population::new(outcome_capacity),
+            chess: chess::Boards::default(),
             doors: Doors::new(outcome_capacity),
             chests: Default::default(),
             npcs: crate::npc::Npcs::new(outcome_capacity),

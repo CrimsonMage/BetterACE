@@ -1,3 +1,5 @@
+#[path = "inventory_commands/lifespan.rs"]
+mod lifespan;
 #[allow(dead_code, unused_imports)]
 mod magic_common;
 #[path = "inventory_commands/stacks.rs"]

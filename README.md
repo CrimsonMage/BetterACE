@@ -114,7 +114,7 @@ cargo test --workspace
 cargo xtask check
 ```
 
-[🔬 Asset and compatibility tests](docs/command-reference.md#validation) · [📡 Network coverage](docs/network-coverage.toml) · [⚔️ Gameplay gaps](docs/gameplay-gap-tracker.md)
+[💬 Player commands](docs/player-commands.md) · [🔬 Asset and compatibility tests](docs/command-reference.md#validation) · [📡 Network coverage](docs/network-coverage.toml) · [⚔️ Gameplay gaps](docs/gameplay-gap-tracker.md)
 
 <a id="contributing"></a>
 ## 🤝 Contributing and license

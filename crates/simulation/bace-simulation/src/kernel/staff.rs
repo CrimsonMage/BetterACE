@@ -61,6 +61,7 @@ impl Kernel {
             self.close_staff_house_views(binding);
         }
         self.staff.remove(binding)?;
+        self.magic.set_cast_meter(binding.actor, Some(false));
         self.world.clear_health_subscription(binding.actor);
         Ok(())
     }

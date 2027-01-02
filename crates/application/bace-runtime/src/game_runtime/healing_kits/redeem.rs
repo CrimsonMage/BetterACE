@@ -152,6 +152,7 @@ pub(super) async fn prepare(
     manifest: RegionAssetManifest,
     actor: EntityId,
     source: WeenieV1,
+    unix: u64,
 ) -> Result<Box<Reward>, String> {
     let template = source.weenie_id;
     let gem = source.weenie_type == 38;
@@ -162,7 +163,8 @@ pub(super) async fn prepare(
             .map_err(|e| e.to_string())?;
         let draw = (u64::from_le_bytes(random) >> 11) as f64 / 9007199254740992.;
         let (target, message) = select(&source, draw).ok_or("unsupported item reward")?;
-        let plan = npc_items::plan(&generation, target, 1, 0, 0.)?;
+        let mut plan = npc_items::plan(&generation, target, 1, 0, 0.)?;
+        bace_inventory::lifespan::stamp_new(Arc::make_mut(&mut plan.template), unix);
         Ok::<_, String>((plan, message))
     })
     .await

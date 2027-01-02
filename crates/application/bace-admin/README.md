@@ -113,3 +113,5 @@ tests cover malformed and overflowing IDs, character privileges and scope.
 [Storage query routes](../../../docs/storage-api-design.md) are separate from
 the console and chat. They require their own client grants, default to off and
 only submit bounded read requests to the runtime.
+
+See [player commands and aliases](../../../docs/player-commands.md) for the Player catalog, option names and enabled routes.

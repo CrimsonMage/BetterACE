@@ -233,12 +233,20 @@ impl GameRuntime {
             None if fresh => 0,
             _ => return Err("equipment before placement missing".into()),
         };
-        let (container, slot, new) = match change.after.place {
+        let (destination, new, notice) = match change.after.place {
             ItemPlace::Contained {
                 container,
                 slot,
                 equipped,
-            } => (container, slot, equipped),
+            } => (Some((container, slot)), equipped, None),
+            ItemPlace::Removed if old != 0 => {
+                let notice = lane
+                    .equipment
+                    .as_ref()
+                    .and_then(|gear| gear.expiry_notice(completion))
+                    .ok_or("unconfirmed equipment expiry")?;
+                (None, 0, Some(notice))
+            }
             _ => return Err("equipment after placement missing".into()),
         };
         let moved = old != 0 && new != 0;
@@ -326,7 +334,7 @@ impl GameRuntime {
                 model: &visibility.model,
             });
         }
-        if !moved {
+        if !moved && destination.is_some() {
             steps.push(P::Property {
                 item: focus,
                 property: 3,
@@ -354,7 +362,9 @@ impl GameRuntime {
             sound_id: if new != 0 { 0x8c } else { 0x8d },
             volume: 1.0,
         }));
-        if new == 0 {
+        if let Some((container, slot)) = destination
+            && new == 0
+        {
             steps.push(P::Event(InventoryEvent::PutInContainer {
                 object_id: focus.0,
                 container_id: container.0,
@@ -363,6 +373,16 @@ impl GameRuntime {
             }));
         }
         messages.append(operation, new, &mut steps)?;
+        if let Some(text) = notice.as_deref() {
+            steps.push(P::Remove(focus));
+            steps.push(P::PrivateProperty {
+                property: 5,
+                value: PropertyValue::Int(
+                    operation.ticket.proposal.actor_burden.min(i32::MAX as u64) as i32,
+                ),
+            });
+            steps.push(P::System { text, chat_type: 0 });
+        }
         let mut limits = output::batch_limits(self.limits.message_bytes);
         limits.max_bytes = 1024 * 1024;
         let popup = self.prepare_pickup_popup(completion, key);
@@ -419,6 +439,9 @@ impl GameRuntime {
             .map_err(|e| format!("equipment publication: {e:?}"))?;
         if let Some(candidate) = candidate {
             replica.properties = candidate;
+        }
+        if notice.is_some() {
+            replica.item_properties.remove(&focus);
         }
         let observers = public
             .into_iter()

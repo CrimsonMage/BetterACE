@@ -45,6 +45,20 @@ pub(super) fn project_ping_response(
     binding: bace_gameplay_api::CharacterBinding,
     max_message_bytes: usize,
 ) -> Result<SessionBatch, String> {
+    private_response(
+        events,
+        binding,
+        max_message_bytes,
+        InventoryProjection::Simple(SimpleGameEvent::PingResponse),
+    )
+}
+
+fn private_response(
+    events: &mut EventSequencer,
+    binding: bace_gameplay_api::CharacterBinding,
+    max_message_bytes: usize,
+    response: InventoryProjection<'_>,
+) -> Result<SessionBatch, String> {
     let objects = ObjectCodecLimits {
         max_message_bytes,
         max_model_entries: 0,
@@ -57,17 +71,11 @@ pub(super) fn project_ping_response(
         max_messages: 1,
         max_bytes: max_message_bytes,
         max_message_bytes,
-        max_string_bytes: 0,
+        max_string_bytes: 256,
     };
     // Simple events use the shared event counter; the object codec is unused here.
     events
-        .project_inventory(
-            binding,
-            &[InventoryProjection::Simple(SimpleGameEvent::PingResponse)],
-            &mut BTreeMap::new(),
-            objects,
-            limits,
-        )
+        .project_inventory(binding, &[response], &mut BTreeMap::new(), objects, limits)
         .map_err(|error| format!("ping response projection: {error:?}"))
 }
 
@@ -82,7 +90,21 @@ impl GameRuntime {
         else {
             return Ok(PingIngress::Unsupported);
         };
-        if envelope.action != bace_wire::opcode::GameActionType::PingRequest {
+        let birth = envelope.action == bace_wire::opcode::GameActionType::QueryBirth;
+        if matches!(
+            envelope.action,
+            bace_wire::opcode::GameActionType::QueryAge
+                | bace_wire::opcode::GameActionType::QueryBirth
+        ) && bace_wire::TargetQueryInput::decode(
+            envelope.action,
+            envelope.payload,
+            self.limits.message_bytes,
+        )
+        .is_err()
+        {
+            return Ok(PingIngress::Dropped);
+        }
+        if !birth && envelope.action != bace_wire::opcode::GameActionType::PingRequest {
             return Ok(PingIngress::Unsupported);
         }
         let Some(session) = self.sessions.get(&key) else {
@@ -133,7 +155,45 @@ impl GameRuntime {
         if gate != PingIngress::Accepted {
             return Ok(gate);
         }
-        let batch = project_ping_response(&mut replica.events, binding, self.limits.message_bytes)?;
+        let batch = if birth {
+            let props = &session
+                .loading
+                .as_ref()
+                .ok_or("missing player")?
+                .loaded
+                .player
+                .player
+                .entity
+                .state
+                .properties;
+            let text = match props
+                .ints
+                .iter()
+                .find(|v| v.id == 98)
+                .and_then(|v| u32::try_from(v.value).ok())
+            {
+                Some(seconds) => birth_message(seconds)?,
+                None => match props
+                    .strings
+                    .iter()
+                    .find(|v| v.id == 43 && !v.value.is_empty() && v.value.len() <= 80)
+                {
+                    Some(date) => format!("You were born on {}.", date.value),
+                    None => "Your birth date is unknown.".to_string(),
+                },
+            };
+            private_response(
+                &mut replica.events,
+                binding,
+                self.limits.message_bytes,
+                InventoryProjection::System {
+                    text: &text,
+                    chat_type: 0,
+                },
+            )?
+        } else {
+            project_ping_response(&mut replica.events, binding, self.limits.message_bytes)?
+        };
         queue_ping(self, key, batch)?;
         Ok(PingIngress::Accepted)
     }
@@ -156,4 +216,19 @@ fn queue_ping(
         messages: batch.messages.into_iter().map(|m| m.bytes).collect(),
     });
     Ok(())
+}
+
+/// Like ACE GameActionQueryBirth, only the signed-in character is consulted.
+/// Use UTC to agree with the existing DateOfBirth property on every host.
+fn birth_message(seconds: u32) -> Result<String, String> {
+    let (year, month, day) =
+        crate::creation_assets::creation_date_parts(u64::from(seconds) * 1000)?;
+    let hour = seconds / 3600 % 24;
+    let suffix = if hour >= 12 { "PM" } else { "AM" };
+    Ok(format!(
+        "You were born on {month}/{day}/{year} {}:{:02}:{:02} {suffix}.",
+        (hour + 11) % 12 + 1,
+        seconds / 60 % 60,
+        seconds % 60
+    ))
 }

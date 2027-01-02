@@ -272,7 +272,7 @@ fn prepare_creature_loadout_impl(
         identity
             .properties
             .ints
-            .retain(|p| !matches!(p.id, 5 | 12 | 19 | 10));
+            .retain(|p| !matches!(p.id, 5 | 12 | 19 | 10 | 98 | 268));
         identity
             .properties
             .instance_ids

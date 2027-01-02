@@ -223,6 +223,8 @@ def render(repo):
     text = [
         "# BetterACE staff command audit",
         "",
+        "See [player commands and aliases](player-commands.md) for the Player access level.",
+        "",
         f"The [ACE pin](https://github.com/ACEmulator/ACE/tree/{PIN}/Source/ACE.Server/Command) "
         f"has **{len(attributes)} attributes and {len(catalog)} unique names** at Sentinel through Admin. "
         "The rows count each spelling once at its minimum access. Both availability and evidence refer to "

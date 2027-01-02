@@ -70,3 +70,10 @@ migration or fallback. Unknown values fail validation.
 The [storage API](../../../docs/storage-api-design.md) defaults to disabled.
 An enabled service requires loopback, an independent client file and at
 least one resource. It does not change the player storage selection.
+
+The optional [player command settings](../../../docs/player-commands.md#host-settings) default to disabled in existing and new configurations.
+
+The [player command settings](../../../docs/player-commands.md) gate quest
+information, character options, version output and bug report links.
+All four default to disabled. In `[world]`, `chess_ai_delay_seconds` sets the
+wait for a computer opponent when the second seat is empty. Zero disables it.

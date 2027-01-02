@@ -142,21 +142,47 @@ impl Kernel {
         command: InventoryCommandKind,
     ) -> Result<InventoryDecision, E> {
         match command {
+            InventoryCommandKind::ExpireItem {
+                binding,
+                item,
+                revision,
+                lifespan,
+                unix_millis,
+            } => self.reserve_item_write(
+                binding,
+                item,
+                revision,
+                writing::Change::Expire {
+                    lifespan,
+                    unix_millis,
+                },
+            ),
             InventoryCommandKind::WriteItem {
                 binding,
                 sequence,
                 item,
                 revision,
-            } => self.reserve_writing(binding, sequence, item, revision),
+            } => self.reserve_item_write(binding, item, revision, writing::Change::Write(sequence)),
             InventoryCommandKind::Exchange(command) => self
                 .exchange_command(*command)
                 .map(|d| InventoryDecision::Exchange(Box::new(d))),
+            InventoryCommandKind::DequipExpired {
+                request,
+                revision,
+                lifespan,
+                unix_millis,
+            } => self.prepare_inventory_equipment(
+                correlation,
+                *request,
+                false,
+                Some((revision, lifespan, unix_millis)),
+            ),
             InventoryCommandKind::ProposeEquipment(p) => {
-                self.prepare_inventory_equipment(correlation, *p, false)
+                self.prepare_inventory_equipment(correlation, *p, false, None)
             }
             InventoryCommandKind::ProposeGroundEquipment(p, proof) => {
                 self.validate_ground_equip(&p.request, &proof)?;
-                self.prepare_inventory_equipment(correlation, *p, true)
+                self.prepare_inventory_equipment(correlation, *p, true, None)
             }
             InventoryCommandKind::PrepareEquipmentPhysical {
                 operation,

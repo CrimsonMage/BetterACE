@@ -27,6 +27,8 @@ pub(crate) struct Allegiances {
     pub(crate) registry: AllegianceRegistry,
     pub(crate) clock: AllegianceClock,
     pub(crate) pending: Option<AllegianceTicket>,
+    // Ephemeral notices for the sole in-flight management ticket.
+    pub(crate) chat_boot: Option<(EntityId, String)>,
     pub(crate) submitted: bool,
     pub(crate) next: u64,
     pub(crate) checkpoint: Option<f64>,
@@ -48,6 +50,7 @@ impl Allegiances {
             registry: AllegianceRegistry::new(capacity.max(1)).expect("bounded kernel capacity"),
             clock: AllegianceClock::new(0.0).expect("zero clock"),
             pending: None,
+            chat_boot: None,
             submitted: false,
             next: 0,
             checkpoint: None,

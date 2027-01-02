@@ -60,6 +60,9 @@ impl Magic {
         {
             return Err(CastRejection::InvalidTarget);
         }
+        if !self.report_cast_efficiency(attempt, now) {
+            return Ok(false);
+        }
         if !self.health_output_ready(attempt, world, fellowships) {
             return Ok(false);
         }

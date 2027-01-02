@@ -19,7 +19,7 @@ pub fn decode_target_query(
         {
             bace_wire::TargetQueryInput::Health(id) => (TargetQueryKind::Health, id),
             bace_wire::TargetQueryInput::ItemMana(id) => (TargetQueryKind::ItemMana, id),
-            // Age/birth replies have no owner yet; decoding grants nothing.
+            // Age and birth are self queries, never targeted inspections.
             bace_wire::TargetQueryInput::Age(_) | bace_wire::TargetQueryInput::Birth(_) => {
                 return Err(DispatchError::UnsupportedAction(envelope.action.0));
             }

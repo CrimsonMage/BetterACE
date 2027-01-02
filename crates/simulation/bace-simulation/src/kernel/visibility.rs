@@ -17,6 +17,7 @@ impl Kernel {
         loop {
             let result = snapshot(
                 &self.characters,
+                &self.chess,
                 &mut pass,
                 self.tick,
                 request.binding,
@@ -86,6 +87,7 @@ impl Kernel {
         let entered = |id| self.characters.entered(id);
         snapshot(
             &self.characters,
+            &self.chess,
             &mut self.world.visibility_pass(&entered),
             self.tick,
             binding,
@@ -97,6 +99,7 @@ impl Kernel {
 
 fn snapshot(
     characters: &crate::characters::Characters,
+    chess: &chess::Boards,
     pass: &mut bace_world::VisibilityPass<'_>,
     tick: u64,
     binding: CharacterBinding,
@@ -117,6 +120,9 @@ fn snapshot(
             })
     })();
     match result {
+        Ok(_) if !chess.include_pieces(&mut candidates, limit) => {
+            Err((VisibilityRejection::Capacity, candidates))
+        }
         Ok(epoch) => Ok(VisibilitySnapshot {
             binding,
             observer_epoch: epoch,

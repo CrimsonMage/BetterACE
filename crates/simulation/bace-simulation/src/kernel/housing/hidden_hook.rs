@@ -4,6 +4,24 @@ use super::*;
 use crate::{HousingDecision, HousingInteraction, HousingRegistration};
 use bace_gameplay_api::{CastOrigin, CastRequest, HousingRejection as E};
 
+// Hook.CheckUseRequirements redirects to the mounted object. Books inherit
+// the ordinary item requirements. Only Hooker adds House.HasPermission.
+pub(super) fn mounted_access(
+    registration: &HousingRegistration,
+    binding: bace_gameplay_api::CharacterBinding,
+    kind: u32,
+    monarch: Option<EntityId>,
+) -> bool {
+    let state = &registration.state;
+    !state.hooks_visible
+        && state.owner.is_some()
+        && (kind == 8
+            || kind == 64
+                && (registration.owner_account == Some(binding.account.0)
+                    || state.permits(binding.actor, false)
+                    || monarch.is_some_and(|id| state.permits_allegiance(id, false))))
+}
+
 fn select(
     source: &bace_content::WeenieV1,
     mut draw: impl FnMut() -> Result<f64, E>,
@@ -72,13 +90,22 @@ impl Kernel {
         };
         let state = &registration.state;
         let block = ((hook.id.0 >> 12) & 0xffff) as u16;
-        if !matches!(hook.kind,HouseContainerKind::Hook{..}) || hook.house!=state.house || state.hooks_visible || state.owner.is_none() || registration.owner_account.is_none()
-            || !self.housing.matches_generation(state.house,state.generation,registration.owner_account)
-            || self.region_content_heads.get(&block).is_none_or(|(_,r,_)|*r!=revision)
-            || self.inventory.item(hook.id).is_none_or(|i|i.template!=hook.template)
-            || self.inventory.item(*item).is_none_or(|i|i.revision!=*item_revision || i.template!=source.weenie_id ||
-                !matches!(i.place,bace_inventory::ItemPlace::Contained{container,equipped:0,..} if container==hook.id))
-        {return Err(E::StaleView)}
+        if !matches!(hook.kind, HouseContainerKind::Hook { .. })
+            || hook.house != state.house
+            || state.hooks_visible
+            || state.owner.is_none()
+            || registration.owner_account.is_none()
+            || !self.housing.matches_generation(state.house, state.generation, registration.owner_account)
+            || self.region_content_heads.get(&block).is_none_or(|(_,r,_)| *r != revision)
+            || self.inventory.item(hook.id).is_none_or(|i| i.template != hook.template)
+            || self.inventory.item(*item).is_none_or(|i| {
+                i.revision != *item_revision
+                    || i.template != source.weenie_id
+                    || !matches!(i.place, bace_inventory::ItemPlace::Contained {container,equipped:0,..} if container == hook.id)
+            })
+        {
+            return Err(E::StaleView);
+        }
         if self.housing.reserved(state.house)
             || self.inventory.reserved(hook.id)
             || self.inventory.reserved(*item)
@@ -91,13 +118,21 @@ impl Kernel {
         self.authorize_world_use(context, hook.id, f64::from(hook.use_radius_mm) / 1000.)
             .map_err(|_| E::OutOfRange)?;
         state.validate()?;
-        let monarch = self.allegiance_relation(context.actor).map(|a| a.monarch);
-        if !(registration.owner_account == Some(context.account.0)
-            || state.open
-            || state.permits(context.actor, false)
-            || monarch
-                .is_some_and(|id| Some(id) == state.allegiance_monarch && state.permits(id, false)))
+        // ACE Hook.CheckUseRequirements applies this before redirecting use.
+        // A Hooker by itself is an ordinary object and has no such gate.
+        if self
+            .social_presence(context.actor)
+            .is_some_and(|p| p.olthoi)
         {
+            return Err(E::Olthoi);
+        }
+        let monarch = self.allegiance_relation(context.actor).map(|a| a.monarch);
+        let binding = bace_gameplay_api::CharacterBinding {
+            actor: context.actor,
+            account: context.account,
+            session: context.session,
+        };
+        if !mounted_access(registration, binding, source.weenie_type, monarch) {
             return Err(E::AccessDenied);
         }
         self.check_inventory_item_activation(context.actor, requirements)
@@ -105,13 +140,12 @@ impl Kernel {
         if source.weenie_type == 8 {
             return Ok(HousingDecision::HiddenHook(None));
         }
-        if source.weenie_type != 64
-            || (!*mansion
-                && source
-                    .properties
-                    .ints
-                    .iter()
-                    .any(|p| p.id == 197 && matches!(p.value, 4 | 32)))
+        if !*mansion
+            && source
+                .properties
+                .ints
+                .iter()
+                .any(|p| p.id == 197 && matches!(p.value, 4 | 32))
         {
             return Err(E::AccessDenied);
         }

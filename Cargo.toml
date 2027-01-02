@@ -28,6 +28,7 @@ todo = "deny"
 unimplemented = "deny"
 
 [workspace.dependencies]
+base64 = "0.22.1"
 socket2 = "0.6"
 bace-random = { path = "crates/foundation/bace-random" }
 hmac = "0.12"

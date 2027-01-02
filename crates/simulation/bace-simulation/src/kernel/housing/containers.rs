@@ -93,7 +93,13 @@ impl Kernel {
         let block = ((container.id.0 >> 12) & 0xffff) as u16;
         let &(activation_epoch, revision, _) =
             self.region_content_heads.get(&block).ok_or(E::StaleView)?;
-        if revision != source_revision
+        if container.house != registration.state.house
+            || !self.housing.matches_generation(
+                container.house,
+                registration.state.generation,
+                registration.owner_account,
+            )
+            || revision != source_revision
             || self
                 .inventory
                 .item(container.id)
@@ -143,7 +149,7 @@ impl Kernel {
                 .social_presence(binding.actor)
                 .is_some_and(|p| p.olthoi)
         {
-            return Err(E::AccessDenied);
+            return Err(E::Olthoi);
         }
         let ordinary = container.permits(registration, binding);
         let staff_access = !ordinary && self.staff_house_access(container, registration, binding);
@@ -157,9 +163,7 @@ impl Kernel {
                 .allegiance_relation(binding.actor)
                 .ok_or(E::AccessDenied)?
                 .monarch;
-            if registration.state.allegiance_monarch != Some(monarch)
-                || !registration.state.permits(monarch, true)
-            {
+            if !registration.state.permits_allegiance(monarch, true) {
                 return Err(E::AccessDenied);
             }
             Some(monarch)

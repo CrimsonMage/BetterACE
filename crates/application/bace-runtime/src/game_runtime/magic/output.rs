@@ -97,6 +97,26 @@ impl GameRuntime {
     }
     fn project_magic_event(&mut self, event: &MagicEvent) -> Result<bool, String> {
         match event {
+            MagicEvent::CastEfficiency { context, percent } => {
+                let Some(r) = self.players.replication(context.actor).filter(|r| {
+                    r.binding.session == context.session && r.binding.account == context.account
+                }) else {
+                    return Ok(true);
+                };
+                if self.network_output.len() >= self.limits.messages {
+                    return Ok(false);
+                }
+                let text = format!("Cast efficiency: {percent}%");
+                let batch = bace_replication::project_staff_response(
+                    r.binding,
+                    &text,
+                    0,
+                    limits(self.limits.message_bytes),
+                )
+                .map_err(|e| format!("castmeter: {e:?}"))?;
+                let key = r.key;
+                queue(self, key, batch)?;
+            }
             MagicEvent::ComponentsRequired {
                 actor,
                 cast,

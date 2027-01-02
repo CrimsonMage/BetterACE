@@ -72,6 +72,7 @@ impl GameRuntime {
         p: &PendingAppraisal,
         expected: PendingCreature,
         outcome: ItemManaQueryOutcome,
+        unix_millis: u64,
     ) -> Result<(), String> {
         if p.target.0 == 0 {
             return Ok(());
@@ -126,6 +127,7 @@ impl GameRuntime {
             } else {
                 if let Some(source) = self.appraisal_world_source(p.target) {
                     profile = source_profile(source);
+                    item_metadata::apply(&mut profile, source, unix_millis);
                     let spells = self.sessions[&p.key]
                         .loading
                         .as_ref()

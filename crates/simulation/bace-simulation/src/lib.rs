@@ -15,6 +15,7 @@ mod scenario;
 pub use bace_economy::{VendorBuyLine, VendorBuyQuote, VendorBuyRequest, vendor_buy_cost};
 pub use characters::CharacterRegistrationError;
 pub use combat::{CombatEvent, DeathBlow};
+pub use kernel::{ChessCommand, ChessEvent, ChessNotice, ChessRequest, chess_templates};
 pub use kernel::{Command, Kernel, LOCOMOTION_BATCH, SimulationError, VIEW_OUTCOME_BATCH};
 pub use kernel::{
     CreatureAssessment, ItemManaQueryOutcome, ItemManaQueryRequest, ItemManaValues,
@@ -90,8 +91,8 @@ pub use housing::{HouseBarrier, HousingReceipt, HousingRegistration, HousingTick
 pub use kernel::{HouseContainer, HouseContainerKind, HouseContainerView};
 mod housing_commands;
 pub use housing_commands::{
-    HousingAction, HousingCommand, HousingCommandOutcome, HousingDecision, HousingEntry,
-    HousingInteraction,
+    HousingAction, HousingBootSite, HousingCommand, HousingCommandOutcome, HousingDecision,
+    HousingEntry, HousingInteraction,
 };
 
 pub use characters::AttributeTransferTicket;

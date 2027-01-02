@@ -35,3 +35,28 @@ impl MagicRequest {
         })
     }
 }
+
+/// ACE GameActionMagicRemoveSpellId reads one UInt32. This is a spellbook
+/// mutation, distinct from casting, cancelling an enchantment or changing a bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemoveSpellRequest {
+    pub sequence: u32,
+    pub spell_id: u32,
+}
+impl RemoveSpellRequest {
+    pub fn decode(bytes: &[u8], limit: usize) -> Result<Self, WireError> {
+        let envelope = crate::GameActionEnvelope::decode(bytes, limit)?;
+        if envelope.action != GameActionType::RemoveSpellC2S {
+            return Err(WireError::UnexpectedOpcode(envelope.action.0));
+        }
+        let mut reader = Reader::new(envelope.payload);
+        let spell_id = reader.u32()?;
+        if reader.remaining() != 0 {
+            return Err(WireError::InvalidLength);
+        }
+        Ok(Self {
+            sequence: envelope.sequence,
+            spell_id,
+        })
+    }
+}

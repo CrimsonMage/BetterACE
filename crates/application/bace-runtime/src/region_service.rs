@@ -856,6 +856,7 @@ impl RegionService {
             Phase::Gear => {
                 if !l.submitted {
                     let job = cold::Job::Gear {
+                        unix_millis: (clock.unix_seconds as u64).saturating_mul(1_000),
                         prepared: l.prepared.as_ref().unwrap().clone(),
                         encounters: l.encounters.clone(),
                         random: self.config.random.clone(),

@@ -253,3 +253,68 @@ fn house_container_hook_requires_matching_mount_and_item_flags() {
     assert!(restricted_wall.accepts_item(3, 0x20));
     assert!(!restricted_wall.accepts_item(3, 0x80));
 }
+
+#[test]
+fn late_house_load_cannot_replace_an_open_view_or_reopen_after_revocation() {
+    let (mut kernel, view, context) = open_storage();
+    let mut registration = dwelling();
+    registration.state.generation = view.access_generation - 1;
+    kernel.housing.install_barrier(crate::HouseBarrier {
+        house: CHEST.house,
+        generation: view.access_generation,
+        owner_account: registration.owner_account,
+        open: false,
+        guests: vec![],
+        monarch: None,
+    });
+    assert_eq!(
+        kernel.use_house_container(context, &registration, view.source_revision, CHEST, false),
+        Err(E::StaleView)
+    );
+    assert_eq!(kernel.checked_house_view(context, CHEST.id), Ok(Some(view)));
+    kernel.evict_house_access(CHEST.house, view.access_generation + 1);
+    assert_eq!(
+        kernel.use_house_container(context, &registration, view.source_revision, CHEST, false),
+        Err(E::StaleView)
+    );
+    assert_eq!(kernel.checked_house_view(context, CHEST.id), Ok(None));
+}
+
+#[test]
+fn hidden_hooker_access_is_independent_of_storage_and_book_use() {
+    use super::super::hidden_hook::mounted_access;
+    let mut home = dwelling();
+    let alt = CharacterBinding {
+        actor: EntityId(11),
+        ..OWNER
+    };
+    let guest = CharacterBinding {
+        actor: EntityId(12),
+        account: AccountId(60),
+        ..OWNER
+    };
+    let outsider = CharacterBinding {
+        actor: EntityId(13),
+        account: AccountId(61),
+        ..OWNER
+    };
+    assert!(!mounted_access(&home, OWNER, 64, None)); // visible hooks are containers
+    home.state.hooks_visible = false;
+    home.state.open = false;
+    for viewer in [OWNER, alt, guest] {
+        assert!(mounted_access(&home, viewer, 64, None));
+        assert!(!mounted_access(&home, viewer, 1, None));
+    }
+    assert!(!mounted_access(&home, outsider, 64, None));
+    // ACE Book.ActOnUse has no extra guest check after ordinary item use.
+    assert!(mounted_access(&home, outsider, 8, None));
+    home.state.allegiance_monarch = Some(guest.actor);
+    assert!(mounted_access(&home, outsider, 64, Some(guest.actor)));
+    assert!(!mounted_access(&home, outsider, 64, Some(OWNER.actor)));
+    home.state.open = true;
+    assert!(mounted_access(&home, outsider, 64, None));
+    assert!(!CHEST.permits(&home, outsider));
+    home.state.owner = None;
+    assert!(!mounted_access(&home, outsider, 8, None));
+    assert!(!mounted_access(&home, outsider, 64, None));
+}

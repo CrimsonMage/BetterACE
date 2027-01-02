@@ -44,3 +44,7 @@ jobs:
           path: .reference/ACE-pinned
       - name: Verify complete network source inventory
         run: python3 tools/bace-compat/oracle/network_inventory.py --check --source .reference/ACE-pinned
+      - name: Compare chess moves, computer replies and ratings with pinned ACE
+        run: |
+          python3 crates/gameplay/bace-activities/oracle/generate.py --source .reference/ACE-pinned
+          git diff --exit-code -- crates/gameplay/bace-activities/tests/fixtures/chess.txt

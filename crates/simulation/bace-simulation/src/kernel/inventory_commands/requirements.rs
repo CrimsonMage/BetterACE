@@ -159,6 +159,9 @@ impl WieldValues for Values<'_> {
     }
 }
 impl ActivationValues for Values<'_> {
+    fn actor_id(&self) -> u32 {
+        self.actor.0
+    }
     fn heritage(&self) -> u32 {
         self.int_property(188) as u32
     }

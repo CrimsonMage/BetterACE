@@ -221,6 +221,10 @@ fn monarchy_storage_downgrades_to_guest_and_expires_with_the_title() {
         .unwrap()
         .after;
         assert_eq!(state.allegiance_monarch, Some(owner));
+        assert!(state.permits(owner, true));
+        assert!(state.permits_allegiance(owner, false));
+        assert_eq!(state.permits_allegiance(owner, true), enabled);
+        assert!(!state.permits_allegiance(Id(99), false));
         assert_eq!(
             state.guests,
             vec![HouseGuest {
@@ -276,4 +280,66 @@ fn only_the_owner_can_retire_one_deed_and_apartment_tenures_cannot_alias() {
         assert!(propose_purchase(&released.after, actor(), &rules, &[coins(100)], now).is_err());
     }
     assert!(propose_purchase(&released.after, actor(), &rules, &[coins(100)], 101).is_ok());
+}
+
+#[test]
+fn guest_notices_and_removals_follow_only_changed_personal_grants() {
+    use GuestChange as G;
+    let mut home = propose_purchase(&state(), actor(), &rules(), &[coins(100)], 100)
+        .unwrap()
+        .after;
+    let owner = actor().actor;
+    let guest = Id(0x50000002);
+    let friend = Id(0x50000003);
+    let monarch = Id(0x50000004);
+    let stranger = Id(0x50000005);
+    let mut change = |action| {
+        let proposal = propose_permission(&home, owner, action).unwrap();
+        home = proposal.after.clone();
+        proposal
+    };
+    let add = change(PermissionChange::Guest {
+        player: guest,
+        storage: true,
+    });
+    assert_eq!(add.guest_changes()[&guest], G::InvitedWithStorage);
+    let add = change(PermissionChange::Guest {
+        player: friend,
+        storage: false,
+    });
+    assert_eq!(add.guest_changes()[&friend], G::Invited);
+    let bulk = change(PermissionChange::StorageOpen(true));
+    assert_eq!(bulk.guest_changes(), [(friend, G::StorageGranted)].into());
+    assert!(
+        change(PermissionChange::StorageOpen(true))
+            .guest_changes()
+            .is_empty()
+    );
+    let revoke = change(PermissionChange::ClearStorage);
+    assert_eq!(
+        revoke.guest_changes(),
+        [(friend, G::StorageRevoked), (guest, G::StorageRevoked)].into()
+    );
+    assert!(!revoke.revoked_entry());
+    assert!(
+        change(PermissionChange::AllegianceGuest {
+            monarch,
+            enabled: true
+        })
+        .guest_changes()
+        .is_empty()
+    );
+    change(PermissionChange::Open(true));
+    let removed = change(PermissionChange::RemoveGuest(guest));
+    assert!(removed.removes_visitor(guest, None));
+    assert!(!removed.removes_visitor(stranger, None));
+    let closed = change(PermissionChange::Open(false));
+    assert!(closed.removes_visitor(stranger, None));
+    assert!(!closed.removes_visitor(friend, None));
+    assert!(!closed.removes_visitor(stranger, Some(monarch)));
+    let clear = change(PermissionChange::ClearGuests);
+    assert_eq!(clear.guest_changes(), [(friend, G::Removed)].into());
+    assert!(clear.removes_visitor(friend, None));
+    assert!(clear.removes_visitor(stranger, Some(monarch)));
+    assert!(!clear.removes_visitor(owner, None));
 }

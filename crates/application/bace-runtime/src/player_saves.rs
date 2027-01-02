@@ -329,6 +329,7 @@ fn compose_character(
         // Both supplements are compared against the same prior aggregate,
         // not against a sibling that already installed the new revision.
         let frozen = crate::ui_saves::freeze_ui(saved, &ui.state, revision)?;
+        crate::ui_saves::set_chess_stats(&mut next, ui.state.chess);
         if previous_ui.display_title != ui.state.display_title {
             crate::ui_saves::set_display_title(&mut next, ui.state.display_title)?;
         }

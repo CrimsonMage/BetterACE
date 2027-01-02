@@ -49,7 +49,44 @@ impl Inventory {
                 *before = self.item(before.id).ok_or(Error::MissingItem)?.clone();
             }
         }
-        for item in self.equipped_items(authority.actor) {
+        self.reserve_equipment_roster(authority.actor, proposal)
+    }
+
+    /// A spent item leaves the equipment roster directly. Requiring a transient
+    /// inventory slot would let a full pack keep its passive effects alive.
+    pub(crate) fn expire_equipment(
+        &mut self,
+        actor: EntityId,
+        item: EntityId,
+        revision: u64,
+    ) -> Result<u64, Error> {
+        let current = self.item(item).ok_or(Error::MissingItem)?;
+        if current.revision != revision
+            || current.is_container
+            || !matches!(current.place, ItemPlace::Contained { container, equipped, .. }
+                if container == actor && equipped != 0)
+        {
+            return Err(Error::InvalidEquip);
+        }
+        let (items, containers) = self.carried_graph(actor)?;
+        let proposal = bace_inventory::propose_take(
+            actor,
+            item,
+            current.stack,
+            InventoryView {
+                items: &items,
+                containers: &containers,
+            },
+        )?;
+        self.reserve_equipment_roster(actor, proposal)
+    }
+
+    fn reserve_equipment_roster(
+        &mut self,
+        actor: EntityId,
+        mut proposal: InventoryProposal,
+    ) -> Result<u64, Error> {
+        for item in self.equipped_items(actor) {
             if !proposal.participants.iter().any(|(id, _)| *id == item.id) {
                 proposal.participants.push((item.id, item.revision));
             }
@@ -58,7 +95,7 @@ impl Inventory {
             return Err(Error::Capacity);
         }
         proposal.participants.sort_unstable();
-        self.reserve(authority.actor, proposal)
+        self.reserve(actor, proposal)
     }
 }
 

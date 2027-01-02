@@ -106,14 +106,31 @@ fn partial_stack_retains_instance_bindings_and_only_merges_like_qualities() {
                 value: bonded,
             },
             Property {
+                id: 98,
+                value: 1_700_000_000,
+            },
+            Property {
                 id: 114,
                 value: attuned,
             },
+            Property {
+                id: 267,
+                value: 3600,
+            },
+            Property { id: 268, value: 42 },
         ]);
         source.properties.strings.push(Property {
             id: 16,
             value: "instance-only inscription".into(),
         });
+        source.properties.strings.push(Property {
+            id: 25,
+            value: "Maker".into(),
+        });
+        source
+            .properties
+            .instance_ids
+            .extend([17, 31, 38].map(|id| Property { id, value: actor.0 }));
         let id = EntityId(0x80000010 + slot);
         let authority = InventoryAuthority {
             actor,
@@ -151,9 +168,23 @@ fn partial_stack_retains_instance_bindings_and_only_merges_like_qualities() {
         })
         .unwrap();
         let frozen = &prepared.frozen.entity.state.properties;
-        assert!(frozen.strings.is_empty());
+        assert_eq!(
+            frozen.strings,
+            [Property {
+                id: 25,
+                value: "Maker".into()
+            }]
+        );
+        assert_eq!(frozen.instance_ids, source.properties.instance_ids);
+        assert!(!frozen.ints.iter().any(|p| p.id == 268));
         assert_eq!(prepared.item.attuned, attuned >= 1);
-        for (id, value) in [(33, bonded), (114, attuned), (12, 3)] {
+        for (id, value) in [
+            (33, bonded),
+            (114, attuned),
+            (12, 3),
+            (98, 1_700_000_000),
+            (267, 3600),
+        ] {
             assert!(frozen.ints.iter().any(|p| p.id == id && p.value == value));
         }
         (authority, prepared.item)

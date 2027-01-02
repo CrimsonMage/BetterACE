@@ -9,6 +9,7 @@ pub(super) enum Job {
         directory: Arc<std::path::PathBuf>,
     },
     Gear {
+        unix_millis: u64,
         prepared: Arc<PreparedRegionActivation>,
         encounters: BTreeMap<u32, EntityId>,
         random: Arc<bace_random::RandomRoot>,
@@ -71,6 +72,7 @@ impl Worker {
                             },
                         )),
                         Job::Gear {
+                            unix_millis,
                             prepared,
                             encounters,
                             random,
@@ -82,6 +84,7 @@ impl Worker {
                             &random,
                             world_epoch,
                             drop_plain_wield,
+                            unix_millis,
                         )),
                         Job::Finish {
                             prepared,

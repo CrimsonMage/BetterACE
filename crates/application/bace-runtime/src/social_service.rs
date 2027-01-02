@@ -214,6 +214,7 @@ pub fn project_social_for_session(
 fn recipients(event: &SocialEvent) -> Vec<EntityId> {
     match event {
         SocialEvent::NpcQuestion { binding, .. }
+        | SocialEvent::Age { binding, .. }
         | SocialEvent::ChannelList { binding, .. }
         | SocialEvent::ChannelIndex { binding, .. } => {
             vec![binding.actor]

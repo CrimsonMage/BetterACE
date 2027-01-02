@@ -19,6 +19,7 @@ pub struct GameRuntimeStartupAssets {
     pub staff_magic: Arc<crate::staff_magic_assets::PreparedStaffMagicAssets>,
     pub vitae_template: bace_magic::EnchantmentEntry,
     pub levels: Arc<bace_character::CharacterLevelTable>,
+    pub quest_reports: BTreeMap<String, bace_content::QuestRowV1>,
     pub quests: Vec<(String, bace_quests::QuestDefinition)>,
     pub events: Vec<bace_content::EventRowV1>,
     pub contracts: Vec<(u32, String)>,
@@ -447,6 +448,9 @@ impl GameRuntimeStartup {
         match GameRuntime::new(owners, self.assets.runtime.clone(), self.limits, self.clock) {
             Ok(mut runtime) => {
                 runtime.storage_api = self.storage_api.take();
+                if runtime.bootstrap.config.player_commands.quest_info_enabled {
+                    runtime.staff.quest_reports = std::mem::take(&mut self.assets.quest_reports);
+                }
                 self.failure = None;
                 Ok(Some(runtime))
             }

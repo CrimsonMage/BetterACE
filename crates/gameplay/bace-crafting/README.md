@@ -148,3 +148,17 @@ checks the expected Structure and NumKeys requirements and mutations before
 using guaranteed success. An extraction creates a fresh non-stackable
 type-22 key on the existing crafting transaction. The key remains distinct
 from the stackable ammunition path and never qualifies as a split source.
+
+### Item attribution
+
+Pinned ACE `47edade3` `RecipeManager.ModifyString` and
+`ModifyInstanceIDRuleSet` copy the player's craftsman name or name
+(String 25) and bind use or wield (IID 31 or 38) to the player's GUID
+only when a matching result modifier requests it. The runtime prepares
+these fields before deriving stack identity. It stamps creation time
+when committing a new result, so confirmation time does not age the item.
+Unsupported output types and modifiers remain rejected.
+
+The runtime tests named `craft_creator_and_activation` check branch selection,
+authoritative GUIDs and both bindings. The asset-backed case uses Patches
+v0.9.295 recipe 2779 and mod 249 with the full `BACE_WORLD_MANIFEST`.

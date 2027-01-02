@@ -72,7 +72,12 @@ pub(super) async fn load(
     previous_purchase: i32,
     owned: Vec<FrozenInventoryItem>,
 ) -> Result<Prepared, String> {
-    let owned_house = if matches!(
+    let owned_house = if let Mode::Allegiance(_, Some(monarch)) = mode {
+        store
+            .monarch_house(monarch.0)
+            .await
+            .map_err(|e| e.to_string())?
+    } else if matches!(
         mode,
         Mode::Buy(..) | Mode::Query | Mode::Abandon(_) | Mode::Access(_)
     ) {
@@ -127,8 +132,11 @@ pub(super) async fn load(
     if matches!(mode, Mode::Access(_)) && owner_account != Some(context.account.0) {
         return Err(access::NO_DWELLING.into());
     }
-    let owner_lease = if matches!(mode, Mode::Rent(..) | Mode::Access(_))
-        && let Some(owner) = house.owner_id.filter(|owner| *owner != context.actor.0)
+    let owner_lease = if matches!(
+        mode,
+        Mode::Rent(..) | Mode::Access(_) | Mode::Allegiance(..)
+    ) && let Some(owner) =
+        house.owner_id.filter(|owner| *owner != context.actor.0)
     {
         Some(
             store
@@ -165,11 +173,21 @@ pub(super) async fn load(
     let payments = payment_rows(mode.payment_ids(), &owned)?;
     let mut access = None;
     let interaction = match mode {
-        Mode::Container(_, close_only) => {
+        Mode::Container(_, close_only, _) => {
             HousingInteraction::Container(container.ok_or("missing housing container")?, close_only)
         }
         Mode::Profile(_) => HousingInteraction::Profile,
         Mode::Query => HousingInteraction::Query,
+        Mode::Allegiance(action, monarch) => {
+            let (panel, interaction) = allegiance::prepare(
+                action,
+                monarch.ok_or(access::NO_DWELLING)?,
+                source.house_type,
+                &state,
+            )?;
+            access = Some(panel);
+            interaction
+        }
         Mode::Access(action) => {
             let (panel, interaction) =
                 access::prepare(&store, context, &state, &source, action).await?;
@@ -626,7 +644,18 @@ pub(super) fn confirm(work: &Pending) -> Result<HousingAction, String> {
             },
         )
     });
+    let boot = if ticket.proposal.revoked_entry() {
+        let source = &work.prepared.as_ref().ok_or("missing house source")?.source;
+        Some(bace_simulation::HousingBootSite {
+            issuer: work.context,
+            home: access::position(source.position),
+            destination: source.boot.map(access::position),
+        })
+    } else {
+        None
+    };
     Ok(HousingAction::Confirm {
+        boot,
         actor_revision: *revision,
         household,
         inventory,

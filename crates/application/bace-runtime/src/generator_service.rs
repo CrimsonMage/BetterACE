@@ -296,6 +296,16 @@ impl<S: GeneratorRepository> GeneratorService<S> {
         regions: &mut impl GeneratorRegions,
         saves: &SaveHandle,
     ) -> Result<(), String> {
+        let now = crate::game_bootstrap::GameClock::capture()?.unix_millis;
+        self.poll_at(worker, regions, saves, now).await
+    }
+    pub(crate) async fn poll_at(
+        &mut self,
+        worker: &SimulationWorker,
+        regions: &mut impl GeneratorRegions,
+        saves: &SaveHandle,
+        unix_millis: u64,
+    ) -> Result<(), String> {
         if self.fault.is_some()
             || self.unexpected_cold.is_some()
             || self.unexpected_request.is_some()
@@ -303,7 +313,7 @@ impl<S: GeneratorRepository> GeneratorService<S> {
         {
             return Ok(());
         }
-        if let Err(e) = self.poll_inner(worker, regions, saves).await {
+        if let Err(e) = self.poll_inner(worker, regions, saves, unix_millis).await {
             self.fault = Some(e);
         }
         Ok(())
@@ -313,6 +323,7 @@ impl<S: GeneratorRepository> GeneratorService<S> {
         worker: &SimulationWorker,
         regions: &mut impl GeneratorRegions,
         saves: &SaveHandle,
+        unix_millis: u64,
     ) -> Result<(), String> {
         self.poll_retirement(worker, regions, saves).await?;
         if self.cold_key.is_some()
@@ -461,7 +472,7 @@ impl<S: GeneratorRepository> GeneratorService<S> {
         }
         for key in selected.into_iter().flatten() {
             self.cursor = Some(key);
-            if let Err(e) = self.advance_work(key, worker, regions).await {
+            if let Err(e) = self.advance_work(key, worker, regions, unix_millis).await {
                 self.jobs
                     .get_mut(&key)
                     .ok_or("generator work disappeared")?
@@ -629,6 +640,7 @@ impl<S: GeneratorRepository> GeneratorService<S> {
         key: GeneratorSpawnKey,
         worker: &SimulationWorker,
         regions: &mut impl GeneratorRegions,
+        unix_millis: u64,
     ) -> Result<(), String> {
         if self.jobs[&key].region.is_none() {
             let region = regions
@@ -691,6 +703,7 @@ impl<S: GeneratorRepository> GeneratorService<S> {
                     .clone();
                 let job = if phase == Phase::Materialize {
                     cold::Job::Materialize {
+                        unix_millis,
                         request: work.request.clone(),
                         region,
                         budget: MAX_BYTES - self.bytes,
