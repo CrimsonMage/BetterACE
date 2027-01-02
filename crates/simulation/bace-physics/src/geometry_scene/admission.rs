@@ -104,7 +104,7 @@ impl GeometryRegion {
                     continue;
                 }
                 let query = CollisionSphere {
-                    radius: (sphere.radius - 0.001).max(0.00021),
+                    radius: placement_radius(sphere.radius),
                     ..sphere
                 };
                 if solid
@@ -132,7 +132,7 @@ impl GeometryRegion {
                 if face
                     .polygon
                     .contact(CollisionSphere {
-                        radius: (sphere.radius - 0.001).max(0.00021),
+                        radius: placement_radius(sphere.radius),
                         center: face.support_center(sphere.center, depth),
                     })
                     .is_some()

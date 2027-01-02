@@ -16,6 +16,12 @@ use std::{
     sync::Arc,
 };
 
+/// Reduced radius for initial overlap queries. The GDLE polygon test
+/// subtracts its own EPSILON after this adjustment.
+pub(crate) fn placement_radius(radius: f32) -> f32 {
+    (radius - 0.001).max(0.00021)
+}
+
 #[derive(Clone, Debug)]
 pub struct CollisionFace {
     pub polygon: GdlePolygon,
@@ -600,7 +606,7 @@ impl GeometryRegion {
                     {
                         continue;
                     }
-                    if let Some(contact) = face.polygon.sweep_sphere(
+                    if let Some(contact) = face.polygon.sweep_sphere_for::<BODY>(
                         face.support_center(position + sphere.center + offset, depth),
                         displacement,
                         sphere.radius,

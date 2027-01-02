@@ -158,6 +158,68 @@ fn absent_neighbor_and_invalid_inputs_cannot_produce_accepted_state() {
     );
 }
 #[test]
+fn shallow_admitted_floor_overlap_retains_support_and_permits_takeoff() {
+    let geometry = region(false);
+    let shape = CollisionShape::prepare(
+        vec![CollisionSphere {
+            center: Vec3::new(0., 0., 0.25),
+            radius: 0.25,
+        }],
+        0.,
+        0.1,
+    )
+    .unwrap();
+    let spawn = |z| {
+        Body::spawn_geometry(
+            &geometry,
+            GeometrySpawn {
+                cell: 1,
+                position: Vec3::new(2., 2., z),
+                shape: std::sync::Arc::new(shape.clone()),
+                capabilities: bace_motion::Capabilities {
+                    speed: 4.,
+                    jump_impulse: 3.,
+                },
+                heading: 0.,
+                maximum_turn_rate: 1.,
+            },
+        )
+    };
+    // The placement query subtracts 1 mm before the polygon's 0.2 mm
+    // tolerance. At 0.5 mm overlap the former downward sweep missed the
+    // floor, then gravity advanced into an invalid placement on tick two.
+    for z in [-0.0005, -0.0011] {
+        let mut body = spawn(z).unwrap();
+        let start = body.accepted().position();
+        for _ in 0..3 {
+            let (_, impact) = body
+                .step_geometry_with_landing(&geometry, 1, 7, &[], &[], None)
+                .unwrap();
+            assert!(impact.is_none());
+            assert!(body.accepted().grounded());
+            assert_eq!(body.accepted().position(), start);
+            assert_eq!(body.accepted().velocity(), Vec3::ZERO);
+        }
+        body.authorize_jump(1.).unwrap();
+        body.step_geometry(&geometry, 1, 7, &[]).unwrap();
+        assert!(!body.accepted().grounded());
+        assert!(body.accepted().position().z > 0.);
+    }
+    assert!(spawn(-0.0013).is_err());
+    let floor = &geometry.cell(1).unwrap().faces[0].polygon;
+    assert!(
+        floor
+            .sweep_sphere(
+                Vec3::new(2., 2., 0.2495),
+                Vec3::new(0., 0., -0.1),
+                0.25,
+                true,
+            )
+            .is_none()
+    );
+}
+
+#[test]
 fn body_ground_jump_fall_and_failed_teleport_are_atomic() {
     let r = region(false);
     let mut body = Body::spawn_geometry(

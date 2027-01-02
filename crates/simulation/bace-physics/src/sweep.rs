@@ -2,6 +2,8 @@
 //! This collision primitive is independent of tick integration and never accepts
 //! client poses. Every edge and vertex participates, including grazing contacts.
 use crate::GdlePolygon;
+use crate::gdle_polygon::EPSILON;
+use crate::geometry_scene::placement_radius;
 use bace_geometry::Vec3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,6 +107,16 @@ impl GdlePolygon {
         radius: f32,
         two_sided: bool,
     ) -> Option<SweepContact> {
+        self.sweep_sphere_for::<false>(from, displacement, radius, two_sided)
+    }
+
+    pub(crate) fn sweep_sphere_for<const BODY: bool>(
+        &self,
+        from: Vec3,
+        displacement: Vec3,
+        radius: f32,
+        two_sided: bool,
+    ) -> Option<SweepContact> {
         let distance = self.plane.normal.dot(from) + self.plane.distance;
         let normal = if two_sided && distance < 0.0 {
             self.plane.normal * -1.0
@@ -119,7 +131,16 @@ impl GdlePolygon {
         if velocity < -0.000001 {
             let signed = if two_sided { distance.abs() } else { distance };
             let fraction = ((radius - signed) / velocity).max(0.0);
-            if fraction <= 1.0 && signed >= radius - 0.0002 {
+            // A saved pose can start just inside an admitted floor. Treat
+            // this as contact at t=0, using the same bound as placement.
+            // Keep the full radius for travel and the original threshold
+            // for traces, ceilings, walls and separating motion.
+            let shallow_support = BODY
+                && fraction == 0.
+                && displacement.z < 0.
+                && normal.z >= 0.664_174_14
+                && signed > placement_radius(radius) - EPSILON;
+            if fraction <= 1.0 && (signed >= radius - EPSILON || shallow_support) {
                 let point = from + displacement * fraction - normal * radius;
                 if self.contains_projection(point, 0.0002) {
                     best = Some(SweepContact { fraction, normal });

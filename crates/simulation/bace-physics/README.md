@@ -18,6 +18,13 @@ vertical probe, the solver checks for support through the same bounded swept
 slide used by gravity. A stationary actor with verified walkable contact and
 no accepted displacement settles at rest. The approved DAT regression in
 `bace-runtime/tests/indoors_settle.rs` covers the Academy stair lip.
+For a mobile body already within the placement tolerance of a walkable
+polygon, a downward sweep can report immediate support without advancing
+farther into the floor. This closes a mismatch between the reduced placement
+radius and the full moving radius. The original GDLE polygon epsilon and the
+threshold for projectile and sight traces are unchanged.
+See `tests/geometry_movement.rs` for shallow overlaps, rejected deeper
+placements and upward release.
 An indoor portal crossing uses the same primary sphere center as cell
 membership, following pinned GDLE `CObjCell::find_cell_list`. The raised
 doorway regression exercises both a crossing and a start on the portal plane.
