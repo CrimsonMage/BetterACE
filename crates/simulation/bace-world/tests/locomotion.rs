@@ -777,3 +777,62 @@ fn equipment_death_cache_keeps_current_old_style_until_the_authored_transition()
     );
     assert_eq!(world.source_motion_state(actor).unwrap().style, 0x80000049);
 }
+
+#[test]
+fn only_a_committed_equipment_swap_discards_the_magic_landing() {
+    let id = EntityId(1);
+    for after_contact in [false, true] {
+        for committed in [false, true] {
+            let (mut world, mut style) = fixture(false);
+            let link = RootCycle::prepare(vec![RootSegment {
+                low: 0,
+                high: 1,
+                frame_count: 2,
+                framerate: 30.,
+                frames: vec![
+                    RootFrame {
+                        translation: Vec3::new(0., 0.1, 0.),
+                        heading: 0.,
+                    };
+                    2
+                ],
+            }])
+            .unwrap();
+            let ready = style.ready.clone().with_landing_entry(link).unwrap();
+            Arc::make_mut(&mut style).ready = ready;
+            world
+                .body_mut(id)
+                .unwrap()
+                .adopt_animated_style(style.clone(), true)
+                .unwrap();
+            world.tick().unwrap();
+            world
+                .body_mut(id)
+                .unwrap()
+                .authorize_jump_command(0, 2, 1.)
+                .unwrap();
+            world.tick().unwrap();
+            assert!(!world.body(id).unwrap().accepted().grounded());
+            if after_contact {
+                for _ in 0..45 {
+                    world.tick().unwrap();
+                    if world.body(id).unwrap().accepted().grounded() {
+                        break;
+                    }
+                }
+                assert!(world.body(id).unwrap().has_manual_translation());
+            }
+            let replacement = if committed { vec![style] } else { vec![] };
+            assert_eq!(
+                world.replace_locomotion_styles(id, replacement).is_ok(),
+                committed
+            );
+            for _ in 0..45 {
+                world.tick().unwrap();
+            }
+            let y = world.body(id).unwrap().accepted().position().y;
+            let expected = if committed { 0. } else { 0.1 };
+            assert!((y - expected).abs() < 0.0001);
+        }
+    }
+}

@@ -96,7 +96,7 @@ impl Body {
         self.intent = MotionIntent::new(Vec3::ZERO, false)?;
         self.locomotion = None;
         self.locomotion_controls = None;
-        self.root_cursor = Default::default();
+        self.reset_root_cursor();
         self.jump_pending = false;
         self.authorized_jump = None;
         Ok(())

@@ -431,6 +431,20 @@ fn prepare_animated_locomotion_for(
         }
         Ok(target)
     };
+    // Only the verified Magic Falling→Ready entry. A generic transition
+    // to Ready cannot stand in for a missing landing animation.
+    let mut ready = with_entry(0x4400_0007, 0x4100_0003)?;
+    if player_links
+        && style == 0x8000_0049
+        && let Some(link) = table
+            .links
+            .get(&0x0049_0015)
+            .and_then(|links| links.get(&0x4100_0003))
+    {
+        ready = ready
+            .with_landing_entry(prepare(link)?)
+            .map_err(|e| format!("invalid Magic landing link: {e:?}"))?;
+    }
     // Human movement tables mark this cycle Ready-only (bit 1), with
     // all lateral translation in position frames. Keep the ordinary
     // modifier for compound input and for NPC motion profiles.
@@ -451,7 +465,7 @@ fn prepare_animated_locomotion_for(
         } else {
             Default::default()
         },
-        ready: with_entry(0x4400_0007, 0x4100_0003)?,
+        ready,
         walk: cycle(0x45000005)?,
         run: with_entry(0x4100_0003, 0x4400_0007)?,
     }))

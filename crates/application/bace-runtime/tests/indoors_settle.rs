@@ -120,7 +120,7 @@ fn retail_avatar_style(
             animations.insert(segment.animation_id, animation);
         }
     }
-    for (source, destination) in [(3, 0x4400_0007), (7, 0x4100_0003)] {
+    for (source, destination) in [(3, 0x4400_0007), (7, 0x4100_0003), (0x15, 0x4100_0003)] {
         let key = style.wrapping_shl(16) | source;
         for segment in &table.links[&key][&destination].animations {
             let animation =
@@ -244,18 +244,15 @@ fn academy_run_and_turn_crosses_the_south_arch() {
     assert_eq!(body.accepted().epoch(), 1);
 }
 
-// The human RunForward cycle has 24 frames. At rate 1.5 a 30 Hz
-// simulation advances alternating counts of root frames per tick. Sample
-// two full cycles of release times against Vitaeum a8b6e6cf2
-// live_movement/jump.rs:143–170 with the corresponding interpreted rates.
-#[test]
-#[ignore = "requires approved retail DATs"]
-fn human_jump_speed_and_range_are_independent_of_release_frame() {
-    use bace_motion::{Capabilities, LocomotionAxes};
-    use bace_physics::{Body, GeometryRegion, GeometrySpawn};
+fn flat_jump_geometry(
+    manifest: &RegionAssetManifest,
+) -> (
+    bace_physics::GeometryRegion,
+    std::sync::Arc<bace_physics::CollisionShape>,
+    Vec3,
+) {
+    use bace_physics::GeometryRegion;
 
-    let manifest = retail_manifest();
-    let model = retail_avatar_locomotion(&manifest);
     let mut portal = bace_dat::DatArchive::open(&manifest.portal).unwrap();
     let setup = bace_dat::CollisionSetup::decode(&portal.read(0x0200_0001).unwrap()).unwrap();
     let shape = bace_runtime::world_admission::prepare_collision_shape(&setup, 1.0).unwrap();
@@ -270,8 +267,23 @@ fn human_jump_speed_and_range_are_independent_of_release_frame() {
         bace_runtime::region_geometry::terrain_cells(&flat, &land).unwrap(),
     )
     .unwrap();
+    (geometry, shape, Vec3::new(8., 3., land.heights[10] + 0.005))
+}
+
+// The human RunForward cycle has 24 frames. At rate 1.5 a 30 Hz
+// simulation advances alternating counts of root frames per tick. Sample
+// two full cycles of release times against Vitaeum a8b6e6cf2
+// live_movement/jump.rs:143–170 with the corresponding interpreted rates.
+#[test]
+#[ignore = "requires approved retail DATs"]
+fn human_jump_speed_and_range_are_independent_of_release_frame() {
+    use bace_motion::{Capabilities, LocomotionAxes};
+    use bace_physics::{Body, GeometrySpawn};
+
+    let manifest = retail_manifest();
+    let model = retail_avatar_locomotion(&manifest);
+    let (geometry, shape, position) = flat_jump_geometry(&manifest);
     let cell = 0x7d64_0001;
-    let position = Vec3::new(8., 3., land.heights[10] + 0.005);
     let step = |body: &mut Body| {
         assert_eq!(
             body.step_geometry_with_access(&geometry, cell, 7, &[], &[], Some(2))
@@ -477,4 +489,82 @@ fn retail_run_links_match_academy_launch_and_short_magic_press() {
         (stop.x - 0.00392).abs() < 0.0001 && (stop.y - 1.687245).abs() < 0.0001,
         "{stop:?}"
     );
+}
+
+// Retail da50a013 CPhysicsObj::OnWalkable, CMotionInterp::HitGround and
+// CSequence.cpp:824–856,980–990. Falling→Ready starts its second clip by
+// applying the first position frame, then crosses that frame normally.
+// All three Academy standing jumps gave the same final local displacement.
+#[test]
+#[ignore = "requires approved retail DATs"]
+fn retail_magic_landing_matches_standing_jump_and_skips_run_stop() {
+    use bace_motion::Capabilities;
+    use bace_physics::{Body, GeometrySpawn};
+    let manifest = retail_manifest();
+    let (geometry, shape, position) = flat_jump_geometry(&manifest);
+    let cell = 0x7d64_0001;
+    let yaw = 2.45_f32;
+    let (sin, cos) = yaw.sin_cos();
+    let step = |body: &mut Body| {
+        body.step_geometry_with_access(&geometry, cell, 7, &[], &[], Some(2))
+            .unwrap();
+    };
+    for style in [0x8000_003d, 0x8000_0049] {
+        let model = retail_avatar_style(&manifest, style);
+        let mut body = Body::spawn_geometry(
+            &geometry,
+            GeometrySpawn {
+                cell,
+                position,
+                shape: shape.clone(),
+                capabilities: Capabilities {
+                    speed: 4.,
+                    jump_impulse: 3.,
+                },
+                heading: yaw,
+                maximum_turn_rate: 3.,
+            },
+        )
+        .unwrap();
+        body.adopt_animated_style(model, true).unwrap();
+        for _ in 0..40 {
+            step(&mut body);
+        }
+        let start = body.accepted().position();
+        assert!((start.x - position.x).hypot(start.y - position.y) < 0.0001);
+        body.authorize_jump_command(0, 1, 0.407).unwrap();
+        step(&mut body);
+        assert!(!body.accepted().grounded());
+        for _ in 0..60 {
+            if body.accepted().grounded() {
+                break;
+            }
+            step(&mut body);
+        }
+        assert!(body.accepted().grounded());
+        let mut elapsed = 0;
+        for (tick, local) in [
+            (0, 0.),
+            (15, 0.),
+            (16, 0.00392),
+            (17, 0.03416),
+            (18, 0.09464),
+            (19, 0.14),
+            (20, 0.14392),
+            (65, 0.14392),
+        ] {
+            for _ in elapsed..tick {
+                step(&mut body);
+            }
+            elapsed = tick;
+            let scale = if style == 0x8000_0049 { local } else { 0. };
+            let expected = Vec3::new((cos - sin) * scale, (sin + cos) * scale, 0.);
+            let delta = body.accepted().position() - start;
+            assert!(
+                (delta - expected).length_squared() < 1e-8,
+                "style {style:x} landing tick {tick}: {delta:?} expected {expected:?}"
+            );
+        }
+        assert!(!body.has_manual_translation());
+    }
 }

@@ -63,6 +63,7 @@ pub struct Body {
     animated: Option<std::sync::Arc<bace_motion::AnimatedLocomotion>>,
     stopped_locomotion: Option<(std::sync::Arc<bace_motion::AnimatedLocomotion>, f32)>,
     root_cursor: bace_motion::RootCursor,
+    pending_landing: bool,
     motion_root: Option<bace_motion::RootFrame>,
     locomotion: Option<bace_motion::MotionDrive>,
     locomotion_style: Option<u32>,
@@ -239,6 +240,7 @@ impl Body {
             animated: None,
             stopped_locomotion: None,
             root_cursor: Default::default(),
+            pending_landing: false,
             motion_root: None,
             locomotion: None,
             locomotion_style: None,
@@ -409,6 +411,8 @@ impl Body {
         } else {
             jump_takeoff_speed
         };
+        self.root_cursor = root_cursor;
+        self.commit_ground_link(next.grounded);
         self.accepted = AcceptedState {
             position: next.position,
             velocity: final_velocity,
@@ -416,9 +420,7 @@ impl Body {
             epoch: self.accepted.epoch,
             heading,
         };
-        self.root_cursor = root_cursor;
         if !next.grounded {
-            self.cancel_manual_link();
             self.leave_rest();
         }
         self.motion_root = None;
@@ -519,6 +521,7 @@ impl Body {
             animated: None,
             stopped_locomotion: None,
             root_cursor: Default::default(),
+            pending_landing: false,
             motion_root: None,
             locomotion: None,
             locomotion_style: None,
@@ -586,7 +589,7 @@ impl Body {
         let cursor = self.root_cursor;
         let drive =
             self.submit_locomotion(epoch, sequence, &profile.profile, controls, run_rate)?;
-        if same && old_motion == Some(drive.forward_motion) {
+        if same && old_motion == Some(drive.forward_motion) && !cursor.in_landing_link() {
             self.root_cursor = cursor;
         }
         self.animated = Some(profile);
@@ -629,7 +632,7 @@ impl Body {
         self.locomotion_autonomous = false;
         self.locomotion_run_rate = Some(self.locomotion_run_rate.unwrap_or(1.0));
         self.animated = Some(profile);
-        self.root_cursor = Default::default();
+        self.reset_root_cursor();
         Ok(())
     }
     pub fn refresh_locomotion(
@@ -678,19 +681,12 @@ impl Body {
         if !root.translation.is_finite() || !root.heading.is_finite() {
             return Err(PhysicsError::InvalidState);
         }
+        self.cancel_landing_link();
         self.motion_root = Some(root);
         Ok(())
     }
     pub fn clear_motion_root(&mut self) {
         self.motion_root = None;
-    }
-    pub fn has_locomotion_intent(&self) -> bool {
-        self.root_cursor.in_manual_link()
-            || self.intent.velocity(self.capabilities).length_squared() > 0.0
-            || self
-                .locomotion_controls
-                .is_some_and(|c| c.forward != 0.0 || c.sidestep != 0.0 || c.turn != 0.0)
-            || self.manual_turning()
     }
     pub fn accepted(&self) -> AcceptedState {
         self.accepted
@@ -745,7 +741,7 @@ impl Body {
         self.locomotion_autonomous = false;
         self.locomotion_run_rate = None;
         self.animated = None;
-        self.root_cursor = Default::default();
+        self.reset_root_cursor();
         self.locomotion_controls = None;
         self.authorized_jump = None;
         self.intent = MotionIntent::new(Vec3::ZERO, false).expect("finite zero intent");
@@ -768,6 +764,7 @@ impl Body {
         }) {
             return Err(PhysicsError::StaleSequence);
         }
+        self.cancel_landing_link();
         self.leave_rest();
         self.last_turn_sequence = Some(sequence);
         self.server_move = None;
@@ -800,6 +797,7 @@ impl Body {
         {
             return Err(PhysicsError::StaleSequence);
         }
+        self.cancel_landing_link();
         self.leave_rest();
         self.server_turn = Some(control);
         self.last_server_turn = Some(control);
@@ -868,7 +866,7 @@ impl Body {
         self.locomotion_autonomous = false;
         self.locomotion_run_rate = None;
         self.animated = None;
-        self.root_cursor = Default::default();
+        self.reset_root_cursor();
         self.locomotion_controls = None;
         Ok(())
     }

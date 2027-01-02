@@ -92,6 +92,7 @@ impl World {
     ) -> Result<(), WorldError> {
         self.body(actor)?;
         self.validate_replacement_locomotion_styles(actor, &styles)?;
+        self.body_mut(actor)?.cancel_landing_link();
         self.locomotion_styles.retain(|(id, _), _| *id != actor);
         self.locomotion_style_actors.insert(actor);
         for style in styles {

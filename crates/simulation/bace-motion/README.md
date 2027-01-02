@@ -154,3 +154,20 @@ including a Magic release within the second start clip. The physics
 `landing` tests check wall contact and cancellation. Fractional controls,
 compound movement, Walk transitions, other stances and rapid repeated
 press sequences remain outside the verified link playback cases.
+
+## Magic standing jump landing
+
+Indexed retail da50a013 `CPhysicsObj.cpp:2740–2774`,
+`CMotionInterp.cpp:832–867,1087–1111` and `CSequence.cpp:824–856,980–990`
+reapply movement on walkable contact. Player Magic uses the authored
+Falling → Ready entry once after a sequenced stationary jump leaves
+the ground and lands. The animation shares Ready's repeating tail with
+Run → Ready. Each transition skips the other. Every frame passes through
+the usual grounded sweep. Loading a character, settling after teleport,
+ordinary falls and repeated Ready inputs cannot start the link.
+
+The approved-DAT test `retail_magic_landing_matches_standing_jump_and_skips_run_stop`
+checks the delayed movement, per-frame sums and final displacement seen
+on three retail jumps. Physics `landing` and world `locomotion` tests
+cover walls, duplicate sequences, action interruption and equipment
+replacement. Moving jumps and other stances do not select a landing link.

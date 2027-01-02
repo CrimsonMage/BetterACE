@@ -8,6 +8,15 @@ impl Body {
         self.authorized_jump.is_some() || self.jump_pending
     }
 
+    pub fn has_locomotion_intent(&self) -> bool {
+        self.root_cursor.in_manual_link()
+            || self.intent.velocity(self.capabilities).length_squared() > 0.0
+            || self
+                .locomotion_controls
+                .is_some_and(|c| c.forward != 0.0 || c.sidestep != 0.0 || c.turn != 0.0)
+            || self.manual_turning()
+    }
+
     /// Excludes server action roots, knockback and server-owned approaches.
     /// A released key can still have a physical Run→Ready link to finish.
     pub fn has_manual_translation(&self) -> bool {
@@ -18,9 +27,15 @@ impl Body {
                 .is_some_and(|axes| axes.forward != 0. || axes.sidestep != 0.)
     }
 
+    pub(super) fn reset_root_cursor(&mut self) {
+        self.root_cursor = Default::default();
+        self.pending_landing = false;
+    }
+
     /// An approved action or charge takes ownership immediately. Do not
     /// resume a partly played launch or stop when the action completes.
     pub fn cancel_manual_link(&mut self) {
+        self.pending_landing = false;
         if self.root_cursor.in_manual_link() {
             self.root_cursor = Default::default();
         }
@@ -66,7 +81,7 @@ impl Body {
         self.locomotion_controls = Some(controls);
         self.locomotion = Some(drive);
         self.locomotion_autonomous = false;
-        self.root_cursor = Default::default();
+        self.reset_root_cursor();
         Ok(())
     }
 
@@ -144,7 +159,18 @@ impl Body {
             && self.motion_root.is_none()
             && self.server_move.is_none()
             && self.server_turn.is_none();
+        // A repeated neutral state is not a new landing. Only the same
+        // prepared stance can retain a jump that is still in flight.
+        let retain_landing = self.pending_landing
+            && self
+                .animated
+                .as_ref()
+                .is_some_and(|old| std::sync::Arc::ptr_eq(old, &profile))
+            && drive.forward_motion == 0x4100_0003
+            && drive.side_rate == 0.
+            && drive.turn_rate == 0.;
         self.submit_intent(epoch, sequence, MotionIntent::new(Vec3::ZERO, false)?)?;
+        self.pending_landing = retain_landing;
         if let Some(heading) = manual_heading {
             self.adopt_client_heading(heading);
         }

@@ -32,6 +32,9 @@ pub struct RootSegment {
 #[derive(Clone, Debug)]
 pub struct RootCycle {
     segments: Vec<RootSegment>,
+    // The optional landing and key transitions are alternative prefixes.
+    // Each goes straight to the same repeating tail.
+    manual_start: usize,
     cycle_start: usize,
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -42,12 +45,17 @@ pub struct RootCursor {
     negative: bool,
     sidestep: bool,
     entering: bool,
+    landing: bool,
     release_rate: Option<f32>,
 }
 impl RootCursor {
-    /// A manual start/stop link still owns translation even after key-up.
+    /// A start, stop or landing link still owns translation even after key-up.
     pub fn in_manual_link(&self) -> bool {
         self.entering
+    }
+
+    pub fn in_landing_link(&self) -> bool {
+        self.landing
     }
 
     pub fn phase(&self) -> (usize, f32) {
@@ -95,6 +103,7 @@ impl RootCycle {
         }
         Ok(Self {
             segments,
+            manual_start: 0,
             cycle_start: 0,
         })
     }
@@ -102,11 +111,25 @@ impl RootCycle {
     /// Install a one-shot transition before the usual repeating clips. Only
     /// a matching manual input edge selects it. All other users start directly
     /// in the original cycle, including server-owned movement.
-    pub fn with_manual_entry(mut self, mut link: Self) -> Result<Self, TimelineError> {
-        if self.cycle_start != 0
-            || link.cycle_start != 0
-            || link.segments.iter().any(|s| s.framerate.abs() <= 0.0002)
-        {
+    pub fn with_manual_entry(self, link: Self) -> Result<Self, TimelineError> {
+        if self.cycle_start != 0 {
+            return Err(TimelineError::InvalidRange);
+        }
+        self.prepend(link)
+    }
+
+    /// Install Falling→Ready after preparing the optional Run→Ready link.
+    /// A normal Ready request must never select this entry.
+    pub fn with_landing_entry(mut self, link: Self) -> Result<Self, TimelineError> {
+        if self.manual_start != 0 {
+            return Err(TimelineError::InvalidRange);
+        }
+        self.manual_start = link.segments.len();
+        self.prepend(link)
+    }
+
+    fn prepend(mut self, mut link: Self) -> Result<Self, TimelineError> {
+        if link.cycle_start != 0 || link.segments.iter().any(|s| s.framerate.abs() <= 0.0002) {
             return Err(TimelineError::InvalidRange);
         }
         if self.segments.len() + link.segments.len() > 255
@@ -120,7 +143,7 @@ impl RootCycle {
         {
             return Err(TimelineError::Capacity);
         }
-        self.cycle_start = link.segments.len();
+        self.cycle_start += link.segments.len();
         link.segments.append(&mut self.segments);
         self.segments = link.segments;
         Ok(self)
@@ -179,8 +202,13 @@ impl RootCycle {
         let mut remaining = seconds;
         let mut budget = 1024usize;
         if !next.initialized || next.negative != (speed < 0.0) {
-            let entering = !next.initialized && next.entering && self.cycle_start != 0;
-            let segment = if entering { 0 } else { self.cycle_start };
+            let entering =
+                !next.initialized && next.entering && self.manual_start < self.cycle_start;
+            let segment = if entering {
+                self.manual_start
+            } else {
+                self.cycle_start
+            };
             next = RootCursor {
                 segment,
                 frame: starting(&self.segments[segment], speed),
@@ -238,13 +266,17 @@ impl RootCycle {
             // append_animation makes the last node FirstCyclic. Earlier nodes
             // are a one-time warmup, not a repeating multi-clip cycle.
             next.segment = (next.segment + 1).min(active.segments.len() - 1);
+            if next.landing && next.segment == active.manual_start {
+                next.landing = false;
+                next.segment = active.cycle_start;
+            }
             if next.entering && next.segment == active.cycle_start {
                 // A short tap can release before Ready→Run finishes. Retail
                 // keeps the in-flight link and replaces just the cyclic tail.
                 if next.release_rate.take().is_some() {
                     active = stop.ok_or(TimelineError::InvalidRange)?;
                     speed = 1.;
-                    next.segment = 0;
+                    next.segment = active.manual_start;
                 }
                 next.entering = next.segment < active.cycle_start;
             }
@@ -299,6 +331,18 @@ pub struct AnimatedLocomotion {
     pub run: RootCycle,
 }
 impl AnimatedLocomotion {
+    /// Indexed retail CPhysicsObj::OnWalkable and CMotionInterp::HitGround.
+    /// Select once on a confirmed landing, never on spawn or a Ready packet.
+    pub fn landing_cursor(&self) -> Option<RootCursor> {
+        (self.ready.manual_start != 0).then(|| RootCursor {
+            frame: starting(&self.ready.segments[0], 1.),
+            initialized: true,
+            entering: true,
+            landing: true,
+            ..Default::default()
+        })
+    }
+
     /// Indexed CMotionTable.cpp:407–479, 568–575. Restrict links to
     /// unmodified Ready and positive Run. Do not queue input history.
     pub fn manual_cursor(
@@ -320,8 +364,10 @@ impl AnimatedLocomotion {
         let mut next = RootCursor::default();
         if plain(old) && plain(new) {
             match (old.forward_motion, new.forward_motion) {
-                (READY, RUN) => next.entering = self.run.cycle_start != 0,
-                (RUN, READY) if cursor.initialized && self.ready.cycle_start != 0 => {
+                (READY, RUN) => next.entering = self.run.manual_start < self.run.cycle_start,
+                (RUN, READY)
+                    if cursor.initialized && self.ready.manual_start < self.ready.cycle_start =>
+                {
                     next.entering = true;
                     if cursor.entering {
                         next = cursor;

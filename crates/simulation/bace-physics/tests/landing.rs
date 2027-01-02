@@ -308,12 +308,8 @@ fn zero_translation_action_after_touchdown_decays_like_released_run() {
     assert_eq!(body.accepted().velocity(), Vec3::ZERO);
 }
 
-#[test]
-fn manual_link_displacement_is_swept_and_cleared_on_takeover_or_jump() {
-    let mut style = locomotion();
-    let profile = Arc::make_mut(&mut style);
-    profile.profile.run.velocity = Vec3::ZERO;
-    let link = RootCycle::prepare(vec![RootSegment {
+fn translation_link() -> RootCycle {
+    RootCycle::prepare(vec![RootSegment {
         low: 0,
         high: 3,
         frame_count: 4,
@@ -326,7 +322,15 @@ fn manual_link_displacement_is_swept_and_cleared_on_takeover_or_jump() {
             4
         ],
     }])
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn manual_link_displacement_is_swept_and_cleared_on_takeover_or_jump() {
+    let mut style = locomotion();
+    let profile = Arc::make_mut(&mut style);
+    profile.profile.run.velocity = Vec3::ZERO;
+    let link = translation_link();
     profile.run = profile.run.clone().with_manual_entry(link.clone()).unwrap();
     profile.ready = profile.ready.clone().with_manual_entry(link).unwrap();
     let region = chamber(true);
@@ -372,4 +376,100 @@ fn manual_link_displacement_is_swept_and_cleared_on_takeover_or_jump() {
     }
     assert!(jumping.accepted().grounded());
     assert_eq!(jumping.accepted().position().y, y);
+}
+
+fn magic_landing() -> Arc<AnimatedLocomotion> {
+    let mut model = locomotion();
+    let profile = Arc::make_mut(&mut model);
+    profile.profile.style = 0x8000_0049;
+    profile.ready = profile
+        .ready
+        .clone()
+        .with_landing_entry(translation_link())
+        .unwrap();
+    model
+}
+
+#[test]
+fn standing_jump_lands_once_through_the_sweep_and_never_on_settle() {
+    let region = chamber(true);
+    let style = magic_landing();
+    for y in [0., 5.6] {
+        let mut body = spawn(&region, 2., None);
+        body.adopt_animated_style(style.clone(), true).unwrap();
+        for _ in 0..45 {
+            step(&mut body, &region);
+        }
+        assert!(body.accepted().grounded());
+        assert_eq!(body.accepted().position().y, 0.);
+        body.teleport_geometry(&region, 1, Vec3::new(0., y, 0.), 7, &[])
+            .unwrap();
+        for _ in 0..10 {
+            step(&mut body, &region);
+        }
+        assert_eq!(body.accepted().position().y, y);
+        body.authorize_jump(1.).unwrap();
+        for _ in 0..45 {
+            step(&mut body, &region);
+        }
+        assert_eq!(body.accepted().position().y, y);
+        body.authorize_jump_command(1, 1, 1.).unwrap();
+        step(&mut body, &region);
+        assert!(!body.accepted().grounded());
+        for n in 2..=45 {
+            assert!(body.authorize_jump_command(1, 1, 1.).is_err());
+            body.submit_animated_axes(1, n, style.clone(), Default::default(), 1., None)
+                .unwrap();
+            step(&mut body, &region);
+        }
+        assert!(body.accepted().grounded());
+        assert!(!body.has_manual_translation());
+        assert!((body.accepted().position().y - (y + 0.3).min(5.75)).abs() < 0.001);
+    }
+}
+
+#[test]
+fn interrupted_standing_jump_cannot_resume_a_landing() {
+    let region = chamber(false);
+    let style = magic_landing();
+    for after_contact in [false, true] {
+        for interrupt in 0..5 {
+            let mut body = spawn(&region, 0., None);
+            body.adopt_animated_style(style.clone(), true).unwrap();
+            step(&mut body, &region);
+            body.authorize_jump_command(0, 1, 1.).unwrap();
+            step(&mut body, &region);
+            assert!(!body.accepted().grounded());
+            if after_contact {
+                for _ in 0..45 {
+                    step(&mut body, &region);
+                    if body.accepted().grounded() {
+                        break;
+                    }
+                }
+                assert!(body.has_manual_translation());
+            }
+            match interrupt {
+                0 => body.cancel_manual_link(),
+                1 => body.apply_motion_root(Default::default()).unwrap(),
+                2 => {
+                    body.adopt_animated_style(locomotion(), true).unwrap();
+                    body.adopt_animated_style(style.clone(), true).unwrap();
+                }
+                3 => body
+                    .teleport_geometry(&region, 1, Vec3::ZERO, 7, &[])
+                    .unwrap(),
+                _ => {
+                    run(&mut body, 2, 1.);
+                    release(&mut body, 3);
+                }
+            }
+            for _ in 0..45 {
+                step(&mut body, &region);
+            }
+            assert!(body.accepted().grounded());
+            assert!(!body.has_manual_translation());
+            assert_eq!(body.accepted().position().y, 0.);
+        }
+    }
 }
